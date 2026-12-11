@@ -158,4 +158,23 @@ public class CoolingStallDetectorTests
         Assert.Equal(CoolingStallStatuses.Ok, cleared.Status);
         Assert.Null(cleared.ControlBlocked);
     }
+
+    [Fact]
+    public void Blocked_ResetsStallAndSuspectTimers_SoClearingBlockDoesNotFlagImmediately()
+    {
+        var det = new CoolingStallDetector();
+
+        // Establish nonzero baseline, then start a 0-RPM stall window (60s < 90s sustain).
+        det.Observe("gpu-fan", "GPU Fan", "fan", 1200, 50, T0);
+        det.Observe("gpu-fan", "GPU Fan", "fan", 0, 50, T0.AddSeconds(10));
+        det.Observe("gpu-fan", "GPU Fan", "fan", 0, 50, T0.AddSeconds(70));
+        Assert.Equal(CoolingStallStatuses.Ok, Assert.Single(det.Snapshot().Devices).Status);
+
+        // Enter Blocked while 0 RPM, stay blocked past the original 90s window, then leave Blocked at 0 RPM.
+        det.Observe("gpu-fan", "GPU Fan", "fan", 0, 50, T0.AddSeconds(80), Nexus.Service.Models.Cooling.FanControlBlocks.AmdDriverUnavailable);
+        Assert.Equal(CoolingStallStatuses.Blocked, Assert.Single(det.Snapshot().Devices).Status);
+
+        det.Observe("gpu-fan", "GPU Fan", "fan", 0, 50, T0.AddSeconds(120), null);
+        Assert.Equal(CoolingStallStatuses.Ok, Assert.Single(det.Snapshot().Devices).Status);
+    }
 }

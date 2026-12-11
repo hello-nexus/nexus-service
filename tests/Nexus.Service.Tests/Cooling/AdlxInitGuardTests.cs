@@ -373,4 +373,22 @@ public sealed class AdlxInitGuardTests : IDisposable
         Assert.Equal(AdlxInitGuard.Latch.None, AdlxInitGuard.Latched(_dir, K2, "b3"));
         Assert.Null(AdlxInitGuard.CurrentDiagnostics());
     }
+
+    [Fact]
+    public void Unkeyed_same_boot_crash_beside_keyed_record_reports_the_crashing_operation()
+    {
+        // Earlier boot recorded a keyed first strike during Create.
+        AdlxInitGuard.Arm(_dir, K, "b1", "Create");
+        Assert.Equal(AdlxInitGuard.Latch.ThisBoot, AdlxInitGuard.Latched(_dir, K, "b1"));
+        AdlxInitGuard.ResetScopes();
+
+        // Next boot dies with an unreadable key during SetDuty; keyed record stays, but diagnostics name SetDuty.
+        AdlxInitGuard.Arm(_dir, "", "b2", "SetDuty");
+        Assert.Equal(AdlxInitGuard.Latch.ThisBoot, AdlxInitGuard.Latched(_dir, null, "b2"));
+        var info = AdlxInitGuard.CurrentDiagnostics();
+        Assert.NotNull(info);
+        Assert.Equal("this-boot", info.Latch);
+        Assert.Equal("b2", info.Boot);
+        Assert.Equal("SetDuty", info.LastOperation);
+    }
 }

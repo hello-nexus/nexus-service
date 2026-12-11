@@ -54,7 +54,7 @@ public static class AdlxFanCurve
         var flatSpanSteps = (tailStart - temp.Min) / step;
         for (var i = 0; i < flatCount; i++)
         {
-            var offsetSteps = flatCount == 1 ? 0 : flatSpanSteps * i / (flatCount - 1);
+            var offsetSteps = flatCount == 1 ? flatSpanSteps : flatSpanSteps * i / (flatCount - 1);
             points[i] = (speed, temp.Min + offsetSteps * step);
         }
         var maxSpeed = Math.Max(speed, Speed(speedRange.Max, speedRange));

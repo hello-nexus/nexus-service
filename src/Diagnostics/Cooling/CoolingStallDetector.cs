@@ -122,8 +122,13 @@ public sealed class CoolingStallDetector
 
             if (string.Equals(controlBlocked, FanControlBlocks.AmdDriverUnavailable, StringComparison.Ordinal))
             {
+                st.PumpConditionStartUtc = null;
+                st.FanStallConditionStartUtc = null;
+                st.FanSuspectConditionStartUtc = null;
                 if (st.Status != CoolingStallStatuses.Blocked)
+                {
                     SetStatus(st, CoolingStallStatuses.Blocked, nowUtc);
+                }
                 return;
             }
 

@@ -54,7 +54,7 @@ public class AdlxFanCurveTests
     [InlineData(100)]
     public void FailSafe_matches_flat_across_normal_range_and_ramps_to_100_in_tail(int targetDuty)
     {
-        // RX 9070 XT capability ranges from customer logs (speed 15-100 step 1, temp 25-100 step 1, 5 points).
+        // Matches the RX 9070 XT capability ranges reported in customer logs.
         var speedRange = new AdlxFanCurve.Range(15, 100, 1);
         var tempRange = new AdlxFanCurve.Range(25, 100, 1);
         var speed = AdlxFanCurve.Speed(targetDuty, speedRange);
@@ -79,26 +79,83 @@ public class AdlxFanCurveTests
             }
         }
 
-        // Normal operating range (<= 85C): effective duty is identical to the old flat curve at every temperature.
+        // Effective duty across the normal operating range matches the flat curve at every temperature.
         for (var temp = 0; temp <= AdlxFanCurve.FailSafeTailStartC; temp++)
         {
             Assert.Equal(AdlxFanCurve.Evaluate(flat, temp), AdlxFanCurve.Evaluate(failSafe, temp));
         }
 
-        // High-temperature tail (86..100C): ramps monotonically to 100% by 95C (or stays 100% when already 100%).
+        // High-temperature tail ramps monotonically to max speed (or stays at max speed when already there).
         var prev = AdlxFanCurve.Evaluate(failSafe, AdlxFanCurve.FailSafeTailStartC);
         for (var temp = AdlxFanCurve.FailSafeTailStartC + 1; temp <= 100; temp++)
         {
             var effective = AdlxFanCurve.Evaluate(failSafe, temp);
             Assert.True(effective >= prev);
             if (speed < 100)
+            {
                 Assert.True(effective > speed);
+            }
             else
+            {
                 Assert.Equal(100.0, effective);
+            }
             prev = effective;
         }
         Assert.Equal(100.0, AdlxFanCurve.Evaluate(failSafe, AdlxFanCurve.FailSafeTailEndC));
         Assert.Equal(100.0, AdlxFanCurve.Evaluate(failSafe, 100));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void FailSafe_holds_target_duty_through_normal_range_for_any_point_count(int count)
+    {
+        var speedRange = new AdlxFanCurve.Range(15, 100, 1);
+        var tempRange = new AdlxFanCurve.Range(25, 100, 1);
+        var failSafe = AdlxFanCurve.FailSafe(30, speedRange, tempRange, count);
+
+        Assert.Equal(count, failSafe.Length);
+        Assert.Equal(AdlxFanCurve.FailSafeTailStartC, failSafe[^2].Temp);
+        Assert.Equal(AdlxFanCurve.FailSafeTailEndC, failSafe[^1].Temp);
+        Assert.Equal(100, failSafe[^1].Speed);
+        for (var i = 1; i < failSafe.Length; i++)
+        {
+            Assert.True(failSafe[i].Temp > failSafe[i - 1].Temp);
+            Assert.True(failSafe[i].Speed >= failSafe[i - 1].Speed);
+        }
+        for (var temp = 0; temp <= AdlxFanCurve.FailSafeTailStartC; temp++)
+        {
+            Assert.Equal(30.0, AdlxFanCurve.Evaluate(failSafe, temp));
+        }
+        Assert.Equal(100.0, AdlxFanCurve.Evaluate(failSafe, AdlxFanCurve.FailSafeTailEndC));
+    }
+
+    [Theory]
+    [InlineData(90)]
+    [InlineData(85)]
+    [InlineData(80)]
+    public void FailSafe_clamps_tail_inside_card_temp_max_when_below_tail_end(int maxTemp)
+    {
+        var speedRange = new AdlxFanCurve.Range(15, 100, 1);
+        var tempRange = new AdlxFanCurve.Range(25, maxTemp, 1);
+        var failSafe = AdlxFanCurve.FailSafe(20, speedRange, tempRange, 5);
+
+        Assert.Equal(5, failSafe.Length);
+        Assert.Equal(maxTemp, failSafe[^1].Temp);
+        Assert.Equal(100, failSafe[^1].Speed);
+        Assert.True(failSafe[^2].Temp < failSafe[^1].Temp);
+        for (var i = 1; i < failSafe.Length; i++)
+        {
+            Assert.InRange(failSafe[i].Temp, tempRange.Min, tempRange.Max);
+            Assert.True(failSafe[i].Temp > failSafe[i - 1].Temp);
+            Assert.True(failSafe[i].Speed >= failSafe[i - 1].Speed);
+        }
+        for (var temp = 0; temp <= failSafe[^2].Temp; temp++)
+        {
+            Assert.Equal(20.0, AdlxFanCurve.Evaluate(failSafe, temp));
+        }
+        Assert.Equal(100.0, AdlxFanCurve.Evaluate(failSafe, maxTemp));
     }
 
     [Fact]

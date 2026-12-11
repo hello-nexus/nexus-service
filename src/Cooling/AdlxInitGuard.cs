@@ -82,7 +82,8 @@ internal static class AdlxInitGuard
             }
             var result = Decide(state, key, boot, latch);
             var effective = result == Latch.None && diedThisBoot ? Latch.ThisBoot : result;
-            RecordDiagnostics(effective, state ?? deadState);
+            var diagState = result == Latch.None && diedThisBoot ? deadState : (state ?? deadState);
+            RecordDiagnostics(effective, diagState);
             return effective;
         }
         catch (Exception)
@@ -151,7 +152,9 @@ internal static class AdlxInitGuard
         var text = File.ReadAllText(latch).TrimEnd();
         var parts = text.Split('\t');
         if (parts.Length is 3 or 4 && int.TryParse(parts[1], out var strikes))
+        {
             return new State(parts[0], strikes, parts[2], parts.Length == 4 ? parts[3] : "");
+        }
         return Legacy(text, key);
     }
 
@@ -160,7 +163,9 @@ internal static class AdlxInitGuard
         text = text.TrimEnd();
         var parts = text.Split('\t');
         if (parts.Length is 2 or 3)
+        {
             return new State(parts[0], 1, parts[1], parts.Length == 3 ? parts[2] : "");
+        }
         return Legacy(text, key);
     }
 
@@ -266,7 +271,9 @@ internal static class AdlxInitGuard
         {
             if (_scopeDir is null || _scopeKey is null) return;
             if (_scopeDepth++ == 0 || !string.IsNullOrEmpty(operation))
+            {
                 Arm(_scopeDir, _scopeKey, _scopeBoot, operation);
+            }
         }
 
         public void Dispose()

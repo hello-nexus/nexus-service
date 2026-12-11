@@ -356,13 +356,8 @@ internal sealed unsafe class AdlxGpuFan
                 _releaseRequested = false;
 
                 // Zero RPM stops the fan below the driver's threshold whatever the curve says.
-                var ok = true;
-                if (_zeroRpmSupported)
-                {
-                    AdlxInitGuard.Mark("SetDuty:SetZeroRPMState");
-                    ok = WriteZeroRpm(duty == 0);
-                }
-                return WriteCurve("set", null, AdlxFanCurve.Speed(duty, _speed)) == Write.Ok && ok;
+                var ok = !_zeroRpmSupported || WriteZeroRpm(duty == 0);
+                return WriteCurve("set", null, AdlxFanCurve.Speed(duty, _speed), markSubOps: false) == Write.Ok && ok;
             }
         }
     }
@@ -399,7 +394,7 @@ internal sealed unsafe class AdlxGpuFan
                 // Released from here on, whatever the driver does: a calibration lease must not re-take the old duty.
                 _duty = null;
                 var zeroRpm = _savedZeroRpm;
-                var result = WriteCurve("restore", _saved, 0);
+                var result = WriteCurve("restore", _saved, 0, markSubOps: true);
                 // A driver update can change the point count or ranges, so the snapshot never fits again.
                 if (result == Write.Unfit && _fan1 != 0)
                 {
@@ -407,7 +402,7 @@ internal sealed unsafe class AdlxGpuFan
                     if (ReadCurve(_fan1, 23) is { } defaults) // GetDefaultFanTuningStates
                     {
                         WarnOnce("restore:defaults", "saved curve no longer fits the driver; restoring the driver's default curve");
-                        result = WriteCurve("restore-defaults", defaults, 0);
+                        result = WriteCurve("restore-defaults", defaults, 0, markSubOps: true);
                         zeroRpm = ReadZeroRpm(_fan1, 27) ?? zeroRpm; // GetDefaultZeroRPMState
                     }
                 }
@@ -515,13 +510,13 @@ internal sealed unsafe class AdlxGpuFan
     private enum Write { Ok, Refused, Unfit }
 
     /// <summary>Writes <paramref name="points"/>, or a fail-safe curve at <paramref name="flatSpeed"/> when null.</summary>
-    private Write WriteCurve(string op, (int Speed, int Temp)[]? points, int flatSpeed)
+    private Write WriteCurve(string op, (int Speed, int Temp)[]? points, int flatSpeed, bool markSubOps)
     {
         // The empty list is the ADLX sample's path; the current-states list is the fallback when its setters do not stick.
         foreach (var source in new[] { 5, 4 }) // GetEmptyFanTuningStates, GetFanTuningStates
         {
             nint list = 0;
-            AdlxInitGuard.Mark($"{op}:GetStates");
+            if (markSubOps) { AdlxInitGuard.Mark($"{op}:GetStates"); }
             var rc = Adlx.GetOut(_fan, source, &list);
             if (!Check(rc) || list == 0)
             {
@@ -537,13 +532,13 @@ internal sealed unsafe class AdlxGpuFan
                     WarnOnce($"{op}:count", $"{op}: curve has {points.Length} points, driver expects {count}");
                     return Write.Unfit;
                 }
-                AdlxInitGuard.Mark($"{op}:Fill");
+                if (markSubOps) { AdlxInitGuard.Mark($"{op}:Fill"); }
                 if (!Fill(op, source, list, points)) continue;
 
                 // IsValidFanTuningStates reports index 0 for the driver's own curve on an RX 9070 XT (ADLX 1.5),
                 // so only its result code gates; SetFanTuningStates validates again.
                 var invalidIndex = -1;
-                AdlxInitGuard.Mark($"{op}:IsValidFanTuningStates");
+                if (markSubOps) { AdlxInitGuard.Mark($"{op}:IsValidFanTuningStates"); }
                 rc = ((delegate* unmanaged[Stdcall]<nint, nint, int*, int>)Adlx.Slot(_fan, 6))(_fan, list, &invalidIndex); // IsValidFanTuningStates
                 if (!Check(rc))
                 {
@@ -552,7 +547,7 @@ internal sealed unsafe class AdlxGpuFan
                 }
                 if (invalidIndex != -1) InfoOnce($"{op}:index:{invalidIndex}", $"{op}: IsValidFanTuningStates reports index {invalidIndex} for {Describe(points)}; applying");
 
-                AdlxInitGuard.Mark($"{op}:SetFanTuningStates");
+                if (markSubOps) { AdlxInitGuard.Mark($"{op}:SetFanTuningStates"); }
                 rc = ((delegate* unmanaged[Stdcall]<nint, nint, int>)Adlx.Slot(_fan, 7))(_fan, list); // SetFanTuningStates
                 if (!Check(rc))
                 {
@@ -563,7 +558,7 @@ internal sealed unsafe class AdlxGpuFan
                     return rc == Adlx.InvalidArgs ? Write.Unfit : Write.Refused;
                 }
                 _block.Set(null);
-                AdlxInitGuard.Mark($"{op}:ReadBack");
+                if (markSubOps) { AdlxInitGuard.Mark($"{op}:ReadBack"); }
                 var applied = ReadCurve(_fan, 4); // GetFanTuningStates
                 InfoOnce($"{op}:applied", $"{op}: wrote {Describe(points)} via list {source}, driver reports {Describe(applied)}");
                 if (applied is not null && !applied.SequenceEqual(points))
