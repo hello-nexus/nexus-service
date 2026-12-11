@@ -1443,15 +1443,15 @@ public class RyujinWhiteDisplayTests
             await worker.StartAsync(CancellationToken.None);
             Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && hub.StatusFresh, 10000));
             hub.OnSystemSuspending();
-            // Two more keepalives complete, so the session has had a good exchange after the sleep.
-            int polls = fake.Writes.ToArray().Count(x => x[1] == 0x99);
-            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Count(x => x[1] == 0x99) >= polls + 2, 15000));
-            int writesBefore = fake.Writes.ToArray().Length;
+            // Two more status requests go out after the sleep, so at least one keepalive has completed with an answered poll.
+            int polls = fake.Writes.Count(x => x[1] == 0x99);
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.Count(x => x[1] == 0x99) >= polls + 2, 15000));
             fake.WriteResult = false;
+            int writesBefore = fake.Writes.Count;
             // The fake records a write even when it fails, so a new write is a failing exchange that really ran.
-            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Length > writesBefore, 15000));
-            // A sleep-ended session closes at once on that failure; the normal tolerance keeps it open.
-            Assert.False(SpinWait.SpinUntil(() => !hub.IsConnected, 1500));
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.Count > writesBefore, 15000));
+            // A sleep-ended session closes at once on that failure; the normal tolerance keeps it open until SessionLossMs, so this window sits below it.
+            Assert.False(SpinWait.SpinUntil(() => !hub.IsConnected, (int)(2 * RyujinCoolingProtocol.KeepaliveMs)));
             Assert.False(hub.NotResponding);
             await worker.StopAsync(CancellationToken.None);
         }
@@ -1483,13 +1483,15 @@ public class RyujinWhiteDisplayTests
             // The cooler stops answering status reads, and the machine sleeps; the earlier reply is still fresh by age.
             Volatile.Write(ref answer, false);
             hub.OnSystemSuspending();
-            int polls = fake.Writes.ToArray().Count(x => x[1] == 0x99);
-            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Count(x => x[1] == 0x99) > polls, 10000));
+            int statusRequests = fake.Writes.Count(x => x[1] == 0x99);
+            int dutyRequests = fake.Writes.Count(x => x[1] == 0x9A);
+            // The poll is over once its duty request follows the unanswered status request.
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.Count(x => x[1] == 0x99) > statusRequests && fake.Writes.Count(x => x[1] == 0x9A) > dutyRequests, 15000));
             Assert.True(hub.StatusFresh);
             Assert.True(hub.IsConnected);
             fake.WriteResult = false;
-            // The snapshot still predates the suspend, so the failure ends the session at once, well inside the normal tolerance.
-            Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, 5000));
+            // The snapshot still predates the suspend, so the failure ends the session at once; the wait sits below SessionLossMs, which the normal tolerance would need.
+            Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, (int)(2 * RyujinCoolingProtocol.KeepaliveMs)));
             Assert.False(hub.NotResponding);
             await worker.StopAsync(CancellationToken.None);
         }

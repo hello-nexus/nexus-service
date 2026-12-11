@@ -240,11 +240,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     ServiceLog.Info($"[asus-ryujin-cooling] the cooler answers again after {Environment.TickCount64 - failingSince} ms of failed exchanges");
                 }
                 failingSince = -1;
-                // A poll whose reads time out still returns true; only a parsed status reply proves the cooler answers.
+                // A poll whose reads time out still returns true. The not-responding flag clears while the last reply is fresh by age.
                 if (keepalive && _hub.StatusFresh)
                 {
-                    // Only a suspend after the last answered exchange makes a later failure a sleep; a session that came through one with a valid handle keeps the normal tolerance.
-                    // Fresh by age is not enough: this poll itself must have parsed a reply.
+                    // The sleep snapshot moves only when this poll itself parsed a reply: a suspend after the last answered exchange makes a later failure a sleep, while a session that came through one and then got an answer keeps the normal tolerance.
                     if (_hub.StatusReplyCount != repliesBefore)
                     {
                         suspendsAtStart = suspendsBefore;

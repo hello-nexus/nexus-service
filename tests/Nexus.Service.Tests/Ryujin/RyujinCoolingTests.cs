@@ -7,13 +7,70 @@ using Nexus.Service.Peripherals.Ryujin;
 
 namespace Nexus.Service.Tests.Ryujin;
 
+/// <summary>Writes the worker appends while a test spins on them: every access takes the lock and enumeration is over a snapshot.</summary>
+internal sealed class WriteLog : IEnumerable<byte[]>
+{
+    private readonly List<byte[]> _items = new();
+
+    public int Count
+    {
+        get
+        {
+            lock (_items)
+            {
+                return _items.Count;
+            }
+        }
+    }
+
+    public byte[] this[int index]
+    {
+        get
+        {
+            lock (_items)
+            {
+                return _items[index];
+            }
+        }
+    }
+
+    public void Add(byte[] item)
+    {
+        lock (_items)
+        {
+            _items.Add(item);
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_items)
+        {
+            _items.Clear();
+        }
+    }
+
+    public byte[][] ToArray()
+    {
+        lock (_items)
+        {
+            return _items.ToArray();
+        }
+    }
+
+    public IEnumerator<byte[]> GetEnumerator() => ((IEnumerable<byte[]>)ToArray()).GetEnumerator();
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
 internal sealed class RyujinDeviceFake : IHidDevice
 {
     private readonly Queue<byte[]> _replies = new();
+    private volatile bool _writeResult = true;
 
-    public List<byte[]> Writes { get; } = new();
+    public WriteLog Writes { get; } = new();
     public Action<byte[]>? OnWrite { get; set; }
-    public bool WriteResult { get; set; } = true;
+    public bool WriteResult { get => _writeResult; set => _writeResult = value; }
     public int ReadResultWhenEmpty { get; set; }
 
     public int VendorId => 0x0B05;
