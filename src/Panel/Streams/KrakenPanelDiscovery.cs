@@ -50,7 +50,7 @@ public sealed class KrakenPanelDiscovery : IStreamedPanelDiscovery
                     // Persisted as the legacy value so an older build still finds the record by its
                     // surface. Comparisons go through PanelSurfaces.Canonical; the profile-file key
                     // and capability equality read it raw on purpose.
-                    Surface = PanelSurfaces.LegacyKraken,
+                    Surface = _hub.Model.SquareGlass ? PanelSurfaces.LcdSquare : PanelSurfaces.LegacyKraken,
                     Family = KrakenHub.DeviceId,
                     CssWidth = _hub.LcdWidth,
                     CssHeight = _hub.LcdHeight,

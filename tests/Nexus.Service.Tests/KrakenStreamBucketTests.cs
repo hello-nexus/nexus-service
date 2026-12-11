@@ -554,6 +554,29 @@ public class KrakenStreamBucketTests
         Assert.Equal(KrakenHub.DeviceId, info.Profile.BuildCapabilities().Family);
     }
 
+    [Theory]
+    [InlineData(0x300E, "lcd-square")]
+    [InlineData(0x300C, "kraken")]
+    [InlineData(0x3012, "kraken")]
+    [InlineData(0x3014, "kraken")]
+    [InlineData(0x3008, "kraken")]
+    public void Only_the_2023_Kraken_is_offered_as_square_glass(int productId, string surface)
+    {
+        var hub = new KrakenHub(new FixedLcdFactory(new RecordingLcdTransport()));
+        var model = KrakenModel.Find(productId)!;
+        hub.Attach(new AckingHidDevice(), model, KrakenProtocol.ReportLength);
+        Assert.True(hub.Connect());
+
+        var info = Assert.Single(new KrakenPanelDiscovery(hub).Discover());
+
+        Assert.Equal(surface, info.Profile.Surface);
+        Assert.Equal(KrakenHub.DeviceId, info.Profile.Family);
+        Assert.Equal(model.LcdWidth, info.Profile.CssWidth);
+        Assert.Equal(model.LcdHeight, info.Profile.CssHeight);
+        // A Kraken's transport never turns frames, whichever surface it carries.
+        Assert.Equal(new[] { 0 }, Nexus.Service.Panel.PanelRotation.SupportedFor(info.Profile.BuildCapabilities()));
+    }
+
     /// <summary>Answers every command with its ack report: id+1, same sub-command, [14]=1.</summary>
     private sealed class AckingHidDevice : IHidDevice
     {

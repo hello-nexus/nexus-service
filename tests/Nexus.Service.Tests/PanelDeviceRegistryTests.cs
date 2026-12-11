@@ -173,6 +173,34 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Patch_FitToSpace_IsOffUntilSetAndSurvivesOmission()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.LcdRound));
+        Assert.Null(record.FitToSpace);
+
+        _registry.Patch(record.Id, new PanelDevicePatch { FitToSpace = true });
+        var renamed = _registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" });
+
+        Assert.True(renamed!.FitToSpace);
+        Assert.True(_registry.Get(record.Id)!.FitToSpace);
+        Assert.False(_registry.Patch(record.Id, new PanelDevicePatch { FitToSpace = false })!.FitToSpace);
+    }
+
+    [Fact]
+    public void Restamping_A_Kraken_Record_Square_Keeps_Its_Layout_And_Settings()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.LegacyKraken));
+        _registry.Patch(record.Id, new PanelDevicePatch { FitToSpace = true, WidgetPadding = 40 });
+
+        var restamped = _registry.Patch(record.Id, new PanelDevicePatch { Capabilities = Caps(PanelSurfaces.LcdSquare) });
+
+        Assert.Equal(PanelSurfaces.LcdSquare, restamped!.Capabilities!.Surface);
+        Assert.True(restamped.FitToSpace);
+        Assert.Equal(40, restamped.WidgetPadding);
+        Assert.Equal(record.Id, restamped.Id);
+    }
+
+    [Fact]
     public void Patch_OmittedWidgetPadding_DoesNotClobberStoredValue()
     {
         var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));

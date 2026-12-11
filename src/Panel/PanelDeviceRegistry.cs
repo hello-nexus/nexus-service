@@ -847,6 +847,8 @@ public sealed class PanelDeviceRegistry
                 record.WidgetLabels = patch.WidgetLabels.Value;
             if (patch.WidgetPadding.HasValue)
                 record.WidgetPadding = patch.WidgetPadding.Value;
+            if (patch.FitToSpace.HasValue)
+                record.FitToSpace = patch.FitToSpace.Value;
             if (patch.TextColorMode is not null)
                 record.TextColorMode = patch.TextColorMode;
             if (patch.TextColor is not null)
@@ -987,6 +989,7 @@ public sealed class PanelDeviceRegistry
             record.WidgetOpacity = null;
             record.WidgetLabels = null;
             record.WidgetPadding = null;
+            record.FitToSpace = null;
             record.TextColorMode = null;
             record.TextColor = null;
             record.Font = null;
@@ -1370,6 +1373,7 @@ public sealed class PanelDeviceRegistry
             WidgetOpacity = r.WidgetOpacity,
             WidgetLabels = r.WidgetLabels,
             WidgetPadding = r.WidgetPadding,
+            FitToSpace = r.FitToSpace,
             TextColorMode = r.TextColorMode,
             TextColor = r.TextColor,
             Font = r.Font,
