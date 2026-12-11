@@ -405,6 +405,7 @@ public static class LightingDevicesCatalog
     private static readonly HashSet<string> NativelyDrivenDetectors = new()
     {
         "NZXT Kraken 2024 ELITE Series RGB",
+        "NZXT Kraken 2024 Plus",
         "NZXT Kraken X3 Series",
         "NZXT Kraken X3 Series RGB",
     };

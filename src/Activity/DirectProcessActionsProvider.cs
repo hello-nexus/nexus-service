@@ -42,7 +42,7 @@ public sealed class DirectProcessActionsProvider : IProcessActionsProvider
                 psi.FileName = "xdg-open";
                 psi.ArgumentList.Add(Path.GetDirectoryName(exePath) ?? exePath);
             }
-            Process.Start(psi);
+            Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             return Task.FromResult(true);
         }
         catch

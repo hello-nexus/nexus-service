@@ -1326,12 +1326,12 @@ static void OpenInAppMode(string url)
             };
             psi.ArgumentList.Add($"--app={url}");
             psi.ArgumentList.Add($"--user-data-dir={dataDir}");
-            System.Diagnostics.Process.Start(psi);
+            Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             return;
         }
 
         // Fallback: open in default browser
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = url,
             UseShellExecute = true,

@@ -262,6 +262,8 @@ public static class ShellExecutor
         };
         foreach (var a in args)
             psi.ArgumentList.Add(a);
+        if (ShellLauncher.IsDesktopOpener(fileName))
+            ShellLauncher.ThrowIfBlocked(psi);
         return psi;
     }
 }

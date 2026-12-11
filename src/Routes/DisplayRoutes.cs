@@ -386,7 +386,7 @@ public static class DisplayRoutes
                 return Results.NotFound(ApiResponse.Fail("not supported on this platform"));
             try
             {
-                using var open = Process.Start("/usr/bin/open", TouchPermissionSettingsUrl);
+                using var open = Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("/usr/bin/open", TouchPermissionSettingsUrl));
                 return open is null
                     ? Results.BadRequest(ApiResponse.Fail("could not open System Settings"))
                     : Results.Ok(ApiResponse.Ok());

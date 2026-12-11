@@ -167,7 +167,7 @@ public sealed class LinuxShortcutsProvider : IShortcutsProvider
             psi.ArgumentList.Add("launch");
             psi.ArgumentList.Add(shortcut.Path);
 
-            using var proc = Process.Start(psi);
+            using var proc = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             proc?.WaitForExit(5000);
             return proc?.ExitCode == 0;
         }
