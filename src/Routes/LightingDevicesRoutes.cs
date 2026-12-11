@@ -121,6 +121,22 @@ public static partial class DevicesRoutes
         CaptureDeviceStateIntoActive(store);
     }
 
+    /// <summary>The pins route's write, shared with the app host actions: validate, pin every id (a null pin returns them to the global mode), then the active layout preset records it. Null on success, else why the pin was refused.</summary>
+    internal static string? SetDevicePins(Nexus.Service.Lighting.DevicePinTracker pins, Nexus.Service.Persistence.IConfigStore store, List<string> ids, Nexus.Service.Persistence.DevicePin? pin)
+    {
+        if (pin is { Kind: Nexus.Service.Persistence.DevicePinKinds.Animate })
+        {
+            pin.Effect = Nexus.Service.Lighting.SimplePatternMigration.Normalize(pin.Effect);
+        }
+        if (pin is not null && Nexus.Service.Lighting.DevicePinTracker.Validate(pin) is { } why)
+        {
+            return why;
+        }
+        pins.SetMany(ids, pin);
+        CaptureDeviceStateIntoActive(store);
+        return null;
+    }
+
     internal static void CaptureDeviceStateIntoActive(Nexus.Service.Persistence.IConfigStore store)
     {
         store.Update(s =>
@@ -508,19 +524,13 @@ public static partial class DevicesRoutes
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
             }
-            if (body.Pin is { Kind: Nexus.Service.Persistence.DevicePinKinds.Animate })
-            {
-                body.Pin.Effect = Nexus.Service.Lighting.SimplePatternMigration.Normalize(body.Pin.Effect);
-            }
-            if (body.Pin is not null && Nexus.Service.Lighting.DevicePinTracker.Validate(body.Pin) is { } why)
+            if (SetDevicePins(pins, store, body.Ids ?? new List<string>(), body.Pin) is { } why)
             {
                 return Results.Json(
                     ApiResponse.Fail(why),
                     Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse,
                     statusCode: 400);
             }
-            pins.SetMany(body.Ids ?? new List<string>(), body.Pin);
-            CaptureDeviceStateIntoActive(store);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();

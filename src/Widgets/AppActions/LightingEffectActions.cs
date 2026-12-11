@@ -57,8 +57,9 @@ public static class LightingEffectActions
 
         registry.Register("lighting.setEffect", (services, args, _) =>
         {
+            var followGlobal = Bool(args, "followGlobal") == true;
             var raw = Str(args, "key");
-            if (string.IsNullOrEmpty(raw))
+            if (!followGlobal && string.IsNullOrEmpty(raw))
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "missing key"));
             }
@@ -66,6 +67,19 @@ public static class LightingEffectActions
             if (gates is not null && !gates.Lighting)
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "lighting disabled"));
+            }
+            if (LightingDeviceActions.ResolveTargets(services, args, out var targets) is { } targetError)
+            {
+                return Task.FromResult<JsonElement?>(targetError);
+            }
+            if (followGlobal)
+            {
+                // The way back: clears the devices' pins, the Lighting page's "follow the global mode". Never clears without a named device.
+                if (targets is null)
+                {
+                    return Task.FromResult<JsonElement?>(Ack(false, "followGlobal needs devices"));
+                }
+                return Task.FromResult<JsonElement?>(LightingDeviceActions.ApplyPin(services, targets, null, "global"));
             }
             var key = NormalizeKey(raw!);
             if (!ShaderLibrary.IsKnownKey(key))
@@ -86,6 +100,11 @@ public static class LightingEffectActions
             if (problem is not null)
             {
                 return Task.FromResult<JsonElement?>(Ack(false, problem));
+            }
+
+            if (targets is not null)
+            {
+                return Task.FromResult<JsonElement?>(PinEffect(services, targets, key, values));
             }
 
             var store = services.GetRequiredService<IConfigStore>();
@@ -160,6 +179,38 @@ public static class LightingEffectActions
                 services.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>());
             return Task.FromResult<JsonElement?>(activated ? Ack(true, applied: id) : Ack(false, "unknown preset"));
         }, AppActionTier.Phone);
+    }
+
+    /// <summary>
+    /// A targeted effect: the Lighting page's per-device pin, so the named devices stop following the global mode and nothing else changes.
+    /// A Static-catalog effect pins with the caller's values; an Animate effect pins as its saved look, as the page does, so values are refused.
+    /// </summary>
+    private static JsonElement PinEffect(IServiceProvider services, List<string> targets, string key, List<KeyValuePair<string, float>> values)
+    {
+        var pin = new Nexus.Service.Persistence.DevicePin { Effect = key };
+        if (!StaticEffectCatalog.Contains(key))
+        {
+            if (values.Count > 0)
+            {
+                return Ack(false, "params are not supported for a device target on this effect");
+            }
+            pin.Kind = Nexus.Service.Persistence.DevicePinKinds.Animate;
+            return LightingDeviceActions.ApplyPin(services, targets, pin, key);
+        }
+        pin.Kind = Nexus.Service.Persistence.DevicePinKinds.Static;
+        foreach (var (name, value) in values)
+        {
+            switch (name)
+            {
+                case "intensity": pin.Intensity = value; break;
+                case "hue": pin.Hue = value; break;
+                case "colorize": pin.Colorize = value; break;
+                case "saturation": pin.Saturation = value; break;
+                case "contrast": pin.Contrast = value; break;
+                default: (pin.Params ??= new Dictionary<string, float>(StringComparer.Ordinal))["u_" + name] = value; break;
+            }
+        }
+        return LightingDeviceActions.ApplyPin(services, targets, pin, key);
     }
 
     /// <summary>Built-in effect keys are lowercase; a custom key matches exactly as stored. Same

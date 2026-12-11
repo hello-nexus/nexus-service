@@ -115,5 +115,87 @@ public static class LightingDeviceActions
         return Ack(true, applied: apply(ld, services.GetRequiredService<IConfigStore>(), raw));
     }
 
+    /// <summary>
+    /// The optional device target of <c>lighting.setEffect</c> and <c>lighting.setColor</c>: <c>devices</c> is one id or an array of ids from
+    /// <c>lighting.devices</c> (<c>id</c> is accepted as a one-device alias). Returns null with <paramref name="raws"/> null when no target was
+    /// given, null with the resolved hardware ids when every id names a device under Nexus control, else the error to return. All or none:
+    /// one bad id applies nothing.
+    /// </summary>
+    internal static JsonElement? ResolveTargets(IServiceProvider services, Dictionary<string, JsonElement>? args, out List<string>? raws)
+    {
+        raws = null;
+        var names = new List<string>();
+        var given = false;
+        foreach (var field in new[] { "devices", "id" })
+        {
+            if (args is null || !args.TryGetValue(field, out var el) || el.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            {
+                continue;
+            }
+            given = true;
+            if (el.ValueKind == JsonValueKind.String)
+            {
+                names.Add(el.GetString() ?? "");
+            }
+            else if (el.ValueKind == JsonValueKind.Array && field == "devices")
+            {
+                foreach (var item in el.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                    {
+                        return Ack(false, "devices must be device ids");
+                    }
+                    names.Add(item.GetString() ?? "");
+                }
+            }
+            else
+            {
+                return Ack(false, "devices must be a device id or an array of device ids");
+            }
+        }
+        if (!given)
+        {
+            return null;
+        }
+        if (names.Count == 0 || names.Exists(string.IsNullOrEmpty))
+        {
+            return Ack(false, "devices must name at least one device");
+        }
+        var ld = services.GetRequiredService<ILightingDeviceProvider>();
+        var devices = ld.GetAll().Devices;
+        var ids = services.GetRequiredService<AppDeviceIds>();
+        var resolved = new List<string>();
+        foreach (var name in names)
+        {
+            var raw = ids.Resolve(IdKind, name, devices.Select(d => d.Id));
+            if (raw is null)
+            {
+                return Ack(false, "unknown device");
+            }
+            if (!devices.First(d => d.Id == raw).Controlled)
+            {
+                return Ack(false, "this device is not under Nexus control");
+            }
+            if (!resolved.Contains(raw))
+            {
+                resolved.Add(raw);
+            }
+        }
+        raws = resolved;
+        return null;
+    }
+
+    /// <summary>Pins the devices to <paramref name="pin"/> (a null pin returns them to the global mode) through the Lighting page's pins write, then announces it.</summary>
+    internal static JsonElement ApplyPin(IServiceProvider services, List<string> raws, Nexus.Service.Persistence.DevicePin? pin, string applied)
+    {
+        var why = DevicesRoutes.SetDevicePins(services.GetRequiredService<Nexus.Service.Lighting.DevicePinTracker>(), services.GetRequiredService<IConfigStore>(), raws, pin);
+        if (why is not null)
+        {
+            return Ack(false, why);
+        }
+        BroadcastLighting(services);
+        return Ack(true, applied: applied);
+    }
+
     public static IReadOnlyList<string> AllActions => new[] { "lighting.devices", "lighting.setDevicePower", "lighting.setDeviceBrightness" };
 }

@@ -133,6 +133,16 @@ public static class LightingActions
                 return Task.FromResult<JsonElement?>(Ack(false, "lighting disabled"));
             }
             var applied = $"#{r:x2}{g:x2}{b:x2}";
+            // A target pins just those devices, the Lighting page's per-device color; no target is the global start below.
+            if (LightingDeviceActions.ResolveTargets(services, args, out var targets) is { } targetError)
+            {
+                return Task.FromResult<JsonElement?>(targetError);
+            }
+            if (targets is not null)
+            {
+                return Task.FromResult<JsonElement?>(LightingDeviceActions.ApplyPin(
+                    services, targets, new Nexus.Service.Persistence.DevicePin { Kind = Nexus.Service.Persistence.DevicePinKinds.Static, Color = applied }, applied));
+            }
             services.GetRequiredService<ILightingProvider>().StartStatic(new StaticHeadlessStart { Color = applied, Persist = true });
             BroadcastLighting(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: applied));
