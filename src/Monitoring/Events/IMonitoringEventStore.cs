@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Nexus.Service.Monitoring.Events;
 
@@ -19,6 +20,18 @@ public interface IMonitoringEventStore
     /// TUtcMs. When more events match than limit, keeps the newest limit of
     /// them (still returned ascending).</summary>
     IReadOnlyList<MonitoringEvent> Query(long fromUtcMs, long toUtcMs, int limit);
+
+    /// <summary>Like <see cref="Query(long, long, int)"/>, but only events whose kind passes
+    /// <paramref name="filter"/> count toward the limit, so a busy kind cannot evict the others.</summary>
+    IReadOnlyList<MonitoringEvent> Query(long fromUtcMs, long toUtcMs, int limit, EventKindFilter? filter)
+    {
+        if (filter is null || filter.IsEmpty)
+        {
+            return Query(fromUtcMs, toUtcMs, limit);
+        }
+        var matches = Query(fromUtcMs, toUtcMs, int.MaxValue).Where(e => filter.Matches(e.Kind)).ToList();
+        return matches.Count <= limit ? matches : matches.Skip(matches.Count - limit).ToList();
+    }
 
     /// <summary>Deletes the event with this id if it exists and is Custom.
     /// Returns false when no such id exists or the event is not custom.</summary>

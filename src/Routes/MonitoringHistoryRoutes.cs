@@ -334,7 +334,7 @@ public static class MonitoringHistoryRoutes
             }
         }).AllowPanel();
 
-        app.MapGet("/monitoring/events", (long? from, long? to, int? limit, IMonitoringEventStore store) =>
+        app.MapGet("/monitoring/events", (long? from, long? to, int? limit, string? kinds, string? excludeKinds, IMonitoringEventStore store) =>
         {
             if (from is null)
             {
@@ -348,8 +348,14 @@ public static class MonitoringHistoryRoutes
                 return Results.BadRequest(ApiResponse.Fail("to must be >= from"));
             }
 
+            if (!EventKindFilter.TryParseList(kinds, out var include, out var filterError)
+                || !EventKindFilter.TryParseList(excludeKinds, out var exclude, out filterError))
+            {
+                return Results.BadRequest(ApiResponse.Fail(filterError ?? "invalid kind filter"));
+            }
+
             var clampedLimit = Math.Clamp(limit ?? DefaultEventsLimit, MinEventsLimit, MaxEventsLimit);
-            var events = store.Query(from.Value, toMs, clampedLimit);
+            var events = store.Query(from.Value, toMs, clampedLimit, new EventKindFilter(include, exclude));
             return Results.Ok(new MonitoringEventsResponse(events.Select(ToEventDto).ToList()));
         }).AllowPanel();
 
