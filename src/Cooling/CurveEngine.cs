@@ -243,6 +243,7 @@ public sealed class CurveEngine : BackgroundService
 
     // Walk sequence recorded at resume; negative when no re-drive is pending.
     private long _resumeWalkSeq = -1;
+    private bool _resumeHadDriven;
 
     /// <summary>Firmware or the driver can hand a fan back to its own control across sleep, and the write
     /// dedup would then hold the duty back forever. Arms a one-shot re-drive that the tick performs once an
@@ -263,14 +264,18 @@ public sealed class CurveEngine : BackgroundService
             return;
         }
         // Idempotent steps first; the pending mark is cleared only once the retake succeeded, so a throw retries on the next tick.
-        bool hadDriven;
-        lock (_lastWrite) { hadDriven = _lastWrite.Count > 0; _lastWrite.Clear(); }
+        // Captured once per pending resume: a throw below retries next tick with _lastWrite already cleared.
+        lock (_lastWrite)
+        {
+            _resumeHadDriven |= _lastWrite.Count > 0;
+            _lastWrite.Clear();
+        }
         ClearManualReplayed();
         _fans.RetakeControlAfterResume();
         if (Interlocked.CompareExchange(ref _resumeWalkSeq, -1, pending) == pending)
         {
             ServiceLog.Info($"[curve-engine] resume: re-drive fired after sensor walk {_guard.WalkCompletedSeq()}, every curve and manual duty is written again");
-            if (hadDriven)
+            if (Interlocked.Exchange(ref _resumeHadDriven, false))
             {
                 Nexus.Service.Monitoring.Events.HandledEvents.Record(Nexus.Service.Monitoring.Events.HandledEventKinds.FanRetaken, "Fan control retaken after wake");
             }

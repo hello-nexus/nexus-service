@@ -14,7 +14,7 @@ namespace Nexus.Service.Monitoring.Events;
 /// producers (MonitoringEventCollector and POST /monitoring/events) push
 /// through this one path.
 /// </summary>
-public sealed class BroadcastingMonitoringEventStore : IMonitoringEventStore
+public sealed class BroadcastingMonitoringEventStore : IMonitoringEventStore, IDisposable
 {
     private readonly IMonitoringEventStore _inner;
     private readonly MultiplexHub _hub;
@@ -55,4 +55,15 @@ public sealed class BroadcastingMonitoringEventStore : IMonitoringEventStore
     public bool DeleteCustom(long id) => _inner.DeleteCustom(id);
 
     public void PruneOlderThan(long cutoffUtcMs) => _inner.PruneOlderThan(cutoffUtcMs);
+
+    private HandledEventRecorder? _recorder;
+
+    /// <summary>Makes this the store the automatic-action recorder writes to, until this store is disposed.</summary>
+    public void AttachRecorder(HandledEventRecorder recorder)
+    {
+        _recorder = recorder;
+        recorder.Attach(this);
+    }
+
+    public void Dispose() => _recorder?.Detach(this);
 }

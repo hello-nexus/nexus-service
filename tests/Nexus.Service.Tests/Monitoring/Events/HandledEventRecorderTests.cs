@@ -115,4 +115,37 @@ public class HandledEventRecorderTests
         Assert.All(kinds, k => Assert.StartsWith("auto.", k));
         Assert.Equal(kinds.Count, kinds.Distinct().Count());
     }
+
+    [Fact]
+    public void TheFirstAttachedStoreWinsAndALaterOneCannotTakeOver()
+    {
+        var first = new ListEventStore();
+        var second = new ListEventStore();
+        var recorder = new HandledEventRecorder(() => 1, work => work());
+        recorder.Attach(first);
+        recorder.Attach(second);
+
+        recorder.Record(HandledEventKinds.Alert, "x", "CPU");
+
+        Assert.Single(first.All);
+        Assert.Empty(second.All);
+    }
+
+    [Fact]
+    public void ADetachedStoreIsNeverWrittenToAndEventsAreHeldAgain()
+    {
+        var gone = new ListEventStore();
+        var next = new ListEventStore();
+        var recorder = new HandledEventRecorder(() => 1, work => work());
+        recorder.Attach(gone);
+        recorder.Detach(next);
+        recorder.Record(HandledEventKinds.Alert, "x", "CPU");
+        recorder.Detach(gone);
+        recorder.Record(HandledEventKinds.Alert, "x", "GPU");
+
+        Assert.Single(gone.All);
+
+        recorder.Attach(next);
+        Assert.Equal("GPU", Assert.Single(next.All).Detail);
+    }
 }

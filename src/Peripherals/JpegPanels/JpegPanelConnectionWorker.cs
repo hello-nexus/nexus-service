@@ -138,7 +138,7 @@ public sealed class JpegPanelConnectionWorker : BackgroundService
                 {
                     bool dropped = !_hub.IsConnected && !stoppingToken.IsCancellationRequested && _gate.IsEnabled(model.HandlerId);
                     _hub.Detach();
-                    droppedBefore = !stoppingToken.IsCancellationRequested && _gate.IsEnabled(model.HandlerId);
+                    droppedBefore = dropped;
                     if (dropped)
                     {
                         NoteFailedCycle("handle dropped");

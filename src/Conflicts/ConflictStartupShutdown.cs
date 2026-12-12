@@ -309,7 +309,15 @@ public sealed class ConflictStartupShutdown : IHostedService
                 _log.LogInformation("Conflict shutdown: ended {App}.", def.DisplayName);
                 if (throttleNotice && !NoticeDue(def.Id)) continue;
                 killed.Add(def.DisplayName);
-                HandledEvents.Record(HandledEventKinds.ConflictEnded, "Ended a conflicting app", def.DisplayName);
+                // The Windows setting is not a vendor app; it counts only as a Dynamic Lighting switch-off.
+                if (def.Id == WindowsDynamicLighting.ConflictId)
+                {
+                    HandledEvents.Record(HandledEventKinds.DynamicLightingOff, "Windows Dynamic Lighting turned off");
+                }
+                else
+                {
+                    HandledEvents.Record(HandledEventKinds.ConflictEnded, "Ended a conflicting app", def.DisplayName);
+                }
             }
             catch (Exception ex)
             {

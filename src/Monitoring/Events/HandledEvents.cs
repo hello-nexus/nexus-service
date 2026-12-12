@@ -56,11 +56,16 @@ public sealed class HandledEventRecorder
         _dispatch = dispatch ?? (work => ThreadPool.QueueUserWorkItem(static w => ((Action)w!)(), work));
     }
 
+    /// <summary>The first store wins: a second host in one process (tests) cannot take the recorder over.</summary>
     public void Attach(IMonitoringEventStore store)
     {
         List<(long TMs, string Kind, string Label, string? Detail)> flush;
         lock (_gate)
         {
+            if (_store is not null)
+            {
+                return;
+            }
             _store = store;
             flush = new(_pending);
             _pending.Clear();
@@ -68,6 +73,18 @@ public sealed class HandledEventRecorder
         foreach (var p in flush)
         {
             Write(store, p.TMs, p.Kind, p.Label, p.Detail);
+        }
+    }
+
+    /// <summary>Releases the store when it is the attached one, so a disposed store is never written to.</summary>
+    public void Detach(IMonitoringEventStore store)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_store, store))
+            {
+                _store = null;
+            }
         }
     }
 

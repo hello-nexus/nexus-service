@@ -345,4 +345,33 @@ public class FocusModeStateTests
         Assert.Empty(capture.Of("auto.focus-on"));
         Assert.Empty(capture.Of("auto.focus-off"));
     }
+
+    [Fact]
+    public void TheUserTurningAnAutoModeOffRecordsNoAutomaticOff()
+    {
+        using var capture = new HandledEventsCapture();
+        var (state, _, _) = Build();
+        StartGame(state);
+        Assert.True(state.IsActive);
+
+        state.TurnOff();
+
+        Assert.False(state.IsActive);
+        Assert.Single(capture.Of("auto.focus-on"));
+        Assert.Empty(capture.Of("auto.focus-off"));
+    }
+
+    [Fact]
+    public void DeletingTheActiveAutoModeRecordsNoAutomaticOff()
+    {
+        using var capture = new HandledEventsCapture();
+        var (state, store, _) = Build();
+        StartGame(state);
+
+        store.Update(s => s.Focus.Modes.RemoveAll(m => m.Id == FocusModeSettings.GameModeId));
+        state.SweepForTests();
+
+        Assert.False(state.IsActive);
+        Assert.Empty(capture.Of("auto.focus-off"));
+    }
 }

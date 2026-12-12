@@ -78,6 +78,8 @@ public sealed class RgbBridge : IDisposable
     private static readonly TimeSpan BlackoutSettlePoll = TimeSpan.FromMilliseconds(25);
     /// <summary>A requested in-place rescan with no COMPLETE by now is a wedged detection pass: the next re-detect restarts the daemon instead.</summary>
     private static readonly TimeSpan DetectionStallLimit = TimeSpan.FromSeconds(60);
+    /// <summary>How long a plug-in re-detect may take to list the arrived device before it is not reported as found.</summary>
+    private static readonly TimeSpan ArrivalListWait = TimeSpan.FromSeconds(30);
     /// <summary>A known RGB device that arrived over USB gets this long for the daemon's own hotplug to register it before a rescan is spent on it.</summary>
     private static readonly TimeSpan HotplugGrace = TimeSpan.FromSeconds(4);
     /// <summary>Consecutive connect/refresh failures (each one bounded socket timeout) against a warmed-up daemon before the watchdog restarts it.</summary>
@@ -1185,8 +1187,10 @@ public sealed class RgbBridge : IDisposable
         }
         Volatile.Write(ref _devicesAtResume, known);
         Interlocked.Exchange(ref _resumeTicks, NowTicks());
-        BounceSubprocess("system-resume");
-        HandledEvents.Record(HandledEventKinds.RgbRecovered, "OpenRGB restarted after wake", "resume");
+        if (BounceSubprocess("system-resume"))
+        {
+            HandledEvents.Record(HandledEventKinds.RgbRecovered, "OpenRGB restarted after wake", "resume");
+        }
     }
 
     /// <summary>User-initiated rescan: re-runs detection inside the daemon (restarting it only when that cannot work).</summary>
@@ -1519,7 +1523,8 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
-    private void BounceSubprocess(string reason, bool release = false)
+    /// <summary>True when a restart was actually started; false when it was skipped (shutdown, inactive bridge, deferred spawn).</summary>
+    private bool BounceSubprocess(string reason, bool release = false)
     {
         if (release)
         {
@@ -1527,12 +1532,12 @@ public sealed class RgbBridge : IDisposable
         }
         if (RefuseRestartDuringShutdown(reason))
         {
-            return;
+            return false;
         }
         if (!IsActive)
         {
             ServiceLog.Info($"[rgb-bridge] bounce skipped ({reason}): bridge not active");
-            return;
+            return false;
         }
 
         Task? pendingStart;
@@ -1544,7 +1549,7 @@ public sealed class RgbBridge : IDisposable
             // bounce would force, and starting the process here would skip the
             // SMBus wait that spawn exists for.
             ServiceLog.Info($"[rgb-bridge] bounce skipped ({reason}): deferred spawn still pending");
-            return;
+            return false;
         }
 
         Interlocked.Exchange(ref _lastConnectAttemptTicks, 0);
@@ -1609,6 +1614,7 @@ public sealed class RgbBridge : IDisposable
             ServiceLog.Info($"[rgb-bridge] bounce ({reason}): daemon restarted, reconnecting");
             await EnsureConnectedAsync().ConfigureAwait(false);
         });
+        return true;
     }
 
     /// <summary>
@@ -1671,8 +1677,10 @@ public sealed class RgbBridge : IDisposable
             }
             return;
         }
-        BounceSubprocess("watchdog");
-        HandledEvents.Record(HandledEventKinds.RgbRecovered, "OpenRGB restarted by watchdog", "watchdog");
+        if (BounceSubprocess("watchdog"))
+        {
+            HandledEvents.Record(HandledEventKinds.RgbRecovered, "OpenRGB restarted by watchdog", "watchdog");
+        }
     }
 
     /// <summary>Spends one of the shared watchdog restarts: false inside the floor, or once the window's cap is used (then the watchdog gives up until the next rescan).</summary>
@@ -3580,6 +3588,27 @@ public sealed class RgbBridge : IDisposable
         return true;
     }
 
+    /// <summary>Committed devices whose HID path names any arrived "VVVV:PPPP:..." key.</summary>
+    private int CountListed(List<string> arrivals)
+    {
+        var count = 0;
+        lock (_lock)
+        {
+            foreach (var d in _devices)
+            {
+                foreach (var key in arrivals)
+                {
+                    if (key.Length >= 9 && d.Location.Contains($"VID_{key.Substring(0, 4)}&PID_{key.Substring(5, 4)}", StringComparison.OrdinalIgnoreCase))
+                    {
+                        count++;
+                        break;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
     /// <summary>True when every arrived "VVVV:PPPP:..." key has a committed device whose HID path names that vid/pid.</summary>
     private bool IsListed(List<string> arrivals)
     {
@@ -3730,7 +3759,7 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Records the re-detect only when it actually surfaced the plugged-in device.</summary>
     private async Task WaitForArrivalsAsync(List<string> arrivals)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        var deadline = DateTime.UtcNow + ArrivalListWait;
         while (IsActive && !IsListed(arrivals))
         {
             var remaining = deadline - DateTime.UtcNow;
@@ -3740,9 +3769,10 @@ public sealed class RgbBridge : IDisposable
             }
             await Task.WhenAny(Volatile.Read(ref _listCommitted).Task, Task.Delay(remaining)).ConfigureAwait(false);
         }
-        if (IsActive)
+        var found = CountListed(arrivals);
+        if (IsActive && found > 0)
         {
-            HandledEvents.Record(HandledEventKinds.RgbRedetected, "RGB re-detected a plugged-in device", arrivals.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            HandledEvents.Record(HandledEventKinds.RgbRedetected, "RGB re-detected a plugged-in device", found.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
     }
 

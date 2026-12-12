@@ -855,4 +855,31 @@ public class LightingSleepBlackoutTests : IDisposable
         public void RenderFrame(CanvasBuffer canvas, double tickMs) => canvas.Fill(_r, _g, _b);
         public void Dispose() { }
     }
+
+    [Fact]
+    public void Coordinator_SleepWhileLockedRecordsOneLightsOffNotTwo()
+    {
+        using var capture = new Nexus.Service.Tests.Monitoring.Events.HandledEventsCapture();
+        using var engine = new LightingEngine();
+        engine.UpdateDevices(MakeLitDevices());
+        var coordinator = new SleepBlackoutCoordinator(engine, _store);
+
+        coordinator.OnSessionLocked();
+        coordinator.OnSuspending();
+
+        Assert.Equal(new[] { "lock" }, capture.Of("auto.lights-off").Select(e => e.Detail));
+    }
+
+    [Fact]
+    public void Coordinator_SleepRecordsLightsOffOnce()
+    {
+        using var capture = new Nexus.Service.Tests.Monitoring.Events.HandledEventsCapture();
+        using var engine = new LightingEngine();
+        engine.UpdateDevices(MakeLitDevices());
+        var coordinator = new SleepBlackoutCoordinator(engine, _store);
+
+        coordinator.OnSuspending();
+
+        Assert.Equal(new[] { "sleep" }, capture.Of("auto.lights-off").Select(e => e.Detail));
+    }
 }

@@ -300,4 +300,16 @@ public sealed class ChannelSwitchTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
     }
+
+    [Fact]
+    public void Marker_automatic_flag_defaults_false_and_round_trips()
+    {
+        var old = JsonSerializer.Deserialize("""{"version":"v3.1.0","state":"attempted"}""", AppJsonContext.Default.StagedInstallMarker);
+        Assert.False(old!.Automatic);
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new StagedInstallMarker { Version = "v3.1.0", Automatic = true }, AppJsonContext.Default.StagedInstallMarker);
+        Assert.True(JsonSerializer.Deserialize(bytes, AppJsonContext.Default.StagedInstallMarker)!.Automatic);
+        Assert.Contains("\"automatic\":true", Encoding.UTF8.GetString(bytes));
+    }
 }

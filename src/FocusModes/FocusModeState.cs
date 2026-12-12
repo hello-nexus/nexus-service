@@ -41,6 +41,7 @@ public sealed class FocusModeState : BackgroundService
     private readonly Func<TrackedGame, bool> _isRunning;
 
     private readonly object _lock = new();
+    private string? _activatedTrigger;
     private readonly Dictionary<int, TrackedGame> _games = new();
     private readonly Dictionary<int, TrackedGame> _pending = new();
     private readonly Dictionary<string, long> _graceUntilUtcMs = new(StringComparer.Ordinal);
@@ -270,7 +271,11 @@ public sealed class FocusModeState : BackgroundService
 
             if (chosen?.Id != _activeModeId)
             {
-                if (chosen is null && _reason == "auto" && _activatedUtcMs > 0)
+                // Only the trigger going away is an automatic off; Off, a delete or a trigger edit is the user's.
+                var previous = settings.Modes.FirstOrDefault(m => m.Id == _activeModeId);
+                if (chosen is null && _reason == "auto" && _activatedUtcMs > 0
+                    && previous is not null && previous.Trigger == _activatedTrigger
+                    && !_suppressedModeIds.Contains(previous.Id) && !IsFiringLocked(previous, nowMs))
                 {
                     autoOffSeconds = Math.Max(0, (nowMs - _activatedUtcMs) / 1000);
                 }
@@ -282,6 +287,7 @@ public sealed class FocusModeState : BackgroundService
                 }
                 _activeModeId = chosen?.Id;
                 _activatedUtcMs = chosen is null ? 0 : nowMs;
+                _activatedTrigger = chosen?.Trigger;
                 became = chosen;
                 changed = true;
             }

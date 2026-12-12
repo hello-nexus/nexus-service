@@ -635,7 +635,7 @@ public static class NexusServiceCollectionExtensions
                 (Nexus.Service.Monitoring.Events.IMonitoringEventStore)sp.GetRequiredService<Nexus.Service.Monitoring.History.IMetricsHistoryStore>(),
                 sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>());
             // The automatic-action recorder flushes anything held from before the store existed.
-            Nexus.Service.Monitoring.Events.HandledEvents.Shared.Attach(store);
+            store.AttachRecorder(Nexus.Service.Monitoring.Events.HandledEvents.Shared);
             return store;
         });
         services.AddSingleton<Nexus.Service.Monitoring.Events.MonitoringEventCollector>();

@@ -452,18 +452,23 @@ public class DynamicLightingConflictTests
     }
 
     [Fact]
-    public void TheSweepRecordsEachAppItEnds()
+    public void TheSweepRecordsAVendorAppAsEndedAndTheWindowsSettingOnlyAsDynamicLightingOff()
     {
         using var capture = new HandledEventsCapture();
         var store = OnboardedStore();
         store.Update(s => s.Ui.ConflictAutoKillExclusions = new List<string>());
-        var detector = new FakeDetector { Conflicts = new[] { new DetectedConflict { Id = Id, DisplayName = "x", IsSetting = true } } };
-        var shutdown = new ConflictStartupShutdown(store, detector, NullLogger<ConflictStartupShutdown>.Instance, _ => { }, _ => false);
+        var detector = new FakeDetector { Conflicts = new[]
+        {
+            new DetectedConflict { Id = "icue", DisplayName = "x", Pid = 7 },
+            new DetectedConflict { Id = Id, DisplayName = "x", IsSetting = true },
+        } };
+        var shutdown = new ConflictStartupShutdown(store, detector, NullLogger<ConflictStartupShutdown>.Instance, _ => { }, _ => false, backOffRunning: _ => false);
 
         shutdown.EndRunningApps();
 
-        var e = Assert.Single(capture.Of("auto.conflict-ended"), x => x.Detail == "Windows Dynamic Lighting");
-        Assert.False(e.Custom);
+        var ended = Assert.Single(capture.Of("auto.conflict-ended"));
+        Assert.NotEqual("Windows Dynamic Lighting", ended.Detail);
+        Assert.Single(capture.Of("auto.dynamic-lighting-off"));
     }
 
     [Fact]

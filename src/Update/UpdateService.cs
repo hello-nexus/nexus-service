@@ -435,8 +435,8 @@ public sealed class UpdateService : BackgroundService
             // non-empty string sees the already-committed ticks value.
             Volatile.Write(ref _justUpdatedToSetAtTicks, DateTime.UtcNow.Ticks);
             Volatile.Write(ref _justUpdatedTo, BuildInfo.Version);
-            // Only the "always" mode installs without the user pressing install; a channel switch is the user's own move.
-            if (s.Update.UpdateMode == "always" && !marker.ExactVersion)
+            // The marker records who launched the install; a user-started update or a channel switch counts as nothing.
+            if (marker.Automatic && !marker.ExactVersion)
             {
                 Nexus.Service.Monitoring.Events.HandledEvents.Record(Nexus.Service.Monitoring.Events.HandledEventKinds.Updated, "Nexus updated itself", BuildInfo.Version);
             }
@@ -469,7 +469,7 @@ public sealed class UpdateService : BackgroundService
                 {
                     return;
                 }
-                ApplyPendingInstall(marker, s, ct);
+                ApplyPendingInstall(marker, s, ct, automatic: true);
             }
             // notify/download: staged installer waits for POST /update/start.
             return;
@@ -779,7 +779,7 @@ public sealed class UpdateService : BackgroundService
     }
 #endif
 
-    private OtaLaunchResult ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct)
+    private OtaLaunchResult ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct, bool automatic = false)
     {
         if (!CanApplyUpdates)
         {
@@ -816,6 +816,7 @@ public sealed class UpdateService : BackgroundService
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenDashboard,
                 ExactVersion = marker.ExactVersion,
+                Automatic = automatic,
             });
 
 #if WINDOWS

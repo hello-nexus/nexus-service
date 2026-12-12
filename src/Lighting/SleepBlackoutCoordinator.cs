@@ -419,7 +419,8 @@ public sealed class SleepBlackoutCoordinator
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
 
             var pushed = PushBridgeBlackout(deadline, settleFirst, persistOff: reason == "shutdown");
-            if (reason == "suspend")
+            // A held blackout (asleep while locked) was already counted when it engaged; a timed-out publish never darkened the lights.
+            if (reason == "suspend" && fade != "held" && published)
             {
                 HandledEvents.Record(HandledEventKinds.LightsOff, "Lights turned off on sleep", "sleep");
             }

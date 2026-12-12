@@ -54,6 +54,7 @@ public sealed class Slv3ConnectionWorker : BackgroundService
                 {
                     ServiceLog.Info("[lianli-wireless] connected");
                     _lighting.OnHubStateUpdated();
+                    var dropped = false;
                     try
                     {
                         var failures = 0;
@@ -70,6 +71,7 @@ public sealed class Slv3ConnectionWorker : BackgroundService
                                 failures++;
                                 if (failures >= MaxConsecutiveFailures)
                                 {
+                                    dropped = true;
                                     break;
                                 }
                             }
@@ -84,7 +86,7 @@ public sealed class Slv3ConnectionWorker : BackgroundService
                     }
                     finally
                     {
-                        _hub.Disconnect();
+                        _hub.Disconnect(dropped);
                         ServiceLog.Info("[lianli-wireless] disconnected");
                         _lighting.OnHubStateUpdated();
                     }

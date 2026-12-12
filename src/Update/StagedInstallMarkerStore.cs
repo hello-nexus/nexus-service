@@ -24,6 +24,8 @@ public sealed class StagedInstallMarker
     [JsonPropertyName("reopen_dashboard")] public bool ReopenDashboard { get; set; }
     /// <summary>Channel switch: success means the running build equals <see cref="Version"/> exactly, since the target may be older. False keeps the "at or beyond" rule.</summary>
     [JsonPropertyName("exact_version")] public bool ExactVersion { get; set; }
+    /// <summary>True when Nexus launched this install by itself (the "always" mode on a start), false when the user started it.</summary>
+    [JsonPropertyName("automatic")] public bool Automatic { get; set; }
 }
 
 /// <summary>

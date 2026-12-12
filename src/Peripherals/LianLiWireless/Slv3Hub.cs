@@ -960,25 +960,40 @@ public sealed partial class Slv3Hub : IDisposable
             State.IsConnected = true;
             Diag.OnLinkUp();
             Diag.Event("connected");
+            if (_linkDropped)
+            {
+                _linkDropped = false;
+                HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Lian Li wireless link reconnected after a drop", "Lian Li wireless link");
+            }
             ResetOwnershipLocked();
             ServiceLog.Info($"[lianli-wireless] connected (tx={txPort.PortName}, rx={rxPort.PortName}, master={State.MasterMac})");
             return true;
         }
     }
 
-    public void Disconnect()
+    /// <summary><paramref name="dropped"/> is true when the caller is ending a link that stopped answering; a host-requested end (feature off, shutdown) leaves the next connect a plain one.</summary>
+    public void Disconnect(bool dropped = false)
     {
         lock (_lock)
         {
+            var wasConnected = State.IsConnected;
             DisconnectLocked();
+            if (wasConnected)
+            {
+                _linkDropped = dropped;
+            }
         }
     }
+
+    // A live link went down on its own; the next successful connect is a recovery.
+    private bool _linkDropped;
 
     private void DisconnectLocked()
     {
         if (State.IsConnected)
         {
             Diag.Event("disconnected");
+            _linkDropped = !_disposed;
         }
         Diag.OnLinkDown(_nowMs());
         try { _tx?.Dispose(); } catch { /* best effort */ }
@@ -1137,7 +1152,6 @@ public sealed partial class Slv3Hub : IDisposable
         _videoModeActive = false;
         _videoModePreppedCount = 0;
         ServiceLog.Info("[lianli-wireless] TX reopened");
-        HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Lian Li wireless link reconnected after a drop", "Lian Li wireless link");
     }
 
     // L-Connect ResetTx: UsbResetAnother on the RX handle restarts the TX.
@@ -3354,7 +3368,6 @@ public sealed partial class Slv3Hub : IDisposable
         _rxOpenFailures = 0;
         _nextRxOpenMs = 0;
         ServiceLog.Info("[lianli-wireless] RX reopened");
-        HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Lian Li wireless link reconnected after a drop", "Lian Li wireless link");
     }
 
     // Bound to us = our master MAC and a valid slot. A release clears both in
