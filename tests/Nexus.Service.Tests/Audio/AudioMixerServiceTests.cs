@@ -4,6 +4,7 @@ using Nexus.Service.Activity;
 using Nexus.Service.Audio;
 using Nexus.Service.Models.Activity;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 using Nexus.Service.Sockets;
 using Xunit;
 
@@ -23,7 +24,7 @@ public sealed class AudioMixerServiceTests
     {
         var (mixer, sessions, store) = Build(Strip("spotify", 0.8));
 
-        mixer.SetVolume("spotify", 0.3, commit: false);
+        mixer.SetVolume("spotify", 0.3, commit: false, "mixer");
 
         Assert.Equal(new List<(string, double)> { ("spotify", 0.3) }, sessions.VolumeWrites);
         Assert.Empty(store.Load().AudioMixer.Levels);
@@ -34,7 +35,7 @@ public sealed class AudioMixerServiceTests
     {
         var (mixer, _, store) = Build(Strip("spotify", 0.8, name: "Spotify"));
 
-        mixer.SetVolume("spotify", 0.3, commit: true);
+        mixer.SetVolume("spotify", 0.3, commit: true, "mixer");
 
         var level = store.Load().AudioMixer.Levels["spotify"];
         Assert.Equal(0.3, level.Volume);
@@ -46,7 +47,7 @@ public sealed class AudioMixerServiceTests
     {
         var (mixer, _, store) = Build(Strip("discord", 1.0));
 
-        mixer.SetMuted("discord", true);
+        mixer.SetMuted("discord", true, "mixer");
 
         Assert.True(store.Load().AudioMixer.Levels["discord"].Muted);
     }
@@ -55,7 +56,7 @@ public sealed class AudioMixerServiceTests
     public void ARememberedLevelIsAppliedWhenTheAppComesBack()
     {
         var (mixer, sessions, store) = Build(Strip("game", 1.0));
-        mixer.SetVolume("game", 0.25, commit: true);
+        mixer.SetVolume("game", 0.25, commit: true, "mixer");
         sessions.VolumeWrites.Clear();
 
         // The app exits and relaunches: Windows opens the new session at its own
@@ -71,7 +72,7 @@ public sealed class AudioMixerServiceTests
     public void ARememberedLevelIsAppliedOnceNotEveryFrame()
     {
         var (mixer, sessions, _) = Build(Strip("game", 1.0));
-        mixer.SetVolume("game", 0.25, commit: true);
+        mixer.SetVolume("game", 0.25, commit: true, "mixer");
         sessions.VolumeWrites.Clear();
 
         // Meter-rate snapshots of a strip that never left must not keep
@@ -103,7 +104,7 @@ public sealed class AudioMixerServiceTests
     public void StickyOffLeavesANewSessionAlone()
     {
         var (mixer, sessions, _) = Build(Strip("game", 1.0));
-        mixer.SetVolume("game", 0.25, commit: true);
+        mixer.SetVolume("game", 0.25, commit: true, "mixer");
         mixer.SetSticky(false);
         sessions.VolumeWrites.Clear();
 
@@ -373,7 +374,7 @@ public sealed class AudioMixerServiceTests
     public void ClearingLevelsDropsTheMemoryWithoutTouchingLiveStrips()
     {
         var (mixer, sessions, store) = Build(Strip("game", 1.0));
-        mixer.SetVolume("game", 0.25, commit: true);
+        mixer.SetVolume("game", 0.25, commit: true, "mixer");
         sessions.VolumeWrites.Clear();
 
         mixer.ClearLevels();
@@ -409,7 +410,7 @@ public sealed class AudioMixerServiceTests
     public void StickyLevelsIgnoreAStripThatIsNotOnTheDefaultOutput()
     {
         var (mixer, sessions, _) = Build(Strip("recorder", 1.0));
-        mixer.SetVolume("recorder", 0.25, commit: true);
+        mixer.SetVolume("recorder", 0.25, commit: true, "mixer");
         mixer.SetSticky(true);
         sessions.VolumeWrites.Clear();
 
@@ -428,8 +429,8 @@ public sealed class AudioMixerServiceTests
     public void StickyRestoreNeverReappliesAMute()
     {
         var (mixer, sessions, store) = Build(Strip("discord", 1.0));
-        mixer.SetVolume("discord", 0.6, commit: true);
-        mixer.SetMuted("discord", true);
+        mixer.SetVolume("discord", 0.6, commit: true, "mixer");
+        mixer.SetMuted("discord", true, "mixer");
         sessions.VolumeWrites.Clear();
         sessions.MuteWrites.Clear();
 
@@ -445,7 +446,7 @@ public sealed class AudioMixerServiceTests
     public void StickyRestoreTargetsOnlyTheDefaultOutput()
     {
         var (mixer, sessions, _) = Build(Strip("game", 1.0));
-        mixer.SetVolume("game", 0.25, commit: true);
+        mixer.SetVolume("game", 0.25, commit: true, "mixer");
         sessions.VolumeWrites.Clear();
         sessions.DefaultOnlyFlags.Clear();
 
@@ -460,7 +461,7 @@ public sealed class AudioMixerServiceTests
     {
         var (mixer, sessions, _) = Build(Strip("game", 1.0));
 
-        mixer.SetVolume("game", 0.4, commit: true);
+        mixer.SetVolume("game", 0.4, commit: true, "mixer");
 
         Assert.False(Assert.Single(sessions.DefaultOnlyFlags));
     }
@@ -483,7 +484,7 @@ public sealed class AudioMixerServiceTests
     public void ApplyingAPresetMutesOnceButLeavesTheSavedMuteAlone()
     {
         var (mixer, sessions, store) = Build(Strip("discord", 1.0));
-        mixer.SetVolume("discord", 0.8, commit: true);
+        mixer.SetVolume("discord", 0.8, commit: true, "mixer");
         var preset = mixer.SavePreset(new SaveAudioMixerPresetBody
         {
             Name = "Quiet",
@@ -502,6 +503,35 @@ public sealed class AudioMixerServiceTests
         Assert.False(levels["discord"].Muted);
         Assert.Equal(0.5, levels["discord"].Volume);
         Assert.False(levels["game"].Muted);
+    }
+
+    [Fact]
+    public void PersistedWritesAndPresetApplyLogTheirSourceAndMidDragDoesNot()
+    {
+        var liveId = "drag-" + Guid.NewGuid().ToString("N")[..8];
+        var savedId = "save-" + Guid.NewGuid().ToString("N")[..8];
+        var mutedId = "mute-" + Guid.NewGuid().ToString("N")[..8];
+        var presetAppId = "pre-" + Guid.NewGuid().ToString("N")[..8];
+        var (mixer, _, _) = Build(Strip(liveId, 1.0), Strip(savedId, 1.0), Strip(mutedId, 1.0));
+
+        mixer.SetVolume(liveId, 0.2, commit: false, "mixer");
+        mixer.SetVolume(savedId, 0.35, commit: true, "volume-target");
+        mixer.SetMuted(mutedId, true, "deck");
+        var preset = mixer.SavePreset(new SaveAudioMixerPresetBody
+        {
+            Name = "Stream",
+            Apps = new List<AudioMixerPresetEntryDto>
+            {
+                new() { Id = presetAppId, Name = "App", Volume = 0.4, Muted = false },
+            },
+        }).Preset!;
+        mixer.ApplyPreset(preset.Id);
+
+        var recent = ServiceLog.RecentLines();
+        Assert.DoesNotContain(liveId, recent);
+        Assert.Contains($"[audio-mixer] level saved {savedId} volume 0.35 source=volume-target", recent);
+        Assert.Contains($"[audio-mixer] mute saved {mutedId} muted=true source=deck", recent);
+        Assert.Contains($"[audio-mixer] preset applied Stream ({preset.Id}): {presetAppId} volume 0.40 muted=false", recent);
     }
 
     private static void SeedLevels(InMemoryConfigStore store, params string[] ids) =>
