@@ -404,9 +404,36 @@ public class GalleonSdHubTests
     }
 
     [Fact]
-    public void A_hardware_readback_after_another_apps_report_re_enters_software_mode_at_most_once_per_gap()
+    public void Web_hub_active_steps_aside_with_zero_mode_writes_readbacks_retakes_or_frames()
     {
         _clock = 24_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeHardware)
+            : null;
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        hid.Device.Writes.Clear();
+
+        for (var i = 0; i < 30; i++)
+        {
+            var foreign = ForeignReport(GalleonSdProtocol.CmdGet);
+            if (i % 2 == 1) foreign[6] = GalleonSdProtocol.ModeHardware;
+            hid.Device.Replies.Enqueue(foreign);
+            _clock += System.Diagnostics.Stopwatch.Frequency * 2;
+            Assert.True(hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)(i + 1), 0, 0), GalleonSdProtocol.LedCount).ToArray()));
+        }
+
+        Assert.Empty(hid.Device.Writes);
+        Assert.Empty(hid.Device.Replies);
+    }
+
+    [Fact]
+    public void A_hardware_readback_after_another_apps_report_re_enters_software_mode_at_most_once_per_gap()
+    {
+        _clock = 24_500_000_000;
         var hid = new ScriptedHid();
         using var hub = NewHub(hid);
         hub.Reconcile(true);
@@ -419,19 +446,25 @@ public class GalleonSdHubTests
         hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
         _clock += System.Diagnostics.Stopwatch.Frequency;
         hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
-        _clock += System.Diagnostics.Stopwatch.Frequency;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 4;
         hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 2, 2), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(3, 3, 3), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
         Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
 
         hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
         _clock += System.Diagnostics.Stopwatch.Frequency;
-        hub.WriteFrame(Enumerable.Repeat(new RgbColor(3, 3, 3), GalleonSdProtocol.LedCount).ToArray());
-        _clock += System.Diagnostics.Stopwatch.Frequency;
         hub.WriteFrame(Enumerable.Repeat(new RgbColor(4, 4, 4), GalleonSdProtocol.LedCount).ToArray());
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(5, 5, 5), GalleonSdProtocol.LedCount).ToArray());
         Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
 
         _clock += System.Diagnostics.Stopwatch.Frequency * 30;
-        hub.WriteFrame(Enumerable.Repeat(new RgbColor(5, 5, 5), GalleonSdProtocol.LedCount).ToArray());
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(6, 6, 6), GalleonSdProtocol.LedCount).ToArray());
         Assert.Equal(3, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
     }
 
@@ -446,16 +479,25 @@ public class GalleonSdHubTests
             ? ModeReply(GalleonSdProtocol.ModeSoftware)
             : null;
         hub.WriteFrame(Frame);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
 
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < 10; i++)
         {
             hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
-            _clock += System.Diagnostics.Stopwatch.Frequency * 10;
+            _clock += System.Diagnostics.Stopwatch.Frequency * 2;
             hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)(i + 1), 0, 0), GalleonSdProtocol.LedCount).ToArray());
         }
 
         Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
-        Assert.True(Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode) >= 10);
+        Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Equal(framesBefore, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(99, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
     }
 
     [Fact]
@@ -465,21 +507,33 @@ public class GalleonSdHubTests
         var hid = new ScriptedHid();
         using var hub = NewHub(hid);
         hub.Reconcile(true);
-        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
-            ? ModeReply(GalleonSdProtocol.ModeHardware)
-            : null;
+        var rejectHandle0 = true;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
+                return ModeReply(GalleonSdProtocol.ModeHardware);
+            var reply = new byte[128];
+            reply[3] = w[3];
+            if (rejectHandle0 && w[3] == GalleonSdProtocol.CmdStartTx && w[4] == 0) reply[4] = 3;
+            return reply;
+        };
         hub.WriteFrame(Frame);
-        var starts = Commands(hid.Device, GalleonSdProtocol.CmdStartTx).Count();
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdStartTx).Last()[4]);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
 
         hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
         _clock += System.Diagnostics.Stopwatch.Frequency;
         hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
-        _clock += System.Diagnostics.Stopwatch.Frequency * 3;
+        Assert.Equal(framesBefore, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+
+        rejectHandle0 = false;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
         hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 2, 2), GalleonSdProtocol.LedCount).ToArray());
 
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
         Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
         Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdStartTx).Last()[4]);
-        Assert.True(Commands(hid.Device, GalleonSdProtocol.CmdStartTx).Count() > starts + 1);
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
     }
 
     [Fact]
@@ -490,15 +544,19 @@ public class GalleonSdHubTests
         using var hub = NewHub(hid);
         hub.Reconcile(true);
         hub.WriteFrame(Frame);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
 
-        for (var i = 0; i < 10; i++)
-        {
-            hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
-            _clock += System.Diagnostics.Stopwatch.Frequency * 40;
-            hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)(i + 1), 0, 0), GalleonSdProtocol.LedCount).ToArray());
-        }
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
 
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
         Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
     }
 
     [Fact]
