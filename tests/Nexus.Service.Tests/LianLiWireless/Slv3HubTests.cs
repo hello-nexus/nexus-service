@@ -4208,7 +4208,7 @@ public partial class Slv3HubTests
         Assert.True(hub.DriveTick());
         Assert.Equal(30, LastAioBrightness(tx));
 
-        // USB fade finishes and IsLockDark flips true: RF brightness fades down to 0.
+        // USB fade finishes and IsLockDark flips true: RF brightness fades to off.
         clock.AdvanceMs(500);
         panelLockDark = true;
         Assert.True(hub.DriveTick());
@@ -4220,7 +4220,7 @@ public partial class Slv3HubTests
         Assert.True(hub.DriveTick());
         Assert.Equal(0, LastAioBrightness(tx));
 
-        // Unlock clears lock-dark: RF brightness steps up through the unlock fade back to 30.
+        // Unlock clears lock-dark: RF brightness steps up through the unlock fade back to the user's level.
         state.Set(false);
         panelLockDark = false;
         Assert.True(hub.DriveTick());
