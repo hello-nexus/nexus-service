@@ -1,12 +1,13 @@
-#if WINDOWS
 using System;
 using System.Collections.Generic;
+using Nexus.Service.Models.Activity;
+#if WINDOWS
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Nexus.Service.Models.Activity;
 using Nexus.Service.Serialization;
+#endif
 
 namespace Nexus.Service.Helper.Domains;
 
@@ -16,12 +17,19 @@ namespace Nexus.Service.Helper.Domains;
 /// </summary>
 public sealed class AudioMixerSnapshotPayload
 {
+    private string _defaultEndpointId = "";
+
     public List<AudioSessionDto> Sessions { get; set; } = new();
     /// <summary>Default eConsole render endpoint id at snapshot time. Empty
     /// when no default endpoint exists or when sent by an older helper build.</summary>
-    public string DefaultEndpointId { get; set; } = "";
+    public string DefaultEndpointId
+    {
+        get => _defaultEndpointId;
+        set => _defaultEndpointId = value ?? "";
+    }
 }
 
+#if WINDOWS
 /// <summary>
 /// Payload for <c>audioMixer.stream</c>. Service-to-helper. Enabled raises the
 /// helper's sampling rate to something a level meter can animate; disabled

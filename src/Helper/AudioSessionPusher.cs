@@ -33,8 +33,8 @@ public sealed class AudioSessionPusher : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Task _loop;
-    /// <summary>Null forces the next pass to push; see SetStreaming.</summary>
-    private AudioSessionSnapshot? _last = AudioSessionSnapshot.Empty;
+    private AudioSessionSnapshot _last = AudioSessionSnapshot.Empty;
+    private int _forcePush;
     private int _streaming;
 
     public AudioSessionPusher(HelperOutbound outbound)
@@ -47,11 +47,11 @@ public sealed class AudioSessionPusher : IDisposable
     public void SetStreaming(bool enabled)
     {
         Interlocked.Exchange(ref _streaming, enabled ? 1 : 0);
-        // Drop the diff baseline so the next pass pushes unconditionally. The
-        // service sends this on every connect, and a pass that ran while no pipe
-        // was up (or across a service restart, which clears the service's copy)
-        // was dropped - without this the snapshot stays empty until a level moves.
-        _last = null;
+        // Force the next pass to push unconditionally. The service sends this
+        // on every connect, and a pass that ran while no pipe was up (or
+        // across a service restart, which clears the service's copy) was
+        // dropped - without this the snapshot stays empty until a level moves.
+        Volatile.Write(ref _forcePush, 1);
         Wake();
     }
 
@@ -97,7 +97,8 @@ public sealed class AudioSessionPusher : IDisposable
                 {
                     foreach (var s in snapshot.Sessions) s.Peak = 0;
                 }
-                if (Differs(_last, snapshot))
+                var force = Interlocked.Exchange(ref _forcePush, 0) == 1;
+                if (force || Differs(_last, snapshot))
                 {
                     _last = snapshot;
                     var sessions = snapshot.Sessions as List<AudioSessionDto> ?? new List<AudioSessionDto>(snapshot.Sessions);
@@ -128,11 +129,10 @@ public sealed class AudioSessionPusher : IDisposable
 
     /// <summary>Compared at the precision the UI renders (whole percent), so
     /// float dithering never becomes a push.</summary>
-    private static bool Differs(AudioSessionSnapshot? a, AudioSessionSnapshot b)
+    private static bool Differs(AudioSessionSnapshot a, AudioSessionSnapshot b)
     {
-        if (a is null) return true;
-        if (!string.Equals(a.Value.DefaultEndpointId, b.DefaultEndpointId, StringComparison.Ordinal)) return true;
-        var xs = a.Value.Sessions;
+        if (!string.Equals(a.DefaultEndpointId, b.DefaultEndpointId, StringComparison.Ordinal)) return true;
+        var xs = a.Sessions;
         var ys = b.Sessions;
         if (xs.Count != ys.Count) return true;
         for (var i = 0; i < xs.Count; i++)
