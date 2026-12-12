@@ -90,20 +90,24 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _nowTicks = nowTicks ?? (() => DateTime.UtcNow.Ticks);
         _gates = gates ?? FeatureGates.AllEnabled;
         _hub.SuspendBlackout = UploadBlackForSuspend;
-        _hub.OnSuspendBlackSaved = RecordSavedBlack;
         _hub.BeforeUnbind = RestoreChainBeforeUnbind;
         _store.OnChanged += OnStoreChangedRestoreBlack;
         _provider.DevicesChanged += OnDevicesChangedRestoreBlack;
     }
+
+    private readonly record struct RollingSnapshot(long FirstFrame, int Divisor, int LedCount, int Frames, byte[] Payload);
 
     private readonly Func<long> _nowTicks;
     private readonly FeatureGates _gates;
     private readonly SemaphoreSlim _restoreGate = new(1, 1);
     private readonly object _lastNonBlackLock = new();
     private readonly Dictionary<string, byte[]> _lastNonBlackFrame = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RollingSnapshot> _rollingSnapshots = new(StringComparer.OrdinalIgnoreCase);
     private string? _restoreSeen;
     private int _restorePending;
+    private int _restoreRetryNeeded;
     private int _shutdownHoldActive;
+    private int _shutdownCancelled;
     private int _lastSentInvalidated;
     private long _nextRestoreRetryMs;
 
@@ -136,7 +140,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _store.OnChanged -= OnStoreChangedRestoreBlack;
         _provider.DevicesChanged -= OnDevicesChangedRestoreBlack;
         if (_hub.SuspendBlackout == UploadBlackForSuspend) _hub.SuspendBlackout = null;
-        if (_hub.OnSuspendBlackSaved == RecordSavedBlack) _hub.OnSuspendBlackSaved = null;
         if (_hub.BeforeUnbind == RestoreChainBeforeUnbind) _hub.BeforeUnbind = null;
         if (Interlocked.Exchange(ref _shutdownHoldActive, 0) != 0) _hub.EndRgbSaveHold();
         StopAsync(default).GetAwaiter().GetResult();
@@ -419,7 +422,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         if (idle is not null)
         {
-            foreach (var mac in idle) _rolling.Remove(mac);
+            foreach (var mac in idle)
+            {
+                _rolling.Remove(mac);
+                lock (_lastNonBlackLock) _rollingSnapshots.Remove(mac);
+            }
         }
 
         if (_lastSent.Count > liveMacs.Count)
@@ -1136,6 +1143,17 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.WindowPayload = st.UploadPayload;
             st.WindowLedCount = st.UploadLedCount;
             st.WindowDivisor = d;
+            if (st.WindowFirstFrame != long.MinValue && st.WindowPayload is { } snapPayload)
+            {
+                lock (_lastNonBlackLock)
+                {
+                    _rollingSnapshots[macHex] = new RollingSnapshot(st.WindowFirstFrame, d, st.WindowLedCount, Frames, snapPayload);
+                }
+            }
+            else
+            {
+                lock (_lastNonBlackLock) _rollingSnapshots.Remove(macHex);
+            }
             // The chain now plays the window, so the next live frame must go out even if it matches the last one sent.
             _lastSent.Remove(macHex);
             _presetBaseSent.Remove(macHex);
@@ -1147,6 +1165,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // The upload paused the chain's playback, so it is not known to loop a window and live frames carry it.
             // Intent gets one attempt per event: a failure in a busy spell drops it until the spell ends, otherwise it retries.
             st.WindowFirstFrame = long.MinValue;
+            lock (_lastNonBlackLock) _rollingSnapshots.Remove(macHex);
             if (!_hub.TxThrottled)
             {
                 st.IntentPending = true;
@@ -1224,6 +1243,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.InInterlude = true;
             st.IntentPending = true;
             st.WindowFirstFrame = long.MinValue;
+            lock (_lastNonBlackLock) _rollingSnapshots.Remove(macHex);
             st.Joinable = false;
             st.BusyDeferred = false;
             return false;
@@ -1420,6 +1440,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         CollectUpload(macHex, st);
         _rolling.Remove(macHex);
+        lock (_lastNonBlackLock) _rollingSnapshots.Remove(macHex);
         // Outside its window's coverage the chain was already streaming live frames.
         if (st.WindowFirstFrame == long.MinValue || st.WindowPayload is not { } payload
             || !TryCurrentFrame(UtcNowMs(), out var current)
@@ -1929,6 +1950,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private static readonly TimeSpan UnbindRestoreBudget = TimeSpan.FromSeconds(2);
     private const long RestoreRetryIntervalMs = 2_000;
 
+    internal void BeginHostShutdown() => Volatile.Write(ref _shutdownCancelled, 0);
+
     /// <summary>
     /// OS shutdown only: uploads a one-frame black animation to every controlled fan/Strimer chain and sends
     /// RfSaveCfg so the chains stay dark at next power-on. Skips SaveCfg when the last save already stored
@@ -1938,7 +1961,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     {
         try
         {
-            if (!_gates.Lighting || !_hub.IsConnected)
+            if (!_gates.Lighting || !_hub.IsConnected || Volatile.Read(ref _shutdownCancelled) != 0)
             {
                 return;
             }
@@ -1953,6 +1976,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             }
             try
             {
+                if (Volatile.Read(ref _shutdownCancelled) != 0)
+                {
+                    return;
+                }
                 if (Volatile.Read(ref _shutdownHoldActive) == 0)
                 {
                     if (!_hub.TryBeginRgbSaveHold(deadline))
@@ -1962,6 +1989,16 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                     if (Interlocked.Exchange(ref _shutdownHoldActive, 1) != 0)
                     {
                         _hub.EndRgbSaveHold();
+                    }
+                    // Re-check after acquiring the hold so a concurrent Linux cancel cannot strand the hold.
+                    if (Volatile.Read(ref _shutdownCancelled) != 0)
+                    {
+                        if (Interlocked.Exchange(ref _shutdownHoldActive, 0) != 0)
+                        {
+                            _hub.EndRgbSaveHold();
+                            Interlocked.Exchange(ref _lastSentInvalidated, 1);
+                        }
+                        return;
                     }
                 }
                 var targets = CollectControlledChains(settings);
@@ -1982,7 +2019,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 var uploaded = new List<string>(targets.Count);
                 foreach (var (mac, ledCount) in targets)
                 {
-                    if (DateTime.UtcNow >= deadline)
+                    if (DateTime.UtcNow >= deadline || Volatile.Read(ref _shutdownCancelled) != 0)
                     {
                         break;
                     }
@@ -2001,16 +2038,21 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                     }
                 }
                 Interlocked.Exchange(ref _lastSentInvalidated, 1);
+                if (Volatile.Read(ref _shutdownCancelled) != 0)
+                {
+                    return;
+                }
                 if (needSave && uploaded.Count > 0 && DateTime.UtcNow < deadline)
                 {
-                    if (_hub.SendShutdownSaveCfg(deadline))
-                    {
-                        RecordSavedBlack(uploaded);
-                    }
+                    // Persist flag and restore frame before SaveCfg so an abrupt power cut cannot leave flash black unflagged.
+                    RecordSavedBlack(uploaded);
+                    var saved = _hub.SendShutdownSaveCfg(deadline);
+                    ServiceLog.Info($"[lianli-wireless] shutdown blackout uploaded={uploaded.Count}/{targets.Count} save={(saved ? "sent" : "failed")}");
                 }
                 else if (!needSave)
                 {
                     RecordSavedBlack(controlledMacs);
+                    ServiceLog.Info($"[lianli-wireless] shutdown blackout skipped SaveCfg (already black, chains={controlledMacs.Count})");
                 }
             }
             finally
@@ -2027,6 +2069,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// <summary>Lifts the shutdown RGB save hold when a Linux shutdown is cancelled.</summary>
     internal void OnHostShutdownCancelled()
     {
+        Volatile.Write(ref _shutdownCancelled, 1);
         if (Interlocked.Exchange(ref _shutdownHoldActive, 0) != 0)
         {
             _hub.EndRgbSaveHold();
@@ -2077,6 +2120,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 if (uploaded.Count > 0)
                 {
                     Interlocked.Exchange(ref _lastSentInvalidated, 1);
+                    // Persist flag and restore frame ahead of the remaining suspend SaveCfg sends.
+                    RecordSavedBlack(uploaded);
                 }
                 return uploaded;
             }
@@ -2160,7 +2205,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             return;
         }
         var settings = _store.Load();
-        if (!ShouldCheckRestore(settings))
+        if (!HasQualifyingSavedChain(settings))
         {
             return;
         }
@@ -2169,12 +2214,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     private void RetryPendingRestoreIfDue()
     {
-        if (!_hub.IsConnected)
-        {
-            return;
-        }
-        var settings = _store.Load();
-        if (!ShouldCheckRestore(settings))
+        if (Volatile.Read(ref _restoreRetryNeeded) == 0 || !_hub.IsConnected)
         {
             return;
         }
@@ -2184,12 +2224,37 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             return;
         }
         Volatile.Write(ref _nextRestoreRetryMs, nowMs + RestoreRetryIntervalMs);
+        var settings = _store.Load();
+        if (!HasQualifyingSavedChain(settings))
+        {
+            Volatile.Write(ref _restoreRetryNeeded, 0);
+            return;
+        }
         QueueRestore();
     }
 
-    private bool ShouldCheckRestore(NexusSettings settings) =>
-        HasAnySavedSlv3(settings.Devices.OffSavedLightingDevices)
-        && (!_gates.Lighting || !settings.Lighting.SleepBlackout || settings.Devices.UncontrolledLightingDevices.Count > 0);
+    private bool HasQualifyingSavedChain(NexusSettings settings)
+    {
+        var saved = settings.Devices.OffSavedLightingDevices;
+        if (!HasAnySavedSlv3(saved))
+        {
+            return false;
+        }
+        var globalRestore = !_gates.Lighting || !settings.Lighting.SleepBlackout;
+        var uncontrolled = settings.Devices.UncontrolledLightingDevices;
+        foreach (var structure in _provider.BuildStructures())
+        {
+            var macHex = Slv3LightingDeviceProvider.MacFromDeviceId(structure.DeviceId);
+            if (macHex.Length == 0) continue;
+            if (!saved.Contains(Slv3LightingDeviceProvider.DeviceIdFor(macHex))) continue;
+            var fan = FindFanInfo(macHex);
+            if (fan is null || fan.Stale || !IsEligibleBootDarkChain(structure, fan)) continue;
+            if (globalRestore) return true;
+            var zones = ZoneResolution.Resolve(structure, settings);
+            if (!ChainStreams(zones, uncontrolled)) return true;
+        }
+        return false;
+    }
 
     private void OnStoreChangedRestoreBlack()
     {
@@ -2198,12 +2263,16 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             return;
         }
         var settings = _store.Load();
-        if (!ShouldCheckRestore(settings))
+        if (!HasAnySavedSlv3(settings.Devices.OffSavedLightingDevices))
         {
             return;
         }
         var key = $"{_gates.Lighting}|{settings.Lighting.SleepBlackout}|{string.Join('\n', settings.Devices.UncontrolledLightingDevices)}";
         if (Interlocked.Exchange(ref _restoreSeen, key) == key)
+        {
+            return;
+        }
+        if (!HasQualifyingSavedChain(settings))
         {
             return;
         }
@@ -2217,7 +2286,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             return;
         }
         var settings = _store.Load();
-        if (!ShouldCheckRestore(settings))
+        if (!HasQualifyingSavedChain(settings))
         {
             return;
         }
@@ -2236,7 +2305,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 Volatile.Write(ref _restorePending, 0);
                 using var cts = new CancellationTokenSource(RestoreBlackBudget);
-                await RestoreSavedBlackAsync(lightingOff: false, cts.Token).ConfigureAwait(false);
+                await RestoreSavedBlackAsync(lightingOff: false, cts.Token, RestoreBlackBudget).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -2254,10 +2323,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         try
         {
             using var cts = new CancellationTokenSource(LightingOffRestoreBudget);
-            RestoreSavedBlackAsync(lightingOff: true, cts.Token).GetAwaiter().GetResult();
+            var restored = RestoreSavedBlackAsync(lightingOff: true, cts.Token, LightingOffRestoreBudget).GetAwaiter().GetResult();
+            if (restored == 0 && HasAnySavedSlv3(_store.Load().Devices.OffSavedLightingDevices))
+            {
+                Volatile.Write(ref _restoreRetryNeeded, 1);
+            }
         }
         catch (Exception ex)
         {
+            Volatile.Write(ref _restoreRetryNeeded, 1);
             ServiceLog.Warn($"[lianli-wireless] restoring saved black on lighting-off failed: {ex.Message}");
         }
     }
@@ -2272,7 +2346,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         try
         {
             using var cts = new CancellationTokenSource(UnbindRestoreBudget);
-            RestoreSavedBlackAsync(lightingOff: false, cts.Token, forceMacHex: macHex).GetAwaiter().GetResult();
+            RestoreSavedBlackAsync(lightingOff: false, cts.Token, UnbindRestoreBudget, forceMacHex: macHex).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
@@ -2280,8 +2354,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
-    internal async Task<int> RestoreSavedBlackAsync(bool lightingOff, CancellationToken ct, string? forceMacHex = null)
+    internal async Task<int> RestoreSavedBlackAsync(bool lightingOff, CancellationToken ct, TimeSpan? budget = null, string? forceMacHex = null)
     {
+        var effectiveBudget = budget ?? RestoreBlackBudget;
+        var deadline = DateTime.UtcNow + effectiveBudget;
+        // Pre-check before taking _restoreGate so a no-op scan never blocks shutdown or suspend.
+        if (!HasAnySavedSlv3(_store.Load().Devices.OffSavedLightingDevices) || !_hub.IsConnected)
+        {
+            return 0;
+        }
         await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -2333,11 +2414,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 return 0;
             }
-            var deadline = DateTime.UtcNow + RestoreBlackBudget;
             var uploadedIds = new List<string>(qualifying.Count);
-            var clearOnlyIds = new List<string>();
+            var anyMissingOrFailed = false;
             if (!_hub.TryBeginRgbSaveHold(deadline))
             {
+                Volatile.Write(ref _restoreRetryNeeded, 1);
                 return 0;
             }
             try
@@ -2347,17 +2428,22 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                     ct.ThrowIfCancellationRequested();
                     if (frame is null)
                     {
-                        // No non-black live or pre-blackout frame existed; clear the flag without inventing an effect.
-                        clearOnlyIds.Add(id);
+                        anyMissingOrFailed = true;
+                        ServiceLog.Warn($"[lianli-wireless] saved black on {id} not restored: no live or pre-blackout frame available yet");
                         continue;
                     }
                     if (_hub.SendRestoreAnimation(macHex, frame, ledCount, frameCount: 1, IntervalTicks, out _, deadline))
                     {
                         uploadedIds.Add(id);
                     }
+                    else
+                    {
+                        anyMissingOrFailed = true;
+                    }
                 }
-                if (uploadedIds.Count > 0 && !_hub.SendRestoreSaveCfg(deadline))
+                if (uploadedIds.Count == 0 || !_hub.SendRestoreSaveCfg(deadline))
                 {
+                    Volatile.Write(ref _restoreRetryNeeded, 1);
                     return 0;
                 }
             }
@@ -2366,11 +2452,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 _hub.EndRgbSaveHold();
             }
             var toClear = new HashSet<string>(uploadedIds, StringComparer.OrdinalIgnoreCase);
-            foreach (var id in clearOnlyIds) toClear.Add(id);
-            if (toClear.Count == 0)
-            {
-                return 0;
-            }
             _store.Update(st =>
             {
                 st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => !toClear.Contains(x));
@@ -2387,6 +2468,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 }
             });
             _store.FlushNow();
+            Volatile.Write(ref _restoreRetryNeeded, anyMissingOrFailed ? 1 : 0);
             Interlocked.Exchange(ref _lastSentInvalidated, 1);
             return uploadedIds.Count;
         }
@@ -2442,24 +2524,29 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private bool TryExtractCurrentRollingFrame(string macHex, int expectedBytes, out byte[] frame)
     {
         frame = Array.Empty<byte>();
-        if (!_rolling.TryGetValue(macHex, out var st)
-            || st.WindowFirstFrame == long.MinValue
-            || st.WindowPayload is not { } payload
-            || st.WindowLedCount * 3 != expectedBytes
+        RollingSnapshot snap;
+        lock (_lastNonBlackLock)
+        {
+            if (!_rollingSnapshots.TryGetValue(macHex, out snap))
+            {
+                return false;
+            }
+        }
+        if (snap.LedCount * 3 != expectedBytes
             || !TryCurrentFrame(UtcNowMs(), out var current)
-            || current < st.WindowFirstFrame
-            || current >= st.WindowFirstFrame + Frames - WindowWrapMarginFrames)
+            || current < snap.FirstFrame
+            || current >= snap.FirstFrame + snap.Frames - WindowWrapMarginFrames)
         {
             return false;
         }
-        var d = st.WindowDivisor;
-        var o = (int)(current / d % (Frames / d)) * expectedBytes;
-        if (o < 0 || o + expectedBytes > payload.Length)
+        var d = snap.Divisor;
+        var o = (int)(current / d % (snap.Frames / d)) * expectedBytes;
+        if (o < 0 || o + expectedBytes > snap.Payload.Length)
         {
             return false;
         }
         frame = new byte[expectedBytes];
-        Buffer.BlockCopy(payload, o, frame, 0, expectedBytes);
+        Buffer.BlockCopy(snap.Payload, o, frame, 0, expectedBytes);
         return true;
     }
 
@@ -2496,6 +2583,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     private void RecordLastNonBlackColors(string macHex, ReadOnlySpan<RgbColor> leds)
     {
+        if (_engine.Blackout)
+        {
+            return;
+        }
         var anyNonBlack = false;
         for (var i = 0; i < leds.Length; i++)
         {
@@ -2524,7 +2615,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     private void RecordLastNonBlackBytes(string macHex, ReadOnlySpan<byte> rgb)
     {
-        if (!HasAnyNonBlack(rgb))
+        if (_engine.Blackout || !HasAnyNonBlack(rgb))
         {
             return;
         }

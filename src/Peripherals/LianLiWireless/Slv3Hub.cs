@@ -78,11 +78,8 @@ public sealed partial class Slv3Hub : IDisposable
     // upload+SaveCfg pairs, and latched on OS shutdown until exit or cancellation.
     private int _rgbSaveHoldDepth;
 
-    /// <summary>Optional hook run before suspend SaveCfg to upload black to controlled chains. Returns MACs uploaded black.</summary>
+    /// <summary>Optional hook run after the first suspend SaveCfg to upload black before the remaining suspend SaveCfg sends.</summary>
     internal Func<DateTime, List<string>?>? SuspendBlackout { get; set; }
-
-    /// <summary>Called after suspend SaveCfg succeeds when <see cref="SuspendBlackout"/> uploaded black to one or more chains.</summary>
-    internal Action<IReadOnlyList<string>>? OnSuspendBlackSaved { get; set; }
 
     /// <summary>Optional hook run before Nexus unbinds a bound chain so a saved-black chain is restored while still reachable.</summary>
     internal Action<string>? BeforeUnbind { get; set; }
@@ -3798,43 +3795,18 @@ public sealed partial class Slv3Hub : IDisposable
         var restoreBeforeUnbind = false;
         lock (_lock)
         {
-            if (_lockBound)
+            if (!TryValidateUnbindLocked(mac, macHex, key, out var existing, out var alreadyDeferred, out error))
             {
-                error = LockedError;
                 return false;
             }
-            if (!TryFindRecordLocked(mac, out var existing))
-            {
-                error = "not in the device list";
-                return false;
-            }
-            // A fan the USB path drives is only ever released here, so the USB path can take it over.
-            if (IsWiredOwned(macHex) && !IsBoundToUsLocked(existing))
-            {
-                error = WiredOwnedError;
-                return false;
-            }
-            if (!IsBoundToUsLocked(existing) && IsLiveMasterLocked(existing.MasterMac))
-            {
-                error = "held by a live master";
-                return false;
-            }
-            if (_deferredUnbinds.ContainsKey(key))
+            if (alreadyDeferred)
             {
                 return true;
             }
             restoreBeforeUnbind = IsBoundToUsLocked(existing) && BeforeUnbind is not null;
-            if (!restoreBeforeUnbind)
+            if (!restoreBeforeUnbind && FinishUnbindLocked(key, macHex, existing))
             {
-                if (IsBoundToUsLocked(existing) && BeginFlexLcdReleaseForUnbindLocked(existing))
-                {
-                    // The screens go back to USB content first; the release frame follows their acknowledgement or the hold.
-                    _deferredUnbinds[key] = new DeferredUnbind(_nowMs() + FlexLcdUnbindHoldMs, macHex);
-                    _userOps[key] = (PendingUnbinding, _nowMs());
-                    ServiceLog.Info($"[lianli-wireless] unbind of {key} waits for its wireless theme switch to clear");
-                    return true;
-                }
-                PerformUnbindLocked(key, macHex, existing);
+                return true;
             }
         }
         if (restoreBeforeUnbind)
@@ -3843,42 +3815,67 @@ public sealed partial class Slv3Hub : IDisposable
             catch (Exception ex) { ServiceLog.Warn($"[lianli-wireless] pre-unbind restore of {key} failed: {ex.Message}"); }
             lock (_lock)
             {
-                if (_lockBound)
+                if (!TryValidateUnbindLocked(mac, macHex, key, out var existing, out var alreadyDeferred, out error))
                 {
-                    error = LockedError;
                     return false;
                 }
-                if (!TryFindRecordLocked(mac, out var existing))
-                {
-                    error = "not in the device list";
-                    return false;
-                }
-                if (IsWiredOwned(macHex) && !IsBoundToUsLocked(existing))
-                {
-                    error = WiredOwnedError;
-                    return false;
-                }
-                if (!IsBoundToUsLocked(existing) && IsLiveMasterLocked(existing.MasterMac))
-                {
-                    error = "held by a live master";
-                    return false;
-                }
-                if (_deferredUnbinds.ContainsKey(key))
+                if (alreadyDeferred || FinishUnbindLocked(key, macHex, existing))
                 {
                     return true;
                 }
-                if (IsBoundToUsLocked(existing) && BeginFlexLcdReleaseForUnbindLocked(existing))
-                {
-                    _deferredUnbinds[key] = new DeferredUnbind(_nowMs() + FlexLcdUnbindHoldMs, macHex);
-                    _userOps[key] = (PendingUnbinding, _nowMs());
-                    ServiceLog.Info($"[lianli-wireless] unbind of {key} waits for its wireless theme switch to clear");
-                    return true;
-                }
-                PerformUnbindLocked(key, macHex, existing);
             }
         }
         FlushOwned();
         return true;
+    }
+
+    private bool TryValidateUnbindLocked(
+        byte[] mac, string macHex, string key, out Slv3DeviceRecord existing, out bool alreadyDeferred, out string error)
+    {
+        existing = default;
+        alreadyDeferred = false;
+        error = "";
+        if (_lockBound)
+        {
+            error = LockedError;
+            return false;
+        }
+        if (!TryFindRecordLocked(mac, out existing))
+        {
+            error = "not in the device list";
+            return false;
+        }
+        // A fan the USB path drives is only ever released here, so the USB path can take it over.
+        if (IsWiredOwned(macHex) && !IsBoundToUsLocked(existing))
+        {
+            error = WiredOwnedError;
+            return false;
+        }
+        if (!IsBoundToUsLocked(existing) && IsLiveMasterLocked(existing.MasterMac))
+        {
+            error = "held by a live master";
+            return false;
+        }
+        if (_deferredUnbinds.ContainsKey(key))
+        {
+            alreadyDeferred = true;
+        }
+        return true;
+    }
+
+    // Returns true when unbind is deferred for Flex LCD release (no FlushOwned yet).
+    private bool FinishUnbindLocked(string key, string macHex, Slv3DeviceRecord existing)
+    {
+        if (IsBoundToUsLocked(existing) && BeginFlexLcdReleaseForUnbindLocked(existing))
+        {
+            // The screens go back to USB content first; the release frame follows their acknowledgement or the hold.
+            _deferredUnbinds[key] = new DeferredUnbind(_nowMs() + FlexLcdUnbindHoldMs, macHex);
+            _userOps[key] = (PendingUnbinding, _nowMs());
+            ServiceLog.Info($"[lianli-wireless] unbind of {key} waits for its wireless theme switch to clear");
+            return true;
+        }
+        PerformUnbindLocked(key, macHex, existing);
+        return false;
     }
 
     private void PerformUnbindLocked(string key, string macHex, Slv3DeviceRecord? existing)
@@ -5095,38 +5092,34 @@ public sealed partial class Slv3Hub : IDisposable
         {
             var sent = 0;
             var holdAcquired = false;
-            List<string>? blackUploaded = null;
             try
             {
-                if (SuspendBlackout is { } suspendBlackout)
+                // First SaveCfg runs before black upload so a slow RF write can never push it past SuspendFirstSendCapMs.
+                var firstResult = TrySuspendSaveCfg(1);
+                firstAttempted.TrySetResult();
+                if (firstResult != SuspendSend.Down)
                 {
-                    // Bound black upload to half of SuspendFirstSendCapMs so the first SaveCfg still fits inside the cap.
-                    var blackBudgetMs = Math.Max(0, Math.Min(SuspendBlackoutMaxMs, SuspendFirstSendCapMs / 2));
-                    var blackDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(blackBudgetMs);
-                    if (blackBudgetMs > 0 && TryBeginRgbSaveHold(blackDeadline))
+                    sent += firstResult == SuspendSend.Sent ? 1 : 0;
+                    if (SuspendBlackout is { } suspendBlackout)
                     {
-                        holdAcquired = true;
-                        blackUploaded = suspendBlackout(blackDeadline);
+                        var blackDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendBlackoutMaxMs);
+                        if (TryBeginRgbSaveHold(blackDeadline))
+                        {
+                            holdAcquired = true;
+                            _ = suspendBlackout(blackDeadline);
+                        }
                     }
-                }
-                for (var i = 1; i <= SuspendSaveCfgSends; i++)
-                {
-                    if (i > 1)
+                    for (var i = 2; i <= SuspendSaveCfgSends; i++)
                     {
                         // Gap between tries per MasterDevice.SaveConfig, outside the lock.
                         SleepMs(SuspendSaveCfgGapMs);
+                        var result = TrySuspendSaveCfg(i);
+                        if (result == SuspendSend.Down)
+                        {
+                            break;
+                        }
+                        sent += result == SuspendSend.Sent ? 1 : 0;
                     }
-                    var result = TrySuspendSaveCfg(i);
-                    firstAttempted.TrySetResult();
-                    if (result == SuspendSend.Down)
-                    {
-                        break;
-                    }
-                    sent += result == SuspendSend.Sent ? 1 : 0;
-                }
-                if (sent > 0 && blackUploaded is { Count: > 0 })
-                {
-                    OnSuspendBlackSaved?.Invoke(blackUploaded);
                 }
                 ServiceLog.Info($"[lianli-wireless] suspend SaveCfg sent {sent}/{SuspendSaveCfgSends}");
             }

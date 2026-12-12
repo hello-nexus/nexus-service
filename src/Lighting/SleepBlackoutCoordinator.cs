@@ -183,9 +183,12 @@ public sealed class SleepBlackoutCoordinator
     /// stop (tray quit, /service/stop, an OTA install, a GPU-change restart)
     /// leaves lighting alone - the service comes back and repaints.
     /// </summary>
+    internal Task LastSlv3ShutdownTask { get; private set; } = Task.CompletedTask;
+
     public void OnHostShutdown()
     {
         _bridge?.BeginShutdownBlank();
+        _slv3Writer?.BeginHostShutdown();
         BlankOut(ShutdownBudget, "shutdown", settleFirst: true);
     }
 
@@ -421,26 +424,14 @@ public sealed class SleepBlackoutCoordinator
             // what hands them the blank frame to push.
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
 
-            Task? slv3Task = null;
-            DateTime slv3Deadline = default;
             if (reason == "shutdown" && _slv3Writer is not null)
             {
-                slv3Deadline = DateTime.UtcNow + Clamp(Slv3ShutdownBudget, deadline);
+                var slv3Deadline = DateTime.UtcNow + Clamp(Slv3ShutdownBudget, deadline);
                 var writer = _slv3Writer;
-                var dl = slv3Deadline;
-                slv3Task = Task.Run(() => writer.BlackoutAndSaveOnShutdown(dl));
+                LastSlv3ShutdownTask = Task.Run(() => writer.BlackoutAndSaveOnShutdown(slv3Deadline));
             }
 
             var pushed = PushBridgeBlackout(deadline, settleFirst, persistOff: reason == "shutdown");
-
-            if (slv3Task is not null)
-            {
-                var wait = Clamp(Slv3ShutdownBudget, slv3Deadline);
-                if (wait > TimeSpan.Zero)
-                {
-                    try { slv3Task.Wait(wait); } catch { }
-                }
-            }
             ServiceLog.Info(
                 $"[lighting-sleep] blanked for {reason} (fade={fade}, engine={(published ? "published" : "timeout")}, openrgb={pushed})");
         }
