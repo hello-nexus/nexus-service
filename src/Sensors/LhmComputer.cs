@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.Hardware.Gpu;
 using LibreHardwareMonitor.Hardware.Storage;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Handlers;
@@ -53,6 +54,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     private readonly LhmSlowWalkReport _slowWalk = new(() => Environment.TickCount64);
     private readonly LhmDimmBackoff _dimmBackoff = new(() => Environment.TickCount64);
     private readonly LhmSlowItemLog _slowItems = new(() => Environment.TickCount64);
+    private readonly AmdGpuSensorDiag _amdSensorDiag = new();
     // Drive updates run here, never on the walk the curve engine drives, so one stuck drive cannot hold that walk.
     // A drive whose update runs past the overdue limit reads as missing until it returns, so a curve on its temperature falls back instead of steering by a frozen value.
     private readonly LhmStorageUpdater _storage = new(
@@ -203,6 +205,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                     SmbusMutexReclaimer.Reclaim("before sensor open");
                     _computer.Open();
                     _opened = true;
+                    LogMissingAmdTemperatureSensors();
                     SuperIoDeadChipWatch.Shared.Arm("startup");
                     Console.WriteLine($"[lhm] background open complete in {sw.ElapsedMilliseconds}ms");
                 }
@@ -226,6 +229,55 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     }
 
     public Computer Instance => _computer;
+
+    private void LogMissingAmdTemperatureSensors()
+    {
+        try
+        {
+            IReadOnlyList<GpuAdapterLuids.Adapter>? adapters = null;
+            foreach (var hw in _computer.Hardware)
+            {
+                if (hw.HardwareType != HardwareType.GpuAmd)
+                {
+                    continue;
+                }
+
+                bool hasTemp = hw.Sensors.Any(s => s.SensorType == SensorType.Temperature);
+                if (hasTemp)
+                {
+                    continue;
+                }
+
+                adapters ??= GpuAdapterLuids.Enumerate();
+                var pnpId = (hw as GenericGpu)?.DeviceId;
+                var dxgi = AmdGpuSensorDiag.MatchDxgiAdapter(adapters, hw.Name, pnpId);
+                var diag = hw as IAmdGpuDiagnostics;
+
+                var input = new AmdGpuDiagInput(
+                    HardwareId: hw.Identifier.ToString(),
+                    Name: hw.Name,
+                    PnpDeviceId: pnpId,
+                    PciDeviceId: dxgi?.DeviceId ?? 0,
+                    DriverUmdVersion: dxgi?.UmdVersion ?? 0,
+                    OverdriveApiLevel: diag?.OverdriveApiLevel ?? -1,
+                    OverdriveApiSupported: diag?.OverdriveApiSupported ?? false,
+                    AsicFamilyId: diag?.AsicFamilyId ?? 0,
+                    PmLogStarted: diag?.PmLogStarted ?? false,
+                    HasTemperatureSensor: false,
+                    TotalSensorCount: hw.Sensors.Length,
+                    InitDiagnostics: diag?.InitDiagnostics);
+
+                if (_amdSensorDiag.TryFormatOnce(input, out var line))
+                {
+                    ServiceLog.Info(line);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[amd-sensors] diagnostic log failed: {ex.Message}");
+        }
+    }
 
     /// <summary>True while DIMM reads are paused; the sticks' sensors hold their last value, so callers must not publish them.</summary>
     internal bool DimmReadsPaused => _dimmBackoff.Paused;
