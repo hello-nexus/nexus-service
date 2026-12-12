@@ -173,6 +173,104 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Allocate_SquareKrakenReusesItsLegacyRoundRecord_ButOtherSquareGlassDoesNot()
+    {
+        var kraken = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId };
+        var old = _registry.Allocate(null, kraken);
+
+        var square = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = kraken.Family });
+        Assert.Equal(old.Id, square.Id);
+        Assert.Equal(PanelSurfaces.LcdSquare, square.Capabilities!.Surface);
+
+        var other = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = "other-lcd" });
+        Assert.NotEqual(old.Id, other.Id);
+    }
+
+    [Fact]
+    public void Allocate_SquareKrakenReclaimingLegacyRecord_KeepsIdThemeAndWidget()
+    {
+        var krakenFamily = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId;
+        var legacy = _registry.Allocate("NZXT Kraken LCD", new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LegacyKraken,
+            Family = krakenFamily,
+            CssWidth = 240,
+            CssHeight = 240,
+        });
+        var layout = new PanelLayoutDto
+        {
+            LayoutSchemaVersion = 2,
+            Surface = PanelSurfaces.LegacyKraken,
+            Pages =
+            [
+                new PanelPageDto
+                {
+                    Id = "p1",
+                    Widgets = [new PanelWidgetDto { Id = "w1", Type = "clock", Size = "2x2round" }],
+                },
+            ],
+        };
+        _registry.Patch(legacy.Id, new PanelDevicePatch
+        {
+            ThemeMode = "light",
+            AccentColor = "#8b5cf6",
+            WidgetPadding = 40,
+            Layout = layout,
+        });
+
+        var reclaimed = _registry.Allocate("NZXT Kraken LCD", new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LcdSquare,
+            Family = krakenFamily,
+            CssWidth = 240,
+            CssHeight = 240,
+        });
+
+        Assert.Equal(legacy.Id, reclaimed.Id);
+        Assert.Equal(PanelSurfaces.LcdSquare, reclaimed.Capabilities!.Surface);
+        Assert.Equal("light", reclaimed.ThemeMode);
+        Assert.Equal("#8b5cf6", reclaimed.AccentColor);
+        Assert.Equal(40, reclaimed.WidgetPadding);
+        var widget = Assert.Single(Assert.Single(reclaimed.Layout!.Pages).Widgets);
+        Assert.Equal("w1", widget.Id);
+        Assert.Equal("clock", widget.Type);
+        Assert.Equal("2x2round", widget.Size);
+    }
+
+    [Theory]
+    [InlineData(0x3012, 640, 640)]
+    [InlineData(0x3014, 240, 240)]
+    [InlineData(0x300C, 640, 640)]
+    [InlineData(0x3008, 320, 320)]
+    public void Allocate_OtherKrakenModels_KeepLegacyRoundRecordAndStayIsolatedFromOtherRoundCoolers(int productId, int width, int height)
+    {
+        var model = Nexus.Service.Peripherals.Nzxt.KrakenModel.Find(productId)!;
+        Assert.False(model.SquareGlass);
+
+        var krakenCaps = new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LegacyKraken,
+            Family = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId,
+            CssWidth = width,
+            CssHeight = height,
+        };
+        var first = _registry.Allocate($"{model.Name} LCD", krakenCaps);
+        var second = _registry.Allocate($"{model.Name} LCD", krakenCaps);
+        Assert.Equal(first.Id, second.Id);
+        Assert.Equal(PanelSurfaces.LegacyKraken, second.Capabilities!.Surface);
+
+        var otherRound = _registry.Allocate("Corsair LCD", new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LcdRound,
+            Family = "corsair-link-lcd",
+            CssWidth = 480,
+            CssHeight = 480,
+        });
+        Assert.NotEqual(first.Id, otherRound.Id);
+        Assert.Equal(PanelSurfaces.LcdRound, otherRound.Capabilities!.Surface);
+    }
+
+    [Fact]
     public void Patch_OmittedWidgetPadding_DoesNotClobberStoredValue()
     {
         var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));

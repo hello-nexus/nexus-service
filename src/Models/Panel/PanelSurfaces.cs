@@ -21,7 +21,7 @@ public static class PanelSurfaces
     public const string Monitor = "monitor";
 
     /// <summary>
-    /// The surface Kraken records keep persisted, so builds from before the Kraken folded into
+    /// The surface round Kraken records keep persisted (the square 2023 Kraken reports <see cref="LcdSquare"/>), so builds from before the Kraken folded into
     /// <see cref="LcdRound"/> still find them. Read it as <see cref="LcdRound"/> via <see cref="Canonical"/>.
     /// </summary>
     public const string LegacyKraken = "kraken";

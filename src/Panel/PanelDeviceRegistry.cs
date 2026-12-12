@@ -66,6 +66,21 @@ public sealed class PanelDeviceRegistry
             || string.Equals(recordFamily, family, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Whether a stored record belongs to the same single-instance pool as a new capability report. Krakens match by
+    /// family: the 2023 Kraken moved from the round surface to the square one, and its record must follow it.
+    /// </summary>
+    internal static bool SameSurfacePool(PanelDeviceCapabilities? record, PanelDeviceCapabilities? incoming)
+    {
+        if (string.Equals(PanelSurfaces.Canonical(record?.Surface), PanelSurfaces.Canonical(incoming?.Surface), StringComparison.Ordinal))
+        {
+            return true;
+        }
+        return string.Equals(incoming?.Family, KrakenHub.DeviceId, StringComparison.Ordinal)
+            && string.Equals(ReuseFamily(record), KrakenHub.DeviceId, StringComparison.Ordinal)
+            && PanelSurfaces.IsSingleInstance(record?.Surface);
+    }
+
     /// <param name="canReuse">Narrows which record a single-instance surface may reuse; null allows any.</param>
     public PanelDeviceRecord Allocate(string? displayName, PanelDeviceCapabilities? capabilities, Func<PanelDeviceRecord, bool>? canReuse = null)
     {
@@ -86,7 +101,7 @@ public sealed class PanelDeviceRegistry
             {
                 var existing = s.PanelDevices.Values
                     .Where(d => string.IsNullOrEmpty(d.DisplayId)
-                        && string.Equals(PanelSurfaces.Canonical(d.Capabilities?.Surface), PanelSurfaces.Canonical(surface), StringComparison.Ordinal)
+                        && SameSurfacePool(d.Capabilities, capabilities)
                         && CanShareRecord(d.Capabilities, capabilities?.Family)
                         && (canReuse is null || canReuse(d)))
                     .OrderByDescending(d => d.LastSeenAt)

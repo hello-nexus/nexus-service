@@ -554,6 +554,45 @@ public class KrakenStreamBucketTests
         Assert.Equal(KrakenHub.DeviceId, info.Profile.BuildCapabilities().Family);
     }
 
+    [Theory]
+    [InlineData(0x300E, "lcd-square", 240, 240)]
+    [InlineData(0x3012, "kraken", 640, 640)]
+    [InlineData(0x3014, "kraken", 240, 240)]
+    [InlineData(0x300C, "kraken", 640, 640)]
+    [InlineData(0x3008, "kraken", 320, 320)]
+    public void Only_the_2023_Kraken_is_offered_as_square_glass(int productId, string surface, int width, int height)
+    {
+        var hub = new KrakenHub(new FixedLcdFactory(new RecordingLcdTransport()));
+        var model = KrakenModel.Find(productId)!;
+        hub.Attach(new AckingHidDevice(), model, KrakenProtocol.ReportLength);
+        Assert.True(hub.Connect());
+
+        var info = Assert.Single(new KrakenPanelDiscovery(hub).Discover());
+
+        Assert.Equal(surface, info.Profile.Surface);
+        Assert.Equal(KrakenHub.DeviceId, info.Profile.Family);
+        Assert.Equal(width, info.Profile.CssWidth);
+        Assert.Equal(height, info.Profile.CssHeight);
+        Assert.Equal(KrakenPanelDiscovery.PanelDpi, info.Profile.Dpi);
+        // A Kraken's transport never turns frames, whichever surface it carries.
+        Assert.Equal(new[] { 0 }, Nexus.Service.Panel.PanelRotation.SupportedFor(info.Profile.BuildCapabilities()));
+    }
+
+    [Theory]
+    [InlineData(0x2007)]
+    [InlineData(0x2014)]
+    public void Kraken_X3_models_without_lcd_discover_no_panel(int productId)
+    {
+        var hub = new KrakenHub(new FixedLcdFactory(new RecordingLcdTransport()));
+        var model = KrakenModel.Find(productId)!;
+        Assert.False(model.HasLcd);
+        Assert.False(model.SquareGlass);
+        hub.Attach(new AckingHidDevice(), model, KrakenProtocol.ReportLength);
+        Assert.True(hub.Connect());
+
+        Assert.Empty(new KrakenPanelDiscovery(hub).Discover());
+    }
+
     /// <summary>Answers every command with its ack report: id+1, same sub-command, [14]=1.</summary>
     private sealed class AckingHidDevice : IHidDevice
     {

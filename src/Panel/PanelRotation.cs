@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Nexus.Service.Models.Panel;
+using Nexus.Service.Peripherals.Nzxt;
 
 namespace Nexus.Service.Panel;
 
@@ -34,8 +35,9 @@ public static class PanelRotation
         {
             return Quarter;
         }
-        // The raw value: a Kraken record keeps its legacy surface and its transport never turns frames.
-        if (string.Equals(caps.Surface, PanelSurfaces.LegacyKraken, StringComparison.Ordinal))
+        // A Kraken record (legacy surface, or the 2023 model's square one): its transport never turns frames.
+        if (string.Equals(caps.Surface, PanelSurfaces.LegacyKraken, StringComparison.Ordinal)
+            || string.Equals(caps.Family, KrakenHub.DeviceId, StringComparison.Ordinal))
         {
             return None;
         }
