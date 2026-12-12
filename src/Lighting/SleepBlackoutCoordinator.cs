@@ -177,19 +177,33 @@ public sealed class SleepBlackoutCoordinator
     /// </summary>
     public void OnSuspending() => BlankOut(Budget, "suspend");
 
+    internal Task LastSlv3ShutdownTask { get; private set; } = Task.CompletedTask;
+
     /// <summary>
     /// Call inline from the service's fast teardown, on a real OS shutdown only.
     /// The sleep path under <see cref="ShutdownBudget"/>. Any other
     /// stop (tray quit, /service/stop, an OTA install, a GPU-change restart)
     /// leaves lighting alone - the service comes back and repaints.
     /// </summary>
-    internal Task LastSlv3ShutdownTask { get; private set; } = Task.CompletedTask;
-
     public void OnHostShutdown()
     {
         _bridge?.BeginShutdownBlank();
         _slv3Writer?.BeginHostShutdown();
         BlankOut(ShutdownBudget, "shutdown", settleFirst: true);
+    }
+
+    /// <summary>
+    /// Joins the Lian Li wireless shutdown blackout task, bounded by <see cref="Slv3ShutdownBudget"/>.
+    /// Call as a sibling teardown item (never ahead of OpenRGB exit) or before releasing the Linux shutdown delay.
+    /// </summary>
+    public void WaitForSlv3Shutdown()
+    {
+        var task = LastSlv3ShutdownTask;
+        if (task.IsCompleted)
+        {
+            return;
+        }
+        try { task.Wait(Slv3ShutdownBudget); } catch { }
     }
 
     /// <summary>

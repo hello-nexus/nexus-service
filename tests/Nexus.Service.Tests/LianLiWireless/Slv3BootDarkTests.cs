@@ -7,9 +7,11 @@ using System.Threading.Tasks;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Lighting.Engine.Effects;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform.Linux;
 using Xunit;
 using RgbColor = Nexus.Service.Peripherals.Hyte.Np50.RgbColor;
 
@@ -537,16 +539,52 @@ public class Slv3BootDarkTests
         writer.Tick();
         tx.SentFrames.Clear();
 
+        using var txBlocked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        tx.OnSend = () => release.Wait(TimeSpan.FromSeconds(5));
+        tx.OnSend = () =>
+        {
+            txBlocked.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+        };
 
-        var sw = Stopwatch.StartNew();
         coordinator.OnHostShutdown();
-        sw.Stop();
+
+        // Coordinator returned without waiting for the blocked Lian Li TX task.
+        Assert.False(coordinator.LastSlv3ShutdownTask.IsCompleted);
+        Assert.True(txBlocked.Wait(TimeSpan.FromSeconds(5)));
         release.Set();
         await coordinator.LastSlv3ShutdownTask;
+    }
 
-        Assert.True(sw.ElapsedMilliseconds < 500, $"OnHostShutdown took {sw.ElapsedMilliseconds}ms");
+    [Fact]
+    public void LinuxPrepareForShutdown_waits_for_slv3_shutdown_before_releasing_delay()
+    {
+        var (hub, _, tx, _, _, engine, writer, coordinator, frames) = CreateSetup();
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        FillAll(frames, 180, 90, 45);
+        writer.Tick();
+        tx.SentFrames.Clear();
+
+        var listener = new LinuxResumeListener(null!, blackout: coordinator)
+        {
+            SetOsShutdown = _ => { },
+            AcquireShutdownDelay = () => true,
+        };
+        var slv3DoneAtRelease = false;
+        var saveSentAtRelease = false;
+        listener.ReleaseShutdownDelay = () =>
+        {
+            slv3DoneAtRelease = coordinator.LastSlv3ShutdownTask.IsCompleted;
+            saveSentAtRelease = SaveCfgFrames(tx).Count > 0;
+        };
+
+        listener.HandlePrepareForShutdown(true);
+
+        Assert.True(slv3DoneAtRelease);
+        Assert.True(saveSentAtRelease);
     }
 
     [Fact]
@@ -559,17 +597,24 @@ public class Slv3BootDarkTests
         var ledCount = Slv3Protocol.LedsPerFanFor(Slv3FanFamily.Slv3Led);
         var expectedPreFade = Slv3RgbFrame.BuildFrameBuffer(BuildSolidRaw(ledCount, 200, 100, 50), 100);
 
-        FillAll(frames, 200, 100, 50);
+        engine.FrameIntervalMs = 5;
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.FramePublished += () => rendered.TrySetResult();
+        engine.SetEffect(new FlatColorEffect(200, 100, 50));
+        Assert.True(await Task.WhenAny(rendered.Task, Task.Delay(5000)) == rendered.Task);
         writer.Tick();
 
-        // Simulate fade-out publishing dimmed frames before shutdown saves black.
-        engine.BeginBlackoutFade(TimeSpan.FromMilliseconds(500));
-        FillAll(frames, 5, 2, 1);
+        // Start a real blackout fade on the render loop so dimmed frames are published before shutdown.
+        Assert.True(engine.BeginBlackoutFade(TimeSpan.FromMilliseconds(200)));
+        var faded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.FramePublished += () => faded.TrySetResult();
+        Assert.True(await Task.WhenAny(faded.Task, Task.Delay(5000)) == faded.Task);
         writer.Tick();
 
         coordinator.OnHostShutdown();
         await coordinator.LastSlv3ShutdownTask;
         coordinator.OnHostShutdownCancelled();
+        engine.Stop();
         tx.SentFrames.Clear();
 
         coordinator.BlankOutForFeatureOff();
