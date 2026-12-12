@@ -590,7 +590,7 @@ public class Slv3BootDarkTests
     [Fact]
     public async Task Fade_before_shutdown_does_not_overwrite_pre_fade_restore_frame()
     {
-        var (hub, net, tx, store, _, engine, writer, coordinator, frames) = CreateSetup();
+        var (hub, net, tx, store, _, engine, writer, coordinator, _) = CreateSetup();
         using var _1 = hub;
         using var _2 = engine;
         using var _3 = writer;

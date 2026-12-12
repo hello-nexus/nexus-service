@@ -57,6 +57,8 @@ public sealed class SleepBlackoutCoordinator
 
     /// <summary>Own bounded cap for the Lian Li wireless shutdown push, run in parallel with OpenRGB well inside <see cref="ShutdownBudget"/>.</summary>
     internal TimeSpan Slv3ShutdownBudget { get; init; } = TimeSpan.FromMilliseconds(1000);
+    private static readonly TimeSpan Slv3ShutdownJoinMargin = TimeSpan.FromMilliseconds(50);
+    private long _slv3ShutdownDeadlineTicks;
 
     /// <summary>
     /// Wall clock the ramp runs over. Short because it races the host tearing
@@ -203,7 +205,17 @@ public sealed class SleepBlackoutCoordinator
         {
             return;
         }
-        try { task.Wait(Slv3ShutdownBudget); } catch { }
+        var deadlineTicks = Volatile.Read(ref _slv3ShutdownDeadlineTicks);
+        if (deadlineTicks == 0)
+        {
+            return;
+        }
+        var remaining = new DateTime(deadlineTicks, DateTimeKind.Utc) + Slv3ShutdownJoinMargin - DateTime.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            return;
+        }
+        try { task.Wait(remaining); } catch { }
     }
 
     /// <summary>
@@ -441,8 +453,13 @@ public sealed class SleepBlackoutCoordinator
             if (reason == "shutdown" && _slv3Writer is not null)
             {
                 var slv3Deadline = DateTime.UtcNow + Clamp(Slv3ShutdownBudget, deadline);
+                Volatile.Write(ref _slv3ShutdownDeadlineTicks, slv3Deadline.Ticks);
                 var writer = _slv3Writer;
-                LastSlv3ShutdownTask = Task.Run(() => writer.BlackoutAndSaveOnShutdown(slv3Deadline));
+                LastSlv3ShutdownTask = Task.Factory.StartNew(
+                    () => writer.BlackoutAndSaveOnShutdown(slv3Deadline),
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default);
             }
 
             var pushed = PushBridgeBlackout(deadline, settleFirst, persistOff: reason == "shutdown");
