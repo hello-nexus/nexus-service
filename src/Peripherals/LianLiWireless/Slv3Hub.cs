@@ -69,6 +69,19 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>Raised with a chain's MAC hex when it is unbound, dropped or handed to USB, so an identify flash scheduled for it is cleared. Runs under the hub lock: keep it short and never call back into the hub.</summary>
     public Action<string>? ChainReleased { get; set; }
+
+    // Per-MAC in-memory tracking of whether the latest uploaded RGB frame was all-black,
+    // and which chains had black in RAM when the last RfSaveCfg succeeded. Guarded by _lock.
+    private readonly HashSet<string> _lastUploadedBlack = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _savedBlackChains = new(StringComparer.OrdinalIgnoreCase);
+    // Non-zero while a blackout or restore upload+SaveCfg pair is in flight; blocks live writer RGB sends.
+    private int _rgbSaveHoldDepth;
+
+    /// <summary>Optional hook run before suspend SaveCfg to upload black to controlled chains. Returns MACs uploaded black.</summary>
+    internal Func<DateTime, List<string>?>? SuspendBlackout { get; set; }
+
+    /// <summary>Called after suspend SaveCfg succeeds when <see cref="SuspendBlackout"/> uploaded black to one or more chains.</summary>
+    internal Action<IReadOnlyList<string>>? OnSuspendBlackSaved { get; set; }
     // Last cmd_seq issued per chain MAC hex, so back-to-back commands stay
     // monotonic even before the chain's record echoes the previous one
     // (L-Connect's per-device targe_cmd_seq).
@@ -189,6 +202,8 @@ public sealed partial class Slv3Hub : IDisposable
     // select command and let the lighting layer clear its flash, which makes the next frame a plain restore.
     private void ReleaseIdentifyLocked(string key, string why)
     {
+        _lastUploadedBlack.Remove(key);
+        _savedBlackChains.Remove(key);
         var dropped = _pendingCommands.TryGetValue(key, out var cmd) && cmd.RfCmd == Slv3Protocol.RfSelect && _pendingCommands.Remove(key);
         try
         {
@@ -1053,6 +1068,8 @@ public sealed partial class Slv3Hub : IDisposable
         _unconfirmedPwm.Clear();
         _hydroShiftFansDriven.Clear();
         _hydroShiftFanSends.Clear();
+        _lastUploadedBlack.Clear();
+        _savedBlackChains.Clear();
         foreach (var control in _aioControl.Values)
         {
             control.Switched = false;
@@ -2881,6 +2898,8 @@ public sealed partial class Slv3Hub : IDisposable
         if (sent)
         {
             _lastSaveSentMs = _lastSaveMs;
+            _savedBlackChains.Clear();
+            _savedBlackChains.UnionWith(_lastUploadedBlack);
             ServiceLog.Info($"[lianli-wireless] SaveCfg sent ({reason})");
         }
         else
@@ -4066,6 +4085,108 @@ public sealed partial class Slv3Hub : IDisposable
         int brightnessPercent, out string effectIndexHex) =>
         SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent), ledCount, frameCount, intervalTicks, dataPasses: WindowDataPasses, out effectIndexHex, Slv3UploadKind.Animation);
 
+    internal bool IsRgbSaveHeld => Volatile.Read(ref _rgbSaveHoldDepth) > 0;
+
+    internal void BeginRgbSaveHold()
+    {
+        lock (_lock)
+        {
+            Volatile.Write(ref _rgbSaveHoldDepth, _rgbSaveHoldDepth + 1);
+        }
+    }
+
+    internal void EndRgbSaveHold()
+    {
+        lock (_lock)
+        {
+            if (_rgbSaveHoldDepth > 0)
+            {
+                Volatile.Write(ref _rgbSaveHoldDepth, _rgbSaveHoldDepth - 1);
+            }
+        }
+    }
+
+    internal bool AreAllSavedBlack(IReadOnlyCollection<string> macs)
+    {
+        if (macs.Count == 0)
+        {
+            return true;
+        }
+        lock (_lock)
+        {
+            foreach (var mac in macs)
+            {
+                if (!_savedBlackChains.Contains(mac))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    internal bool IsLastUploadedBlack(string macHex)
+    {
+        lock (_lock)
+        {
+            return _lastUploadedBlack.Contains(macHex);
+        }
+    }
+
+    internal bool SendBlackoutFrame(string macHex, int ledCount, int intervalTicks, out string effectIndexHex)
+    {
+        var raw = new byte[ledCount * 3];
+        return SendRgbData(
+            macHex, raw, ledCount, frameCount: 1, intervalTicks, dataPasses: WindowDataPasses,
+            out effectIndexHex, Slv3UploadKind.Animation, safeEffectIndex: true, bypassSaveHold: true);
+    }
+
+    internal bool SendRestoreAnimation(
+        string macHex, ReadOnlySpan<byte> frames, int ledCount, int frameCount, int intervalTicks, out string effectIndexHex) =>
+        SendRgbData(
+            macHex, Slv3RgbFrame.BuildFrameBuffer(frames, 100), ledCount, frameCount, intervalTicks,
+            dataPasses: WindowDataPasses, out effectIndexHex, Slv3UploadKind.Animation, safeEffectIndex: true, bypassSaveHold: true);
+
+    internal bool SendShutdownSaveCfg() => SendDirectSaveCfg("shutdown");
+
+    internal bool SendRestoreSaveCfg() => SendDirectSaveCfg("restore");
+
+    private bool SendDirectSaveCfg(string reason)
+    {
+        lock (_lock)
+        {
+            if (_disposed || !IsConnected || _tx is not { IsOpen: true })
+            {
+                return false;
+            }
+            return SendSaveCfgLocked(reason);
+        }
+    }
+
+    private static bool IsAllBlack(ReadOnlySpan<byte> raw)
+    {
+        foreach (var b in raw)
+        {
+            if (b != 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void NoteRgbUploadedLocked(string macHex, bool allBlack)
+    {
+        if (allBlack)
+        {
+            _lastUploadedBlack.Add(macHex);
+        }
+        else
+        {
+            _lastUploadedBlack.Remove(macHex);
+        }
+    }
+
     /// <summary>
     /// <see cref="SendRgbAnimation"/> for one rolling playback window, re-sent
     /// every fraction of a second while the chain keeps playing: uploaded with
@@ -4118,7 +4239,8 @@ public sealed partial class Slv3Hub : IDisposable
         string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
-        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
+        var allBlack = IsAllBlack(raw);
+        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, safeEffectIndex: true, bypassSaveHold: false, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
         {
             return tooLarge ? WindowUploadResult.TooLarge : WindowUploadResult.Failed;
         }
@@ -4132,7 +4254,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             lock (_lock)
             {
-                if (_tx is null)
+                if (_tx is null || _rgbSaveHoldDepth > 0)
                 {
                     outcome.Reason = SendFailReasonLocked();
                     return WindowUploadResult.Failed;
@@ -4157,6 +4279,7 @@ public sealed partial class Slv3Hub : IDisposable
                     }
                 }
                 NoteConfigChangedLocked();
+                NoteRgbUploadedLocked(macHex, allBlack);
                 firstPassesWritten = true;
                 DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
             }
@@ -4207,7 +4330,12 @@ public sealed partial class Slv3Hub : IDisposable
                     lock (_lock)
                     {
                         var late = _latePassCounts.GetValueOrDefault(macHex);
-                        if (TxThrottled)
+                        if (_rgbSaveHoldDepth > 0)
+                        {
+                            _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                            lateState = "skipped-save";
+                        }
+                        else if (TxThrottled)
                         {
                             _rxBusyThrottledUploads++;
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
@@ -4262,7 +4390,7 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     lock (_lock)
                     {
-                        if (_tx is null || !WriteRfPayloadLocked(channel, rxType, packets[p]))
+                        if (_tx is null || _rgbSaveHoldDepth > 0 || !WriteRfPayloadLocked(channel, rxType, packets[p]))
                         {
                             outcome.Reason = SendFailReasonLocked();
                             return WindowUploadResult.Failed;
@@ -4306,7 +4434,7 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     private bool TryPrepareUpload(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, bool window,
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, bool window, bool safeEffectIndex, bool bypassSaveHold,
         out byte channel, out byte rxType, out byte[][] packets, out byte[] effectIndex, out bool tooLarge)
     {
         tooLarge = false;
@@ -4328,7 +4456,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
         lock (_lock)
         {
-            if (_tx is null || !TryFindRecordLocked(mac, out var record) || !IsBoundToUsLocked(record))
+            if (_tx is null || (!bypassSaveHold && _rgbSaveHoldDepth > 0) || !TryFindRecordLocked(mac, out var record) || !IsBoundToUsLocked(record))
             {
                 return false;
             }
@@ -4348,7 +4476,7 @@ public sealed partial class Slv3Hub : IDisposable
 
         lock (_lock)
         {
-            if (_tx is null || !TryFindRecordLocked(mac, out var record) || !IsBoundToUsLocked(record))
+            if (_tx is null || (!bypassSaveHold && _rgbSaveHoldDepth > 0) || !TryFindRecordLocked(mac, out var record) || !IsBoundToUsLocked(record))
             {
                 return false;
             }
@@ -4357,7 +4485,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _windowCompressedBytes[macHex] = compressed.Length;
             }
-            effectIndex = window
+            effectIndex = safeEffectIndex
                 ? NextSafeEffectIndexLocked(record)
                 : Slv3RgbFrame.BuildEffectIndex(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             packets = Slv3RgbFrame.BuildPackets(
@@ -4371,20 +4499,22 @@ public sealed partial class Slv3Hub : IDisposable
 
     // A lost data packet fails the whole upload and multi-frame loops run to dozens of packets, so animations send each part twice.
     private bool SendRgbData(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind,
+        bool safeEffectIndex = false, bool bypassSaveHold = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
-        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome);
+        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, safeEffectIndex, bypassSaveHold, out effectIndexHex, outcome);
         Diag.OnUpload(macHex, _nowMs(), kind, ok, ElapsedMs(startedAt), -1, ok ? Slv3UploadReason.Ok : outcome.Reason);
         return ok;
     }
 
     private bool SendRgbDataCore(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, bool safeEffectIndex, bool bypassSaveHold, out string effectIndexHex, UploadOutcome outcome)
     {
         effectIndexHex = "";
-        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
+        var allBlack = IsAllBlack(raw);
+        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, safeEffectIndex, bypassSaveHold, out var channel, out var rxType, out var packets, out var effectIndex, out _))
         {
             return false;
         }
@@ -4392,7 +4522,7 @@ public sealed partial class Slv3Hub : IDisposable
         BeginUpload();
         try
         {
-            var sent = SendRgbDataParts(macHex, channel, rxType, packets, effectIndex, dataPasses, out effectIndexHex, outcome);
+            var sent = SendRgbDataParts(macHex, channel, rxType, packets, effectIndex, dataPasses, allBlack, bypassSaveHold, out effectIndexHex, outcome);
             if (!sent)
             {
                 DeviceWatch.NoteSendFailed(macHex);
@@ -4429,7 +4559,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    private bool SendRgbDataParts(string macHex, byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+    private bool SendRgbDataParts(string macHex, byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, bool allBlack, bool bypassSaveHold, out string effectIndexHex, UploadOutcome outcome)
     {
         effectIndexHex = "";
         // The header gaps run with _lock RELEASED so the device-list poll keeps
@@ -4441,7 +4571,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 Thread.Sleep(RgbHeaderGapMs);
             }
-            if (!SendRfPayload(channel, rxType, packets[0], outcome))
+            if (!SendRfPayload(channel, rxType, packets[0], bypassSaveHold, outcome))
             {
                 return false;
             }
@@ -4451,7 +4581,7 @@ public sealed partial class Slv3Hub : IDisposable
         // one lock so a concurrent frame can't split them.
         lock (_lock)
         {
-            if (_tx is null)
+            if (_tx is null || (!bypassSaveHold && _rgbSaveHoldDepth > 0))
             {
                 outcome.Reason = Slv3UploadReason.TxFail;
                 return false;
@@ -4468,6 +4598,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
             }
             NoteConfigChangedLocked();
+            NoteRgbUploadedLocked(macHex, allBlack);
             DeviceWatch.NoteSent(macHex, Convert.ToHexString(effectIndex), _nowMs(), ServiceLog.Info, live: true);
         }
 
@@ -4477,11 +4608,11 @@ public sealed partial class Slv3Hub : IDisposable
 
     // Same as SendRfPayloadLocked but takes _lock itself, for callers that pace
     // sends across released-lock gaps (SendRgbFrame's header repeats).
-    private bool SendRfPayload(byte channel, byte rxType, byte[] payload, UploadOutcome outcome)
+    private bool SendRfPayload(byte channel, byte rxType, byte[] payload, bool bypassSaveHold, UploadOutcome outcome)
     {
         lock (_lock)
         {
-            if (_tx is null)
+            if (_tx is null || (!bypassSaveHold && _rgbSaveHoldDepth > 0))
             {
                 outcome.Reason = Slv3UploadReason.TxFail;
                 return false;
@@ -4782,8 +4913,16 @@ public sealed partial class Slv3Hub : IDisposable
         var sequence = Task.Run(() =>
         {
             var sent = 0;
+            var holdAcquired = false;
+            List<string>? blackUploaded = null;
             try
             {
+                if (SuspendBlackout is { } suspendBlackout)
+                {
+                    BeginRgbSaveHold();
+                    holdAcquired = true;
+                    blackUploaded = suspendBlackout(DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendBlackoutBudgetMs));
+                }
                 for (var i = 1; i <= SuspendSaveCfgSends; i++)
                 {
                     if (i > 1)
@@ -4799,6 +4938,10 @@ public sealed partial class Slv3Hub : IDisposable
                     }
                     sent += result == SuspendSend.Sent ? 1 : 0;
                 }
+                if (sent > 0 && blackUploaded is { Count: > 0 })
+                {
+                    OnSuspendBlackSaved?.Invoke(blackUploaded);
+                }
                 ServiceLog.Info($"[lianli-wireless] suspend SaveCfg sent {sent}/{SuspendSaveCfgSends}");
             }
             catch (Exception ex)
@@ -4807,6 +4950,10 @@ public sealed partial class Slv3Hub : IDisposable
             }
             finally
             {
+                if (holdAcquired)
+                {
+                    EndRgbSaveHold();
+                }
                 firstAttempted.TrySetResult();
             }
         });
@@ -4845,6 +4992,7 @@ public sealed partial class Slv3Hub : IDisposable
     internal int SuspendFirstSendCapMs { get; init; } = SuspendLockWaitDefaultMs + SuspendWriteTimeoutMs + SuspendCapMarginMs;
     private const int SuspendSaveCfgSends = 3;
     private const int SuspendSaveCfgGapMs = 200;
+    private const int SuspendBlackoutBudgetMs = 1000;
 
     private static bool TryParseMac(string macHex, out byte[] mac)
     {

@@ -112,6 +112,7 @@ public sealed class SleepBlackoutCoordinator
     private readonly IConfigStore _store;
     private readonly RgbBridge? _bridge;
     private readonly FeatureGates _gates;
+    private readonly Slv3LightingFrameWriter? _slv3Writer;
 
     /// <summary>
     /// True between a lock and its unlock. Load-bearing for exactly one path:
@@ -155,12 +156,13 @@ public sealed class SleepBlackoutCoordinator
     /// </summary>
     public Action<bool>? LockInputWatch { get; set; }
 
-    public SleepBlackoutCoordinator(LightingEngine engine, IConfigStore store, RgbBridge? bridge = null, FeatureGates? gates = null, TimeSpan? lockWakeTimeout = null)
+    public SleepBlackoutCoordinator(LightingEngine engine, IConfigStore store, RgbBridge? bridge = null, FeatureGates? gates = null, TimeSpan? lockWakeTimeout = null, Slv3LightingFrameWriter? slv3Writer = null)
     {
         _engine = engine;
         _store = store;
         _bridge = bridge;
         _gates = gates ?? FeatureGates.AllEnabled;
+        _slv3Writer = slv3Writer;
         _lockWakeTimeout = lockWakeTimeout ?? DefaultLockWakeTimeout;
         _lockWakeTimer = new Timer(_ => OnLockWakeExpired(), null, Timeout.Infinite, Timeout.Infinite);
     }
@@ -191,6 +193,7 @@ public sealed class SleepBlackoutCoordinator
     public void OnHostShutdownCancelled()
     {
         _bridge?.EndShutdownBlank();
+        _slv3Writer?.OnHostShutdownCancelled();
         OnResumed();
     }
 
@@ -415,6 +418,11 @@ public sealed class SleepBlackoutCoordinator
             // what hands them the blank frame to push.
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
 
+            if (reason == "shutdown")
+            {
+                _slv3Writer?.BlackoutAndSaveOnShutdown(deadline);
+            }
+
             var pushed = PushBridgeBlackout(deadline, settleFirst, persistOff: reason == "shutdown");
             ServiceLog.Info(
                 $"[lighting-sleep] blanked for {reason} (fade={fade}, engine={(published ? "published" : "timeout")}, openrgb={pushed})");
@@ -440,6 +448,7 @@ public sealed class SleepBlackoutCoordinator
         {
             // Ahead of the blackout, while the daemon connection and the live frames are intact.
             _bridge?.RestoreSavedOffForLightingOff();
+            _slv3Writer?.RestoreSavedBlackForLightingOff();
             var deadline = DateTime.UtcNow + Budget;
             _engine.SetBlackout(true);
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));

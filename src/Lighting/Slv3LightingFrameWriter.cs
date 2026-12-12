@@ -89,10 +89,22 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _provider = provider;
         _nowTicks = nowTicks ?? (() => DateTime.UtcNow.Ticks);
         _gates = gates ?? FeatureGates.AllEnabled;
+        _hub.SuspendBlackout = UploadBlackForSuspend;
+        _hub.OnSuspendBlackSaved = RecordSavedBlack;
+        _store.OnChanged += OnStoreChangedRestoreBlack;
+        _provider.DevicesChanged += OnDevicesChangedRestoreBlack;
     }
 
     private readonly Func<long> _nowTicks;
     private readonly FeatureGates _gates;
+    private readonly SemaphoreSlim _restoreGate = new(1, 1);
+    private string? _restoreSeen;
+    private int _restorePending;
+    private int _shutdownHoldActive;
+    private int _lastSentInvalidated;
+
+    /// <summary>The latest queued background restore, for tests to await.</summary>
+    internal Task PendingRestore { get; private set; } = Task.CompletedTask;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -114,7 +126,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _loop = null;
     }
 
-    public void Dispose() => StopAsync(default).GetAwaiter().GetResult();
+    public void Dispose()
+    {
+        _store.OnChanged -= OnStoreChangedRestoreBlack;
+        _provider.DevicesChanged -= OnDevicesChangedRestoreBlack;
+        if (_hub.SuspendBlackout == UploadBlackForSuspend) _hub.SuspendBlackout = null;
+        if (_hub.OnSuspendBlackSaved == RecordSavedBlack) _hub.OnSuspendBlackSaved = null;
+        if (Interlocked.Exchange(ref _shutdownHoldActive, 0) != 0) _hub.EndRgbSaveHold();
+        StopAsync(default).GetAwaiter().GetResult();
+    }
 
     private async Task RunAsync(CancellationToken ct)
     {
@@ -179,6 +199,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     internal void Tick()
     {
+        if (_hub.IsRgbSaveHeld)
+        {
+            return;
+        }
+        if (Interlocked.Exchange(ref _lastSentInvalidated, 0) != 0)
+        {
+            _lastSent.Clear();
+            _presetBaseSent.Clear();
+        }
         var streamState = CurrentStreamState();
         if (streamState == StreamState.GateOff)
         {
@@ -1861,5 +1890,473 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             hc.Add(leds[i].B);
         }
         return hc.ToHashCode();
+    }
+
+    private static readonly TimeSpan RestoreBlackBudget = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LightingOffRestoreBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// OS shutdown only: uploads a one-frame black animation to every controlled wireless chain and sends
+    /// RfSaveCfg so the chains stay dark at next power-on. Skips SaveCfg when the last save already stored
+    /// black for every controlled chain. Keeps the RGB save hold active until process exit or cancellation.
+    /// </summary>
+    internal void BlackoutAndSaveOnShutdown(DateTime deadline)
+    {
+        try
+        {
+            if (!_gates.Lighting || !_hub.IsConnected)
+            {
+                return;
+            }
+            var settings = _store.Load();
+            if (!settings.Lighting.SleepBlackout)
+            {
+                return;
+            }
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero || !_restoreGate.Wait(remaining))
+            {
+                return;
+            }
+            try
+            {
+                if (Interlocked.Exchange(ref _shutdownHoldActive, 1) == 0)
+                {
+                    _hub.BeginRgbSaveHold();
+                }
+                var targets = CollectControlledChains(settings);
+                if (targets.Count == 0)
+                {
+                    return;
+                }
+                var controlledMacs = new List<string>(targets.Count);
+                foreach (var (mac, _) in targets)
+                {
+                    controlledMacs.Add(mac);
+                }
+                var needSave = !_hub.AreAllSavedBlack(controlledMacs);
+                var uploaded = new List<string>(targets.Count);
+                foreach (var (mac, ledCount) in targets)
+                {
+                    if (DateTime.UtcNow >= deadline)
+                    {
+                        break;
+                    }
+                    if (!needSave && _hub.IsLastUploadedBlack(mac))
+                    {
+                        continue;
+                    }
+                    if (_hub.SendBlackoutFrame(mac, ledCount, IntervalTicks, out _))
+                    {
+                        uploaded.Add(mac);
+                    }
+                }
+                Interlocked.Exchange(ref _lastSentInvalidated, 1);
+                if (needSave && uploaded.Count > 0 && DateTime.UtcNow < deadline)
+                {
+                    if (_hub.SendShutdownSaveCfg())
+                    {
+                        RecordSavedBlack(uploaded);
+                    }
+                }
+                else if (!needSave)
+                {
+                    RecordSavedBlack(controlledMacs);
+                }
+            }
+            finally
+            {
+                _restoreGate.Release();
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] shutdown blackout save failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Lifts the shutdown RGB save hold when a Linux shutdown is cancelled.</summary>
+    internal void OnHostShutdownCancelled()
+    {
+        if (Interlocked.Exchange(ref _shutdownHoldActive, 0) != 0)
+        {
+            _hub.EndRgbSaveHold();
+            Interlocked.Exchange(ref _lastSentInvalidated, 1);
+        }
+    }
+
+    private List<string>? UploadBlackForSuspend(DateTime deadline)
+    {
+        try
+        {
+            if (!_gates.Lighting || !_hub.IsConnected)
+            {
+                return null;
+            }
+            var settings = _store.Load();
+            if (!settings.Lighting.SleepBlackout)
+            {
+                return null;
+            }
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero || !_restoreGate.Wait(remaining))
+            {
+                return null;
+            }
+            try
+            {
+                var targets = CollectControlledChains(settings);
+                if (targets.Count == 0)
+                {
+                    return null;
+                }
+                var uploaded = new List<string>(targets.Count);
+                foreach (var (mac, ledCount) in targets)
+                {
+                    if (DateTime.UtcNow >= deadline)
+                    {
+                        break;
+                    }
+                    if (_hub.SendBlackoutFrame(mac, ledCount, IntervalTicks, out _))
+                    {
+                        uploaded.Add(mac);
+                    }
+                }
+                if (uploaded.Count > 0)
+                {
+                    Interlocked.Exchange(ref _lastSentInvalidated, 1);
+                }
+                return uploaded;
+            }
+            finally
+            {
+                _restoreGate.Release();
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] suspend blackout upload failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void RecordSavedBlack(IReadOnlyList<string> macs)
+    {
+        if (macs.Count == 0)
+        {
+            return;
+        }
+        var changed = false;
+        _store.Update(st =>
+        {
+            List<string>? next = null;
+            foreach (var mac in macs)
+            {
+                var id = Slv3LightingDeviceProvider.DeviceIdFor(mac);
+                if (!st.Devices.OffSavedLightingDevices.Contains(id))
+                {
+                    next ??= new List<string>(st.Devices.OffSavedLightingDevices);
+                    next.Add(id);
+                }
+            }
+            if (next is not null)
+            {
+                st.Devices.OffSavedLightingDevices = next;
+                changed = true;
+            }
+        });
+        if (changed)
+        {
+            _store.FlushNow();
+        }
+    }
+
+    private void OnStoreChangedRestoreBlack()
+    {
+        if (!_hub.IsConnected)
+        {
+            return;
+        }
+        var settings = _store.Load();
+        if (!HasAnySavedSlv3(settings.Devices.OffSavedLightingDevices))
+        {
+            return;
+        }
+        if (settings.Lighting.SleepBlackout && settings.Devices.UncontrolledLightingDevices.Count == 0)
+        {
+            return;
+        }
+        var key = $"{settings.Lighting.SleepBlackout}|{string.Join('\n', settings.Devices.UncontrolledLightingDevices)}";
+        if (Interlocked.Exchange(ref _restoreSeen, key) == key)
+        {
+            return;
+        }
+        QueueRestore();
+    }
+
+    private void OnDevicesChangedRestoreBlack()
+    {
+        if (!_hub.IsConnected)
+        {
+            return;
+        }
+        var settings = _store.Load();
+        if (!HasAnySavedSlv3(settings.Devices.OffSavedLightingDevices))
+        {
+            return;
+        }
+        if (settings.Lighting.SleepBlackout && settings.Devices.UncontrolledLightingDevices.Count == 0)
+        {
+            return;
+        }
+        QueueRestore();
+    }
+
+    private void QueueRestore()
+    {
+        if (Interlocked.Exchange(ref _restorePending, 1) == 1)
+        {
+            return;
+        }
+        PendingRestore = Task.Run(async () =>
+        {
+            try
+            {
+                Volatile.Write(ref _restorePending, 0);
+                using var cts = new CancellationTokenSource(RestoreBlackBudget);
+                await RestoreSavedBlackAsync(lightingOff: false, cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[lianli-wireless] restoring saved black failed: {ex.Message}");
+            }
+        });
+    }
+
+    internal void RestoreSavedBlackForLightingOff()
+    {
+        if (!HasAnySavedSlv3(_store.Load().Devices.OffSavedLightingDevices) || !_hub.IsConnected)
+        {
+            return;
+        }
+        try
+        {
+            using var cts = new CancellationTokenSource(LightingOffRestoreBudget);
+            RestoreSavedBlackAsync(lightingOff: true, cts.Token).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] restoring saved black on lighting-off failed: {ex.Message}");
+        }
+    }
+
+    internal async Task<int> RestoreSavedBlackAsync(bool lightingOff, CancellationToken ct)
+    {
+        await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var settings = _store.Load();
+            var saved = settings.Devices.OffSavedLightingDevices;
+            if (!HasAnySavedSlv3(saved) || !_hub.IsConnected)
+            {
+                return 0;
+            }
+            var blackoutOff = !settings.Lighting.SleepBlackout;
+            var uncontrolled = settings.Devices.UncontrolledLightingDevices;
+            var qualifying = new List<(string Mac, string DeviceId, DeviceStructure Structure, Slv3FanInfo Fan, int LedCount)>();
+            foreach (var structure in _provider.BuildStructures())
+            {
+                var macHex = Slv3LightingDeviceProvider.MacFromDeviceId(structure.DeviceId);
+                if (macHex.Length == 0)
+                {
+                    continue;
+                }
+                var id = Slv3LightingDeviceProvider.DeviceIdFor(macHex);
+                if (!saved.Contains(id))
+                {
+                    continue;
+                }
+                var zones = ZoneResolution.Resolve(structure, settings);
+                if (!(lightingOff || blackoutOff || !ChainStreams(zones, uncontrolled)))
+                {
+                    continue;
+                }
+                var fan = FindFanInfo(macHex);
+                if (fan is null || fan.Stale)
+                {
+                    continue;
+                }
+                var ledCount = WireLedCountFor(macHex, structure);
+                if (ledCount <= 0)
+                {
+                    continue;
+                }
+                qualifying.Add((macHex, id, structure, fan, ledCount));
+            }
+            if (qualifying.Count == 0)
+            {
+                return 0;
+            }
+            var uploadedIds = new List<string>(qualifying.Count);
+            _hub.BeginRgbSaveHold();
+            try
+            {
+                foreach (var (macHex, id, structure, fan, ledCount) in qualifying)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var animation = BuildRestoreAnimation(structure, fan, ledCount);
+                    if (_hub.SendRestoreAnimation(macHex, animation.Frames, ledCount, animation.FrameCount, animation.IntervalTicks, out _))
+                    {
+                        uploadedIds.Add(id);
+                    }
+                }
+                if (uploadedIds.Count == 0 || !_hub.SendRestoreSaveCfg())
+                {
+                    return 0;
+                }
+            }
+            finally
+            {
+                _hub.EndRgbSaveHold();
+            }
+            _store.Update(st =>
+            {
+                st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => !uploadedIds.Contains(x));
+            });
+            _store.FlushNow();
+            Interlocked.Exchange(ref _lastSentInvalidated, 1);
+            return uploadedIds.Count;
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
+    }
+
+    private static bool HasAnySavedSlv3(List<string> saved)
+    {
+        for (var i = 0; i < saved.Count; i++)
+        {
+            if (Slv3LightingDeviceProvider.MacFromDeviceId(saved[i]).Length > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<(string Mac, int LedCount)> CollectControlledChains(NexusSettings settings)
+    {
+        var result = new List<(string Mac, int LedCount)>();
+        var uncontrolled = settings.Devices.UncontrolledLightingDevices;
+        foreach (var structure in _provider.BuildStructures())
+        {
+            var macHex = Slv3LightingDeviceProvider.MacFromDeviceId(structure.DeviceId);
+            if (macHex.Length == 0)
+            {
+                continue;
+            }
+            var fan = FindFanInfo(macHex);
+            if (fan is null || fan.Stale)
+            {
+                continue;
+            }
+            var zones = ZoneResolution.Resolve(structure, settings);
+            if (zones.Count == 0 || !ChainStreams(zones, uncontrolled))
+            {
+                continue;
+            }
+            var ledCount = WireLedCountFor(macHex, structure);
+            if (ledCount > 0)
+            {
+                result.Add((macHex, ledCount));
+            }
+        }
+        return result;
+    }
+
+    private int WireLedCountFor(string macHex, DeviceStructure structure)
+    {
+        if (Slv3LightingDeviceProvider.IsSingleSegmentStructure(structure))
+        {
+            return structure.Segments.Count > 0 ? structure.Segments[0].LedCount : 0;
+        }
+        var fanInfo = FindFanInfo(macHex);
+        if (fanInfo is null)
+        {
+            return 0;
+        }
+        if (Slv3LightingDeviceProvider.FlexFamilyOf(fanInfo) is { } flex)
+        {
+            var zones = Slv3LightingDeviceProvider.FlexZonesOf(flex);
+            var first = FlexProtocol.ZoneWireIndexes(flex, zones[0].Key).Count;
+            if (first <= 0)
+            {
+                return 0;
+            }
+            var flexFans = structure.Segments[Slv3LightingDeviceProvider.InnerSegment].LedCount / first;
+            return flexFans > 0 ? flexFans * FlexProtocol.LedsPerFan(flex) : 0;
+        }
+        var innerLen = Slv3LightingDeviceProvider.RingLedsFor(fanInfo);
+        var outerLen = Slv3LightingDeviceProvider.OuterRingLedsFor(fanInfo);
+        if (innerLen <= 0)
+        {
+            return 0;
+        }
+        var fanCount = structure.Segments[Slv3LightingDeviceProvider.InnerSegment].LedCount / innerLen;
+        return fanCount > 0 ? fanCount * (innerLen + outerLen) : 0;
+    }
+
+    private static Slv3StrimerAnimation BuildRestoreAnimation(DeviceStructure structure, Slv3FanInfo fan, int ledCount)
+    {
+        if (Slv3LightingDeviceProvider.IsStrimerStructure(structure))
+        {
+            var (lanes, ledsPerLane) = Slv3Protocol.StrimerGeometryFor((byte)fan.DevType);
+            if (lanes > 0 && ledsPerLane > 0 && lanes * ledsPerLane == ledCount)
+            {
+                return Slv3StrimerEffects.Render("rainbow", lanes, ledsPerLane, speed: 2, direction: 0, Array.Empty<RgbColor>());
+            }
+        }
+        else if (!Slv3LightingDeviceProvider.IsSingleSegmentStructure(structure))
+        {
+            var family = Slv3Protocol.ClassifyFanFamily((byte)fan.FanType);
+            var fanCount = Slv3LightingDeviceProvider.FanCountOf(structure, fan);
+            if (family != Slv3FanFamily.Unknown
+                && !Slv3Protocol.IsClFamily(family)
+                && fanCount >= 1
+                && fanCount <= Slv3FanEffects.MaxFans
+                && Slv3FanEffects.Find(family, "rainbow") is not null
+                && fanCount * Slv3Protocol.LedsPerFanFor(family) == ledCount)
+            {
+                return Slv3FanEffects.Render(family, "rainbow", fanCount, speed: 2, direction: 0, Array.Empty<RgbColor>());
+            }
+        }
+        return BuildStaticRainbowAnimation(ledCount);
+    }
+
+    private static Slv3StrimerAnimation BuildStaticRainbowAnimation(int ledCount)
+    {
+        var frames = new byte[ledCount * 3];
+        for (var i = 0; i < ledCount; i++)
+        {
+            var h = (i * 6.0) / Math.Max(1, ledCount);
+            var sector = (int)Math.Floor(h) % 6;
+            var f = h - Math.Floor(h);
+            var q = (byte)Math.Round(255 * (1 - f));
+            var t = (byte)Math.Round(255 * f);
+            (byte r, byte g, byte b) = sector switch
+            {
+                0 => ((byte)255, t, (byte)0),
+                1 => (q, (byte)255, (byte)0),
+                2 => ((byte)0, (byte)255, t),
+                3 => ((byte)0, q, (byte)255),
+                4 => (t, (byte)0, (byte)255),
+                _ => ((byte)255, (byte)0, q),
+            };
+            frames[i * 3] = r;
+            frames[i * 3 + 1] = g;
+            frames[i * 3 + 2] = b;
+        }
+        return new Slv3StrimerAnimation { Frames = frames, FrameCount = 1, IntervalTicks = IntervalTicks };
     }
 }

@@ -830,7 +830,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
-            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>()));
+            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
+            slv3Writer: sp.GetService<Nexus.Service.Lighting.Slv3LightingFrameWriter>()));
 
         // Idle dim: the ramp is the one MasterBrightness reads on every frame;
         // the platform bootstrap binds the controller's watch.
