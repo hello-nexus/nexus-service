@@ -92,6 +92,12 @@ public sealed class GpuHealthMonitor
         return false;
     }
 
+    // Only skip NVML when sensor enumeration returned GPUs and none are NVIDIA.
+    // An empty list can mean DisableGpuMonitoring=true or LHM not yet open,
+    // where an NVIDIA card may still be present and NVML must still run.
+    internal static bool ShouldProbeNvml(IReadOnlyList<GpuReadout> gpus) =>
+        gpus.Count == 0 || HasNvidiaGpu(gpus);
+
     public GpuHealthSnapshot Snapshot(bool forceRefresh = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
@@ -108,7 +114,7 @@ public sealed class GpuHealthMonitor
                 return _cached;
             }
 
-            if (_sensors is not null && !HasNvidiaGpu(_sensors.GetGpus()))
+            if (_sensors is not null && !ShouldProbeNvml(_sensors.GetGpus()))
             {
                 _cached = GpuHealthSnapshot.Unsupported;
                 _cachedAtUtc = now;

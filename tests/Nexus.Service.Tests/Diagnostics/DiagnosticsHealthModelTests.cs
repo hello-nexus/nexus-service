@@ -449,6 +449,25 @@ public class DiagnosticsHealthModelTests
     }
 
     [Fact]
+    public void EmptyKnownGpus_WithNvmlSupported_StillEmitsGpuComponent_AndUnsupportedEmitsNoPlaceholder()
+    {
+        var withNvml = Compute(
+            gpu: new GpuHealthSnapshot(true, new List<GpuInfo>
+            {
+                new("NVIDIA GeForce RTX 4080", "566.36", 52, 180, new GpuThrottleInfo(Array.Empty<string>(), null, null, null, null)),
+            }),
+            knownGpus: Array.Empty<GpuReadout>());
+
+        var liveGpu = Assert.Single(withNvml.Components, c => c.Kind == "gpu");
+        Assert.Equal("gpu:0", liveGpu.Id);
+        Assert.Equal("NVIDIA GeForce RTX 4080", liveGpu.Name);
+        Assert.Equal(HealthStatuses.Ok, liveGpu.Status);
+
+        var withoutNvml = Compute(knownGpus: Array.Empty<GpuReadout>());
+        Assert.DoesNotContain(withoutNvml.Components, c => c.Kind == "gpu");
+    }
+
+    [Fact]
     public void MixedAmdAndNvidia_UsesNvidiaForLiveHealthAndPlaceholder()
     {
         var mixedGpus = new[]

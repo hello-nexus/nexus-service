@@ -240,7 +240,7 @@ public sealed class DiagnosticsHealthModel
                 return _cached;
             }
             var knownGpus = _sensors.GetGpus();
-            var gpuSnapshot = GpuHealthMonitor.HasNvidiaGpu(knownGpus)
+            var gpuSnapshot = GpuHealthMonitor.ShouldProbeNvml(knownGpus)
                 ? _gpu.Snapshot()
                 : GpuHealthSnapshot.Unsupported;
             var result = Compute(
