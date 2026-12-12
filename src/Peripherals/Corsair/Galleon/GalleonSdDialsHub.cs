@@ -47,12 +47,13 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
 {
     private sealed class Slot
     {
-        public Slot(GalleonSdDialsAttached info, IHidDevice device, LampArrayReportIds ids, LampArrayAttributes attrs)
+        public Slot(GalleonSdDialsAttached info, IHidDevice device, LampArrayReportIds ids, LampArrayAttributes attrs, long connectedStamp)
         {
             Info = info;
             Device = device;
             Ids = ids;
             Attrs = attrs;
+            ConnectedStamp = connectedStamp;
             Last = new RgbColor[info.LampCount];
             LampIds = new int[info.LampCount];
             for (var i = 0; i < LampIds.Length; i++) LampIds[i] = info.Lamps[i].LampId;
@@ -62,13 +63,21 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         public IHidDevice Device { get; }
         public LampArrayReportIds Ids { get; }
         public LampArrayAttributes Attrs { get; }
+        public long ConnectedStamp { get; }
         public RgbColor[] Last { get; }
         public int[] LampIds { get; }
         public bool HasLast { get; set; }
         public bool Taken { get; set; }
         public bool NeedsRetake { get; set; }
         public bool ForceRetake { get; set; }
+        public bool LogRetakeResult { get; set; }
         public long LastSentStamp { get; set; }
+        public long FirstTakenStamp { get; set; }
+        public bool PostConnectReasserted { get; set; }
+        public long LastControlReadStamp { get; set; }
+        public bool ControlReadAttempted { get; set; }
+        public bool ControlReadUnsupported { get; set; }
+        public int TakeoverLogs { get; set; }
         public int Failures { get; set; }
         public int Sends { get; set; }
     }
@@ -78,9 +87,16 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private const int LogBudget = 200;
     private const double MinFrameGapMs = 50;
     private const double KeepAliveMs = 10_000;
+    internal const double ControlReadIntervalMs = 10_000;
+    internal const double PostConnectReassertMs = 3_000;
+    internal const int MaxTakeoverLogs = 50;
+    internal const int ProbeLampMaxAttempts = 4;
+    private const int ProbeLampRetryDelayMs = 25;
 
     private readonly IHidEnumerator _hid;
     private readonly Func<long> _clock;
+    private readonly Action<int> _sleep;
+    private readonly Action<string>? _logSink;
     private readonly object _io = new();
     private Slot? _slot;
     private GalleonSdDialsAttached? _snapshot;
@@ -91,9 +107,16 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private bool _capsDumped;
 
     public GalleonSdDialsHub(IHidEnumerator hid, Func<long>? clock = null)
+        : this(hid, clock, sleep: null, logSink: null)
+    {
+    }
+
+    internal GalleonSdDialsHub(IHidEnumerator hid, Func<long>? clock, Action<int>? sleep, Action<string>? logSink = null)
     {
         _hid = hid;
         _clock = clock ?? Stopwatch.GetTimestamp;
+        _sleep = sleep ?? Thread.Sleep;
+        _logSink = logSink;
     }
 
     public GalleonSdDialsAttached? Attached => Volatile.Read(ref _snapshot);
@@ -207,25 +230,42 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         }
 
         var lamps = new List<LampAttributes>(attrs.LampCount);
+        var seenIds = new HashSet<int>();
         var respBuf = new byte[LampArrayProtocol.ResponseBytes];
         for (var i = 0; i < attrs.LampCount; i++)
         {
-            Array.Clear(respBuf);
-            respBuf[0] = ids.Value.Response;
-            if (!dev.SetFeature(LampArrayProtocol.BuildLampRequest(ids.Value, i))
-                || !dev.GetFeature(respBuf)
-                || !LampArrayProtocol.TryParseLampAttributes(respBuf, out var lamp))
+            LampAttributes lamp = default;
+            var matched = false;
+            for (var attempt = 1; attempt <= ProbeLampMaxAttempts; attempt++)
             {
-                LogOnce(key, $"lamp {i} attributes unreadable raw={LampArrayProtocol.Hex(respBuf)}; dials left alone");
+                if (attempt > 1) _sleep(ProbeLampRetryDelayMs);
+                Array.Clear(respBuf);
+                respBuf[0] = ids.Value.Response;
+                if (!dev.SetFeature(LampArrayProtocol.BuildLampRequest(ids.Value, i))
+                    || !dev.GetFeature(respBuf)
+                    || !LampArrayProtocol.TryParseLampAttributes(respBuf, out lamp))
+                {
+                    LogOnce(key, $"lamp {i} attributes unreadable raw={LampArrayProtocol.Hex(respBuf)}; dials left alone");
+                    return null;
+                }
+                if (lamp.LampId == i)
+                {
+                    matched = true;
+                    break;
+                }
+                if (first) Log($"lamp {i} answered id {lamp.LampId} (attempt {attempt}/{ProbeLampMaxAttempts})");
+            }
+            if (!matched || !seenIds.Add(lamp.LampId))
+            {
+                LogOnce(key, $"lamp {i} id mismatch after {ProbeLampMaxAttempts} attempts (last id={lamp.LampId}); dials left alone");
                 return null;
             }
-            if (first && lamp.LampId != i) Log($"lamp {i} answered id {lamp.LampId}");
             if (first && lamps.Count < 12) Log($"lamp {i} id={lamp.LampId} pos={lamp.XUm},{lamp.YUm},{lamp.ZUm}um purposes={lamp.Purposes:X} latency={lamp.LatencyUs}us levels={lamp.RedLevels}/{lamp.GreenLevels}/{lamp.BlueLevels}/{lamp.IntensityLevels} programmable={lamp.Programmable}");
             lamps.Add(lamp);
         }
 
         var serial = !string.IsNullOrWhiteSpace(info.Serial) ? info.Serial! : StableIdFromPath(info.Path);
-        return new Slot(new GalleonSdDialsAttached(serial, info.Path, lamps), dev, ids.Value, attrs);
+        return new Slot(new GalleonSdDialsAttached(serial, info.Path, lamps), dev, ids.Value, attrs, _clock());
     }
 
     /// <summary>System resumed from sleep: send autonomous-off again with the next frame.</summary>
@@ -245,7 +285,8 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             if (_slot is not { Taken: true } slot) return;
             slot.NeedsRetake = true;
             slot.ForceRetake = true;
-            ServiceLog.Info($"[galleon-sd-dials] {reason}, retaking");
+            slot.LogRetakeResult = true;
+            EmitInfo($"[galleon-sd-dials] {reason}, retaking");
         }
     }
 
@@ -267,28 +308,50 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             var now = _clock();
             var minGap = Math.Max(MinFrameGapMs, slot.Attrs.MinUpdateIntervalUs / 1000.0);
             var sinceSent = StampsToMs(now - slot.LastSentStamp);
+            if (slot.LastSentStamp != 0 && sinceSent < minGap) return true;
+            if (slot.Taken && !slot.NeedsRetake && !slot.ControlReadUnsupported
+                && StampsToMs(now - slot.LastControlReadStamp) >= ControlReadIntervalMs)
+            {
+                PollControlStateLocked(slot, now);
+            }
+            var postConnectDue = slot.Taken
+                && !slot.PostConnectReasserted
+                && slot.FirstTakenStamp != 0
+                && StampsToMs(now - slot.FirstTakenStamp) >= PostConnectReassertMs;
             if (slot.LastSentStamp != 0)
             {
                 var unchanged = slot.HasLast && frame.SequenceEqual(slot.Last);
-                // An event-driven retake must not wait out the keep-alive window: the frame is unchanged but the lamps are not ours. Failure retries keep their pacing.
-                if (sinceSent < minGap || (unchanged && !slot.ForceRetake && sinceSent < KeepAliveMs)) return true;
+                // An event-driven retake, a control-read takeover, or the one-shot post-connect re-send must not wait out the keep-alive window. Failure retries keep their pacing.
+                if (unchanged && !slot.ForceRetake && !postConnectDue && sinceSent < KeepAliveMs) return true;
             }
             try
             {
-                if (!slot.Taken || slot.NeedsRetake)
+                if (!slot.Taken || slot.NeedsRetake || postConnectDue)
                 {
                     var ok = slot.Device.SetFeature(LampArrayProtocol.BuildControl(slot.Ids, autonomous: false));
-                    if (slot.ForceRetake) ServiceLog.Info($"[galleon-sd-dials] autonomous off ok={ok}");
+                    if (slot.LogRetakeResult) EmitInfo($"[galleon-sd-dials] autonomous off ok={ok}");
+                    else if (postConnectDue && !slot.NeedsRetake) Log($"post-connect autonomous off ok={ok}");
                     else if (slot.Sends < ProbeSends || !ok) Log($"autonomous off ok={ok}");
                     if (!ok)
                     {
                         // Retries inside a forced retake fall back to the normal failure pacing and logging.
                         slot.ForceRetake = false;
+                        slot.LogRetakeResult = false;
                         return RecordFailureLocked(slot, "control");
+                    }
+                    if (!slot.Taken)
+                    {
+                        slot.LastControlReadStamp = now;
+                        if (slot.FirstTakenStamp == 0) slot.FirstTakenStamp = now;
+                    }
+                    if (slot.FirstTakenStamp != 0 && StampsToMs(now - slot.FirstTakenStamp) >= PostConnectReassertMs)
+                    {
+                        slot.PostConnectReasserted = true;
                     }
                     slot.Taken = true;
                     slot.NeedsRetake = false;
                     slot.ForceRetake = false;
+                    slot.LogRetakeResult = false;
                 }
                 if (!SendColorsLocked(slot, frame)) return RecordFailureLocked(slot, "update");
                 frame.CopyTo(slot.Last);
@@ -412,6 +475,61 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         return false;
     }
 
+    private void PollControlStateLocked(Slot slot, long now)
+    {
+        slot.LastControlReadStamp = now;
+        var firstRead = !slot.ControlReadAttempted;
+        slot.ControlReadAttempted = true;
+
+        var buf = new byte[LampArrayProtocol.ControlBytes];
+        buf[0] = slot.Ids.Control;
+        buf[1] = 0xFF;
+        bool ok;
+        try
+        {
+            ok = slot.Device.GetFeature(buf);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (firstRead)
+            {
+                slot.ControlReadUnsupported = true;
+                EmitWarn($"[galleon-sd-dials] control read unsupported (threw {ex.GetType().Name}: {ex.Message})");
+            }
+            return;
+        }
+
+        if (!ok || !LampArrayProtocol.TryParseControl(buf, slot.Ids.Control, out var autonomous))
+        {
+            if (firstRead)
+            {
+                slot.ControlReadUnsupported = true;
+                var detail = !ok
+                    ? $"GetFeature failed ctrl={slot.Ids.Control}"
+                    : $"unexpected reply raw={LampArrayProtocol.Hex(buf)}";
+                EmitWarn($"[galleon-sd-dials] control read unsupported ({detail})");
+            }
+            return;
+        }
+
+        if (!autonomous) return;
+
+        var sinceConnectSec = (long)Math.Max(0, Math.Round(StampsToMs(now - slot.ConnectedStamp) / 1000.0));
+        slot.NeedsRetake = true;
+        slot.ForceRetake = true;
+        if (slot.TakeoverLogs < MaxTakeoverLogs)
+        {
+            slot.TakeoverLogs++;
+            slot.LogRetakeResult = true;
+            var suffix = slot.TakeoverLogs == MaxTakeoverLogs ? " (further takeover lines suppressed)" : "";
+            EmitInfo($"[galleon-sd-dials] found on own lighting {sinceConnectSec} s after connect, retaking{suffix}");
+        }
+    }
+
     private static double StampsToMs(long stamps) => stamps * 1000.0 / Stopwatch.Frequency;
 
     // Every line shares one budget so a flapping interface cannot flood the log.
@@ -420,8 +538,20 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         var left = Interlocked.Decrement(ref _logsLeft);
         if (left < 0) return;
         var line = $"[galleon-sd-dials] {message}{(left == 0 ? " (further lines suppressed)" : "")}";
-        if (warn) ServiceLog.Warn(line);
-        else ServiceLog.Info(line);
+        if (warn) EmitWarn(line);
+        else EmitInfo(line);
+    }
+
+    private void EmitInfo(string line)
+    {
+        ServiceLog.Info(line);
+        _logSink?.Invoke(line);
+    }
+
+    private void EmitWarn(string line)
+    {
+        ServiceLog.Warn(line);
+        _logSink?.Invoke(line);
     }
 
     private void LogOnce(string key, string message)
