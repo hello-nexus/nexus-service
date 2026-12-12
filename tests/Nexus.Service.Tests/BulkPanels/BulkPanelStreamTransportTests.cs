@@ -247,6 +247,33 @@ public class BulkPanelStreamTransportTests
         Assert.False(new BulkPanelDiscovery(hub, new NullVirtualMonitorHost()).Discover().Single().Profile.SupportsSecondaryMonitor);
     }
 
+    [Fact]
+    public async Task StreamSerial_returns_while_the_hub_lock_is_held()
+    {
+        var driver = new UndimmableDriver();
+        using var hub = new BulkPanelHub(driver);
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var hold = Task.Run(() => hub.Exchange(_ =>
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+            return true;
+        }, false));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            var serial = await Task.Run(() => hub.StreamSerial).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(driver.HandlerId, serial);
+        }
+        finally
+        {
+            release.Set();
+            await hold.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private sealed class FakeMonitorHost : IVirtualMonitorHost
     {
         public bool IsAvailable => true;
