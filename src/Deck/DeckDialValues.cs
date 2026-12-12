@@ -385,7 +385,7 @@ public sealed class DeckDialValueService : IDeckDialValues
             case DeckDialTypes.AppVolume:
                 if (!string.IsNullOrEmpty(action.AppId))
                 {
-                    _mixer.SetVolume(action.AppId, percent / 100.0, commit: true);
+                    _mixer.SetVolume(action.AppId, percent / 100.0, commit: true, "deck");
                 }
                 return;
             case DeckDialTypes.DisplayBrightness:
@@ -444,7 +444,7 @@ public sealed class DeckDialValueService : IDeckDialValues
                     case DeckDialTypes.AppVolume:
                         if (!string.IsNullOrEmpty(action.AppId))
                         {
-                            _mixer.SetMuted(action.AppId, muted);
+                            _mixer.SetMuted(action.AppId, muted, "deck");
                         }
                         break;
                 }

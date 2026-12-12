@@ -216,7 +216,7 @@ public static class SystemRoutes
         {
             if (string.Equals(body.Kind, "app", StringComparison.OrdinalIgnoreCase))
             {
-                mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true);
+                mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true, "volume-target");
             }
             else
             {
@@ -230,7 +230,7 @@ public static class SystemRoutes
         {
             if (string.Equals(body.Kind, "app", StringComparison.OrdinalIgnoreCase))
             {
-                mixer.SetMuted(body.Id, body.Muted);
+                mixer.SetMuted(body.Id, body.Muted, "volume-target");
             }
             else
             {
@@ -374,13 +374,13 @@ public static class SystemRoutes
 
         app.MapPost("/system/audio/mixer/volume", (SetSessionVolumeBody body, Nexus.Service.Audio.AudioMixerService mixer) =>
         {
-            mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true);
+            mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true, "mixer");
             return ApiResponse.Ok();
         }).AllowPanel();
 
         app.MapPost("/system/audio/mixer/mute", (SetSessionMutedBody body, Nexus.Service.Audio.AudioMixerService mixer) =>
         {
-            mixer.SetMuted(body.Id, body.Muted);
+            mixer.SetMuted(body.Id, body.Muted, "mixer");
             return ApiResponse.Ok();
         }).AllowPanel();
 

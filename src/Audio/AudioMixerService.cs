@@ -55,19 +55,24 @@ public sealed class AudioMixerService : IDisposable
         };
     }
 
-    public void SetVolume(string id, double volume, bool commit)
+    public void SetVolume(string id, double volume, bool commit, string source)
     {
         if (id.Length == 0) return;
         var clamped = Math.Clamp(volume, 0, 1);
         _sessions.SetVolume(id, clamped);
-        if (commit) RememberLevel(id, level => level.Volume = clamped);
+        if (commit)
+        {
+            RememberLevel(id, level => level.Volume = clamped);
+            ServiceLog.Info($"[audio-mixer] level saved {id} volume {clamped:0.00} source={source}");
+        }
     }
 
-    public void SetMuted(string id, bool muted)
+    public void SetMuted(string id, bool muted, string source)
     {
         if (id.Length == 0) return;
         _sessions.SetMuted(id, muted);
         RememberLevel(id, level => level.Muted = muted);
+        ServiceLog.Info($"[audio-mixer] mute saved {id} muted={(muted ? "true" : "false")} source={source}");
     }
 
     public void SetSticky(bool enabled)
@@ -245,6 +250,12 @@ public sealed class AudioMixerService : IDisposable
                     }
                 }
             });
+        }
+        foreach (var app in preset.Apps)
+        {
+            if (app.Id.Length == 0) continue;
+            var volume = Math.Clamp(app.Volume, 0, 1);
+            ServiceLog.Info($"[audio-mixer] preset applied {preset.Name} ({preset.Id}): {app.Id} volume {volume:0.00} muted={(app.Muted ? "true" : "false")}");
         }
         // Bump rather than a plain broadcast: applying can move the endpoints,
         // and the revision is what tells every open mixer to re-read them
