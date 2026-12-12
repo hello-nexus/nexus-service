@@ -185,6 +185,7 @@ public sealed partial class ScanService
                 Supported = Supported,
                 Items = items,
                 Changes = file.Changes.OrderByDescending(c => c.TUtcMs).ToList(),
+                ActiveCleanupJobId = ActiveCleanupJobId(),
                 FirstScan = new ScanFirstScan { CompletedUtcMs = file.FirstScan.CompletedUtcMs, Reviewed = file.FirstScan.Reviewed },
                 Reclaimed = new ScanReclaimed
                 {
@@ -211,6 +212,15 @@ public sealed partial class ScanService
         return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now());
     });
 
+    /// <summary>User, machine and profile names seen at the last scan, for scrubbing text that leaves the findings.</summary>
+    public IReadOnlyList<string> PrivateTokens()
+    {
+        var tokens = _store.Read(f => f.PrivateTokens.ToList());
+        tokens.Add(Environment.MachineName);
+        tokens.Add(Environment.UserName);
+        return tokens.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
     public ScanMarksResponse Marks() => _store.Read(f => new ScanMarksResponse { Marks = f.Marks.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase).ToList() });
 
     public bool SetMark(string key, string? mark, string? note) =>
@@ -222,16 +232,16 @@ public sealed partial class ScanService
     {
         if (!Supported)
         {
-            return StartupFail("not supported on this platform");
+            return StartupFail("not supported on this platform", ScanCodes.Unsupported);
         }
         if (IsRunning())
         {
-            return StartupFail("a scan is running");
+            return StartupFail("a scan is running", ScanCodes.ScanRunning);
         }
         var item = ProjectOne(key);
         if (item is null || item.Status != "present")
         {
-            return StartupFail("item is not in the current findings");
+            return StartupFail("item is not in the current findings", ScanCodes.NotFound);
         }
         if (!enabled && !item.CanDisableStartup)
         {
@@ -240,7 +250,7 @@ public sealed partial class ScanService
         var group = await FindGroupAsync(key, ct).ConfigureAwait(false);
         if (group is null)
         {
-            return StartupFail("item is no longer present");
+            return StartupFail("item is no longer present", ScanCodes.NotFound);
         }
         if (group.IsNexus)
         {
@@ -250,31 +260,28 @@ public sealed partial class ScanService
         var changed = 0;
         if (!enabled)
         {
-            var records = new List<ScanStartupRecordEntry>();
-            foreach (var entry in group.Entries.Where(e => e.Enabled))
+            var eligible = group.Entries.Where(e => e.Enabled && ScanPolicy.EntryAllowed(item, e.Kind)).ToList();
+            if (eligible.Count == 0 && group.Entries.Any(e => e.Enabled))
             {
-                if (_platform.DisableEntry(entry) is { } record)
-                {
-                    record.ChangedUtcMs = _now();
-                    records.Add(record);
-                }
+                return StartupFail("these startup items cannot be changed from here");
             }
-            changed = records.Count;
-            if (records.Count > 0)
+            foreach (var entry in eligible)
             {
-                _store.Update(f =>
+                // The undo record is saved before anything is changed, so a crash or a timeout leaves a way back.
+                if (_platform.CaptureEntry(entry) is not { } record)
                 {
-                    var existing = f.Startup.FirstOrDefault(r => r.Key == key);
-                    if (existing is null)
-                    {
-                        existing = new ScanStartupRecord { Key = key };
-                        f.Startup.Add(existing);
-                    }
-                    foreach (var r in records.Where(r => !existing.Entries.Any(e => e.Kind == r.Kind && e.Id == r.Id)))
-                    {
-                        existing.Entries.Add(r);
-                    }
-                });
+                    continue;
+                }
+                record.ChangedUtcMs = _now();
+                RememberStartupRecord(key, record);
+                if (_platform.DisableEntry(entry))
+                {
+                    changed++;
+                }
+                else
+                {
+                    ForgetStartupRecord(key, record);
+                }
             }
         }
         else
@@ -318,12 +325,13 @@ public sealed partial class ScanService
 
         if (changed == 0 && remaining.Count > 0)
         {
-            return new ScanStartupResponse { Error = true, Msg = "could not change the startup entries", StartupEnabled = startupEnabled, Remaining = remaining };
+            return new ScanStartupResponse { Error = true, Msg = "could not change the startup entries", Code = ScanCodes.RefusedProtected, StartupEnabled = startupEnabled, Remaining = remaining };
         }
         return new ScanStartupResponse
         {
             Error = false,
             Msg = remaining.Count > 0 ? "partly changed" : "Ok",
+            Code = remaining.Count > 0 ? ScanCodes.StartupPartial : null,
             StartupEnabled = startupEnabled,
             Changed = changed,
             Remaining = remaining,
@@ -334,42 +342,46 @@ public sealed partial class ScanService
     {
         if (!Supported)
         {
-            return UninstallFail("not supported on this platform");
+            return UninstallFail("not supported on this platform", ScanCodes.Unsupported);
         }
         var item = ProjectOne(key);
         if (item is null || item.Status != "present")
         {
-            return UninstallFail("item is not in the current findings");
+            return UninstallFail("item is not in the current findings", ScanCodes.NotFound);
         }
         if (!item.CanUninstall)
         {
             return UninstallFail("uninstall is not allowed for this item");
         }
+        if (UninstallerRunning(key))
+        {
+            return UninstallFail("this item's uninstaller is still running", ScanCodes.UninstallerRunning);
+        }
         var group = await FindGroupAsync(key, ct).ConfigureAwait(false);
         if (group is null)
         {
-            return UninstallFail("item is no longer present");
+            return UninstallFail("item is no longer present", ScanCodes.NotFound);
         }
         if (group.Protected)
         {
             return UninstallFail("refusing to uninstall a Windows or Nexus item");
         }
-        var launch = await LaunchUninstallerAsync(group, item.Publisher, preferQuiet: false, key, ct).ConfigureAwait(false);
+        var launch = await LaunchUninstallerAsync(group, preferQuiet: false, key, ct).ConfigureAwait(false);
         return launch.Launched is not null
             ? new ScanUninstallResponse { Error = false, Msg = "Ok", Launched = true, Elevated = launch.Launched.Elevated }
-            : UninstallFail(launch.Reason ?? "the uninstaller was refused");
+            : UninstallFail(launch.Reason ?? "the uninstaller was refused", ScanCodes.UninstallerRefused);
     }
 
     /// <summary>Tries each program's quiet command (when asked) then its interactive one; the first the platform accepts runs and is recorded as a pending uninstall.</summary>
     private async Task<(ScanLaunchResult? Launched, bool Quiet, ScanProgram? Program, string? Reason)> LaunchUninstallerAsync(
-        ScanGroup group, string publisher, bool preferQuiet, string key, CancellationToken ct)
+        ScanGroup group, bool preferQuiet, string key, CancellationToken ct)
     {
         string? reason = "no uninstaller is registered for this item";
         foreach (var program in group.Programs.Where(p => !p.IsStoreApp))
         {
-            foreach (var plan in UninstallPlans(program, preferQuiet))
+            foreach (var plan in UninstallPlans(program, preferQuiet, group.UserProfile))
             {
-                var launch = await Task.Run(() => _platform.LaunchUninstaller(plan, publisher), ct).ConfigureAwait(false);
+                var launch = await Task.Run(() => _platform.LaunchUninstaller(plan, program.Publisher), ct).ConfigureAwait(false);
                 if (launch.Launched)
                 {
                     _store.Update(f =>
@@ -385,21 +397,43 @@ public sealed partial class ScanService
         return (null, false, null, reason);
     }
 
-    private static IEnumerable<ScanUninstallPlan> UninstallPlans(ScanProgram program, bool preferQuiet)
+    private static IEnumerable<ScanUninstallPlan> UninstallPlans(ScanProgram program, bool preferQuiet, string? profile)
     {
-        if (preferQuiet && ScanUninstallRules.ComposeQuiet(program.QuietUninstallString, WindowsDir(), ProtectedRoots()) is { } quiet)
+        if (preferQuiet && ScanUninstallRules.Compose(program, quiet: true, WindowsDir(), AdminRoots(), profile) is { } quiet)
         {
             yield return quiet;
         }
-        if (ScanUninstallRules.Compose(program.UninstallString, WindowsDir(), ProtectedRoots()) is { } interactive)
+        if (ScanUninstallRules.Compose(program, quiet: false, WindowsDir(), AdminRoots(), profile) is { } interactive)
         {
             yield return interactive;
         }
     }
 
-    private static ScanStartupResponse StartupFail(string msg) => new() { Error = true, Msg = msg };
+    private void ClearPendingUninstall(string key) => _store.Update(f => f.PendingUninstalls.RemoveAll(p => p.Key == key));
 
-    private static ScanUninstallResponse UninstallFail(string msg) => new() { Error = true, Msg = msg };
+    private void RememberStartupRecord(string key, ScanStartupRecordEntry record) => _store.Update(f =>
+    {
+        var existing = f.Startup.FirstOrDefault(r => r.Key == key);
+        if (existing is null)
+        {
+            existing = new ScanStartupRecord { Key = key };
+            f.Startup.Add(existing);
+        }
+        if (!existing.Entries.Any(e => e.Kind == record.Kind && e.Id == record.Id))
+        {
+            existing.Entries.Add(record);
+        }
+    });
+
+    private void ForgetStartupRecord(string key, ScanStartupRecordEntry record) => _store.Update(f =>
+    {
+        f.Startup.FirstOrDefault(r => r.Key == key)?.Entries.RemoveAll(e => e.Kind == record.Kind && e.Id == record.Id);
+        f.Startup.RemoveAll(r => r.Entries.Count == 0);
+    });
+
+    private static ScanStartupResponse StartupFail(string msg, string code = ScanCodes.RefusedProtected) => new() { Error = true, Msg = msg, Code = code };
+
+    private static ScanUninstallResponse UninstallFail(string msg, string code = ScanCodes.RefusedProtected) => new() { Error = true, Msg = msg, Code = code };
 
     private bool IsRunning()
     {
@@ -411,12 +445,13 @@ public sealed partial class ScanService
 
     private static string WindowsDir() => Environment.GetFolderPath(Environment.SpecialFolder.Windows);
 
-    private static List<string> ProtectedRoots() => new()
+    // ProgramData and user folders are deliberately absent: standard users can write there.
+    private static List<string> AdminRoots() => new[]
     {
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-    };
+        Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+    }.Where(r => r.Length > 0).ToList();
 
     private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now)
     {
@@ -464,7 +499,16 @@ public sealed partial class ScanService
             token.ThrowIfCancellationRequested();
 
             var now = _now();
-            _store.Update(f => ScanMerge.ApplyScan(f, groups.Select(g => g.Item).ToList(), now));
+            var tokens = new List<string> { inventory.UserName, inventory.MachineName };
+            if (!string.IsNullOrEmpty(inventory.UserProfile))
+            {
+                tokens.Add(ScanPaths.FileName(inventory.UserProfile));
+            }
+            _store.Update(f =>
+            {
+                ScanMerge.ApplyScan(f, groups.Select(g => g.Item).ToList(), now, inventory.UserHiveAvailable);
+                f.PrivateTokens = tokens.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            });
 
             SetPhase("explaining");
             if (await ExplainAsync(inventory, token).ConfigureAwait(false))

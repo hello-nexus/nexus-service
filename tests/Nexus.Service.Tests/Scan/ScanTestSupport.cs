@@ -43,15 +43,31 @@ internal sealed class FakeScanPlatform : IScanPlatform
 
     public bool IsOwnExecutable(string path) => OwnPaths.Contains(path);
 
-    public ScanStartupRecordEntry? DisableEntry(ScanEntryRef entry)
+    public ScanStartupRecordEntry? CaptureEntry(ScanEntryRef entry)
     {
-        if (CannotDisable.Contains(entry.Id))
-        {
-            return null;
-        }
-        Disabled.Add(entry.Id);
+        Calls.Add("capture:" + entry.Id);
         return new ScanStartupRecordEntry { Kind = entry.Kind, Id = entry.Id, PreviousEnabled = true };
     }
+
+    public Action<string>? OnDisable { get; set; }
+
+    public bool DisableEntry(ScanEntryRef entry)
+    {
+        OnDisable?.Invoke(entry.Id);
+        if (CannotDisable.Contains(entry.Id))
+        {
+            return false;
+        }
+        Calls.Add("disable:" + entry.Id);
+        Disabled.Add(entry.Id);
+        return true;
+    }
+
+    public bool AdminOnly { get; set; } = true;
+
+    public bool IsAdminOnlyPath(string exePath) => AdminOnly;
+
+    public List<ScanStopTarget> Stopped { get; } = new();
 
     public bool RestoreEntry(ScanStartupRecordEntry record) => Disabled.Remove(record.Id);
 
@@ -73,14 +89,15 @@ internal sealed class FakeScanPlatform : IScanPlatform
 
     public IReadOnlyCollection<int> RunningOf(IReadOnlyList<int> pids) => pids.Where(RunningPids.Contains).ToList();
 
-    public int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services)
+    public int Stop(IReadOnlyList<ScanStopTarget> targets, IReadOnlyList<string> services)
     {
         Calls.Add("stop");
-        foreach (var pid in pids)
+        Stopped.AddRange(targets);
+        foreach (var target in targets)
         {
-            RunningPids.Remove(pid);
+            RunningPids.Remove(target.Pid);
         }
-        return pids.Count + services.Count;
+        return targets.Count + services.Count;
     }
 
     public ScanLaunchResult RemoveStoreApp(string packageFullName)
@@ -164,14 +181,15 @@ internal static class ScanFixtures
             {
                 QuietUninstallString = @"""C:\Program Files\NZXT CAM\unins000.exe"" /VERYSILENT",
                 DiskMb = 498,
+                FromMachine = true,
             },
             new ScanProgram("Spotify", "Spotify AB", @"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0", null, null, true)
             {
                 PackageFullName = "SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0",
                 DiskMb = 300,
             },
-            new ScanProgram("Microsoft Edge", "Microsoft Corporation", @"C:\Program Files (x86)\Microsoft\Edge", @"""C:\Program Files (x86)\Microsoft\Edge\setup.exe""", null, false),
-            new ScanProgram("Nexus version 3.1.14", "Nexus", @"C:\Program Files\Nexus", @"""C:\Program Files\Nexus\uninstall.exe""", null, false),
+            new ScanProgram("Microsoft Edge", "Microsoft Corporation", @"C:\Program Files (x86)\Microsoft\Edge", @"""C:\Program Files (x86)\Microsoft\Edge\setup.exe""", null, false) { FromMachine = true },
+            new ScanProgram("Nexus version 3.1.14", "Nexus", @"C:\Program Files\Nexus", @"""C:\Program Files\Nexus\uninstall.exe""", null, false) { FromMachine = true },
         },
         Runs =
         {
@@ -193,8 +211,8 @@ internal static class ScanFixtures
         },
         Processes =
         {
-            new ScanProcessEntry(10, 4, "service", @"C:\Program Files\NZXT CAM\service.exe", 40),
-            new ScanProcessEntry(11, 10, "portable", @"D:\Tools\portable.exe", 12),
+            new ScanProcessEntry(10, 4, "service", @"C:\Program Files\NZXT CAM\service.exe", 40, 111),
+            new ScanProcessEntry(11, 10, "portable", @"D:\Tools\portable.exe", 12, 222),
         },
     };
 

@@ -13,6 +13,7 @@ public sealed class ScanFindingsStore
     private readonly string _path;
     private readonly object _lock = new();
     private ScanFindingsFile? _file;
+    private bool _keepOnDisk;
 
     public ScanFindingsStore() : this(Path.Combine(NexusDataPaths.NexusRoot(), "scan-findings.json"))
     {
@@ -65,16 +66,35 @@ public sealed class ScanFindingsStore
                 _file = JsonSerializer.Deserialize(File.ReadAllText(_path), PersistenceJsonContext.Default.ScanFindingsFile);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            ServiceLog.Warn($"[scan] findings unreadable, starting empty: {ex.GetType().Name}");
+            ServiceLog.Warn($"[scan] findings unreadable: {ex.GetType().Name}");
+            SetAside();
         }
         _file ??= new ScanFindingsFile();
         return _file;
     }
 
+    // The unreadable file holds the only record of the start types and marks a user may want back: it is renamed, never overwritten.
+    private void SetAside()
+    {
+        try
+        {
+            File.Move(_path, _path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _keepOnDisk = true;
+            ServiceLog.Warn($"[scan] could not set the unreadable findings aside, not writing over it: {ex.GetType().Name}");
+        }
+    }
+
     private void Save(ScanFindingsFile file)
     {
+        if (_keepOnDisk)
+        {
+            return;
+        }
         try
         {
             var dir = Path.GetDirectoryName(_path);

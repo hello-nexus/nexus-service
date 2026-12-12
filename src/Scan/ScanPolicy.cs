@@ -26,6 +26,18 @@ public interface IScanFactsSource
 }
 
 /// <summary>Capabilities and the recommendation, derived from an item at read time so marks and the AI answer take effect at once.</summary>
+/// <summary>The recommendation reason codes the web translates; none carries personal data.</summary>
+public static class ScanReasons
+{
+    public const string CategoryBloat = "category-bloat";
+    public const string CategorySuspicious = "category-suspicious";
+    public const string CategoryOptional = "category-optional";
+    public const string Unused = "unused-60d";
+    public const string UsageUnknown = "usage-unknown";
+    public const string HardwareAbsent = "hardware-absent";
+    public const string NexusReplaces = "nexus-replaces";
+}
+
 public static class ScanPolicy
 {
     public const int UnusedDays = 60;
@@ -44,16 +56,42 @@ public static class ScanPolicy
         ("runtime", new[] { "directx", "visual c", "vcredist", "net runtime", "net desktop runtime", "gameinput", "physx", "openal" }),
     };
 
+    public static bool IsDriverLike(ScanItem item) => item.IsDriver || item.Ai?.Category == "driver-hardware";
+
+    /// <summary>
+    /// Whether a startup entry of this kind may be disabled. A user's own Run entries are always the user's call; anything
+    /// machine-wide (HKLM, tasks, services) is changed as SYSTEM, so it needs a category that says it is dispensable and is
+    /// never done for security software. A driver's services are never touched; its tray and updater helpers may be.
+    /// </summary>
+    public static bool EntryAllowed(ScanItem item, string kind)
+    {
+        var category = item.Ai?.Category;
+        if (item.IsMicrosoft && category != "bloat")
+        {
+            return false;
+        }
+        if (kind is "run-user" or "startup-folder-user")
+        {
+            return true;
+        }
+        if (item.IsSecurity)
+        {
+            return false;
+        }
+        var dispensable = category is "bloat" or "optional" or "suspicious";
+        return kind == "service" ? dispensable && !IsDriverLike(item) : dispensable || category == "driver-hardware";
+    }
+
     public static void ApplyCapabilities(ScanItem item, bool marked)
     {
         var category = item.Ai?.Category;
         var blocked = item.Status != "present" || item.LocalClass == ScanLocalClass.Nexus || item.NeededByGames
-            || marked || category == "essential" || item.IsDriver;
-        var microsoftOk = !item.IsMicrosoft;
-        item.CanUninstall = !blocked && microsoftOk && item.HasUninstaller;
-        item.CanRemoveStoreApp = !blocked && microsoftOk && item.HasStoreApp;
-        item.CanStop = !blocked && microsoftOk && item.HasRunning;
-        item.CanDisableStartup = !blocked && item.HasStartupEntries && (microsoftOk || category == "bloat");
+            || marked || category == "essential";
+        var removable = !blocked && !item.IsMicrosoft && !item.IsSecurity && !IsDriverLike(item);
+        item.CanUninstall = removable && item.HasUninstaller;
+        item.CanRemoveStoreApp = removable && item.HasStoreApp;
+        item.CanStop = removable && item.HasRunning;
+        item.CanDisableStartup = !blocked && item.StartupEntryKinds.Any(k => EntryAllowed(item, k));
     }
 
     public static void ApplyFacts(ScanItem item, IEnumerable<string> names, ScanFacts facts)
@@ -105,43 +143,43 @@ public static class ScanPolicy
     /// <summary>A recommendation only for what the AI calls bloat or suspicious, or an optional app unused for 60 days with no matching hardware and no game depending on it.</summary>
     public static ScanRecommendation? Recommend(ScanItem item, bool marked, long nowMs)
     {
-        if (marked || item.Status != "present" || item.LocalClass is not null || item.NeededByGames || item.Ai is null)
+        if (marked || item.Status != "present" || item.LocalClass is not null || item.NeededByGames || item.IsSecurity || item.Ai is null)
         {
             return null;
         }
         var reasons = new List<string>();
         var category = item.Ai.Category;
-        var unused = item.LastUsedUtcMs is not { } last || nowMs - last > (long)TimeSpan.FromDays(UnusedDays).TotalMilliseconds;
+        // Unknown use (never seen in the history) is not evidence of disuse: small apps are not always recorded.
+        var knownUnused = item.LastUsedUtcMs is { } last && nowMs - last > (long)TimeSpan.FromDays(UnusedDays).TotalMilliseconds;
         switch (category)
         {
             case "bloat":
-                reasons.Add("category-bloat");
+                reasons.Add(ScanReasons.CategoryBloat);
                 break;
             case "suspicious":
-                reasons.Add("category-suspicious");
+                reasons.Add(ScanReasons.CategorySuspicious);
                 break;
-            case "optional" when unused && item.HardwareLink?.Present != true:
-                reasons.Add("category-optional");
-                reasons.Add("unused-60d");
-                reasons.Add("hardware-absent");
+            case "optional" when knownUnused && item.HardwareLink?.Present != true:
+                reasons.Add(ScanReasons.CategoryOptional);
                 break;
             default:
                 return null;
         }
-        if (category is "bloat" or "suspicious")
+        if (knownUnused)
         {
-            if (unused)
-            {
-                reasons.Add("unused-60d");
-            }
-            if (item.HardwareLink?.Present != true)
-            {
-                reasons.Add("hardware-absent");
-            }
+            reasons.Add(ScanReasons.Unused);
+        }
+        else if (item.LastUsedUtcMs is null)
+        {
+            reasons.Add(ScanReasons.UsageUnknown);
+        }
+        if (item.HardwareLink?.Present != true)
+        {
+            reasons.Add(ScanReasons.HardwareAbsent);
         }
         if (item.NexusReplaces)
         {
-            reasons.Add("nexus-replaces");
+            reasons.Add(ScanReasons.NexusReplaces);
         }
         string? action;
         if (item.IsMicrosoft)

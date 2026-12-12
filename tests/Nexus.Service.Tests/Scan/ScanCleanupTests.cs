@@ -29,7 +29,7 @@ public sealed class ScanCleanupTests : IDisposable
     }
 
     private ScanService NewService(FakeScanPlatform platform, IScanExplainTransport? ai = null) =>
-        ScanFixtures.NewService(platform, new ScanFindingsStore(StorePath), ai, () => Interlocked.Add(ref _clock, 10));
+        ScanFixtures.NewService(platform, new ScanFindingsStore(StorePath), ai ?? new FakeTransport { Respond = items => FakeTransport.Answer(items) }, () => Interlocked.Add(ref _clock, 10));
 
     private static async Task<ScanService> Scanned(ScanService service)
     {
@@ -38,9 +38,15 @@ public sealed class ScanCleanupTests : IDisposable
         return service;
     }
 
-    private static async Task<ScanCleanupJobResponse> Run(ScanService service, params (string Key, string Action)[] actions)
+    private static Task<ScanCleanupJobResponse> Run(ScanService service, params (string Key, string Action)[] actions) => RunWith(service, false, actions);
+
+    private static async Task<ScanCleanupJobResponse> RunWith(ScanService service, bool withoutRestorePoint, params (string Key, string Action)[] actions)
     {
-        var started = service.StartCleanup(new ScanCleanupBody { Actions = actions.Select(a => new ScanCleanupAction { Key = a.Key, Action = a.Action }).ToList() });
+        var started = service.StartCleanup(new ScanCleanupBody
+        {
+            Actions = actions.Select(a => new ScanCleanupAction { Key = a.Key, Action = a.Action }).ToList(),
+            ContinueWithoutRestorePoint = withoutRestorePoint,
+        });
         Assert.False(started.Error, started.Msg);
         await service.CurrentCleanup!;
         return service.GetCleanup(started.JobId)!;
@@ -56,7 +62,9 @@ public sealed class ScanCleanupTests : IDisposable
 
         Assert.Equal("done", job.State);
         Assert.All(job.Actions, a => Assert.Equal("done", a.Status));
-        Assert.Equal(new[] { "restore-point", "uninstall:quiet", "remove-store:SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0" }, platform.Calls);
+        Assert.Equal(
+            new[] { "restore-point", "uninstall:quiet", "remove-store:SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0", "capture:Qos", "disable:Qos" },
+            platform.Calls);
         Assert.True(job.RestorePoint!.Created);
         Assert.Contains("Qos", platform.Disabled);
     }
@@ -74,17 +82,35 @@ public sealed class ScanCleanupTests : IDisposable
     }
 
     [Fact]
-    public async Task A_disabled_system_restore_is_reported_and_the_batch_still_runs()
+    public async Task Without_a_restore_point_removals_wait_for_the_user_and_other_actions_still_run()
     {
         var platform = ScanFixtures.SamplePlatform();
         platform.RestorePointCreated = false;
         var service = await Scanned(NewService(platform));
 
-        var job = await Run(service, (Cam, ScanActions.Uninstall));
+        var job = await Run(service, (Cam, ScanActions.Uninstall), (Spotify, ScanActions.RemoveStoreApp), ("|qos.exe", ScanActions.DisableStartup));
 
         Assert.False(job.RestorePoint!.Created);
         Assert.Equal("System Restore is off", job.RestorePoint.Note);
+        Assert.Equal("needs-user", job.Actions[0].Status);
+        Assert.Contains("restore point", job.Actions[0].Message);
+        Assert.Equal("needs-user", job.Actions[1].Status);
+        Assert.Equal("done", job.Actions[2].Status);
+        Assert.Empty(platform.Launched);
+        Assert.DoesNotContain(platform.Calls, c => c.StartsWith("remove-store", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_user_can_continue_without_a_restore_point_explicitly()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        platform.RestorePointCreated = false;
+        var service = await Scanned(NewService(platform));
+
+        var job = await RunWith(service, true, (Cam, ScanActions.Uninstall));
+
         Assert.Equal("done", job.Actions[0].Status);
+        Assert.Single(platform.Launched);
     }
 
     [Fact]
@@ -242,5 +268,87 @@ public sealed class ScanCleanupTests : IDisposable
 
         platform.Gate.Set();
         await service.Current!;
+    }
+
+    [Fact]
+    public async Task A_key_already_in_the_running_job_is_refused_with_a_code_and_the_active_job_is_reported_for_resume()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        var service = await Scanned(NewService(platform));
+        platform.Gate = new ManualResetEventSlim(false);
+
+        var first = service.StartCleanup(new ScanCleanupBody { Actions = new() { new ScanCleanupAction { Key = Cam, Action = ScanActions.Stop } } });
+        var same = service.StartCleanup(new ScanCleanupBody { Actions = new() { new ScanCleanupAction { Key = Cam, Action = ScanActions.Uninstall } } });
+        var other = service.StartCleanup(new ScanCleanupBody { Actions = new() { new ScanCleanupAction { Key = "|qos.exe", Action = ScanActions.DisableStartup } } });
+
+        Assert.Equal(ScanCodes.AlreadyQueued, same.Code);
+        Assert.Equal(first.JobId, same.JobId);
+        Assert.Equal(ScanCodes.CleanupRunning, other.Code);
+        Assert.Equal(first.JobId, service.Findings().ActiveCleanupJobId);
+
+        platform.Gate.Set();
+        await service.CurrentCleanup!;
+        Assert.Null(service.Findings().ActiveCleanupJobId);
+    }
+
+    [Fact]
+    public async Task A_single_uninstall_is_refused_while_that_items_uninstaller_may_still_be_open()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        var service = await Scanned(NewService(platform));
+
+        var first = await service.UninstallAsync(Cam, CancellationToken.None);
+        var second = await service.UninstallAsync(Cam, CancellationToken.None);
+        var cleanup = service.StartCleanup(new ScanCleanupBody { Actions = new() { new ScanCleanupAction { Key = Cam, Action = ScanActions.Uninstall } } });
+
+        Assert.False(first.Error);
+        Assert.True(second.Error);
+        Assert.Equal(ScanCodes.UninstallerRunning, second.Code);
+        Assert.Equal(ScanCodes.UninstallerRunning, cleanup.Code);
+        Assert.Single(platform.Launched);
+    }
+
+    [Fact]
+    public async Task A_failed_batch_uninstall_frees_the_item_for_another_try()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        platform.UninstallCompletes = false;
+        var service = await Scanned(NewService(platform));
+
+        var job = await Run(service, (Cam, ScanActions.Uninstall));
+
+        Assert.Equal(ScanCodes.UninstallerNotFinished, job.Actions[0].Code);
+        Assert.False(service.UninstallerRunning(Cam));
+    }
+
+    [Fact]
+    public async Task Every_failure_carries_a_stable_code_beside_its_message()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        platform.RestorePointCreated = false;
+        platform.LaunchResult = new ScanLaunchResult(false, false, "uninstaller signer does not match the publisher");
+        var service = await Scanned(NewService(platform));
+
+        var job = await Run(service, ("nobody|nothing", ScanActions.Stop), ("microsoft|microsoft edge", ScanActions.Stop), (Cam, ScanActions.Uninstall));
+
+        Assert.Equal(ScanCodes.NotFound, job.Actions[0].Code);
+        Assert.Equal(ScanCodes.RefusedProtected, job.Actions[1].Code);
+        Assert.Equal(ScanCodes.RestorePointFailed, job.Actions[2].Code);
+        Assert.All(job.Actions, a => Assert.False(string.IsNullOrEmpty(a.Message)));
+
+        var forced = await RunWith(service, true, (Cam, ScanActions.Uninstall));
+        Assert.Equal(ScanCodes.UninstallerRefused, forced.Actions[0].Code);
+        Assert.Equal("uninstaller signer does not match the publisher", forced.Actions[0].Message);
+    }
+
+    [Fact]
+    public void The_continue_without_restore_point_flag_has_a_fixed_wire_name()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new ScanCleanupBody { ContinueWithoutRestorePoint = true }, Nexus.Service.Serialization.AppJsonContext.Default.ScanCleanupBody);
+        var back = System.Text.Json.JsonSerializer.Deserialize("""{"actions":[{"key":"k","action":"stop"}],"continueWithoutRestorePoint":true}""", Nexus.Service.Serialization.AppJsonContext.Default.ScanCleanupBody);
+
+        Assert.Contains("\"continueWithoutRestorePoint\":true", json, StringComparison.Ordinal);
+        Assert.True(back!.ContinueWithoutRestorePoint);
+        Assert.Equal("stop", back.Actions![0].Action);
     }
 }

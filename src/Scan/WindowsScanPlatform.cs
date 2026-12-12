@@ -62,6 +62,7 @@ public sealed class WindowsScanPlatform : IScanPlatform
                 UserName = profile is null ? "" : ScanPaths.FileName(profile),
                 MachineName = Environment.MachineName,
                 UserProfile = profile,
+                UserHiveAvailable = sid is not null,
                 WindowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             };
             var tracked = new HashSet<string>(trackedEntries, StringComparer.OrdinalIgnoreCase);
@@ -128,14 +129,36 @@ public sealed class WindowsScanPlatform : IScanPlatform
         }
     }
 
-    public ScanStartupRecordEntry? DisableEntry(ScanEntryRef entry)
+    public ScanStartupRecordEntry? CaptureEntry(ScanEntryRef entry)
     {
         try
         {
             switch (entry.Kind)
             {
                 case "task":
-                    return TaskSchedulerCom.SetEnabled(entry.Id, false) is true ? new ScanStartupRecordEntry { Kind = entry.Kind, Id = entry.Id, PreviousEnabled = true } : null;
+                    return new ScanStartupRecordEntry { Kind = entry.Kind, Id = entry.Id, PreviousEnabled = true };
+                case "service":
+                    return CaptureService(entry);
+                default:
+                    return CaptureApproved(entry);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Platform.ServiceLog.Warn($"[scan] capture failed for {entry.Kind}: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    public bool DisableEntry(ScanEntryRef entry)
+    {
+        try
+        {
+            switch (entry.Kind)
+            {
+                case "task":
+                    // A call that timed out may still have gone through, so the state is read again before answering.
+                    return TaskSchedulerCom.SetEnabled(entry.Id, false) is not null || TaskSchedulerCom.GetEnabled(entry.Id) is false;
                 case "service":
                     return DisableService(entry);
                 default:
@@ -145,7 +168,7 @@ public sealed class WindowsScanPlatform : IScanPlatform
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             Platform.ServiceLog.Warn($"[scan] disable failed for {entry.Kind}: {ex.GetType().Name}");
-            return null;
+            return false;
         }
     }
 
@@ -170,9 +193,10 @@ public sealed class WindowsScanPlatform : IScanPlatform
         }
     }
 
-    public ScanLaunchResult LaunchUninstaller(ScanUninstallPlan plan, string publisher)
+    public ScanLaunchResult LaunchUninstaller(ScanUninstallPlan plan, string machinePublisher)
     {
-        var signer = ScanUninstallRules.IsMsiexec(plan.Exe) ? ScanSignerInfo.Unknown : ReadSigner(plan.Exe);
+        // Read now, not from the scan's cache: the file may have changed since.
+        var signer = ScanUninstallRules.IsMsiexec(plan.Exe) ? ScanSignerInfo.Unknown : ReadSignerUncached(plan.Exe);
         var chainValid = false;
         if (signer.State == ScanSignStates.Signed)
         {
@@ -186,7 +210,8 @@ public sealed class WindowsScanPlatform : IScanPlatform
                 chainValid = false;
             }
         }
-        var (allowed, elevated, reason) = ScanUninstallRules.Decide(plan, signer, chainValid, publisher);
+        var adminOnly = plan.AdminOnlyTarget && IsAdminOnlyPath(plan.Exe);
+        var (allowed, elevated, reason) = ScanUninstallRules.Decide(plan, signer, chainValid, machinePublisher, adminOnly);
         if (!allowed)
         {
             return new ScanLaunchResult(false, false, reason);
@@ -195,6 +220,54 @@ public sealed class WindowsScanPlatform : IScanPlatform
         var ran = UserHelperBootstrapper.RunInUserSession(command, "scan-uninstall", "NexusScanUninstall", elevated);
         return ran ? new ScanLaunchResult(true, elevated, null) : new ScanLaunchResult(false, false, "could not start the uninstaller in the user session");
     }
+
+    public bool IsAdminOnlyPath(string exePath)
+    {
+        try
+        {
+            var roots = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            };
+            var root = roots.FirstOrDefault(r => r.Length > 0 && ScanPaths.IsUnder(exePath, r));
+            if (root is null || !File.Exists(exePath))
+            {
+                return false;
+            }
+            if (!ScanAcl.IsAdminOnly(AceList(new FileInfo(exePath).GetAccessControl(System.Security.AccessControl.AccessControlSections.Access))))
+            {
+                return false;
+            }
+            for (var dir = new DirectoryInfo(ScanPaths.Directory(exePath)); dir is not null; dir = dir.Parent)
+            {
+                if (!ScanAcl.IsAdminOnly(AceList(dir.GetAccessControl(System.Security.AccessControl.AccessControlSections.Access))))
+                {
+                    return false;
+                }
+                if (string.Equals(dir.FullName.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private static List<ScanAce> AceList(System.Security.AccessControl.FileSystemSecurity security) =>
+        security.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier))
+            .Cast<System.Security.AccessControl.FileSystemAccessRule>()
+            .Select(r => new ScanAce(
+                r.IdentityReference.Value,
+                r.AccessControlType == System.Security.AccessControl.AccessControlType.Allow,
+                (int)r.FileSystemRights,
+                r.PropagationFlags.HasFlag(System.Security.AccessControl.PropagationFlags.InheritOnly)))
+            .ToList();
 
     private readonly HashSet<string> _removedPackages = new(StringComparer.OrdinalIgnoreCase);
 
@@ -246,7 +319,7 @@ public sealed class WindowsScanPlatform : IScanPlatform
         return running;
     }
 
-    public int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services)
+    public int Stop(IReadOnlyList<ScanStopTarget> targets, IReadOnlyList<string> services)
     {
         var ended = 0;
         foreach (var name in services)
@@ -256,71 +329,60 @@ public sealed class WindowsScanPlatform : IScanPlatform
                 ended++;
             }
         }
-        foreach (var pid in pids)
+        foreach (var target in targets)
         {
-            if (pid == Environment.ProcessId)
-            {
-                continue;
-            }
             try
             {
-                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                // The handle pins the process that was opened: its start time must be the scanned one, so a reused pid is never touched.
+                using var process = System.Diagnostics.Process.GetProcessById(target.Pid);
+                if (process.StartTime.ToUniversalTime().ToFileTimeUtc() != target.StartTicks
+                    || !string.Equals(OwnNexusExe.ImagePath(target.Pid), target.Path, StringComparison.OrdinalIgnoreCase)
+                    || !InConsoleSession(target.Pid))
+                {
+                    continue;
+                }
                 process.Kill();
                 if (process.WaitForExit(3000))
                 {
                     ended++;
                 }
             }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
             {
             }
         }
         return ended;
     }
 
+    private static readonly TimeSpan RemoverTimeout = TimeSpan.FromSeconds(90);
+
     public ScanLaunchResult RemoveStoreApp(string packageFullName)
     {
-        var profile = ConsoleUserSid.ResolveProfilePath();
         var exe = Environment.ProcessPath;
-        if (!ScanStorePackage.IsValidFullName(packageFullName) || profile is null || exe is null)
+        if (!ScanStorePackage.IsValidFullName(packageFullName) || exe is null)
         {
             return new ScanLaunchResult(false, false, "the package cannot be removed from here");
         }
-        var resultFile = Path.Combine(profile, @"AppData\Local\Temp", "nexus-scan-" + Guid.NewGuid().ToString("N") + ".result");
-        var command = $"\"{exe}\" {ScanAppxRemover.Flag} {packageFullName} \"{resultFile}\"";
-        if (!UserHelperBootstrapper.RunInUserSession(command, "scan-appx", "NexusScanAppx"))
+        var exit = UserSessionProcess.RunAndWait(exe, $"{ScanAppxRemover.Flag} {packageFullName}", RemoverTimeout);
+        switch (exit)
         {
-            return new ScanLaunchResult(false, false, "could not start the remover in the user session");
+            case 0:
+                lock (_removedPackages)
+                {
+                    _removedPackages.Add(packageFullName);
+                }
+                return new ScanLaunchResult(true, false, null);
+            case null:
+                return new ScanLaunchResult(false, false, "could not start the remover in the user session");
+            case ScanAppxRemover.ExitNotInstalled:
+                return new ScanLaunchResult(false, false, "not installed for the signed-in user");
+            case ScanAppxRemover.ExitSystemPackage:
+                return new ScanLaunchResult(false, false, "a system package cannot be removed");
+            case UserSessionProcess.TimedOut:
+                return new ScanLaunchResult(false, false, "the remover did not finish in time");
+            default:
+                return new ScanLaunchResult(false, false, "the package was not removed");
         }
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (File.Exists(resultFile))
-            {
-                string outcome;
-                try
-                {
-                    outcome = File.ReadAllText(resultFile).Trim();
-                    File.Delete(resultFile);
-                }
-                catch (IOException)
-                {
-                    Thread.Sleep(200);
-                    continue;
-                }
-                if (outcome == "ok")
-                {
-                    lock (_removedPackages)
-                    {
-                        _removedPackages.Add(packageFullName);
-                    }
-                    return new ScanLaunchResult(true, false, null);
-                }
-                return new ScanLaunchResult(false, false, outcome.StartsWith("error:", StringComparison.Ordinal) ? outcome[6..] : "the package was not removed");
-            }
-            Thread.Sleep(500);
-        }
-        return new ScanLaunchResult(false, false, "the remover did not answer");
     }
 
     public (bool Created, string? Note) CreateRestorePoint(string description) => SystemRestore.Create(description);
@@ -356,16 +418,16 @@ public sealed class WindowsScanPlatform : IScanPlatform
         {
             using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
             using var root = baseKey.OpenSubKey(UninstallPath);
-            ReadUninstallRoot(inventory, root, ct);
+            ReadUninstallRoot(inventory, root, fromMachine: true, ct);
         }
         if (sid is not null)
         {
             using var root = Registry.Users.OpenSubKey($@"{sid}\{UserUninstallPath}");
-            ReadUninstallRoot(inventory, root, ct);
+            ReadUninstallRoot(inventory, root, fromMachine: false, ct);
         }
     }
 
-    private static void ReadUninstallRoot(ScanInventory inventory, RegistryKey? root, CancellationToken ct)
+    private static void ReadUninstallRoot(ScanInventory inventory, RegistryKey? root, bool fromMachine, CancellationToken ct)
     {
         if (root is null)
         {
@@ -405,6 +467,9 @@ public sealed class WindowsScanPlatform : IScanPlatform
                 IsStoreApp: false)
             {
                 QuietUninstallString = key.GetValue("QuietUninstallString") as string,
+                FromMachine = fromMachine,
+                RegistryKeyName = name,
+                WindowsInstaller = key.GetValue("WindowsInstaller") is int msi && msi == 1,
                 DiskMb = key.GetValue("EstimatedSize") is int kb && kb > 0 ? Math.Round(kb / 1024.0, 1) : null,
             });
         }
@@ -553,6 +618,18 @@ public sealed class WindowsScanPlatform : IScanPlatform
     private static bool IsApproved(RegistryKey? approved, string name) =>
         approved?.GetValue(name) is not byte[] record || record.Length == 0 || (record[0] & 1) == 0;
 
+    // Windows' own task folders are skipped except the ones that only carry promotions and feedback prompts; those are disable-only.
+    private static readonly string[] PromoTaskFolders =
+    {
+        @"Microsoft\Windows\SoftLanding", @"Microsoft\Windows\ContentDeliveryManager", @"Microsoft\Windows\Feedback\Siuf",
+    };
+
+    private static bool IsPromoFolder(string relative) =>
+        PromoTaskFolders.Any(p => relative.Equals(p, StringComparison.OrdinalIgnoreCase) || relative.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase));
+
+    private static bool LeadsToPromoFolder(string relative) =>
+        PromoTaskFolders.Any(p => p.StartsWith(relative + "\\", StringComparison.OrdinalIgnoreCase));
+
     private static void ReadTasks(ScanInventory inventory, HashSet<string> tracked, CancellationToken ct)
     {
         var root = Path.Combine(Environment.SystemDirectory, "Tasks");
@@ -566,14 +643,22 @@ public sealed class WindowsScanPlatform : IScanPlatform
         {
             ct.ThrowIfCancellationRequested();
             var dir = pending.Pop();
+            var dirRelative = dir == root ? "" : Path.GetRelativePath(root, dir);
             try
             {
                 foreach (var sub in Directory.EnumerateDirectories(dir))
                 {
-                    if (!(dir == root && Path.GetFileName(sub).Equals("Microsoft", StringComparison.OrdinalIgnoreCase)))
+                    var relative = Path.GetRelativePath(root, sub);
+                    var windowsOwn = relative.Equals("Microsoft", StringComparison.OrdinalIgnoreCase) || relative.StartsWith(@"Microsoft\", StringComparison.OrdinalIgnoreCase);
+                    if (!windowsOwn || IsPromoFolder(relative) || LeadsToPromoFolder(relative))
                     {
                         pending.Push(sub);
                     }
+                }
+                var windowsFolder = dirRelative.Equals("Microsoft", StringComparison.OrdinalIgnoreCase) || dirRelative.StartsWith(@"Microsoft\", StringComparison.OrdinalIgnoreCase);
+                if (windowsFolder && !IsPromoFolder(dirRelative))
+                {
+                    continue;
                 }
                 foreach (var file in Directory.EnumerateFiles(dir))
                 {
@@ -631,7 +716,8 @@ public sealed class WindowsScanPlatform : IScanPlatform
             {
                 display = name;
             }
-            inventory.Services.Add(new ScanServiceEntry(name, display, image, start == ServiceStartAuto, system));
+            var protectedLaunch = key.GetValue("LaunchProtected") is int launch && launch != 0;
+            inventory.Services.Add(new ScanServiceEntry(name, display, image, start == ServiceStartAuto, system, protectedLaunch));
         }
     }
 
@@ -642,7 +728,31 @@ public sealed class WindowsScanPlatform : IScanPlatform
         {
             ct.ThrowIfCancellationRequested();
             parents.TryGetValue(seed.Pid, out var parent);
-            inventory.Processes.Add(new ScanProcessEntry(seed.Pid, parent, seed.Name, OwnNexusExe.ImagePath(seed.Pid), seed.MemoryMb));
+            inventory.Processes.Add(new ScanProcessEntry(
+                seed.Pid, parent, seed.Name, OwnNexusExe.ImagePath(seed.Pid), seed.MemoryMb, StartTicksOf(seed.Pid), InConsoleSession(seed.Pid)));
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
+
+    private static bool InConsoleSession(int pid) =>
+        ProcessIdToSessionId((uint)pid, out var session) && session == WTSGetActiveConsoleSessionId();
+
+    private static long StartTicksOf(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return process.StartTime.ToUniversalTime().ToFileTimeUtc();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return 0;
         }
     }
 
@@ -666,7 +776,7 @@ public sealed class WindowsScanPlatform : IScanPlatform
         }
     }
 
-    private static ScanStartupRecordEntry? DisableApproved(ScanEntryRef entry)
+    private static ScanStartupRecordEntry? CaptureApproved(ScanEntryRef entry)
     {
         var (root, path, owns) = ApprovedLocation(entry.Kind);
         if (root is null)
@@ -675,23 +785,40 @@ public sealed class WindowsScanPlatform : IScanPlatform
         }
         try
         {
-            using var approved = root.CreateSubKey(path, writable: true);
-            if (approved is null)
-            {
-                return null;
-            }
-            var previous = approved.GetValue(entry.Id);
-            approved.SetValue(entry.Id, DisabledRecord(), RegistryValueKind.Binary);
-            if (approved.GetValue(entry.Id) is not byte[] now || now.Length == 0 || (now[0] & 1) == 0)
-            {
-                return null;
-            }
+            using var approved = root.OpenSubKey(path);
+            var previous = approved?.GetValue(entry.Id);
             return new ScanStartupRecordEntry
             {
                 Kind = entry.Kind,
                 Id = entry.Id,
                 PreviousApproved = previous is byte[] bytes ? Convert.ToBase64String(bytes) : null,
             };
+        }
+        finally
+        {
+            if (owns)
+            {
+                root.Dispose();
+            }
+        }
+    }
+
+    private static bool DisableApproved(ScanEntryRef entry)
+    {
+        var (root, path, owns) = ApprovedLocation(entry.Kind);
+        if (root is null)
+        {
+            return false;
+        }
+        try
+        {
+            using var approved = root.CreateSubKey(path, writable: true);
+            if (approved is null)
+            {
+                return false;
+            }
+            approved.SetValue(entry.Id, DisabledRecord(), RegistryValueKind.Binary);
+            return approved.GetValue(entry.Id) is byte[] now && now.Length > 0 && (now[0] & 1) == 1;
         }
         finally
         {
@@ -744,7 +871,7 @@ public sealed class WindowsScanPlatform : IScanPlatform
         return record;
     }
 
-    private static ScanStartupRecordEntry? DisableService(ScanEntryRef entry)
+    private static ScanStartupRecordEntry? CaptureService(ScanEntryRef entry)
     {
         using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key = machine.OpenSubKey($@"{ServicesPath}\{entry.Id}");
@@ -752,15 +879,21 @@ public sealed class WindowsScanPlatform : IScanPlatform
         {
             return null;
         }
-        var delayed = key.GetValue("DelayedAutostart") is int d && d == 1;
+        return new ScanStartupRecordEntry
+        {
+            Kind = entry.Kind, Id = entry.Id, PreviousStart = start, PreviousDelayed = key.GetValue("DelayedAutostart") is int d && d == 1,
+        };
+    }
+
+    private static bool DisableService(ScanEntryRef entry)
+    {
         if (!ServiceConfig.SetStart(entry.Id, ServiceStartDemand))
         {
-            return null;
+            return false;
         }
+        using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var after = machine.OpenSubKey($@"{ServicesPath}\{entry.Id}");
-        return after?.GetValue("Start") is int now && now == ServiceStartDemand
-            ? new ScanStartupRecordEntry { Kind = entry.Kind, Id = entry.Id, PreviousStart = start, PreviousDelayed = delayed }
-            : null;
+        return after?.GetValue("Start") is int now && now == ServiceStartDemand;
     }
 
     private static bool RestoreService(ScanStartupRecordEntry record)
@@ -937,8 +1070,13 @@ internal static unsafe class TaskSchedulerCom
     [DllImport("ole32.dll", ExactSpelling = true)]
     private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, int context, ref Guid iid, out IntPtr instance);
 
+    /// <summary>Reads a task's Enabled flag; null when the task could not be reached in time.</summary>
+    public static bool? GetEnabled(string taskPath) => Invoke(taskPath, null);
+
     /// <summary>Sets a task's Enabled flag and returns what it was before; null when the task could not be reached.</summary>
-    public static bool? SetEnabled(string taskPath, bool enabled)
+    public static bool? SetEnabled(string taskPath, bool enabled) => Invoke(taskPath, enabled);
+
+    private static bool? Invoke(string taskPath, bool? enabled)
     {
         bool? previous = null;
         var thread = new Thread(() =>
@@ -960,7 +1098,7 @@ internal static unsafe class TaskSchedulerCom
         return thread.Join(CallTimeout) ? previous : null;
     }
 
-    private static bool? Run(string taskPath, bool enabled)
+    private static bool? Run(string taskPath, bool? enabled)
     {
         _ = CoInitializeEx(IntPtr.Zero, 0x0);
         try
@@ -1015,14 +1153,17 @@ internal static unsafe class TaskSchedulerCom
                         {
                             return null;
                         }
-                        var putEnabled = (delegate* unmanaged[Stdcall]<IntPtr, short, int>)Slot(task, SlotPutEnabled);
-                        if (putEnabled(task, (short)(enabled ? -1 : 0)) < 0)
+                        if (enabled is { } want)
                         {
-                            return null;
-                        }
-                        if (getEnabled(task, out var after) < 0 || (after != 0) != enabled)
-                        {
-                            return null;
+                            var putEnabled = (delegate* unmanaged[Stdcall]<IntPtr, short, int>)Slot(task, SlotPutEnabled);
+                            if (putEnabled(task, (short)(want ? -1 : 0)) < 0)
+                            {
+                                return null;
+                            }
+                            if (getEnabled(task, out var after) < 0 || (after != 0) != want)
+                            {
+                                return null;
+                            }
                         }
                         return current != 0;
                     }
@@ -1083,7 +1224,39 @@ internal static unsafe class SystemRestore
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetRestorePoint(ref RestorePointInfo info, out StateMgrStatus status);
 
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoInitializeEx(IntPtr reserved, uint flags);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern void CoUninitialize();
+
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(90);
+
+    /// <summary>The restore point API talks to the System Restore service over COM, so it runs on a thread that has initialized COM.</summary>
     public static (bool Created, string? Note) Create(string description)
+    {
+        (bool Created, string? Note) result = (false, "System Restore did not answer");
+        var thread = new Thread(() =>
+        {
+            _ = CoInitializeEx(IntPtr.Zero, 0x0);
+            try
+            {
+                result = CreateOnThisThread(description);
+            }
+            finally
+            {
+                CoUninitialize();
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start();
+        return thread.Join(Timeout) ? result : (false, "System Restore did not answer");
+    }
+
+    private static (bool Created, string? Note) CreateOnThisThread(string description)
     {
         try
         {
@@ -1113,52 +1286,166 @@ internal static unsafe class SystemRestore
     }
 }
 
-/// <summary>Runs in the signed-in user's session: removes one Store package for that user only and reports the outcome in a file.</summary>
+/// <summary>Runs in the signed-in user's session: removes one Store package for that user only and answers with its exit code.</summary>
 [SupportedOSPlatform("windows")]
 internal static class ScanAppxRemover
 {
     public const string Flag = "--scan-remove-appx";
+    public const int ExitFailed = 1;
+    public const int ExitInvalid = 2;
+    public const int ExitNotInstalled = 3;
+    public const int ExitSystemPackage = 4;
 
     public static int Run(string[] args)
     {
-        if (args.Length < 3 || !ScanStorePackage.IsValidFullName(args[1])
-            || !Path.GetFileName(args[2]).StartsWith("nexus-scan-", StringComparison.Ordinal) || !args[2].EndsWith(".result", StringComparison.Ordinal))
+        if (args.Length < 2 || !ScanStorePackage.IsValidFullName(args[1]))
         {
-            return 2;
+            return ExitInvalid;
         }
-        string outcome;
         try
         {
             var manager = new Windows.Management.Deployment.PackageManager();
             var package = manager.FindPackageForUser(string.Empty, args[1]);
             if (package is null)
             {
-                outcome = "error:not installed for this user";
+                return ExitNotInstalled;
             }
-            else if (package.IsFramework || package.SignatureKind == Windows.ApplicationModel.PackageSignatureKind.System
+            if (package.IsFramework || package.SignatureKind == Windows.ApplicationModel.PackageSignatureKind.System
                 || package.Id.Publisher.Contains("Microsoft", StringComparison.OrdinalIgnoreCase))
             {
-                outcome = "error:system package";
+                return ExitSystemPackage;
             }
-            else
-            {
-                var result = manager.RemovePackageAsync(args[1], Windows.Management.Deployment.RemovalOptions.None).AsTask().GetAwaiter().GetResult();
-                outcome = result.ExtendedErrorCode is { } error ? "error:removal failed (0x" + error.HResult.ToString("X8") + ")" : "ok";
-            }
+            var result = manager.RemovePackageAsync(args[1], Windows.Management.Deployment.RemovalOptions.None).AsTask().GetAwaiter().GetResult();
+            return result.ExtendedErrorCode is null ? 0 : ExitFailed;
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException)
         {
-            outcome = "error:" + ex.GetType().Name;
+            return ExitFailed;
         }
+    }
+}
+
+/// <summary>Starts a process in the signed-in user's session with that user's own token and waits for it on its handle.</summary>
+[SupportedOSPlatform("windows")]
+internal static class UserSessionProcess
+{
+    public const int TimedOut = -2;
+    private const uint CreateUnicodeEnvironment = 0x400;
+    private const uint CreateNoWindow = 0x08000000;
+    private const uint WaitObject0 = 0;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int Cb;
+        public string? Reserved;
+        public string? Desktop;
+        public string? Title;
+        public int X;
+        public int Y;
+        public int XSize;
+        public int YSize;
+        public int XCountChars;
+        public int YCountChars;
+        public int FillAttribute;
+        public int Flags;
+        public short ShowWindow;
+        public short Reserved2Size;
+        public IntPtr Reserved2;
+        public IntPtr StdInput;
+        public IntPtr StdOutput;
+        public IntPtr StdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation
+    {
+        public IntPtr Process;
+        public IntPtr Thread;
+        public int ProcessId;
+        public int ThreadId;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQueryUserToken(uint sessionId, out IntPtr token);
+
+    [DllImport("userenv.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateEnvironmentBlock(out IntPtr environment, IntPtr token, [MarshalAs(UnmanagedType.Bool)] bool inherit);
+
+    [DllImport("userenv.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyEnvironmentBlock(IntPtr environment);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessAsUserW(
+        IntPtr token, string? application, System.Text.StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, IntPtr environment, string? directory, ref StartupInfo startup, out ProcessInformation process);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(IntPtr handle, out uint exitCode);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr handle, uint exitCode);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    /// <summary>The exit code, <see cref="TimedOut"/> when the process was ended after the timeout, or null when it could not be started.</summary>
+    public static int? RunAndWait(string exe, string arguments, TimeSpan timeout)
+    {
+        var session = WTSGetActiveConsoleSessionId();
+        if (session == 0xFFFFFFFF || !WTSQueryUserToken(session, out var token) || token == IntPtr.Zero)
+        {
+            return null;
+        }
+        var environment = IntPtr.Zero;
         try
         {
-            File.WriteAllText(args[2], outcome);
+            if (!CreateEnvironmentBlock(out environment, token, false))
+            {
+                environment = IntPtr.Zero;
+            }
+            var startup = new StartupInfo { Cb = Marshal.SizeOf<StartupInfo>(), Desktop = @"winsta0\default" };
+            var command = new System.Text.StringBuilder($"\"{exe}\" {arguments}");
+            if (!CreateProcessAsUserW(token, null, command, IntPtr.Zero, IntPtr.Zero, false, CreateUnicodeEnvironment | CreateNoWindow, environment, null, ref startup, out var info))
+            {
+                return null;
+            }
+            try
+            {
+                if (WaitForSingleObject(info.Process, (uint)timeout.TotalMilliseconds) != WaitObject0)
+                {
+                    TerminateProcess(info.Process, 1);
+                    return TimedOut;
+                }
+                return GetExitCodeProcess(info.Process, out var code) ? (int)code : null;
+            }
+            finally
+            {
+                CloseHandle(info.Thread);
+                CloseHandle(info.Process);
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        finally
         {
-            return 1;
+            if (environment != IntPtr.Zero)
+            {
+                DestroyEnvironmentBlock(environment);
+            }
+            CloseHandle(token);
         }
-        return outcome == "ok" ? 0 : 1;
     }
 }
 #endif

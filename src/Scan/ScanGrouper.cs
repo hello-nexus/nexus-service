@@ -17,6 +17,8 @@ public sealed class ScanGroup
     public List<ScanProgram> Programs { get; } = new();
     public HashSet<string> ProcessNames { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<ScanProcessEntry> Processes { get; } = new();
+    public List<ScanStopTarget> StopTargets { get; } = new();
+    public string? UserProfile { get; set; }
     public bool IsNexus { get; set; }
     public bool IsMicrosoft { get; set; }
     public bool Protected => IsNexus || IsMicrosoft;
@@ -36,6 +38,9 @@ public static class ScanGrouper
         public readonly List<ScanProgram> Programs = new();
         public readonly List<(ScanEntryRef Ref, ScanSource Source, string? Target, bool UserAuthored, bool Startup, string Label)> Entries = new();
         public readonly List<string> Paths = new();
+        public readonly HashSet<string> Registered = new(StringComparer.OrdinalIgnoreCase);
+        public bool MicrosoftEntry;
+        public bool LaunchProtected;
         public readonly List<ScanProcessEntry> Processes = new();
         public bool SystemContext;
         public string? ServiceName;
@@ -69,6 +74,7 @@ public static class ScanGrouper
             if (icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && ScanPaths.IsRooted(icon) && !ScanPaths.IsUnder(icon, windir))
             {
                 b.Paths.Add(icon);
+                b.Registered.Add(icon);
             }
         }
 
@@ -135,13 +141,17 @@ public static class ScanGrouper
             if (target is not null)
             {
                 b.Paths.Add(target);
+                b.Registered.Add(target);
             }
         }
 
         foreach (var task in inv.Tasks)
         {
-            var target = ScanPaths.EffectiveTarget(Expand(task.Command, inv), Expand(task.Arguments, inv));
-            if (target is not null && ScanPaths.IsUnder(target, windir))
+            var target = task.Command.StartsWith("comhandler:", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : ScanPaths.EffectiveTarget(Expand(task.Command, inv), Expand(task.Arguments, inv));
+            var inMicrosoftFolder = task.FullPath.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase);
+            if (target is not null && ScanPaths.IsUnder(target, windir) && !inMicrosoftFolder)
             {
                 continue;
             }
@@ -157,9 +167,11 @@ public static class ScanGrouper
             var authored = byUser || (target is not null && IsUserPath(target, inv));
             b.Entries.Add((new ScanEntryRef("task", task.FullPath, task.Enabled), new ScanSource { Kind = ScanSourceKinds.Task, Detail = "Scheduled task: " + task.FullPath, Enabled = task.Enabled }, target, authored, true, name));
             b.SystemContext |= task.RunsAsSystem;
-            if (target is not null)
+            b.MicrosoftEntry |= inMicrosoftFolder;
+            if (target is not null && !inMicrosoftFolder)
             {
                 b.Paths.Add(target);
+                b.Registered.Add(target);
             }
         }
 
@@ -177,6 +189,8 @@ public static class ScanGrouper
             }
             b.Entries.Add((new ScanEntryRef("service", svc.Name, svc.Enabled), new ScanSource { Kind = ScanSourceKinds.Service, Detail = "Service: " + svc.Name, Enabled = svc.Enabled }, target, false, true, svc.DisplayName));
             b.SystemContext |= svc.RunsAsSystem;
+            b.LaunchProtected |= svc.LaunchProtected;
+            b.Registered.Add(target);
             b.ServiceName ??= svc.Name;
             if (b.Unowned)
             {
@@ -221,7 +235,7 @@ public static class ScanGrouper
         return merged.Values.ToList();
     }
 
-    private static void MergeInto(ScanGroup into, ScanGroup other)
+    internal static void MergeInto(ScanGroup into, ScanGroup other)
     {
         into.Entries.AddRange(other.Entries);
         into.Programs.AddRange(other.Programs);
@@ -232,12 +246,28 @@ public static class ScanGrouper
         into.Item.HasUninstaller |= other.Item.HasUninstaller;
         into.Item.HasStoreApp |= other.Item.HasStoreApp;
         into.Item.HasRunning |= other.Item.HasRunning;
+        into.Item.IsDriver |= other.Item.IsDriver;
+        into.Item.IsMicrosoft |= other.Item.IsMicrosoft;
+        into.Item.IsSecurity |= other.Item.IsSecurity;
+        into.Item.UserScoped |= other.Item.UserScoped;
+        into.Item.RunsAsSystem |= other.Item.RunsAsSystem;
+        into.Item.MissingFile |= other.Item.MissingFile;
+        into.Item.StartupEntryKinds = into.Item.StartupEntryKinds.Union(other.Item.StartupEntryKinds).ToList();
+        into.Item.LocalClass = MostProtective(into.Item.LocalClass, other.Item.LocalClass);
+        into.IsNexus |= other.IsNexus;
+        into.IsMicrosoft |= other.IsMicrosoft;
         into.Processes.AddRange(other.Processes);
+        into.StopTargets.AddRange(other.StopTargets);
         foreach (var n in other.ProcessNames)
         {
             into.ProcessNames.Add(n);
         }
     }
+
+    private static string? MostProtective(string? a, string? b) =>
+        a == ScanLocalClass.Nexus || b == ScanLocalClass.Nexus ? ScanLocalClass.Nexus
+        : a == ScanLocalClass.Yours || b == ScanLocalClass.Yours ? ScanLocalClass.Yours
+        : null;
 
     private static ScanGroup Finish(Builder b, ScanInventory inv, IScanPlatform platform, Dictionary<int, string> names)
     {
@@ -269,7 +299,8 @@ public static class ScanGrouper
         var key = hasProgram ? b.Key : ScanKey.ForUnowned(signer.Signer, exeName, name);
         var startupEntries = b.Entries.Where(e => e.Startup).ToList();
 
-        var microsoft = ScanKey.NormalizePublisher(publisher).Contains("microsoft", StringComparison.Ordinal)
+        var microsoft = b.MicrosoftEntry
+            || ScanKey.NormalizePublisher(publisher).Contains("microsoft", StringComparison.Ordinal)
             || ScanKey.NormalizePublisher(signer.Signer).Contains("microsoft", StringComparison.Ordinal)
             || paths.Any(p => ScanPaths.IsUnder(p, windir));
         var nexus = paths.Any(platform.IsOwnExecutable)
@@ -323,11 +354,16 @@ public static class ScanGrouper
         item.MissingFile = b.Entries.Any(e => e.Target is { } t && ScanPaths.IsRooted(t) && !t.Contains('%', StringComparison.Ordinal) && !platform.FileExists(t));
         item.Orphan = !hasProgram && startupEntries.Count > 0 && !microsoft && !nexus && !yours;
         item.IsMicrosoft = microsoft;
-        item.IsDriver = b.Programs.Any(p => p.Name.Contains("driver", StringComparison.OrdinalIgnoreCase));
+        item.IsSecurity = b.LaunchProtected || ScanSecurityVendors.IsSecurityVendor(publisher, signer.Signer, name);
+        item.IsDriver = b.Programs.Any(IsDriverProgram)
+            || (b.Entries.Any(e => e.Ref.Kind == "service") && ScanSecurityVendors.IsDriverVendor(publisher, signer.Signer));
+        item.StartupEntryKinds = startupEntries.Select(e => e.Ref.Kind).Distinct(StringComparer.Ordinal).ToList();
+        item.UserScoped = b.Entries.Any(e => e.Ref.Kind is "run-user" or "startup-folder-user") || b.Programs.Any(p => !p.IsStoreApp && !p.FromMachine);
         item.HasStartupEntries = startupEntries.Count > 0;
         item.HasUninstaller = b.Programs.Any(p => !p.IsStoreApp && (!string.IsNullOrWhiteSpace(p.UninstallString) || !string.IsNullOrWhiteSpace(p.QuietUninstallString)));
         item.HasStoreApp = b.Programs.Any(p => p.IsStoreApp && !string.IsNullOrEmpty(p.PackageFullName));
-        item.HasRunning = b.Processes.Count > 0 || b.Entries.Any(e => e.Ref.Kind == "service");
+        var stopTargets = StopTargetsOf(b, inv);
+        item.HasRunning = stopTargets.Count > 0 || b.Entries.Any(e => e.Ref.Kind == "service");
         var disk = b.Programs.Where(p => p.DiskMb is > 0).Select(p => p.DiskMb!.Value).ToList();
         item.DiskMb = disk.Count > 0 ? Math.Round(disk.Max(), 1) : null;
 
@@ -339,6 +375,8 @@ public static class ScanGrouper
 
         var group = new ScanGroup(item) { IsNexus = nexus, IsMicrosoft = microsoft };
         group.Processes.AddRange(b.Processes);
+        group.StopTargets.AddRange(stopTargets);
+        group.UserProfile = inv.UserProfile;
         group.Entries.AddRange(b.Entries.Select(e => e.Ref));
         group.Programs.AddRange(b.Programs);
         foreach (var p in b.Processes)
@@ -346,6 +384,39 @@ public static class ScanGrouper
             group.ProcessNames.Add(p.Name);
         }
         return group;
+    }
+
+    private static bool IsDriverProgram(ScanProgram p) =>
+        p.Name.Contains("driver", StringComparison.OrdinalIgnoreCase)
+        || new[] { p.UninstallString, p.QuietUninstallString, p.InstallLocation, p.IconPath }.Any(v =>
+            v is not null && (v.Contains("DriverStore", StringComparison.OrdinalIgnoreCase) || v.Contains("DrvInst", StringComparison.OrdinalIgnoreCase)
+                || v.Contains("DIFxApp", StringComparison.OrdinalIgnoreCase) || v.Contains("pnputil", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Only processes whose exact image is one the product registered, or that sit beside one, in the user's session; a folder with no registered exe claims nothing.</summary>
+    private static List<ScanStopTarget> StopTargetsOf(Builder b, ScanInventory inv)
+    {
+        var registeredDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var exe in b.Registered)
+        {
+            var dir = ScanPaths.Directory(exe);
+            if (!ScanPaths.IsGenericFolder(dir))
+            {
+                registeredDirs.Add(dir);
+            }
+        }
+        var targets = new List<ScanStopTarget>();
+        foreach (var p in b.Processes)
+        {
+            if (p.Path is null || !p.InUserSession || p.StartTicks == 0 || p.Pid == Environment.ProcessId)
+            {
+                continue;
+            }
+            if (b.Registered.Contains(p.Path) || registeredDirs.Contains(ScanPaths.Directory(p.Path)))
+            {
+                targets.Add(new ScanStopTarget(p.Pid, p.Path, p.StartTicks));
+            }
+        }
+        return targets;
     }
 
     private static void AddKind(ScanItem item, bool present, string kind)

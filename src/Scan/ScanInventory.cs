@@ -7,6 +7,10 @@ public sealed record ScanProgram(
     string Name, string Publisher, string? InstallLocation, string? UninstallString, string? IconPath, bool IsStoreApp)
 {
     public string? QuietUninstallString { get; init; }
+    /// <summary>Read from the machine-wide hive, which only an administrator writes.</summary>
+    public bool FromMachine { get; init; }
+    public string? RegistryKeyName { get; init; }
+    public bool WindowsInstaller { get; init; }
     public double? DiskMb { get; init; }
     public string? PackageFullName { get; init; }
 }
@@ -17,11 +21,14 @@ public sealed record ScanRunEntry(string Kind, string Id, string Command, bool E
 public sealed record ScanTaskEntry(
     string FullPath, string Author, string Command, string Arguments, bool Enabled, bool RunsAsSystem);
 
-public sealed record ScanServiceEntry(string Name, string DisplayName, string ImagePath, bool Enabled, bool RunsAsSystem);
+public sealed record ScanServiceEntry(string Name, string DisplayName, string ImagePath, bool Enabled, bool RunsAsSystem, bool LaunchProtected = false);
 
 public sealed record ScanProcessSeed(int Pid, string Name, double MemoryMb);
 
-public sealed record ScanProcessEntry(int Pid, int ParentPid, string Name, string? Path, double MemoryMb);
+public sealed record ScanProcessEntry(int Pid, int ParentPid, string Name, string? Path, double MemoryMb, long StartTicks = 0, bool InUserSession = true);
+
+/// <summary>A process the item may stop: the exact image and start time it had when scanned.</summary>
+public sealed record ScanStopTarget(int Pid, string Path, long StartTicks);
 
 public sealed class ScanInventory
 {
@@ -33,6 +40,8 @@ public sealed class ScanInventory
     public string UserName { get; init; } = "";
     public string MachineName { get; init; } = "";
     public string? UserProfile { get; init; }
+    /// <summary>False when no user is signed in, so per-user registry sources could not be read.</summary>
+    public bool UserHiveAvailable { get; init; } = true;
     public string WindowsDir { get; init; } = @"C:\Windows";
 }
 
@@ -45,7 +54,8 @@ public sealed record ScanSignerInfo(string State, string? Signer)
 /// <summary>A startup entry of one item: its kind and id as the platform acts on them.</summary>
 public sealed record ScanEntryRef(string Kind, string Id, bool Enabled);
 
-public sealed record ScanUninstallPlan(string Exe, string Arguments, bool ProtectedLocation, bool Quiet = false);
+/// <summary>FromMachine is true only when the registration came from the machine-wide hive; AdminOnlyTarget is true when the exe sits in an administrator-only folder.</summary>
+public sealed record ScanUninstallPlan(string Exe, string Arguments, bool AdminOnlyTarget, bool Quiet = false, bool FromMachine = false);
 
 public sealed record ScanLaunchResult(bool Launched, bool Elevated, string? Reason);
 
@@ -62,12 +72,16 @@ public interface IScanPlatform
 
     bool IsOwnExecutable(string path);
 
-    /// <summary>Turns one enabled entry off and returns what it held before; null when it could not be turned off.</summary>
-    ScanStartupRecordEntry? DisableEntry(ScanEntryRef entry);
+    /// <summary>What the entry holds now, read before anything changes so the undo record exists first.</summary>
+    ScanStartupRecordEntry? CaptureEntry(ScanEntryRef entry);
+
+    /// <summary>Turns one enabled entry off; true only when a re-read confirms it is off.</summary>
+    bool DisableEntry(ScanEntryRef entry);
 
     bool RestoreEntry(ScanStartupRecordEntry record);
 
     ScanLaunchResult LaunchUninstaller(ScanUninstallPlan plan, string publisher);
+
 
     /// <summary>Whether a registered program or Store package is still installed.</summary>
     bool IsInstalled(ScanProgram program);
@@ -75,8 +89,11 @@ public interface IScanPlatform
     /// <summary>The subset of <paramref name="pids"/> still running.</summary>
     IReadOnlyCollection<int> RunningOf(IReadOnlyList<int> pids);
 
-    /// <summary>Ends the processes and stops the services; returns how many of each were ended.</summary>
-    int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services);
+    /// <summary>Whether the folder chain and file of an administrator-run target can only be written by administrators.</summary>
+    bool IsAdminOnlyPath(string exePath);
+
+    /// <summary>Ends the targets that still match their recorded image and start time and sit in the signed-in user's session, and stops the services; returns how many were ended.</summary>
+    int Stop(IReadOnlyList<ScanStopTarget> targets, IReadOnlyList<string> services);
 
     /// <summary>Removes one Store package for the signed-in user only and waits for the outcome.</summary>
     ScanLaunchResult RemoveStoreApp(string packageFullName);
@@ -97,7 +114,11 @@ public sealed class UnsupportedScanPlatform : IScanPlatform
 
     public bool IsOwnExecutable(string path) => false;
 
-    public ScanStartupRecordEntry? DisableEntry(ScanEntryRef entry) => null;
+    public ScanStartupRecordEntry? CaptureEntry(ScanEntryRef entry) => null;
+
+    public bool DisableEntry(ScanEntryRef entry) => false;
+
+    public bool IsAdminOnlyPath(string exePath) => false;
 
     public bool RestoreEntry(ScanStartupRecordEntry record) => false;
 
@@ -107,7 +128,7 @@ public sealed class UnsupportedScanPlatform : IScanPlatform
 
     public IReadOnlyCollection<int> RunningOf(IReadOnlyList<int> pids) => System.Array.Empty<int>();
 
-    public int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services) => 0;
+    public int Stop(IReadOnlyList<ScanStopTarget> targets, IReadOnlyList<string> services) => 0;
 
     public ScanLaunchResult RemoveStoreApp(string packageFullName) => new(false, false, "unsupported");
 

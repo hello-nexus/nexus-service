@@ -42,6 +42,27 @@ public static class ScanLocalClass
     public const string Yours = "yours";
 }
 
+/// <summary>Stable result codes the web translates; the English message beside each is only a fallback.</summary>
+public static class ScanCodes
+{
+    public const string RestorePointFailed = "restore-point-failed";
+    public const string RefusedProtected = "refused-protected";
+    public const string NotFound = "not-found";
+    public const string UninstallerRunning = "uninstaller-running";
+    public const string UninstallerRefused = "uninstaller-refused";
+    public const string UninstallerNotFinished = "uninstaller-not-finished";
+    public const string NothingStopped = "nothing-stopped";
+    public const string StartupPartial = "startup-partial";
+    public const string StorePackageInvalid = "store-package-invalid";
+    public const string StoreRemoveFailed = "store-remove-failed";
+    public const string AlreadyQueued = "already-queued";
+    public const string CleanupRunning = "cleanup-running";
+    public const string ScanRunning = "scan-running";
+    public const string Unsupported = "unsupported";
+    public const string Invalid = "invalid-request";
+    public const string Unexpected = "unexpected";
+}
+
 public static class ScanSignStates
 {
     public const string Signed = "signed";
@@ -102,6 +123,12 @@ public sealed class ScanItem
     public bool NeededByGames { get; set; }
     public bool IsMicrosoft { get; set; }
     public bool IsDriver { get; set; }
+    /// <summary>Antivirus, EDR, firewall, VPN or backup software, or an item with a protected service: never changed at machine level.</summary>
+    public bool IsSecurity { get; set; }
+    /// <summary>Some of its sources live in the signed-in user's registry hive, so it cannot be judged gone without that hive.</summary>
+    public bool UserScoped { get; set; }
+    /// <summary>The kinds of its startup entries (run-user, run-machine, task, service and so on).</summary>
+    public List<string> StartupEntryKinds { get; set; } = new();
     /// <summary>What the scan found the item has; the can* flags below add the policy on top at read time.</summary>
     public bool HasStartupEntries { get; set; }
     public bool HasUninstaller { get; set; }
@@ -200,6 +227,7 @@ public sealed class ScanPendingUninstall
 public sealed class ScanFindingsFile
 {
     public int Version { get; set; } = 1;
+    public List<string> PrivateTokens { get; set; } = new();
     public long LastScanUtcMs { get; set; }
     public long BaselineUtcMs { get; set; }
     public List<ScanItem> Items { get; set; } = new();
@@ -234,6 +262,8 @@ public sealed class ScanFindingsResponse
     public List<ScanChange> Changes { get; set; } = new();
     public ScanFirstScan FirstScan { get; set; } = new();
     public ScanReclaimed Reclaimed { get; set; } = new();
+    /// <summary>The cleanup job still running, or null.</summary>
+    public string? ActiveCleanupJobId { get; set; }
 }
 
 public sealed class ScanStatusResponse
@@ -281,6 +311,7 @@ public sealed class ScanStartupBody
 
 public sealed class ScanStartupResponse : ApiResponse
 {
+    public string? Code { get; set; }
     public bool StartupEnabled { get; set; }
     public int Changed { get; set; }
     /// <summary>Entries that still start with Windows after the change: the action is only reported as done when this is empty.</summary>
@@ -289,6 +320,7 @@ public sealed class ScanStartupResponse : ApiResponse
 
 public sealed class ScanUninstallResponse : ApiResponse
 {
+    public string? Code { get; set; }
     public bool Launched { get; set; }
     public bool Elevated { get; set; }
 }
@@ -302,10 +334,13 @@ public sealed class ScanCleanupAction
 public sealed class ScanCleanupBody
 {
     public List<ScanCleanupAction>? Actions { get; set; }
+    /// <summary>Run uninstall and remove actions even though Windows could not create a restore point.</summary>
+    public bool ContinueWithoutRestorePoint { get; set; }
 }
 
 public sealed class ScanCleanupStartResponse : ApiResponse
 {
+    public string? Code { get; set; }
     public string JobId { get; set; } = "";
 }
 
@@ -317,6 +352,7 @@ public sealed class ScanCleanupActionStatus
     /// <summary>queued, running, done, failed or needs-user.</summary>
     public string Status { get; set; } = "queued";
     public string? Message { get; set; }
+    public string? Code { get; set; }
     public double? FreedMemMb { get; set; }
     public double? FreedDiskMb { get; set; }
 }

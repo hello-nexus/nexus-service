@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Nexus.Service.Scan;
 
@@ -24,6 +25,44 @@ public static class ScanPaths
         "microsoft", "nvidia corporation", "nvidia", "google", "razer", "epic games", "adobe", "intel", "amd", "corsair",
         "logitech", "asus", "msi", "gigabyte", "hp", "dell", "lenovo", "samsung",
     };
+
+    private static readonly HashSet<string> GenericFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "games", "game", "apps", "app", "tools", "programs", "software", "bin", "downloads", "desktop", "documents", "temp", "tmp", "portable",
+    };
+
+    /// <summary>Per-user variables resolve from the signed-in user's profile, never from the service account; other variables use the machine environment.</summary>
+    public static string ExpandForUser(string? value, string? profile)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return "";
+        }
+        var text = value;
+        if (!string.IsNullOrEmpty(profile))
+        {
+            var root = profile.TrimEnd('\\');
+            text = text.Replace("%USERPROFILE%", root, StringComparison.OrdinalIgnoreCase)
+                .Replace("%APPDATA%", root + @"\AppData\Roaming", StringComparison.OrdinalIgnoreCase)
+                .Replace("%LOCALAPPDATA%", root + @"\AppData\Local", StringComparison.OrdinalIgnoreCase)
+                .Replace("%TEMP%", root + @"\AppData\Local\Temp", StringComparison.OrdinalIgnoreCase)
+                .Replace("%TMP%", root + @"\AppData\Local\Temp", StringComparison.OrdinalIgnoreCase);
+        }
+        return Environment.ExpandEnvironmentVariables(text);
+    }
+
+    /// <summary>A drive root or a folder everything lands in: never a sign that a process belongs to one product.</summary>
+    public static bool IsGenericFolder(string? dir)
+    {
+        var d = (dir ?? "").Replace('/', '\\').TrimEnd('\\');
+        if (d.Length == 0 || (d.Length == 2 && d[1] == ':'))
+        {
+            return true;
+        }
+        var parts = d.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        var meaningful = parts.Length > 0 && parts[0].Length == 2 && parts[0][1] == ':' ? parts.Skip(1).ToArray() : parts;
+        return meaningful.Length <= 1 && (meaningful.Length == 0 || GenericFolders.Contains(meaningful[0]));
+    }
 
     public static string FileName(string? path)
     {

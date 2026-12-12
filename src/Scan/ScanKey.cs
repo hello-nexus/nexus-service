@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace Nexus.Service.Scan;
 
-/// <summary>Item identity, a line-for-line mirror of nexus-api scan-normalize.ts; ScanKeyVectors.json pins both sides to the same outputs.</summary>
+/// <summary>Item identity, a line-for-line mirror of nexus-api scan-normalize.ts; Fixtures/scan-key-vectors.json, copied from nexus-api test/fixtures, pins both sides to the same outputs.</summary>
 public static partial class ScanKey
 {
     public const int KeyMaxLength = 200;
@@ -30,7 +30,7 @@ public static partial class ScanKey
     [GeneratedRegex(@"^v?[0-9]+([._-][0-9]+)*[a-z]{0,2}$", RegexOptions.CultureInvariant)]
     private static partial Regex Version();
 
-    [GeneratedRegex(@"[\s_-]+(x64|x86|amd64|arm64|64[\s-]?bit|32[\s-]?bit)\b", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"[\s_-]+(x64|x86|amd64|arm64|64[\s-]?bit|32[\s-]?bit)(?![A-Za-z0-9_])", RegexOptions.CultureInvariant)]
     private static partial Regex ArchSuffix();
 
     [GeneratedRegex(@"\([^)]*\)", RegexOptions.CultureInvariant)]

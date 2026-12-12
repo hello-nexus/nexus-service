@@ -35,6 +35,8 @@ internal static class CommandLineEntry
                     Nexus.Service.Platform.Windows.TrayIcon.OpenLocalWindow();
                 return 0;
             },
+            // One-shot the service starts in the user's session (see ScanAppxRemover): removes one Store package for that user only.
+            ["--scan-remove-appx"] = Nexus.Service.Scan.ScanAppxRemover.Run,
             // One-shot the service runs elevated via schtasks to focus an elevated window for the helper.
             ["--focus-window"] = static a =>
                 a.Length > 2 && long.TryParse(a[1], out var hwnd) && long.TryParse(a[2], out var expected)
@@ -50,8 +52,6 @@ internal static class CommandLineEntry
             // One-shot invoked by the service via schtasks after a start-mode
             // change: syncs the per-user sign-in Run key to the new service
             // start type (HKCU is the real user here, not the LocalSystem service).
-            // One-shot the service runs in the user session (see ScanAppxRemover): removes one Store package for that user.
-            ["--scan-remove-appx"] = Nexus.Service.Scan.ScanAppxRemover.Run,
             ["--sync-autostart"] = static _ =>
             {
                 WindowsStartupProvider.SyncHelperAutostart(Environment.ProcessPath ?? string.Empty);

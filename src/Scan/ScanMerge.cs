@@ -39,7 +39,7 @@ public static class ScanMerge
     public static bool NeedsExplanation(ScanItem item) =>
         item.Status == "present" && item.Ai is null && item.LocalClass is null;
 
-    public static void ApplyScan(ScanFindingsFile file, IReadOnlyList<ScanItem> scanned, long now)
+    public static void ApplyScan(ScanFindingsFile file, IReadOnlyList<ScanItem> scanned, long now, bool userHiveAvailable = true)
     {
         var baseline = file.LastScanUtcMs == 0;
         var byKey = new Dictionary<string, ScanItem>(StringComparer.Ordinal);
@@ -82,6 +82,11 @@ public static class ScanMerge
         foreach (var item in file.Items)
         {
             if (item.Status != "present" || seen.Contains(item.Key))
+            {
+                continue;
+            }
+            // With nobody signed in the user's hive is unreadable: its items are unknown, not gone.
+            if (!userHiveAvailable && item.UserScoped)
             {
                 continue;
             }
@@ -239,6 +244,9 @@ public static class ScanMerge
         into.NeededByGames = from.NeededByGames;
         into.IsMicrosoft = from.IsMicrosoft;
         into.IsDriver = from.IsDriver;
+        into.IsSecurity = from.IsSecurity;
+        into.UserScoped = from.UserScoped;
+        into.StartupEntryKinds = from.StartupEntryKinds;
         into.HasStartupEntries = from.HasStartupEntries;
         into.HasUninstaller = from.HasUninstaller;
         into.HasStoreApp = from.HasStoreApp;

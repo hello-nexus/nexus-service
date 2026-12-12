@@ -91,6 +91,11 @@ public sealed class ScanFactsSource : IScanFactsSource
         return result;
     }
 
+    /// <summary>
+    /// The history keeps only the heaviest apps per sample, so an app absent from it is unknown rather than unused. For apps
+    /// it did record, the newest window that holds them is read in full (except the last two days, which count as just now)
+    /// to get the real last-seen time instead of the window's edge.
+    /// </summary>
     private Dictionary<string, ScanUseStat> ReadSeen(long nowMs)
     {
         var result = new Dictionary<string, ScanUseStat>(StringComparer.OrdinalIgnoreCase);
@@ -99,26 +104,52 @@ public sealed class ScanFactsSource : IScanFactsSource
             return result;
         }
         var nowSec = nowMs / 1000;
+        var newest = new Dictionary<string, (long From, long To)>(StringComparer.OrdinalIgnoreCase);
+        var days = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        void Scan(long from, long to, bool countDay)
+        {
+            foreach (var app in _apps.QueryTopApps("memory", from, to, MaxApps))
+            {
+                newest.TryAdd(app.Name, (from, to));
+                if (countDay)
+                {
+                    days[app.Name] = days.GetValueOrDefault(app.Name) + 1;
+                }
+            }
+        }
         for (var day = 0; day < RecentDays; day++)
         {
             var to = nowSec - (day * 86_400L);
-            Accumulate(result, to - 86_400, to, countDay: true);
+            Scan(to - 86_400, to, countDay: true);
         }
         var weeks = Math.Max(0, (MetricsHistory.RetentionDays - RecentDays) / 7);
         for (var week = 0; week < weeks; week++)
         {
             var to = nowSec - (RecentDays * 86_400L) - (week * 7 * 86_400L);
-            Accumulate(result, to - (7 * 86_400L), to, countDay: false);
+            Scan(to - (7 * 86_400L), to, countDay: false);
+        }
+
+        var recentCutoff = nowSec - (2 * 86_400L);
+        foreach (var group in newest.GroupBy(kv => kv.Value))
+        {
+            var names = group.Select(kv => kv.Key).ToList();
+            if (group.Key.To > recentCutoff)
+            {
+                foreach (var name in names)
+                {
+                    result[name] = new ScanUseStat(nowMs, days.GetValueOrDefault(name));
+                }
+                continue;
+            }
+            var series = _apps.QueryAppSeriesBatch("memory", names, group.Key.From, group.Key.To);
+            foreach (var name in names)
+            {
+                var last = series.TryGetValue(name, out var points)
+                    ? points.Where(p => p.Value is > 0).Select(p => p.TsSec).DefaultIfEmpty(group.Key.To).Max()
+                    : group.Key.To;
+                result[name] = new ScanUseStat(last * 1000, days.GetValueOrDefault(name));
+            }
         }
         return result;
-    }
-
-    private void Accumulate(Dictionary<string, ScanUseStat> into, long fromSec, long toSec, bool countDay)
-    {
-        foreach (var app in _apps!.QueryTopApps("memory", fromSec, toSec, MaxApps))
-        {
-            into.TryGetValue(app.Name, out var cur);
-            into[app.Name] = new ScanUseStat(Math.Max(cur.LastMs, toSec * 1000), cur.Days30 + (countDay ? 1 : 0));
-        }
     }
 }

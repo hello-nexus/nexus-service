@@ -30,6 +30,8 @@ public sealed class ScanServiceTests : IDisposable
         }
     }
 
+    private static FakeTransport Explaining() => new() { Respond = items => FakeTransport.Answer(items) };
+
     private static async Task RunScan(ScanService service)
     {
         Assert.True(service.Start().Started);
@@ -266,7 +268,7 @@ public sealed class ScanServiceTests : IDisposable
             }
             return inv;
         };
-        var service = NewService(platform);
+        var service = NewService(platform, Explaining());
         await RunScan(service);
 
         var off = await service.SetStartupAsync("nzxt|nzxt cam", false, CancellationToken.None);
@@ -307,7 +309,7 @@ public sealed class ScanServiceTests : IDisposable
             }
             return inv;
         };
-        var service = NewService(platform);
+        var service = NewService(platform, Explaining());
         await RunScan(service);
 
         var result = await service.SetStartupAsync("nzxt|nzxt cam", false, CancellationToken.None);

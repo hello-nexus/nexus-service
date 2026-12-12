@@ -21,7 +21,7 @@ public static class ScanTaskXml
                 IgnoreComments = true,
             };
             using var reader = XmlReader.Create(xml, settings);
-            string author = "", command = "", arguments = "", userId = "";
+            string author = "", command = "", arguments = "", userId = "", comHandler = "";
             var enabled = true;
             var more = reader.Read();
             var consumed = false;
@@ -51,6 +51,11 @@ public static class ScanTaskXml
                         consumed = true;
                         command = command.Length == 0 ? cmd : command;
                         break;
+                    case "ClassId":
+                        var classId = reader.ReadElementContentAsString().Trim();
+                        comHandler = comHandler.Length == 0 ? classId : comHandler;
+                        consumed = true;
+                        break;
                     case "Arguments":
                         var args = reader.ReadElementContentAsString().Trim();
                         consumed = true;
@@ -66,7 +71,7 @@ public static class ScanTaskXml
             var system = userId.Equals("S-1-5-18", StringComparison.OrdinalIgnoreCase)
                 || userId.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase)
                 || userId.Equals(@"NT AUTHORITY\SYSTEM", StringComparison.OrdinalIgnoreCase);
-            return new Parsed(author, command, arguments, enabled, system);
+            return new Parsed(author, command.Length == 0 && comHandler.Length > 0 ? "comhandler:" + comHandler : command, arguments, enabled, system);
         }
         catch (Exception ex) when (ex is XmlException or IOException or InvalidOperationException)
         {

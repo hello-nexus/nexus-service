@@ -5,18 +5,28 @@ namespace Nexus.Service.Tests.Scan;
 
 public sealed class ScanUninstallRulesTests
 {
-    private static readonly string[] Roots = { @"C:\Program Files", @"C:\Program Files (x86)", @"C:\ProgramData" };
+    private const string Windows = @"C:\Windows";
+    private const string Profile = @"C:\Users\alice";
+    private const string Code = "{12345678-1234-1234-1234-123456789ABC}";
+    private static readonly string[] Roots = { @"C:\Program Files", @"C:\Program Files (x86)", Windows };
+
+    private static ScanProgram Program(string? uninstall, string? quiet = null, bool machine = true, bool msi = false, string key = "App") =>
+        new("App", "Vendor", null, uninstall, null, false) { QuietUninstallString = quiet, FromMachine = machine, WindowsInstaller = msi, RegistryKeyName = key };
+
+    private static ScanUninstallPlan? Compose(string? uninstall, bool machine = true, string? quiet = null, bool quietPlan = false) =>
+        ScanUninstallRules.Compose(Program(uninstall, quiet, machine), quietPlan, Windows, Roots, Profile);
 
     [Fact]
-    public void Compose_takes_a_plain_interactive_uninstaller_and_marks_protected_locations()
+    public void Compose_takes_a_plain_uninstaller_and_marks_admin_only_locations()
     {
-        var plan = ScanUninstallRules.Compose(@"""C:\Program Files\App\unins000.exe"" /x", @"C:\Windows", Roots);
+        var plan = Compose(@"""C:\Program Files\App\unins000.exe"" /x");
 
-        Assert.NotNull(plan);
         Assert.Equal(@"C:\Program Files\App\unins000.exe", plan!.Exe);
         Assert.Equal("/x", plan.Arguments);
-        Assert.True(plan.ProtectedLocation);
-        Assert.False(ScanUninstallRules.Compose(@"C:\Users\a\AppData\Local\App\u.exe", @"C:\Windows", Roots)!.ProtectedLocation);
+        Assert.True(plan.AdminOnlyTarget);
+        Assert.True(plan.FromMachine);
+        Assert.False(Compose(@"C:\Users\alice\AppData\Local\App\u.exe")!.AdminOnlyTarget);
+        Assert.False(Compose(@"C:\ProgramData\App\u.exe")!.AdminOnlyTarget);
     }
 
     [Theory]
@@ -29,19 +39,57 @@ public sealed class ScanUninstallRulesTests
     [InlineData(@"relative\u.exe")]
     [InlineData(@"""C:\Program Files\A\u.exe"" /x & calc")]
     [InlineData(@"C:\Program Files\A\u.bat")]
-    [InlineData(@"MsiExec.exe /X no-guid-here")]
+    [InlineData(@"%UNKNOWNVAR%\u.exe")]
     public void Compose_refuses_anything_that_is_not_the_programs_own_uninstaller(string? command) =>
-        Assert.Null(ScanUninstallRules.Compose(command, @"C:\Windows", Roots));
+        Assert.Null(Compose(command));
 
-    [Theory]
-    [InlineData("MsiExec.exe /I{12345678-1234-1234-1234-123456789ABC}")]
-    [InlineData("msiexec /X{12345678-1234-1234-1234-123456789ABC} /qn")]
-    public void Compose_rewrites_msi_to_an_interactive_remove_of_that_product(string command)
+    [Fact]
+    public void Per_user_variables_come_from_the_signed_in_user_never_the_service_account()
     {
-        var plan = ScanUninstallRules.Compose(command, @"C:\Windows", Roots);
+        var plan = Compose(@"""%LOCALAPPDATA%\Programs\App\unins000.exe""", machine: false);
 
-        Assert.Equal("/X{12345678-1234-1234-1234-123456789ABC}", plan!.Arguments);
+        Assert.Equal(@"C:\Users\alice\AppData\Local\Programs\App\unins000.exe", plan!.Exe);
+        Assert.False(plan.AdminOnlyTarget);
+        Assert.False(plan.FromMachine);
+    }
+
+    [Fact]
+    public void Msiexec_is_composed_only_for_a_machine_hive_product_registered_under_that_code()
+    {
+        var command = "MsiExec.exe /I" + Code;
+
+        var plan = ScanUninstallRules.Compose(Program(command, msi: true, key: Code), false, Windows, Roots, Profile);
+
+        Assert.Equal("/X" + Code, plan!.Arguments);
         Assert.True(ScanUninstallRules.IsMsiexec(plan.Exe));
+        Assert.Null(ScanUninstallRules.Compose(Program(command, machine: false, msi: true, key: Code), false, Windows, Roots, Profile));
+        Assert.Null(ScanUninstallRules.Compose(Program(command, msi: false, key: Code), false, Windows, Roots, Profile));
+        Assert.Null(ScanUninstallRules.Compose(Program(command, msi: true, key: "{99999999-1234-1234-1234-123456789ABC}"), false, Windows, Roots, Profile));
+        Assert.Null(ScanUninstallRules.Compose(Program("MsiExec.exe /X no-guid", msi: true, key: Code), false, Windows, Roots, Profile));
+    }
+
+    [Fact]
+    public void A_silent_msi_switch_needs_a_quiet_string_the_machine_entry_declared()
+    {
+        var interactive = ScanUninstallRules.Compose(Program("MsiExec.exe /X" + Code, msi: true, key: Code), false, Windows, Roots, Profile);
+        Assert.DoesNotContain("/qn", interactive!.Arguments);
+
+        var quiet = ScanUninstallRules.Compose(Program("MsiExec.exe /X" + Code, "MsiExec.exe /X" + Code + " /quiet", msi: true, key: Code), true, Windows, Roots, Profile);
+        Assert.Equal("/X" + Code + " /qn /norestart", quiet!.Arguments);
+
+        Assert.Null(ScanUninstallRules.Compose(Program("MsiExec.exe /X" + Code, null, msi: true, key: Code), true, Windows, Roots, Profile));
+        Assert.Null(ScanUninstallRules.Compose(Program("MsiExec.exe /X" + Code, "MsiExec.exe /X" + Code + " /quiet", machine: false, msi: true, key: Code), true, Windows, Roots, Profile));
+    }
+
+    [Fact]
+    public void Quiet_command_is_composed_from_the_quiet_string_only()
+    {
+        var plan = Compose(@"""C:\Program Files\A\u.exe""", quiet: @"""C:\Program Files\A\u.exe"" /VERYSILENT", quietPlan: true);
+
+        Assert.True(plan!.Quiet);
+        Assert.Equal("/VERYSILENT", plan.Arguments);
+        Assert.Null(Compose(@"""C:\Program Files\A\u.exe""", quietPlan: true));
+        Assert.Null(Compose(@"""C:\Program Files\A\u.exe""", quiet: @"cmd.exe /c del /s /q C:\x", quietPlan: true));
     }
 
     [Theory]
@@ -52,60 +100,67 @@ public sealed class ScanUninstallRulesTests
     public void Signer_must_relate_to_the_publisher(string signer, string publisher, bool expected) =>
         Assert.Equal(expected, ScanUninstallRules.SignerMatchesPublisher(signer, publisher));
 
-    [Fact]
-    public void Decide_gives_elevation_to_a_valid_matching_signature_only()
-    {
-        var plan = new ScanUninstallPlan(@"C:\Users\a\u.exe", "", false);
-        var signed = new ScanSignerInfo(ScanSignStates.Signed, "NZXT, Inc.");
+    private static readonly ScanSignerInfo Nzxt = new(ScanSignStates.Signed, "NZXT, Inc.");
 
-        Assert.Equal((true, true, null), ScanUninstallRules.Decide(plan, signed, true, "NZXT, Inc."));
-        Assert.False(ScanUninstallRules.Decide(plan, signed, false, "NZXT, Inc.").Allowed);
-        Assert.False(ScanUninstallRules.Decide(plan, signed, true, "Other Vendor").Allowed);
+    [Fact]
+    public void Elevation_needs_machine_hive_admin_only_folder_valid_signature_and_the_machine_publisher()
+    {
+        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "", AdminOnlyTarget: true, FromMachine: true);
+
+        Assert.Equal((true, true, null), ScanUninstallRules.Decide(plan, Nzxt, true, "NZXT, Inc.", pathAdminOnly: true));
+        Assert.False(ScanUninstallRules.Decide(plan, Nzxt, true, "NZXT, Inc.", pathAdminOnly: false).Elevated);
+        Assert.False(ScanUninstallRules.Decide(plan with { AdminOnlyTarget = false }, Nzxt, true, "NZXT, Inc.", true).Elevated);
+        Assert.False(ScanUninstallRules.Decide(plan with { FromMachine = false }, Nzxt, true, "NZXT, Inc.", true).Elevated);
     }
 
     [Fact]
-    public void Decide_runs_an_unsigned_uninstaller_elevated_only_in_a_protected_folder()
+    public void A_user_hive_entry_never_runs_elevated_even_when_everything_else_checks_out()
+    {
+        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "", AdminOnlyTarget: true, FromMachine: false);
+
+        var (allowed, elevated, _) = ScanUninstallRules.Decide(plan, Nzxt, true, "NZXT, Inc.", true);
+
+        Assert.True(allowed);
+        Assert.False(elevated);
+    }
+
+    [Fact]
+    public void An_unsigned_uninstaller_runs_as_the_user_and_never_silently()
     {
         var unsigned = new ScanSignerInfo(ScanSignStates.Unsigned, null);
+        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "", true, FromMachine: true);
 
-        Assert.Equal((true, true, null), ScanUninstallRules.Decide(new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "", true), unsigned, false, "A"));
-        Assert.Equal((true, false, null), ScanUninstallRules.Decide(new ScanUninstallPlan(@"C:\Users\a\u.exe", "", false), unsigned, false, "A"));
+        Assert.Equal((true, false, null), ScanUninstallRules.Decide(plan, unsigned, false, "A", true));
+        Assert.False(ScanUninstallRules.Decide(plan with { Quiet = true }, unsigned, false, "A", true).Allowed);
     }
 
     [Fact]
-    public void Decide_refuses_microsoft_and_missing_uninstallers()
+    public void A_bad_chain_a_foreign_signer_microsoft_and_a_missing_file_are_refused()
     {
-        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "", true);
+        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "", true, FromMachine: true);
 
-        Assert.Equal("system component", ScanUninstallRules.Decide(plan, new ScanSignerInfo(ScanSignStates.Signed, "Microsoft Corporation"), true, "Microsoft Corporation").Reason);
-        Assert.False(ScanUninstallRules.Decide(plan, ScanSignerInfo.Unknown, false, "A").Allowed);
-    }
-
-    [Fact]
-    public void Quiet_command_is_held_to_the_same_exe_rules_and_marked_quiet()
-    {
-        var plan = ScanUninstallRules.ComposeQuiet(@"""C:\Program Files\A\unins000.exe"" /VERYSILENT /SUPPRESSMSGBOXES", @"C:\Windows", Roots);
-
-        Assert.True(plan!.Quiet);
-        Assert.Equal("/VERYSILENT /SUPPRESSMSGBOXES", plan.Arguments);
-        Assert.Null(ScanUninstallRules.ComposeQuiet(@"cmd.exe /c del /s /q C:\x", @"C:\Windows", Roots));
-        Assert.Null(ScanUninstallRules.ComposeQuiet(@"""C:\Program Files\A\u.exe"" /S & calc", @"C:\Windows", Roots));
-        Assert.Null(ScanUninstallRules.ComposeQuiet(null, @"C:\Windows", Roots));
-        var msi = ScanUninstallRules.ComposeQuiet("MsiExec.exe /X{12345678-1234-1234-1234-123456789ABC} /qn", @"C:\Windows", Roots);
-        Assert.Equal("/X{12345678-1234-1234-1234-123456789ABC} /qn /norestart", msi!.Arguments);
+        Assert.False(ScanUninstallRules.Decide(plan, Nzxt, false, "NZXT, Inc.", true).Allowed);
+        Assert.False(ScanUninstallRules.Decide(plan, Nzxt, true, "Other Vendor", true).Allowed);
+        Assert.Equal("system component", ScanUninstallRules.Decide(plan, new ScanSignerInfo(ScanSignStates.Signed, "Microsoft Corporation"), true, "Microsoft Corporation", true).Reason);
+        Assert.False(ScanUninstallRules.Decide(plan, ScanSignerInfo.Unknown, false, "A", true).Allowed);
     }
 
     [Fact]
     public void Silent_uninstaller_must_be_signed_by_the_publisher_with_a_valid_chain()
     {
-        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "/S", true, Quiet: true);
-        var good = new ScanSignerInfo(ScanSignStates.Signed, "NZXT, Inc.");
+        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "/S", true, Quiet: true, FromMachine: true);
 
-        Assert.True(ScanUninstallRules.Decide(plan, good, true, "NZXT, Inc.").Allowed);
-        Assert.False(ScanUninstallRules.Decide(plan, good, false, "NZXT, Inc.").Allowed);
-        Assert.False(ScanUninstallRules.Decide(plan, good, true, "Other Vendor").Allowed);
-        Assert.False(ScanUninstallRules.Decide(plan, new ScanSignerInfo(ScanSignStates.Unsigned, null), false, "NZXT, Inc.").Allowed);
-        var msi = new ScanUninstallPlan(@"C:\Windows\System32\msiexec.exe", "/X{12345678-1234-1234-1234-123456789ABC} /qn", true, Quiet: true);
-        Assert.True(ScanUninstallRules.Decide(msi, ScanSignerInfo.Unknown, false, "Anyone").Allowed);
+        Assert.True(ScanUninstallRules.Decide(plan, Nzxt, true, "NZXT, Inc.", true).Allowed);
+        Assert.False(ScanUninstallRules.Decide(plan, Nzxt, false, "NZXT, Inc.", true).Allowed);
+        Assert.False(ScanUninstallRules.Decide(plan, Nzxt, true, "Other Vendor", true).Allowed);
+        Assert.False(ScanUninstallRules.Decide(plan, Nzxt, true, "", true).Allowed);
+    }
+
+    [Fact]
+    public void Msiexec_elevation_follows_the_machine_hive_flag()
+    {
+        var msi = new ScanUninstallPlan(@"C:\Windows\System32\msiexec.exe", "/X" + Code, true, FromMachine: true);
+
+        Assert.Equal((true, true, null), ScanUninstallRules.Decide(msi, ScanSignerInfo.Unknown, false, "Anyone", false));
     }
 }

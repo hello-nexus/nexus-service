@@ -53,7 +53,9 @@ public sealed class GetScanFindingsTool : IMcpTool
             result.Message = "No scan has run yet. The user starts one from the Scan tab.";
         }
 
-        var present = findings.Items.Where(i => i.Status == "present").ToList();
+        // Names reach a model, so they are scrubbed like an explain request, and what the user wrote themselves is left out.
+        var tokens = _scan.PrivateTokens();
+        var present = findings.Items.Where(i => i.Status == "present" && i.LocalClass != ScanLocalClass.Yours).ToList();
         result.Total = present.Count;
         result.Flagged = present.Count(i => i.Flagged);
         result.Items = present
@@ -64,15 +66,15 @@ public sealed class GetScanFindingsTool : IMcpTool
             .Take(limit)
             .Select(i => new McpScanItem
             {
-                Name = i.Name,
-                Publisher = i.Publisher,
+                Name = ScanPrivacy.Scrub(i.Name, tokens),
+                Publisher = ScanPrivacy.Scrub(i.Publisher, tokens),
                 Status = i.Status,
                 Flagged = i.Flagged,
-                What = i.Ai?.What,
+                What = i.Ai is null ? null : ScanPrivacy.Scrub(i.Ai.What, tokens),
                 Category = i.Ai?.Category,
                 GamingImpact = i.Ai?.GamingImpact,
                 SafeToRemove = i.Ai?.SafeToRemove,
-                Note = i.Ai?.Note,
+                Note = i.Ai is null ? null : ScanPrivacy.Scrub(i.Ai.Note, tokens),
                 MemMb = i.MemMb,
                 CpuPct7d = i.CpuPct7d,
                 InGameCpuPct = i.InGameCpuPct,

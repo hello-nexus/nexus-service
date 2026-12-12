@@ -25,10 +25,11 @@ public sealed class ScanKeyTests
     public void Matches_the_api_key_for_every_shared_vector(int index)
     {
         using var doc = LoadVectors();
-        var v = doc.RootElement[index];
+        var entry = doc.RootElement[index];
+        var v = entry.GetProperty("input");
         string? Get(string name) => v.TryGetProperty(name, out var p) ? p.GetString() : null;
 
-        Assert.Equal(Get("key"), ScanKey.ForRequest(Get("kind")!, Get("name"), Get("publisher"), Get("signer"), Get("exe")));
+        Assert.Equal(entry.GetProperty("key").GetString(), ScanKey.ForRequest(Get("kind")!, Get("name"), Get("publisher"), Get("signer"), Get("exe")));
     }
 
     [Fact]

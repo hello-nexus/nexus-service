@@ -16,6 +16,7 @@ public sealed class ScanPolicyTests
         var item = new ScanItem
         {
             Key = "k", Name = "Some App", Publisher = "Some Vendor", HasUninstaller = true, HasStartupEntries = true, HasRunning = true,
+            StartupEntryKinds = { "run-user" },
             Ai = new ScanAi { Category = category },
         };
         tweak?.Invoke(item);
@@ -40,7 +41,7 @@ public sealed class ScanPolicyTests
     }
 
     [Fact]
-    public void Optional_needs_sixty_unused_days_and_no_present_hardware()
+    public void Optional_needs_known_disuse_over_sixty_days_and_no_present_hardware()
     {
         Assert.Null(Recommend(Item("optional", i => i.LastUsedUtcMs = Now - (10 * Day))));
         Assert.Null(Recommend(Item("optional", i => i.LastUsedUtcMs = Now - (59 * Day))));
@@ -53,12 +54,27 @@ public sealed class ScanPolicyTests
         var unused = Recommend(Item("optional", i => i.LastUsedUtcMs = Now - (61 * Day)));
         Assert.Equal(new[] { "category-optional", "unused-60d", "hardware-absent" }, unused!.Reasons);
 
-        Assert.NotNull(Recommend(Item("optional", i => i.LastUsedUtcMs = null)));
         Assert.NotNull(Recommend(Item("optional", i =>
         {
             i.LastUsedUtcMs = Now - (90 * Day);
             i.HardwareLink = new ScanHardwareLink { Vendor = "NZXT", Present = false };
         })));
+    }
+
+    [Fact]
+    public void An_app_the_history_never_recorded_is_unknown_not_unused()
+    {
+        Assert.Null(Recommend(Item("optional", i => i.LastUsedUtcMs = null)));
+
+        var bloat = Recommend(Item("bloat", i => i.LastUsedUtcMs = null));
+        Assert.Contains("usage-unknown", bloat!.Reasons);
+        Assert.DoesNotContain("unused-60d", bloat.Reasons);
+    }
+
+    [Fact]
+    public void Security_software_is_never_recommended()
+    {
+        Assert.Null(Recommend(Item("bloat", i => i.IsSecurity = true)));
     }
 
     [Theory]
@@ -68,7 +84,7 @@ public sealed class ScanPolicyTests
     [InlineData("game-launcher")]
     [InlineData("unknown")]
     public void Other_categories_are_never_recommended(string category) =>
-        Assert.Null(Recommend(Item(category, i => i.LastUsedUtcMs = null)));
+        Assert.Null(Recommend(Item(category, i => i.LastUsedUtcMs = Now - (200 * Day))));
 
     [Fact]
     public void Marked_needed_by_games_local_and_unexplained_items_are_never_recommended()
@@ -85,7 +101,7 @@ public sealed class ScanPolicyTests
     {
         Assert.Equal(ScanActions.RemoveStoreApp, Recommend(Item("bloat", i => { i.HasUninstaller = false; i.HasStoreApp = true; }))!.Action);
         Assert.Equal(ScanActions.DisableStartup, Recommend(Item("bloat", i => i.HasUninstaller = false))!.Action);
-        Assert.Equal(ScanActions.Stop, Recommend(Item("bloat", i => { i.HasUninstaller = false; i.HasStartupEntries = false; }))!.Action);
-        Assert.Null(Recommend(Item("bloat", i => { i.HasUninstaller = false; i.HasStartupEntries = false; i.HasRunning = false; })));
+        Assert.Equal(ScanActions.Stop, Recommend(Item("bloat", i => { i.HasUninstaller = false; i.StartupEntryKinds.Clear(); }))!.Action);
+        Assert.Null(Recommend(Item("bloat", i => { i.HasUninstaller = false; i.StartupEntryKinds.Clear(); i.HasRunning = false; })));
     }
 }

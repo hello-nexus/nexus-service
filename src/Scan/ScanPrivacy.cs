@@ -18,6 +18,9 @@ public static partial class ScanPrivacy
     [GeneratedRegex(@"[A-Za-z]:[\\/][^\s""']*", RegexOptions.CultureInvariant)]
     private static partial Regex FilePath();
 
+    [GeneratedRegex(@"\\\\[^\s""']+", RegexOptions.CultureInvariant)]
+    private static partial Regex UncPath();
+
     [GeneratedRegex(@"[^\s@]+@[^\s@]+\.[^\s@]+", RegexOptions.CultureInvariant)]
     private static partial Regex Email();
 
@@ -29,7 +32,7 @@ public static partial class ScanPrivacy
         }
         var text = new string(value.Where(c => !char.IsControl(c)).ToArray());
         text = Sid().Replace(text, "");
-        text = FilePath().Replace(text, "");
+        text = UncPath().Replace(FilePath().Replace(text, ""), "");
         text = Email().Replace(text, "");
         foreach (var token in privateTokens.OrderByDescending(t => t.Length))
         {
