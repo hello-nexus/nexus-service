@@ -33,6 +33,7 @@ public static class ScanChangeTypes
     public const string Marked = "marked";
     public const string Unmarked = "unmarked";
     public const string Explained = "explained";
+    public const string Cleaned = "cleaned";
 }
 
 public static class ScanLocalClass
@@ -93,8 +94,24 @@ public sealed class ScanItem
     public double? InGameCpuPct { get; set; }
     public double? InGameMemMb { get; set; }
     public bool StartupEnabled { get; set; }
-    public bool CanToggleStartup { get; set; }
+    public double? DiskMb { get; set; }
+    public long? LastUsedUtcMs { get; set; }
+    public int UsedDays30 { get; set; }
+    public ScanHardwareLink? HardwareLink { get; set; }
+    public bool NexusReplaces { get; set; }
+    public bool NeededByGames { get; set; }
+    public bool IsMicrosoft { get; set; }
+    public bool IsDriver { get; set; }
+    /// <summary>What the scan found the item has; the can* flags below add the policy on top at read time.</summary>
+    public bool HasStartupEntries { get; set; }
+    public bool HasUninstaller { get; set; }
+    public bool HasStoreApp { get; set; }
+    public bool HasRunning { get; set; }
+    public bool CanDisableStartup { get; set; }
+    public bool CanStop { get; set; }
     public bool CanUninstall { get; set; }
+    public bool CanRemoveStoreApp { get; set; }
+    public ScanRecommendation? Recommended { get; set; }
     public long FirstSeenUtcMs { get; set; }
     public long LastSeenUtcMs { get; set; }
     public string Status { get; set; } = "present";
@@ -111,6 +128,29 @@ public sealed class ScanItem
     public ScanItem Copy() => (ScanItem)MemberwiseClone();
 }
 
+public sealed class ScanHardwareLink
+{
+    public string Vendor { get; set; } = "";
+    public bool Present { get; set; }
+    public long? LastSeenUtcMs { get; set; }
+}
+
+public sealed class ScanRecommendation
+{
+    public string Action { get; set; } = "";
+    public List<string> Reasons { get; set; } = new();
+}
+
+public static class ScanActions
+{
+    public const string DisableStartup = "disable-startup";
+    public const string Stop = "stop";
+    public const string Uninstall = "uninstall";
+    public const string RemoveStoreApp = "remove-store-app";
+
+    public static bool IsValid(string? action) => action is DisableStartup or Stop or Uninstall or RemoveStoreApp;
+}
+
 public sealed class ScanChange
 {
     public long TUtcMs { get; set; }
@@ -118,6 +158,9 @@ public sealed class ScanChange
     public string Name { get; set; } = "";
     public string Type { get; set; } = "";
     public string? Detail { get; set; }
+    public string? Action { get; set; }
+    public double? FreedMemMb { get; set; }
+    public double? FreedDiskMb { get; set; }
 }
 
 public sealed class ScanMarkEntry
@@ -164,6 +207,23 @@ public sealed class ScanFindingsFile
     public List<ScanChange> Changes { get; set; } = new();
     public List<ScanStartupRecord> Startup { get; set; } = new();
     public List<ScanPendingUninstall> PendingUninstalls { get; set; } = new();
+    public ScanFirstScan FirstScan { get; set; } = new();
+    public ScanReclaimed Reclaimed { get; set; } = new();
+}
+
+public sealed class ScanFirstScan
+{
+    public long CompletedUtcMs { get; set; }
+    public bool Reviewed { get; set; }
+}
+
+/// <summary>Totals of measured cleanup results only.</summary>
+public sealed class ScanReclaimed
+{
+    public double MemMb { get; set; }
+    public double DiskMb { get; set; }
+    public int StartupItems { get; set; }
+    public long SinceUtcMs { get; set; }
 }
 
 public sealed class ScanFindingsResponse
@@ -172,6 +232,8 @@ public sealed class ScanFindingsResponse
     public bool Supported { get; set; }
     public List<ScanItem> Items { get; set; } = new();
     public List<ScanChange> Changes { get; set; } = new();
+    public ScanFirstScan FirstScan { get; set; } = new();
+    public ScanReclaimed Reclaimed { get; set; } = new();
 }
 
 public sealed class ScanStatusResponse
@@ -229,6 +291,49 @@ public sealed class ScanUninstallResponse : ApiResponse
 {
     public bool Launched { get; set; }
     public bool Elevated { get; set; }
+}
+
+public sealed class ScanCleanupAction
+{
+    public string Key { get; set; } = "";
+    public string Action { get; set; } = "";
+}
+
+public sealed class ScanCleanupBody
+{
+    public List<ScanCleanupAction>? Actions { get; set; }
+}
+
+public sealed class ScanCleanupStartResponse : ApiResponse
+{
+    public string JobId { get; set; } = "";
+}
+
+public sealed class ScanCleanupActionStatus
+{
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Action { get; set; } = "";
+    /// <summary>queued, running, done, failed or needs-user.</summary>
+    public string Status { get; set; } = "queued";
+    public string? Message { get; set; }
+    public double? FreedMemMb { get; set; }
+    public double? FreedDiskMb { get; set; }
+}
+
+public sealed class ScanRestorePointStatus
+{
+    public bool Created { get; set; }
+    public string? Note { get; set; }
+}
+
+public sealed class ScanCleanupJobResponse : ApiResponse
+{
+    public string JobId { get; set; } = "";
+    /// <summary>running or done.</summary>
+    public string State { get; set; } = "running";
+    public List<ScanCleanupActionStatus> Actions { get; set; } = new();
+    public ScanRestorePointStatus? RestorePoint { get; set; }
 }
 
 public sealed class ScanExplainItem

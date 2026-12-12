@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Scan;
@@ -17,6 +18,14 @@ internal sealed class FakeScanPlatform : IScanPlatform
     public ManualResetEventSlim? Gate { get; set; }
     public List<ScanUninstallPlan> Launched { get; } = new();
     public ScanLaunchResult LaunchResult { get; set; } = new(true, true, null);
+    public List<string> Calls { get; } = new();
+    public Func<ScanUninstallPlan, ScanLaunchResult>? LaunchFunc { get; set; }
+    public int InstalledChecksBeforeGone { get; set; }
+    public bool RestorePointCreated { get; set; } = true;
+    public ScanLaunchResult StoreRemoveResult { get; set; } = new(true, false, null);
+    public HashSet<int> RunningPids { get; } = new();
+    public bool UninstallCompletes { get; set; } = true;
+    private int _installedChecks;
     public int Collects;
 
     public bool Supported => true;
@@ -49,7 +58,41 @@ internal sealed class FakeScanPlatform : IScanPlatform
     public ScanLaunchResult LaunchUninstaller(ScanUninstallPlan plan, string publisher)
     {
         Launched.Add(plan);
-        return LaunchResult;
+        Calls.Add("uninstall:" + (plan.Quiet ? "quiet" : "interactive"));
+        return LaunchFunc?.Invoke(plan) ?? LaunchResult;
+    }
+
+    public bool IsInstalled(ScanProgram program)
+    {
+        if (!UninstallCompletes)
+        {
+            return true;
+        }
+        return _installedChecks++ < InstalledChecksBeforeGone;
+    }
+
+    public IReadOnlyCollection<int> RunningOf(IReadOnlyList<int> pids) => pids.Where(RunningPids.Contains).ToList();
+
+    public int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services)
+    {
+        Calls.Add("stop");
+        foreach (var pid in pids)
+        {
+            RunningPids.Remove(pid);
+        }
+        return pids.Count + services.Count;
+    }
+
+    public ScanLaunchResult RemoveStoreApp(string packageFullName)
+    {
+        Calls.Add("remove-store:" + packageFullName);
+        return StoreRemoveResult;
+    }
+
+    public (bool Created, string? Note) CreateRestorePoint(string description)
+    {
+        Calls.Add("restore-point");
+        return (RestorePointCreated, RestorePointCreated ? null : "System Restore is off");
     }
 
     public bool IsEnabled(string id) => !Disabled.Contains(id);
@@ -59,6 +102,9 @@ internal sealed class FakeTransport : IScanExplainTransport
 {
     public Func<IReadOnlyList<ScanExplainItem>, ScanExplainOutcome> Respond { get; set; } = _ => new ScanExplainOutcome(ScanExplainStatus.Unavailable, null);
     public List<List<ScanExplainItem>> Requests { get; } = new();
+    public bool Active { get; set; } = true;
+
+    public Task<bool> IsActiveAsync(CancellationToken ct) => Task.FromResult(Active);
 
     public Task<ScanExplainOutcome> ExplainAsync(IReadOnlyList<ScanExplainItem> items, CancellationToken ct)
     {
@@ -87,6 +133,13 @@ internal sealed class FakeTransport : IScanExplainTransport
     }
 }
 
+internal sealed class FixedFacts : IScanFactsSource
+{
+    public ScanFacts Facts { get; set; } = ScanFacts.Empty;
+
+    public ScanFacts Read(long nowUtcMs) => Facts;
+}
+
 internal sealed class FixedUsage : IScanUsageSource
 {
     public ScanUsage Usage { get; set; } = ScanUsage.Empty;
@@ -107,7 +160,16 @@ internal static class ScanFixtures
         WindowsDir = Windows,
         Programs =
         {
-            new ScanProgram("NZXT CAM 4.76.9", "NZXT, Inc.", @"C:\Program Files\NZXT CAM", @"""C:\Program Files\NZXT CAM\unins000.exe""", null, false),
+            new ScanProgram("NZXT CAM 4.76.9", "NZXT, Inc.", @"C:\Program Files\NZXT CAM", @"""C:\Program Files\NZXT CAM\unins000.exe""", null, false)
+            {
+                QuietUninstallString = @"""C:\Program Files\NZXT CAM\unins000.exe"" /VERYSILENT",
+                DiskMb = 498,
+            },
+            new ScanProgram("Spotify", "Spotify AB", @"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0", null, null, true)
+            {
+                PackageFullName = "SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0",
+                DiskMb = 300,
+            },
             new ScanProgram("Microsoft Edge", "Microsoft Corporation", @"C:\Program Files (x86)\Microsoft\Edge", @"""C:\Program Files (x86)\Microsoft\Edge\setup.exe""", null, false),
             new ScanProgram("Nexus version 3.1.14", "Nexus", @"C:\Program Files\Nexus", @"""C:\Program Files\Nexus\uninstall.exe""", null, false),
         },
@@ -138,7 +200,26 @@ internal static class ScanFixtures
 
     public static FakeScanPlatform SamplePlatform()
     {
-        var p = new FakeScanPlatform { Build = _ => Sample() };
+        var p = new FakeScanPlatform
+        {
+            Build = fake =>
+            {
+                var inv = Sample();
+                for (var i = 0; i < inv.Services.Count; i++)
+                {
+                    inv.Services[i] = inv.Services[i] with { Enabled = fake.IsEnabled(inv.Services[i].Name) };
+                }
+                for (var i = 0; i < inv.Tasks.Count; i++)
+                {
+                    inv.Tasks[i] = inv.Tasks[i] with { Enabled = fake.IsEnabled(inv.Tasks[i].FullPath) };
+                }
+                for (var i = 0; i < inv.Runs.Count; i++)
+                {
+                    inv.Runs[i] = inv.Runs[i] with { Enabled = fake.IsEnabled(inv.Runs[i].Id) };
+                }
+                return inv;
+            },
+        };
         p.Signers[@"C:\Program Files\NZXT CAM\service.exe"] = new ScanSignerInfo(ScanSignStates.Signed, "NZXT, Inc.");
         p.Signers[@"C:\Program Files\NZXT CAM\update.exe"] = new ScanSignerInfo(ScanSignStates.Signed, "NZXT, Inc.");
         p.Signers[@"C:\Program Files\Qos\Qos.exe"] = new ScanSignerInfo(ScanSignStates.Unsigned, null);
@@ -157,6 +238,7 @@ internal static class ScanFixtures
     }
 
     public static ScanService NewService(
-        IScanPlatform platform, ScanFindingsStore store, IScanExplainTransport? ai = null, Func<long>? now = null, IScanUsageSource? usage = null) =>
-        new(platform, () => Array.Empty<ScanProcessSeed>(), usage ?? new FixedUsage(), store, ai, now);
+        IScanPlatform platform, ScanFindingsStore store, IScanExplainTransport? ai = null, Func<long>? now = null, IScanUsageSource? usage = null,
+        IScanFactsSource? facts = null) =>
+        new(platform, () => Array.Empty<ScanProcessSeed>(), usage ?? new FixedUsage(), store, ai, now, facts, (_, _) => Task.CompletedTask);
 }

@@ -392,4 +392,101 @@ public sealed class ScanServiceTests : IDisposable
         Assert.Equal("uninstaller signer does not match the publisher", result.Msg);
         Assert.Empty(new ScanFindingsStore(StorePath).Read(f => f.PendingUninstalls));
     }
+
+    [Fact]
+    public async Task First_scan_completes_only_after_an_entitled_explain_pass_and_can_be_reviewed_once()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        var transport = new FakeTransport { Respond = items => FakeTransport.Answer(items) };
+        var service = NewService(platform, transport);
+
+        Assert.False(service.MarkFirstScanReviewed());
+        await RunScan(service);
+
+        var first = service.Findings().FirstScan;
+        Assert.True(first.CompletedUtcMs > 0);
+        Assert.False(first.Reviewed);
+        Assert.True(service.MarkFirstScanReviewed());
+        Assert.True(service.Findings().FirstScan.Reviewed);
+    }
+
+    [Fact]
+    public async Task First_scan_is_not_complete_when_the_account_is_inactive_or_a_request_fails()
+    {
+        var inactive = new FakeTransport { Active = false };
+        var service = NewService(ScanFixtures.SamplePlatform(), inactive);
+        await RunScan(service);
+        Assert.Equal(0, service.Findings().FirstScan.CompletedUtcMs);
+        Assert.Empty(inactive.Requests);
+
+        var failing = new FakeTransport { Respond = _ => new ScanExplainOutcome(ScanExplainStatus.Failed, null) };
+        var other = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), new ScanFindingsStore(Path.Combine(_dir, "other.json")), failing, () => Interlocked.Add(ref _clock, 10));
+        await RunScan(other);
+        Assert.Equal(0, other.Findings().FirstScan.CompletedUtcMs);
+        Assert.False(other.MarkFirstScanReviewed());
+    }
+
+    [Fact]
+    public async Task First_scan_starts_when_the_account_becomes_active_and_stops_checking_once_done()
+    {
+        var transport = new FakeTransport { Active = false, Respond = items => FakeTransport.Answer(items) };
+        var service = NewService(ScanFixtures.SamplePlatform(), transport);
+
+        Assert.False(await service.StartFirstScanIfDueAsync(CancellationToken.None));
+        Assert.Null(service.Current);
+
+        transport.Active = true;
+        Assert.False(await service.StartFirstScanIfDueAsync(CancellationToken.None));
+        await service.Current!;
+        Assert.True(await service.StartFirstScanIfDueAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task First_scan_gives_up_after_three_attempts_that_never_complete()
+    {
+        var transport = new FakeTransport { Respond = _ => new ScanExplainOutcome(ScanExplainStatus.Failed, null) };
+        var service = NewService(ScanFixtures.SamplePlatform(), transport);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.False(await service.StartFirstScanIfDueAsync(CancellationToken.None));
+            await service.Current!;
+        }
+
+        Assert.True(await service.StartFirstScanIfDueAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Findings_carry_usage_facts_capabilities_and_the_recommendation()
+    {
+        var facts = new FixedFacts
+        {
+            Facts = new ScanFacts
+            {
+                GameCount = 1,
+                GameStores = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "steam" },
+                Vendors = new[] { new ScanHardwareVendor("NZXT", false, false) },
+            },
+        };
+        var transport = new FakeTransport
+        {
+            Respond = items => FakeTransport.Answer(items),
+        };
+        var store = new ScanFindingsStore(StorePath);
+        var service = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), store, transport, () => Interlocked.Add(ref _clock, 10), facts: facts);
+        await RunScan(service);
+        store.Update(f => f.Items.Single(i => i.Key == "nzxt|nzxt cam").Ai!.Category = "bloat");
+
+        var cam = service.Findings().Items.Single(i => i.Key == "nzxt|nzxt cam");
+
+        Assert.Null(cam.LastUsedUtcMs);
+        Assert.False(cam.HardwareLink!.Present);
+        Assert.True(cam.CanUninstall);
+        Assert.True(cam.CanStop);
+        Assert.True(cam.CanDisableStartup);
+        Assert.False(cam.CanRemoveStoreApp);
+        Assert.Equal(498, cam.DiskMb);
+        Assert.Equal(ScanActions.Uninstall, cam.Recommended!.Action);
+        Assert.Contains("category-bloat", cam.Recommended.Reasons);
+    }
 }

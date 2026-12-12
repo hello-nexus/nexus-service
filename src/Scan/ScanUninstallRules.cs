@@ -46,6 +46,19 @@ public static partial class ScanUninstallRules
         return new ScanUninstallPlan(target, args, protectedRoots.Any(r => ScanPaths.IsUnder(target, r)));
     }
 
+    /// <summary>The vendor's QuietUninstallString as a plan, held to the same exe rules; msiexec keeps only its product code and runs without a UI.</summary>
+    public static ScanUninstallPlan? ComposeQuiet(string? quietUninstallString, string windowsDir, IReadOnlyList<string> protectedRoots)
+    {
+        var plan = Compose(quietUninstallString, windowsDir, protectedRoots);
+        if (plan is null)
+        {
+            return null;
+        }
+        return IsMsiexec(plan.Exe)
+            ? plan with { Arguments = plan.Arguments + " /qn /norestart", Quiet = true }
+            : plan with { Quiet = true };
+    }
+
     public static bool SignerMatchesPublisher(string? signer, string? publisher)
     {
         var a = ScanKey.NormalizePublisher(signer).Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -60,6 +73,10 @@ public static partial class ScanUninstallRules
         if (IsMsiexec(plan.Exe))
         {
             return (true, true, null);
+        }
+        if (plan.Quiet && (signer.State != ScanSignStates.Signed || !chainValid || !SignerMatchesPublisher(signer.Signer, publisher)))
+        {
+            return (false, false, "a silent uninstaller must be signed by the publisher");
         }
         if (ScanKey.NormalizePublisher(signer.Signer).Contains("microsoft", StringComparison.Ordinal)
             || ScanKey.NormalizePublisher(publisher).Contains("microsoft", StringComparison.Ordinal))

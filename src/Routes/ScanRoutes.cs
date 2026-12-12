@@ -39,6 +39,20 @@ public static class ScanRoutes
         app.MapDelete("/scan/marks/{key}", (string key, ScanService scan) =>
             scan.RemoveMark(key) ? Results.Ok(ApiResponse.Ok()) : Results.NotFound(ApiResponse.Fail("mark not found")));
 
+        app.MapPost("/scan/first-review", (ScanService scan) =>
+            scan.MarkFirstScanReviewed() ? Results.Ok(ApiResponse.Ok()) : Results.Conflict(ApiResponse.Fail("the first scan has not completed")));
+
+        app.MapPost("/scan/cleanup", (ScanCleanupBody? body, ScanService scan) =>
+        {
+            var started = scan.StartCleanup(body);
+            return started.Error ? Results.BadRequest(started) : Results.Json(started, AppJsonContext.Default.ScanCleanupStartResponse);
+        });
+
+        app.MapGet("/scan/cleanup/{jobId}", (string jobId, ScanService scan) =>
+            scan.GetCleanup(jobId) is { } job
+                ? Results.Json(job, AppJsonContext.Default.ScanCleanupJobResponse)
+                : Results.NotFound(ApiResponse.Fail("job not found")));
+
         app.MapPost("/scan/items/{key}/startup", async (string key, ScanStartupBody? body, ScanService scan, CancellationToken ct) =>
         {
             if (body is null)

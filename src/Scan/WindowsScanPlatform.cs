@@ -196,6 +196,135 @@ public sealed class WindowsScanPlatform : IScanPlatform
         return ran ? new ScanLaunchResult(true, elevated, null) : new ScanLaunchResult(false, false, "could not start the uninstaller in the user session");
     }
 
+    private readonly HashSet<string> _removedPackages = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool IsInstalled(ScanProgram program)
+    {
+        if (program.IsStoreApp)
+        {
+            if (program.PackageFullName is not { } full)
+            {
+                return false;
+            }
+            lock (_removedPackages)
+            {
+                if (_removedPackages.Contains(full))
+                {
+                    return false;
+                }
+            }
+            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var key = machine.OpenSubKey($@"{PackagesPath}\{full}");
+            return key is not null;
+        }
+        var sid = ConsoleUserSid.Resolve(UserRun, quietIfHiveMissing: true);
+        var inventory = new ScanInventory();
+        using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        ReadPrograms(inventory, hklm, sid, CancellationToken.None);
+        return inventory.Programs.Any(p =>
+            string.Equals(p.Name, program.Name, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(p.Publisher, program.Publisher, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public IReadOnlyCollection<int> RunningOf(IReadOnlyList<int> pids)
+    {
+        var running = new List<int>();
+        foreach (var pid in pids)
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                if (!process.HasExited)
+                {
+                    running.Add(pid);
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+        }
+        return running;
+    }
+
+    public int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services)
+    {
+        var ended = 0;
+        foreach (var name in services)
+        {
+            if (WindowsServiceController.StopService(name) == ServiceStopResult.Stopped)
+            {
+                ended++;
+            }
+        }
+        foreach (var pid in pids)
+        {
+            if (pid == Environment.ProcessId)
+            {
+                continue;
+            }
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                process.Kill();
+                if (process.WaitForExit(3000))
+                {
+                    ended++;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+        }
+        return ended;
+    }
+
+    public ScanLaunchResult RemoveStoreApp(string packageFullName)
+    {
+        var profile = ConsoleUserSid.ResolveProfilePath();
+        var exe = Environment.ProcessPath;
+        if (!ScanStorePackage.IsValidFullName(packageFullName) || profile is null || exe is null)
+        {
+            return new ScanLaunchResult(false, false, "the package cannot be removed from here");
+        }
+        var resultFile = Path.Combine(profile, @"AppData\Local\Temp", "nexus-scan-" + Guid.NewGuid().ToString("N") + ".result");
+        var command = $"\"{exe}\" {ScanAppxRemover.Flag} {packageFullName} \"{resultFile}\"";
+        if (!UserHelperBootstrapper.RunInUserSession(command, "scan-appx", "NexusScanAppx"))
+        {
+            return new ScanLaunchResult(false, false, "could not start the remover in the user session");
+        }
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(resultFile))
+            {
+                string outcome;
+                try
+                {
+                    outcome = File.ReadAllText(resultFile).Trim();
+                    File.Delete(resultFile);
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(200);
+                    continue;
+                }
+                if (outcome == "ok")
+                {
+                    lock (_removedPackages)
+                    {
+                        _removedPackages.Add(packageFullName);
+                    }
+                    return new ScanLaunchResult(true, false, null);
+                }
+                return new ScanLaunchResult(false, false, outcome.StartsWith("error:", StringComparison.Ordinal) ? outcome[6..] : "the package was not removed");
+            }
+            Thread.Sleep(500);
+        }
+        return new ScanLaunchResult(false, false, "the remover did not answer");
+    }
+
+    public (bool Created, string? Note) CreateRestorePoint(string description) => SystemRestore.Create(description);
+
     private static ScanSignerInfo ReadSignerUncached(string path)
     {
         try
@@ -273,7 +402,11 @@ public sealed class WindowsScanPlatform : IScanPlatform
                 key.GetValue("InstallLocation") as string,
                 key.GetValue("UninstallString") as string,
                 key.GetValue("DisplayIcon") as string,
-                IsStoreApp: false));
+                IsStoreApp: false)
+            {
+                QuietUninstallString = key.GetValue("QuietUninstallString") as string,
+                DiskMb = key.GetValue("EstimatedSize") is int kb && kb > 0 ? Math.Round(kb / 1024.0, 1) : null,
+            });
         }
     }
 
@@ -317,8 +450,37 @@ public sealed class WindowsScanPlatform : IScanPlatform
             {
                 continue;
             }
-            inventory.Programs.Add(new ScanProgram(manifest.DisplayName, manifest.Publisher, path, null, null, IsStoreApp: true));
+            inventory.Programs.Add(new ScanProgram(manifest.DisplayName, manifest.Publisher, path, null, null, IsStoreApp: true)
+            {
+                PackageFullName = fullName,
+                DiskMb = DirectorySizeMb(path),
+            });
             added++;
+        }
+    }
+
+    private const int MaxSizedFiles = 4000;
+
+    /// <summary>Folder size in MB, null when the folder holds more files than the cap or cannot be read.</summary>
+    private static double? DirectorySizeMb(string path)
+    {
+        try
+        {
+            long total = 0;
+            var count = 0;
+            foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories))
+            {
+                if (++count > MaxSizedFiles)
+                {
+                    return null;
+                }
+                total += file.Length;
+            }
+            return Math.Round(total / 1048576.0, 1);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 
@@ -891,6 +1053,112 @@ internal static unsafe class TaskSchedulerCom
     {
         var release = (delegate* unmanaged[Stdcall]<IntPtr, uint>)Slot(instance, 2);
         _ = release(instance);
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal static unsafe class SystemRestore
+{
+    private const uint BeginSystemChange = 100;
+    private const uint EndSystemChange = 101;
+    private const uint ApplicationUninstall = 1;
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct RestorePointInfo
+    {
+        public uint EventType;
+        public uint RestorePointType;
+        public long SequenceNumber;
+        public fixed char Description[256];
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct StateMgrStatus
+    {
+        public uint Status;
+        public long SequenceNumber;
+    }
+
+    [DllImport("srclient.dll", EntryPoint = "SRSetRestorePointW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetRestorePoint(ref RestorePointInfo info, out StateMgrStatus status);
+
+    public static (bool Created, string? Note) Create(string description)
+    {
+        try
+        {
+            var info = default(RestorePointInfo);
+            info.EventType = BeginSystemChange;
+            info.RestorePointType = ApplicationUninstall;
+            var text = description.Length > 255 ? description[..255] : description;
+            for (var i = 0; i < text.Length; i++)
+            {
+                info.Description[i] = text[i];
+            }
+            if (!SetRestorePoint(ref info, out var status) || status.Status != 0)
+            {
+                return (false, "System Restore is off or refused the request");
+            }
+            var end = default(RestorePointInfo);
+            end.EventType = EndSystemChange;
+            end.RestorePointType = ApplicationUninstall;
+            end.SequenceNumber = status.SequenceNumber;
+            _ = SetRestorePoint(ref end, out _);
+            return (true, status.SequenceNumber == 0 ? "Windows keeps one automatic restore point a day; the existing one stays" : null);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return (false, "System Restore is not available");
+        }
+    }
+}
+
+/// <summary>Runs in the signed-in user's session: removes one Store package for that user only and reports the outcome in a file.</summary>
+[SupportedOSPlatform("windows")]
+internal static class ScanAppxRemover
+{
+    public const string Flag = "--scan-remove-appx";
+
+    public static int Run(string[] args)
+    {
+        if (args.Length < 3 || !ScanStorePackage.IsValidFullName(args[1])
+            || !Path.GetFileName(args[2]).StartsWith("nexus-scan-", StringComparison.Ordinal) || !args[2].EndsWith(".result", StringComparison.Ordinal))
+        {
+            return 2;
+        }
+        string outcome;
+        try
+        {
+            var manager = new Windows.Management.Deployment.PackageManager();
+            var package = manager.FindPackageForUser(string.Empty, args[1]);
+            if (package is null)
+            {
+                outcome = "error:not installed for this user";
+            }
+            else if (package.IsFramework || package.SignatureKind == Windows.ApplicationModel.PackageSignatureKind.System
+                || package.Id.Publisher.Contains("Microsoft", StringComparison.OrdinalIgnoreCase))
+            {
+                outcome = "error:system package";
+            }
+            else
+            {
+                var result = manager.RemovePackageAsync(args[1], Windows.Management.Deployment.RemovalOptions.None).AsTask().GetAwaiter().GetResult();
+                outcome = result.ExtendedErrorCode is { } error ? "error:removal failed (0x" + error.HResult.ToString("X8") + ")" : "ok";
+            }
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            outcome = "error:" + ex.GetType().Name;
+        }
+        try
+        {
+            File.WriteAllText(args[2], outcome);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 1;
+        }
+        return outcome == "ok" ? 0 : 1;
     }
 }
 #endif

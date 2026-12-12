@@ -26,8 +26,9 @@ public sealed class ScanGrouperTests
         Assert.Equal(40, cam.Item.MemMb);
         Assert.Equal(ScanSignStates.Signed, cam.Item.SignState);
         Assert.False(cam.Item.Orphan);
-        Assert.True(cam.Item.CanToggleStartup);
-        Assert.True(cam.Item.CanUninstall);
+        Assert.True(cam.Item.HasStartupEntries);
+        Assert.True(cam.Item.HasUninstaller);
+        Assert.True(cam.Item.HasRunning);
         Assert.Equal(2, cam.Entries.Count);
     }
 
@@ -39,7 +40,7 @@ public sealed class ScanGrouperTests
 
         Assert.True(qos.Item.Orphan);
         Assert.Equal(ScanSignStates.Unsigned, qos.Item.SignState);
-        Assert.False(qos.Item.CanUninstall);
+        Assert.False(qos.Item.HasUninstaller);
         Assert.Null(qos.Item.LocalClass);
     }
 
@@ -70,8 +71,7 @@ public sealed class ScanGrouperTests
 
         Assert.Equal(ScanLocalClass.Nexus, nexus.Item.LocalClass);
         Assert.True(nexus.Protected);
-        Assert.False(nexus.Item.CanToggleStartup);
-        Assert.False(nexus.Item.CanUninstall);
+        Assert.True(nexus.IsNexus);
         Assert.DoesNotContain(groups, g => g.Item.Key.EndsWith("|nexus.exe", System.StringComparison.Ordinal));
     }
 
@@ -80,7 +80,7 @@ public sealed class ScanGrouperTests
     {
         var groups = ScanGrouper.Group(ScanFixtures.Sample(), ScanFixtures.SamplePlatform());
 
-        Assert.True(Find(groups, "microsoft|microsoft edge").Protected);
+        Assert.True(Find(groups, "microsoft|microsoft edge").IsMicrosoft);
         Assert.DoesNotContain(groups, g => g.Item.Name.Contains("Windows Thing", System.StringComparison.Ordinal));
     }
 

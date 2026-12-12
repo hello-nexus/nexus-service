@@ -80,4 +80,32 @@ public sealed class ScanUninstallRulesTests
         Assert.Equal("system component", ScanUninstallRules.Decide(plan, new ScanSignerInfo(ScanSignStates.Signed, "Microsoft Corporation"), true, "Microsoft Corporation").Reason);
         Assert.False(ScanUninstallRules.Decide(plan, ScanSignerInfo.Unknown, false, "A").Allowed);
     }
+
+    [Fact]
+    public void Quiet_command_is_held_to_the_same_exe_rules_and_marked_quiet()
+    {
+        var plan = ScanUninstallRules.ComposeQuiet(@"""C:\Program Files\A\unins000.exe"" /VERYSILENT /SUPPRESSMSGBOXES", @"C:\Windows", Roots);
+
+        Assert.True(plan!.Quiet);
+        Assert.Equal("/VERYSILENT /SUPPRESSMSGBOXES", plan.Arguments);
+        Assert.Null(ScanUninstallRules.ComposeQuiet(@"cmd.exe /c del /s /q C:\x", @"C:\Windows", Roots));
+        Assert.Null(ScanUninstallRules.ComposeQuiet(@"""C:\Program Files\A\u.exe"" /S & calc", @"C:\Windows", Roots));
+        Assert.Null(ScanUninstallRules.ComposeQuiet(null, @"C:\Windows", Roots));
+        var msi = ScanUninstallRules.ComposeQuiet("MsiExec.exe /X{12345678-1234-1234-1234-123456789ABC} /qn", @"C:\Windows", Roots);
+        Assert.Equal("/X{12345678-1234-1234-1234-123456789ABC} /qn /norestart", msi!.Arguments);
+    }
+
+    [Fact]
+    public void Silent_uninstaller_must_be_signed_by_the_publisher_with_a_valid_chain()
+    {
+        var plan = new ScanUninstallPlan(@"C:\Program Files\A\u.exe", "/S", true, Quiet: true);
+        var good = new ScanSignerInfo(ScanSignStates.Signed, "NZXT, Inc.");
+
+        Assert.True(ScanUninstallRules.Decide(plan, good, true, "NZXT, Inc.").Allowed);
+        Assert.False(ScanUninstallRules.Decide(plan, good, false, "NZXT, Inc.").Allowed);
+        Assert.False(ScanUninstallRules.Decide(plan, good, true, "Other Vendor").Allowed);
+        Assert.False(ScanUninstallRules.Decide(plan, new ScanSignerInfo(ScanSignStates.Unsigned, null), false, "NZXT, Inc.").Allowed);
+        var msi = new ScanUninstallPlan(@"C:\Windows\System32\msiexec.exe", "/X{12345678-1234-1234-1234-123456789ABC} /qn", true, Quiet: true);
+        Assert.True(ScanUninstallRules.Decide(msi, ScanSignerInfo.Unknown, false, "Anyone").Allowed);
+    }
 }

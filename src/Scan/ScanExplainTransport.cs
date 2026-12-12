@@ -26,6 +26,9 @@ public sealed record ScanExplainOutcome(ScanExplainStatus Status, ScanExplainRes
 
 public interface IScanExplainTransport
 {
+    /// <summary>True when the signed-in account has Wingman Pro and this is an official build; nothing is sent otherwise.</summary>
+    Task<bool> IsActiveAsync(CancellationToken ct);
+
     Task<ScanExplainOutcome> ExplainAsync(IReadOnlyList<ScanExplainItem> items, CancellationToken ct);
 }
 
@@ -46,24 +49,55 @@ public sealed class CloudScanExplainTransport : IScanExplainTransport
         _http = http;
     }
 
+    public async Task<bool> IsActiveAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await EntitledAsync(ct).ConfigureAwait(false) == Entitlement.Yes;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    private enum Entitlement
+    {
+        Yes,
+        No,
+        Offline,
+    }
+
+    private async Task<Entitlement> EntitledAsync(CancellationToken ct)
+    {
+        if (!ClientCredential.IsOfficial || string.IsNullOrEmpty(_accounts.ActiveAccountId) || _billing is null)
+        {
+            return Entitlement.No;
+        }
+        var snapshot = await _billing.GetSnapshotAsync(ct).ConfigureAwait(false);
+        if (snapshot.State == CloudBillingState.Offline)
+        {
+            return Entitlement.Offline;
+        }
+        return snapshot.State == CloudBillingState.Ok && snapshot.Me is { Enabled: true } me
+            && me.Features.Contains(NexusCloudWingmanProvider.EntitlementFeature)
+            ? Entitlement.Yes
+            : Entitlement.No;
+    }
+
     public async Task<ScanExplainOutcome> ExplainAsync(IReadOnlyList<ScanExplainItem> items, CancellationToken ct)
     {
         var unavailable = new ScanExplainOutcome(ScanExplainStatus.Unavailable, null);
         var failed = new ScanExplainOutcome(ScanExplainStatus.Failed, null);
         var accountId = _accounts.ActiveAccountId;
-        if (!ClientCredential.IsOfficial || string.IsNullOrEmpty(accountId) || _billing is null)
-        {
-            return unavailable;
-        }
         try
         {
-            var snapshot = await _billing.GetSnapshotAsync(ct).ConfigureAwait(false);
-            if (snapshot.State == CloudBillingState.Offline)
+            var entitled = await EntitledAsync(ct).ConfigureAwait(false);
+            if (entitled == Entitlement.Offline)
             {
                 return failed;
             }
-            if (snapshot.State != CloudBillingState.Ok || snapshot.Me is not { Enabled: true } me
-                || !me.Features.Contains(NexusCloudWingmanProvider.EntitlementFeature))
+            if (entitled == Entitlement.No || string.IsNullOrEmpty(accountId))
             {
                 return unavailable;
             }

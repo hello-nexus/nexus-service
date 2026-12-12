@@ -1757,6 +1757,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(McpSystemSpecsResult))]
 // Wingman Scan
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanRunResponse))]
+[JsonSerializable(typeof(Nexus.Service.Scan.ScanCleanupBody))]
+[JsonSerializable(typeof(Nexus.Service.Scan.ScanCleanupStartResponse))]
+[JsonSerializable(typeof(Nexus.Service.Scan.ScanCleanupJobResponse))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanStatusResponse))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanFindingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanMarksResponse))]

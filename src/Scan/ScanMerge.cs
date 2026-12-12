@@ -186,6 +186,23 @@ public static class ScanMerge
         Trim(file);
     }
 
+    /// <summary>Logs one measured cleanup result and adds it to the reclaimed totals.</summary>
+    public static void AddCleaned(ScanFindingsFile file, long now, ScanItem item, string action, double? freedMemMb, double? freedDiskMb, int startupItems)
+    {
+        file.Changes.Add(new ScanChange
+        {
+            TUtcMs = now, Key = item.Key, Name = item.Name, Type = ScanChangeTypes.Cleaned, Action = action, FreedMemMb = freedMemMb, FreedDiskMb = freedDiskMb,
+        });
+        if (file.Reclaimed.SinceUtcMs == 0)
+        {
+            file.Reclaimed.SinceUtcMs = now;
+        }
+        file.Reclaimed.MemMb = Math.Round(file.Reclaimed.MemMb + (freedMemMb ?? 0), 1);
+        file.Reclaimed.DiskMb = Math.Round(file.Reclaimed.DiskMb + (freedDiskMb ?? 0), 1);
+        file.Reclaimed.StartupItems += startupItems;
+        Trim(file);
+    }
+
     private static void Trim(ScanFindingsFile file)
     {
         if (file.Changes.Count > MaxChanges)
@@ -214,8 +231,18 @@ public static class ScanMerge
         into.InGameCpuPct = from.InGameCpuPct;
         into.InGameMemMb = from.InGameMemMb;
         into.StartupEnabled = from.StartupEnabled;
-        into.CanToggleStartup = from.CanToggleStartup;
-        into.CanUninstall = from.CanUninstall;
+        into.DiskMb = from.DiskMb;
+        into.LastUsedUtcMs = from.LastUsedUtcMs;
+        into.UsedDays30 = from.UsedDays30;
+        into.HardwareLink = from.HardwareLink;
+        into.NexusReplaces = from.NexusReplaces;
+        into.NeededByGames = from.NeededByGames;
+        into.IsMicrosoft = from.IsMicrosoft;
+        into.IsDriver = from.IsDriver;
+        into.HasStartupEntries = from.HasStartupEntries;
+        into.HasUninstaller = from.HasUninstaller;
+        into.HasStoreApp = from.HasStoreApp;
+        into.HasRunning = from.HasRunning;
         into.LocalClass = from.LocalClass;
         into.ExeName = from.ExeName;
         into.PrimaryKind = from.PrimaryKind;

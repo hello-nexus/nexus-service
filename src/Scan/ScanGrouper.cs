@@ -16,7 +16,10 @@ public sealed class ScanGroup
     public List<ScanEntryRef> Entries { get; } = new();
     public List<ScanProgram> Programs { get; } = new();
     public HashSet<string> ProcessNames { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public bool Protected { get; set; }
+    public List<ScanProcessEntry> Processes { get; } = new();
+    public bool IsNexus { get; set; }
+    public bool IsMicrosoft { get; set; }
+    public bool Protected => IsNexus || IsMicrosoft;
 }
 
 /// <summary>Ties programs, startup entries, tasks, services and processes to one item per product.</summary>
@@ -225,7 +228,11 @@ public static class ScanGrouper
         into.Item.Sources.AddRange(other.Item.Sources);
         into.Item.MemMb += other.Item.MemMb;
         into.Item.StartupEnabled |= other.Item.StartupEnabled;
-        into.Item.CanToggleStartup |= other.Item.CanToggleStartup;
+        into.Item.HasStartupEntries |= other.Item.HasStartupEntries;
+        into.Item.HasUninstaller |= other.Item.HasUninstaller;
+        into.Item.HasStoreApp |= other.Item.HasStoreApp;
+        into.Item.HasRunning |= other.Item.HasRunning;
+        into.Processes.AddRange(other.Processes);
         foreach (var n in other.ProcessNames)
         {
             into.ProcessNames.Add(n);
@@ -315,9 +322,14 @@ public static class ScanGrouper
 
         item.MissingFile = b.Entries.Any(e => e.Target is { } t && ScanPaths.IsRooted(t) && !t.Contains('%', StringComparison.Ordinal) && !platform.FileExists(t));
         item.Orphan = !hasProgram && startupEntries.Count > 0 && !microsoft && !nexus && !yours;
-        var isProtected = microsoft || nexus;
-        item.CanToggleStartup = startupEntries.Count > 0 && !isProtected;
-        item.CanUninstall = b.Programs.Any(p => !p.IsStoreApp && !string.IsNullOrWhiteSpace(p.UninstallString)) && !isProtected;
+        item.IsMicrosoft = microsoft;
+        item.IsDriver = b.Programs.Any(p => p.Name.Contains("driver", StringComparison.OrdinalIgnoreCase));
+        item.HasStartupEntries = startupEntries.Count > 0;
+        item.HasUninstaller = b.Programs.Any(p => !p.IsStoreApp && (!string.IsNullOrWhiteSpace(p.UninstallString) || !string.IsNullOrWhiteSpace(p.QuietUninstallString)));
+        item.HasStoreApp = b.Programs.Any(p => p.IsStoreApp && !string.IsNullOrEmpty(p.PackageFullName));
+        item.HasRunning = b.Processes.Count > 0 || b.Entries.Any(e => e.Ref.Kind == "service");
+        var disk = b.Programs.Where(p => p.DiskMb is > 0).Select(p => p.DiskMb!.Value).ToList();
+        item.DiskMb = disk.Count > 0 ? Math.Round(disk.Max(), 1) : null;
 
         var first = b.Processes.OrderBy(p => p.Pid).FirstOrDefault(p => p.ParentPid > 0);
         if (first is not null && names.TryGetValue(first.ParentPid, out var parent))
@@ -325,7 +337,8 @@ public static class ScanGrouper
             item.Parent = parent;
         }
 
-        var group = new ScanGroup(item) { Protected = isProtected };
+        var group = new ScanGroup(item) { IsNexus = nexus, IsMicrosoft = microsoft };
+        group.Processes.AddRange(b.Processes);
         group.Entries.AddRange(b.Entries.Select(e => e.Ref));
         group.Programs.AddRange(b.Programs);
         foreach (var p in b.Processes)

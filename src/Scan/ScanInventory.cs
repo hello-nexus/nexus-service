@@ -4,7 +4,12 @@ using System.Threading;
 namespace Nexus.Service.Scan;
 
 public sealed record ScanProgram(
-    string Name, string Publisher, string? InstallLocation, string? UninstallString, string? IconPath, bool IsStoreApp);
+    string Name, string Publisher, string? InstallLocation, string? UninstallString, string? IconPath, bool IsStoreApp)
+{
+    public string? QuietUninstallString { get; init; }
+    public double? DiskMb { get; init; }
+    public string? PackageFullName { get; init; }
+}
 
 /// <summary>Kind is run-machine, run-machine32, run-user, startup-folder-machine or startup-folder-user; Id is the registry value or file name.</summary>
 public sealed record ScanRunEntry(string Kind, string Id, string Command, bool Enabled);
@@ -40,7 +45,7 @@ public sealed record ScanSignerInfo(string State, string? Signer)
 /// <summary>A startup entry of one item: its kind and id as the platform acts on them.</summary>
 public sealed record ScanEntryRef(string Kind, string Id, bool Enabled);
 
-public sealed record ScanUninstallPlan(string Exe, string Arguments, bool ProtectedLocation);
+public sealed record ScanUninstallPlan(string Exe, string Arguments, bool ProtectedLocation, bool Quiet = false);
 
 public sealed record ScanLaunchResult(bool Launched, bool Elevated, string? Reason);
 
@@ -63,6 +68,21 @@ public interface IScanPlatform
     bool RestoreEntry(ScanStartupRecordEntry record);
 
     ScanLaunchResult LaunchUninstaller(ScanUninstallPlan plan, string publisher);
+
+    /// <summary>Whether a registered program or Store package is still installed.</summary>
+    bool IsInstalled(ScanProgram program);
+
+    /// <summary>The subset of <paramref name="pids"/> still running.</summary>
+    IReadOnlyCollection<int> RunningOf(IReadOnlyList<int> pids);
+
+    /// <summary>Ends the processes and stops the services; returns how many of each were ended.</summary>
+    int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services);
+
+    /// <summary>Removes one Store package for the signed-in user only and waits for the outcome.</summary>
+    ScanLaunchResult RemoveStoreApp(string packageFullName);
+
+    /// <summary>Creates a System Restore point; Created is false with a note when System Restore is off or refused.</summary>
+    (bool Created, string? Note) CreateRestorePoint(string description);
 }
 
 public sealed class UnsupportedScanPlatform : IScanPlatform
@@ -82,4 +102,14 @@ public sealed class UnsupportedScanPlatform : IScanPlatform
     public bool RestoreEntry(ScanStartupRecordEntry record) => false;
 
     public ScanLaunchResult LaunchUninstaller(ScanUninstallPlan plan, string publisher) => new(false, false, "unsupported");
+
+    public bool IsInstalled(ScanProgram program) => false;
+
+    public IReadOnlyCollection<int> RunningOf(IReadOnlyList<int> pids) => System.Array.Empty<int>();
+
+    public int Stop(IReadOnlyList<int> pids, IReadOnlyList<string> services) => 0;
+
+    public ScanLaunchResult RemoveStoreApp(string packageFullName) => new(false, false, "unsupported");
+
+    public (bool Created, string? Note) CreateRestorePoint(string description) => (false, "unsupported");
 }

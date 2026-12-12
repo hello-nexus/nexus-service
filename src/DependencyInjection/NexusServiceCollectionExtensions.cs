@@ -3491,6 +3491,7 @@ public static class NexusServiceCollectionExtensions
     public static IServiceCollection AddNexusScan(this IServiceCollection services)
     {
         services.AddSingleton<Nexus.Service.Scan.ScanFindingsStore>();
+        services.AddHostedService(sp => new Nexus.Service.Scan.ScanFirstRunWorker(sp.GetRequiredService<Nexus.Service.Scan.ScanService>()));
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Scan.IScanPlatform, Nexus.Service.Scan.WindowsScanPlatform>();
 #else
@@ -3507,12 +3508,31 @@ public static class NexusServiceCollectionExtensions
                     ? new Nexus.Service.Scan.CloudScanExplainTransport(
                         accounts, sp.GetService<Nexus.Service.Cloud.CloudBillingService>(), sp.GetRequiredService<System.Net.Http.IHttpClientFactory>())
                     : null;
+            var facts = new Nexus.Service.Scan.ScanFactsSource(
+                () =>
+                {
+                    var found = new System.Collections.Generic.List<string>();
+                    if (sp.GetService<Nexus.Service.Devices.DeviceInventoryService>() is { } inventory)
+                    {
+                        found.AddRange(inventory.Build().Devices.Select(d => d.Vendor + " " + d.Model));
+                    }
+                    if (sp.GetService<Nexus.Service.Devices.DeviceManager>() is { } manager)
+                    {
+                        found.AddRange(manager.GetAll().Where(d => d.Connected).Select(d => d.Name));
+                    }
+                    return found;
+                },
+                () => sp.GetService<Nexus.Service.Games.BinaryFpsSessionStore>()?.QueryGameSummaries().Select(g => g.Store).ToList()
+                    ?? new System.Collections.Generic.List<string>(),
+                sp.GetService<Nexus.Service.Activity.Storage.IScreenTimeStore>(),
+                sp.GetService<Nexus.Service.Monitoring.History.IAppUsageHistoryStore>());
             return new Nexus.Service.Scan.ScanService(
                 sp.GetRequiredService<Nexus.Service.Scan.IScanPlatform>(),
                 () => monitor.GetProcesses().Select(p => new Nexus.Service.Scan.ScanProcessSeed(p.Pid, p.Name, p.MemoryMb)).ToList(),
                 sp.GetRequiredService<Nexus.Service.Scan.IScanUsageSource>(),
                 sp.GetRequiredService<Nexus.Service.Scan.ScanFindingsStore>(),
-                transport);
+                transport,
+                facts: facts);
         });
         return services;
     }

@@ -9,20 +9,24 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Scan;
 
 /// <summary>Runs scans single-flight off the request path, keeps the findings current and performs the two confirmed actions.</summary>
-public sealed class ScanService
+public sealed partial class ScanService
 {
     public const int ExplainBatchSize = 80;
     public const int MaxExplainPerScan = 400;
     public const int NewWindowDays = 7;
+    private const int MaxFirstScanAttempts = 3;
 
     private readonly IScanPlatform _platform;
     private readonly Func<IReadOnlyList<ScanProcessSeed>> _processes;
     private readonly IScanUsageSource _usage;
     private readonly ScanFindingsStore _store;
     private readonly IScanExplainTransport? _ai;
+    private readonly IScanFactsSource? _facts;
     private readonly Func<long> _now;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly object _gate = new();
 
+    private int _firstScanAttempts;
     private Task? _run;
     private CancellationTokenSource? _cts;
     private string? _scanId;
@@ -34,8 +38,11 @@ public sealed class ScanService
 
     public ScanService(
         IScanPlatform platform, Func<IReadOnlyList<ScanProcessSeed>> processes, IScanUsageSource usage,
-        ScanFindingsStore store, IScanExplainTransport? ai, Func<long>? now = null)
+        ScanFindingsStore store, IScanExplainTransport? ai, Func<long>? now = null,
+        IScanFactsSource? facts = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
+        _facts = facts;
+        _delay = delay ?? Task.Delay;
         _platform = platform;
         _processes = processes;
         _usage = usage;
@@ -70,6 +77,13 @@ public sealed class ScanService
             {
                 return new ScanRunResponse { ScanId = _scanId ?? "", Started = false };
             }
+            lock (_jobsGate)
+            {
+                if (_jobs.Any(j => !j.Done))
+                {
+                    return new ScanRunResponse { Started = false };
+                }
+            }
             var id = Guid.NewGuid().ToString("N");
             var cts = new CancellationTokenSource();
             _scanId = id;
@@ -79,6 +93,28 @@ public sealed class ScanService
             _run = Task.Run(() => RunAsync(cts));
             return new ScanRunResponse { ScanId = id, Started = true };
         }
+    }
+
+    /// <summary>Starts the first scan when none has completed and the account has Wingman Pro; true once there is nothing left to wait for.</summary>
+    public async Task<bool> StartFirstScanIfDueAsync(CancellationToken ct)
+    {
+        if (_store.Read(f => f.FirstScan.CompletedUtcMs) != 0)
+        {
+            return true;
+        }
+        if (_ai is null || !await _ai.IsActiveAsync(ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+        if (_firstScanAttempts >= MaxFirstScanAttempts)
+        {
+            return true;
+        }
+        if (Start().Started)
+        {
+            _firstScanAttempts++;
+        }
+        return false;
     }
 
     public bool Cancel()
@@ -149,9 +185,31 @@ public sealed class ScanService
                 Supported = Supported,
                 Items = items,
                 Changes = file.Changes.OrderByDescending(c => c.TUtcMs).ToList(),
+                FirstScan = new ScanFirstScan { CompletedUtcMs = file.FirstScan.CompletedUtcMs, Reviewed = file.FirstScan.Reviewed },
+                Reclaimed = new ScanReclaimed
+                {
+                    MemMb = file.Reclaimed.MemMb, DiskMb = file.Reclaimed.DiskMb, StartupItems = file.Reclaimed.StartupItems, SinceUtcMs = file.Reclaimed.SinceUtcMs,
+                },
             };
         });
     }
+
+    public bool MarkFirstScanReviewed() => _store.Update(f =>
+    {
+        if (f.FirstScan.CompletedUtcMs == 0)
+        {
+            return false;
+        }
+        f.FirstScan.Reviewed = true;
+        return true;
+    });
+
+    private ScanItem? ProjectOne(string key) => _store.Read(file =>
+    {
+        var stored = file.Items.FirstOrDefault(i => i.Key == key);
+        var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
+        return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now());
+    });
 
     public ScanMarksResponse Marks() => _store.Read(f => new ScanMarksResponse { Marks = f.Marks.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase).ToList() });
 
@@ -170,23 +228,23 @@ public sealed class ScanService
         {
             return StartupFail("a scan is running");
         }
-        var item = _store.Read(f => f.Items.FirstOrDefault(i => i.Key == key)?.Copy());
+        var item = ProjectOne(key);
         if (item is null || item.Status != "present")
         {
             return StartupFail("item is not in the current findings");
         }
-        if (item.Ai?.Category == "essential")
+        if (!enabled && !item.CanDisableStartup)
         {
-            return StartupFail("refusing to change an essential item");
+            return StartupFail("startup changes are not allowed for this item");
         }
         var group = await FindGroupAsync(key, ct).ConfigureAwait(false);
         if (group is null)
         {
             return StartupFail("item is no longer present");
         }
-        if (group.Protected)
+        if (group.IsNexus)
         {
-            return StartupFail("refusing to change a Windows or Nexus item");
+            return StartupFail("refusing to change a Nexus item");
         }
 
         var changed = 0;
@@ -278,10 +336,14 @@ public sealed class ScanService
         {
             return UninstallFail("not supported on this platform");
         }
-        var item = _store.Read(f => f.Items.FirstOrDefault(i => i.Key == key)?.Copy());
+        var item = ProjectOne(key);
         if (item is null || item.Status != "present")
         {
             return UninstallFail("item is not in the current findings");
+        }
+        if (!item.CanUninstall)
+        {
+            return UninstallFail("uninstall is not allowed for this item");
         }
         var group = await FindGroupAsync(key, ct).ConfigureAwait(false);
         if (group is null)
@@ -292,27 +354,47 @@ public sealed class ScanService
         {
             return UninstallFail("refusing to uninstall a Windows or Nexus item");
         }
+        var launch = await LaunchUninstallerAsync(group, item.Publisher, preferQuiet: false, key, ct).ConfigureAwait(false);
+        return launch.Launched is not null
+            ? new ScanUninstallResponse { Error = false, Msg = "Ok", Launched = true, Elevated = launch.Launched.Elevated }
+            : UninstallFail(launch.Reason ?? "the uninstaller was refused");
+    }
+
+    /// <summary>Tries each program's quiet command (when asked) then its interactive one; the first the platform accepts runs and is recorded as a pending uninstall.</summary>
+    private async Task<(ScanLaunchResult? Launched, bool Quiet, ScanProgram? Program, string? Reason)> LaunchUninstallerAsync(
+        ScanGroup group, string publisher, bool preferQuiet, string key, CancellationToken ct)
+    {
         string? reason = "no uninstaller is registered for this item";
         foreach (var program in group.Programs.Where(p => !p.IsStoreApp))
         {
-            var plan = ScanUninstallRules.Compose(program.UninstallString, WindowsDir(), ProtectedRoots());
-            if (plan is null)
+            foreach (var plan in UninstallPlans(program, preferQuiet))
             {
-                continue;
-            }
-            var launch = await Task.Run(() => _platform.LaunchUninstaller(plan, item.Publisher), ct).ConfigureAwait(false);
-            if (launch.Launched)
-            {
-                _store.Update(f =>
+                var launch = await Task.Run(() => _platform.LaunchUninstaller(plan, publisher), ct).ConfigureAwait(false);
+                if (launch.Launched)
                 {
-                    f.PendingUninstalls.RemoveAll(p => p.Key == key);
-                    f.PendingUninstalls.Add(new ScanPendingUninstall { Key = key, RequestedUtcMs = _now() });
-                });
-                return new ScanUninstallResponse { Error = false, Msg = "Ok", Launched = true, Elevated = launch.Elevated };
+                    _store.Update(f =>
+                    {
+                        f.PendingUninstalls.RemoveAll(p => p.Key == key);
+                        f.PendingUninstalls.Add(new ScanPendingUninstall { Key = key, RequestedUtcMs = _now() });
+                    });
+                    return (launch, plan.Quiet, program, null);
+                }
+                reason = launch.Reason;
             }
-            reason = launch.Reason;
         }
-        return UninstallFail(reason ?? "the uninstaller was refused");
+        return (null, false, null, reason);
+    }
+
+    private static IEnumerable<ScanUninstallPlan> UninstallPlans(ScanProgram program, bool preferQuiet)
+    {
+        if (preferQuiet && ScanUninstallRules.ComposeQuiet(program.QuietUninstallString, WindowsDir(), ProtectedRoots()) is { } quiet)
+        {
+            yield return quiet;
+        }
+        if (ScanUninstallRules.Compose(program.UninstallString, WindowsDir(), ProtectedRoots()) is { } interactive)
+        {
+            yield return interactive;
+        }
     }
 
     private static ScanStartupResponse StartupFail(string msg) => new() { Error = true, Msg = msg };
@@ -344,6 +426,8 @@ public sealed class ScanService
             item.Mark = new ScanMark { Mark = mark.Mark, Note = mark.Note, MarkedUtcMs = mark.MarkedUtcMs };
         }
         item.Flagged = ScanMerge.IsFlagged(item, mark is not null);
+        ScanPolicy.ApplyCapabilities(item, mark is not null);
+        item.Recommended = ScanPolicy.Recommend(item, mark is not null, now);
         item.IsNew = item.FirstSeenUtcMs > baselineMs && now - item.FirstSeenUtcMs < (long)TimeSpan.FromDays(NewWindowDays).TotalMilliseconds;
         return item;
     }
@@ -371,9 +455,11 @@ public sealed class ScanService
             SetPhase("grouping");
             var groups = ScanGrouper.Group(inventory, _platform);
             var usage = _usage.Read(_now());
+            var facts = _facts?.Read(_now()) ?? ScanFacts.Empty;
             foreach (var g in groups)
             {
                 ApplyUsage(g, usage);
+                ScanPolicy.ApplyFacts(g.Item, NamesOf(g), facts);
             }
             token.ThrowIfCancellationRequested();
 
@@ -381,7 +467,11 @@ public sealed class ScanService
             _store.Update(f => ScanMerge.ApplyScan(f, groups.Select(g => g.Item).ToList(), now));
 
             SetPhase("explaining");
-            await ExplainAsync(inventory, token).ConfigureAwait(false);
+            if (await ExplainAsync(inventory, token).ConfigureAwait(false))
+            {
+                var done = _now();
+                _store.Update(f => f.FirstScan.CompletedUtcMs = f.FirstScan.CompletedUtcMs == 0 ? done : f.FirstScan.CompletedUtcMs);
+            }
             Finish("ok", null, started);
         }
         catch (OperationCanceledException)
@@ -399,11 +489,12 @@ public sealed class ScanService
         }
     }
 
-    private async Task ExplainAsync(ScanInventory inventory, CancellationToken ct)
+    /// <summary>True when the account is entitled and every request that was sent succeeded.</summary>
+    private async Task<bool> ExplainAsync(ScanInventory inventory, CancellationToken ct)
     {
-        if (_ai is null)
+        if (_ai is null || !await _ai.IsActiveAsync(ct).ConfigureAwait(false))
         {
-            return;
+            return false;
         }
         var tokens = new List<string> { inventory.UserName, inventory.MachineName };
         if (!string.IsNullOrEmpty(inventory.UserProfile))
@@ -418,7 +509,7 @@ public sealed class ScanService
             var outcome = await _ai.ExplainAsync(chunk, ct).ConfigureAwait(false);
             if (outcome.Status != ScanExplainStatus.Ok || outcome.Response is null)
             {
-                return;
+                return false;
             }
             var mapped = new List<ScanExplainResult>();
             foreach (var result in outcome.Response.Results)
@@ -432,9 +523,10 @@ public sealed class ScanService
             var now = _now();
             _store.Update(f => ScanMerge.ApplyAi(f, mapped, now));
         }
+        return true;
     }
 
-    internal static void ApplyUsage(ScanGroup group, ScanUsage usage)
+    internal static HashSet<string> NamesOf(ScanGroup group)
     {
         var names = new HashSet<string>(group.ProcessNames, StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(group.Item.ExeName))
@@ -443,6 +535,12 @@ public sealed class ScanService
             names.Add(exe);
             names.Add(exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exe[..^4] : exe);
         }
+        return names;
+    }
+
+    internal static void ApplyUsage(ScanGroup group, ScanUsage usage)
+    {
+        var names = NamesOf(group);
         var cpu = Sum(names, usage.CpuAvg7d);
         var mem = Sum(names, usage.MemAvg7d);
         var gameCpu = Sum(names, usage.InGameCpu);
