@@ -338,16 +338,19 @@ public sealed class RgbBridge : IDisposable
     private readonly FeatureGates _gates;
     private readonly Nexus.Service.Devices.DeviceControlGate? _controlGate;
     private readonly Nexus.Service.Peripherals.Hid.IHidEnumerator? _hid;
+    private readonly Nexus.Service.Lighting.Scene.LightingSceneStore? _sceneStore;
 
     public RgbBridge(OpenRgbProcessManager proc, IRgbController controller, LightingEngine engine, IConfigStore store, IUsbEnumerator usb,
         IEnumerable<ILightingFrameContributor>? frameContributors = null,
         Nexus.Service.Lighting.Mappings.ContributorFrameLayouts? contributorLayouts = null,
         FeatureGates? gates = null,
         Nexus.Service.Devices.DeviceControlGate? controlGate = null,
-        Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null)
+        Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null,
+        Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null)
     {
         _proc = proc;
         _hid = hid;
+        _sceneStore = sceneStore;
         _controller = controller;
         _engine = engine;
         _store = store;
@@ -2324,6 +2327,23 @@ public sealed class RgbBridge : IDisposable
             }
             Interlocked.Exchange(ref _daemonFailures, 0);
 
+            // Run the older split-motherboard migration before the MS-7E56 JAF
+            // remap, and run both before ApplyZoneResizesAsync reads
+            // ZoneLedCounts or uncontrolled checks and frame building run.
+            var preResizeSettings = _store.Load();
+            if (SplitMotherboardDeviceMigration.NeedsApply(preResizeSettings, devices))
+            {
+                _store.Update(s => SplitMotherboardDeviceMigration.Apply(s, devices));
+                preResizeSettings = _store.Load();
+            }
+            if (Msi761JafRemovedMigration.NeedsApply(preResizeSettings, devices))
+            {
+                _store.Update(s => Msi761JafRemovedMigration.Apply(s, devices));
+            }
+            // Scene remap runs outside _store.Update so LightingSceneStore.Save's Changed
+            // event never nests LightingSceneService's lock inside the config store lock.
+            Msi761JafRemovedMigration.ApplyScene(_sceneStore, devices, _store.Load().Devices.Msi761JafRemovedRemapped);
+
             // Apply any queued or persisted motherboard zone resizes BEFORE the
             // device list becomes the engine's source of truth. Re-fetch the
             // list afterwards so zone LED counts reflect the new sizes.
@@ -2392,18 +2412,6 @@ public sealed class RgbBridge : IDisposable
 
             IReadOnlyList<RgbDevice> finalList = devices;
             var inDetection = DetectionInProgress();
-
-            // Move any legacy per-device state on a split motherboard onto its
-            // ARGB header ids before this refresh resolves partitions and
-            // builds frames below. OpenRgbLightingDeviceProvider.GetStructures
-            // runs the same migration, but only when some other caller asks
-            // for structures first - too late once BuildOrReuseFrame has
-            // already cached a frame for the unmigrated shape.
-            if (SplitMotherboardDeviceMigration.NeedsApply(settingsSnapshot, finalList))
-            {
-                _store.Update(s => SplitMotherboardDeviceMigration.Apply(s, finalList));
-                settingsSnapshot = _store.Load();
-            }
 
             // Settled commits reconcile detector exclusions: a device the user
             // fully un-controlled gets snapshotted + denylisted (and re-detected
