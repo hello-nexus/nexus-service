@@ -195,4 +195,116 @@ public class AmdGpuSensorDiagTests
         Assert.StartsWith("[amd-adapters] ", adapterLine);
         Assert.StartsWith("[amd-sensors] ", sensorLine);
     }
+
+    [Fact]
+    public void Formats_dll_info_with_loaded_other_system_and_install_copies()
+    {
+        var loadedTime = new DateTime(2026, 10, 15, 18, 42, 10, DateTimeKind.Utc);
+        var wowTime = new DateTime(2026, 10, 15, 18, 42, 12, DateTimeKind.Utc);
+        var staleTime = new DateTime(2024, 5, 1, 9, 0, 0, DateTimeKind.Utc);
+
+        var snapshot = new AmdDllSnapshot(
+            Loaded: new AmdDllEntry(@"C:\Windows\System32\atiadlxx.dll", "32.0.31044.16", loadedTime),
+            SystemCopies:
+            [
+                new AmdDllEntry(@"c:\windows\system32\atiadlxx.dll", "32.0.31044.16", loadedTime),
+                new AmdDllEntry(@"C:\Windows\SysWOW64\atiadlxx.dll", "32.0.31044.16", wowTime),
+                new AmdDllEntry(@"C:\Windows\SysWOW64\atiadlxy.dll", "32.0.31044.16", wowTime),
+            ],
+            InstallCopies:
+            [
+                new AmdDllEntry(@"C:\Program Files\Nexus\atiadlxx.dll", "27.20.1000.0", staleTime),
+            ]);
+
+        var line = AmdGpuSensorDiag.FormatDllInfo(snapshot);
+
+        Assert.Equal(
+            @"[amd-dll] loaded=C:\Windows\System32\atiadlxx.dll (ver=32.0.31044.16, mtime=2026-10-15T18:42:10Z) " +
+            @"other=[C:\Windows\SysWOW64\atiadlxx.dll (ver=32.0.31044.16, mtime=2026-10-15T18:42:12Z); " +
+            @"C:\Windows\SysWOW64\atiadlxy.dll (ver=32.0.31044.16, mtime=2026-10-15T18:42:12Z)] " +
+            @"install=[C:\Program Files\Nexus\atiadlxx.dll (ver=27.20.1000.0, mtime=2024-05-01T09:00:00Z)]",
+            line);
+    }
+
+    [Fact]
+    public void Formats_dll_info_when_none_loaded_or_fields_missing()
+    {
+        var empty = new AmdDllSnapshot(Loaded: null, SystemCopies: [], InstallCopies: []);
+        Assert.Equal("[amd-dll] loaded=none other=[none] install=[none]", AmdGpuSensorDiag.FormatDllInfo(empty));
+
+        var missingMeta = new AmdDllSnapshot(
+            Loaded: new AmdDllEntry(@"C:\Windows\System32\atiadlxx.dll", null, null),
+            SystemCopies: [],
+            InstallCopies: []);
+        Assert.Equal(
+            @"[amd-dll] loaded=C:\Windows\System32\atiadlxx.dll (ver=unknown, mtime=unknown) other=[none] install=[none]",
+            AmdGpuSensorDiag.FormatDllInfo(missingMeta));
+    }
+
+    [Fact]
+    public void Logs_dll_info_once_per_start_and_only_probes_once()
+    {
+        var diag = new AmdGpuSensorDiag();
+        var probeCalls = 0;
+
+        AmdDllSnapshot Probe()
+        {
+            probeCalls++;
+            return new AmdDllSnapshot(
+                Loaded: new AmdDllEntry(@"C:\Windows\System32\atiadlxx.dll", "32.0.31044.16", new DateTime(2026, 10, 15, 18, 42, 10, DateTimeKind.Utc)),
+                SystemCopies: [],
+                InstallCopies: []);
+        }
+
+        Assert.True(diag.TryFormatDllInfoOnce(Probe, out var first));
+        Assert.False(diag.TryFormatDllInfoOnce(Probe, out var second));
+        Assert.Equal(1, probeCalls);
+        Assert.StartsWith("[amd-dll] ", first);
+        Assert.Equal(string.Empty, second);
+
+        // Does not suppress adapter-list or missing-temp logging.
+        Assert.True(diag.TryFormatAdapterListOnce("count=1 chosen=[3-0:idx=0(fallback)] adapters=[]", out _));
+        Assert.True(diag.TryFormatOnce(MakeInput(hasTemperatureSensor: false), out _));
+    }
+
+    [Fact]
+    public void Probe_scans_system32_syswow64_and_install_subfolders()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"nexus-amd-dll-test-{Guid.NewGuid():N}");
+        var winDir = Path.Combine(root, "Windows");
+        var sys32 = Path.Combine(winDir, "System32");
+        var wow64 = Path.Combine(winDir, "SysWOW64");
+        var installDir = Path.Combine(root, "Install");
+        var installSub = Path.Combine(installDir, "tools", "nested");
+        Directory.CreateDirectory(sys32);
+        Directory.CreateDirectory(wow64);
+        Directory.CreateDirectory(installSub);
+
+        try
+        {
+            var sys32Dll = Path.Combine(sys32, "atiadlxx.dll");
+            var wow64Dll = Path.Combine(wow64, "atiadlxy.dll");
+            var installDll = Path.Combine(installSub, "atiadlxx.dll");
+            var unrelatedDll = Path.Combine(installSub, "atiadl_other.dll");
+            File.WriteAllText(sys32Dll, "dummy");
+            File.WriteAllText(wow64Dll, "dummy");
+            File.WriteAllText(installDll, "dummy");
+            File.WriteAllText(unrelatedDll, "dummy");
+
+            var snapshot = AmdAdlDllProbe.Probe(windowsDir: winDir, installDir: installDir);
+
+            Assert.Equal(2, snapshot.SystemCopies.Count);
+            Assert.Contains(snapshot.SystemCopies, e => string.Equals(e.FullPath, Path.GetFullPath(sys32Dll), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(snapshot.SystemCopies, e => string.Equals(e.FullPath, Path.GetFullPath(wow64Dll), StringComparison.OrdinalIgnoreCase));
+            Assert.All(snapshot.SystemCopies, e => Assert.NotNull(e.LastWriteUtc));
+
+            Assert.Single(snapshot.InstallCopies);
+            Assert.Equal(Path.GetFullPath(installDll), snapshot.InstallCopies[0].FullPath);
+            Assert.NotNull(snapshot.InstallCopies[0].LastWriteUtc);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

@@ -242,6 +242,18 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                     continue;
                 }
 
+                try
+                {
+                    if (_amdSensorDiag.TryFormatDllInfoOnce(() => AmdAdlDllProbe.Probe(), out var dllLine))
+                    {
+                        ServiceLog.Info(dllLine);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Warn($"[amd-dll] diagnostic log failed: {ex.Message}");
+                }
+
                 var diag = hw as IAmdGpuDiagnostics;
                 if (_amdSensorDiag.TryFormatAdapterListOnce(diag?.AdapterListDiagnostics, out var adapterListLine))
                 {
