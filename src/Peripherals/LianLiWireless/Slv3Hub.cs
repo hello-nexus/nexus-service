@@ -123,6 +123,10 @@ public sealed partial class Slv3Hub : IDisposable
     public Func<bool>? UsbAioPresent { get; set; }
     private volatile bool _usbAioPresent;
 
+    /// <summary>True while the USB HydroShift II's streamed panel is lock-dark; read once per tick, outside the hub lock.</summary>
+    public Func<bool>? UsbAioLockDark { get; set; }
+    private volatile bool _usbAioLockDark;
+
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
 
@@ -1483,6 +1487,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         _usbAioMac = ReadUsbAioMac();
         _usbAioPresent = ReadUsbAioPresent();
+        _usbAioLockDark = ReadUsbAioLockDark();
         RefreshLockSetting();
         var aio = _anyAioControlled || _anyAioBound;
         var aioSensors = aio ? ReadAioSensors() : default;
@@ -2506,10 +2511,12 @@ public sealed partial class Slv3Hub : IDisposable
                 : Slv3Protocol.HydroShiftDefaultPumpRpm;
             var shown = screenSet ? screen : Slv3AioScreen.Default;
             // With the AIO's USB cable connected and Nexus widgets on, the streamed panel owns the
-            // glass and the panel record's own setting is the only one that applies; this byte
-            // stays at the user's value then, the same condition the web uses to hide this toggle.
+            // glass and the panel record's own setting is the only one that applies; follow the
+            // panel's lock-dark state so the RF fallback after USB goes idle stays dark too.
             var panelOwnsGlass = UsbPanelOwnsGlass(key, shown.NexusWidgets);
-            var sleeping = _lockSleep is not null && _lockSleep.IsSleeping(key, () => shown.SleepWhenLocked) && !panelOwnsGlass;
+            var sleeping = panelOwnsGlass
+                ? _usbAioLockDark
+                : _lockSleep is not null && _lockSleep.IsSleeping(key, () => shown.SleepWhenLocked);
             // One screen can carry two schedule keys (this one and its streamed panel's); the panel's applies while it owns the glass.
             var level = !panelOwnsGlass && scaled is not null && scaled.TryGetValue(key, out var capped) ? (byte)capped : shown.Brightness;
             shown = shown with { Brightness = AioLockBrightness(key, level, sleeping) };
@@ -2642,6 +2649,19 @@ public sealed partial class Slv3Hub : IDisposable
         catch (Exception ex)
         {
             ServiceLog.Warn($"[lianli-wireless] USB AIO presence check failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private bool ReadUsbAioLockDark()
+    {
+        try
+        {
+            return UsbAioLockDark?.Invoke() == true;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] USB AIO lock state check failed: {ex.Message}");
             return false;
         }
     }

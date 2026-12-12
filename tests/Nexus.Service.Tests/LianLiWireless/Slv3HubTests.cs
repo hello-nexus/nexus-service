@@ -4067,6 +4067,9 @@ public partial class Slv3HubTests
 
     private static int LastAioBrightness(FakeTxTransport tx) => RfFrames(tx, Slv3Protocol.RfAioParams)[^1][47];
 
+    private static int LastAioBrightnessFor(FakeTxTransport tx, byte[] mac) =>
+        RfFrames(tx, Slv3Protocol.RfAioParams).FindLast(f => f.AsSpan(6, Slv3Protocol.MacLength).SequenceEqual(mac))![47];
+
     // The first tick after a lock starts the ramp (still the user's level); a later one past its
     // end shows the settled state.
     private static void LockAndSettle(Slv3Hub hub, Nexus.Service.Lighting.LcdLockState state, ManualClock clock)
@@ -4185,6 +4188,102 @@ public partial class Slv3HubTests
         LockAndSettle(hub, state, clock);
 
         Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_with_nexus_widgets_goes_dark_while_its_streamed_panel_is_lock_dark_and_restores_on_unlock()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var panelLockDark = false;
+        hub.UsbAioLockDark = () => panelLockDark;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        // Streamed panel enters lock-dark: RF brightness must drop to 0 even though the AIO record's SleepWhenLocked is false.
+        panelLockDark = true;
+        LockAndSettle(hub, state, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Unlock clears lock-dark: RF brightness returns to the user's level.
+        panelLockDark = false;
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_wireless_only_aio_ignores_usb_panel_lock_dark_for_both_sleep_settings()
+    {
+        var (hubOff, txOff, stateOff, clockOff) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: false);
+        hubOff.UsbAioLockDark = () => true;
+        LockAndSettle(hubOff, stateOff, clockOff);
+        Assert.Equal(30, LastAioBrightness(txOff));
+
+        var (hubOn, txOn, stateOn, clockOn) = LockedAioHub(sleepWhenLocked: true, nexusWidgets: true, usbConnected: false);
+        hubOn.UsbAioLockDark = () => true;
+        Assert.True(hubOn.DriveTick());
+        clockOn.AdvanceMs(5000);
+        Assert.True(hubOn.DriveTick());
+        Assert.Equal(30, LastAioBrightness(txOn));
+
+        LockAndSettle(hubOn, stateOn, clockOn);
+        Assert.Equal(0, LastAioBrightness(txOn));
+        UnlockAndSettle(hubOn, stateOn, clockOn);
+        Assert.Equal(30, LastAioBrightness(txOn));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_with_nexus_widgets_off_follows_its_own_sleep_setting_not_usb_panel_lock_dark()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: false, usbConnected: true);
+        hub.UsbAioLockDark = () => true;
+
+        LockAndSettle(hub, state, clock);
+
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void Usb_panel_lock_dark_only_affects_the_matching_usb_aio_not_other_wireless_devices()
+    {
+        var otherAioMac = Convert.FromHexString("223344556677");
+        var regularFanMac = Convert.FromHexString("334455667788");
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs, state);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        net.Fans.Add(new SimulatedFan { Mac = otherAioMac, MasterMac = net.MasterMac, RxType = 2, DevType = 10, FanCount = 0 });
+        net.Fans.Add(new SimulatedFan { Mac = regularFanMac, MasterMac = net.MasterMac, RxType = 3, DevType = 0, FanCount = 3 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+            [Convert.ToHexString(otherAioMac)] = Slv3Protocol.AioScreenFrom(70, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        var panelLockDark = false;
+        hub.UsbAioMac = () => Convert.ToHexString(FanMac);
+        hub.UsbAioLockDark = () => panelLockDark;
+
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), 50));
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(otherAioMac), 50));
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(regularFanMac), 0, 60));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightnessFor(tx, FanMac));
+        Assert.Equal(70, LastAioBrightnessFor(tx, otherAioMac));
+
+        panelLockDark = true;
+        LockAndSettle(hub, state, clock);
+
+        Assert.Equal(0, LastAioBrightnessFor(tx, FanMac));
+        Assert.Equal(70, LastAioBrightnessFor(tx, otherAioMac));
+        Assert.Contains(hub.State.Fans, f => f.Mac == Convert.ToHexString(regularFanMac) && f.BoundToUs);
+
+        panelLockDark = false;
+        UnlockAndSettle(hub, state, clock);
+
+        Assert.Equal(30, LastAioBrightnessFor(tx, FanMac));
+        Assert.Equal(70, LastAioBrightnessFor(tx, otherAioMac));
     }
 
     [Fact]
