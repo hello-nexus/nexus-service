@@ -237,37 +237,38 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.Equal("2x2round", widget.Size);
     }
 
-    [Theory]
-    [InlineData(0x3012, 640, 640)]
-    [InlineData(0x3014, 240, 240)]
-    [InlineData(0x300C, 640, 640)]
-    [InlineData(0x3008, 320, 320)]
-    public void Allocate_OtherKrakenModels_KeepLegacyRoundRecordAndStayIsolatedFromOtherRoundCoolers(int productId, int width, int height)
+    [Fact]
+    public void Allocate_RoundKrakenReusesSquareKrakenRecord()
     {
-        var model = Nexus.Service.Peripherals.Nzxt.KrakenModel.Find(productId)!;
-        Assert.False(model.SquareGlass);
+        var krakenFamily = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId;
+        var square = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = krakenFamily });
 
-        var krakenCaps = new PanelDeviceCapabilities
-        {
-            Surface = PanelSurfaces.LegacyKraken,
-            Family = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId,
-            CssWidth = width,
-            CssHeight = height,
-        };
-        var first = _registry.Allocate($"{model.Name} LCD", krakenCaps);
-        var second = _registry.Allocate($"{model.Name} LCD", krakenCaps);
-        Assert.Equal(first.Id, second.Id);
-        Assert.Equal(PanelSurfaces.LegacyKraken, second.Capabilities!.Surface);
+        var round = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = krakenFamily });
 
-        var otherRound = _registry.Allocate("Corsair LCD", new PanelDeviceCapabilities
+        Assert.Equal(square.Id, round.Id);
+        Assert.Equal(PanelSurfaces.LegacyKraken, round.Capabilities!.Surface);
+    }
+
+    [Fact]
+    public void Allocate_OtherKrakenModels_KeepLegacyRoundSurface()
+    {
+        var krakenFamily = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId;
+        foreach (var model in Nexus.Service.Peripherals.Nzxt.KrakenModel.All.Where(m => m.HasLcd && m.ProductId != 0x300E))
         {
-            Surface = PanelSurfaces.LcdRound,
-            Family = "corsair-link-lcd",
-            CssWidth = 480,
-            CssHeight = 480,
-        });
-        Assert.NotEqual(first.Id, otherRound.Id);
-        Assert.Equal(PanelSurfaces.LcdRound, otherRound.Capabilities!.Surface);
+            Assert.False(model.SquareGlass);
+            var caps = new PanelDeviceCapabilities
+            {
+                Surface = PanelSurfaces.LegacyKraken,
+                Family = krakenFamily,
+                CssWidth = model.LcdWidth,
+                CssHeight = model.LcdHeight,
+            };
+            var allocated = _registry.Allocate($"{model.Name} LCD", caps);
+            Assert.Equal(PanelSurfaces.LegacyKraken, allocated.Capabilities!.Surface);
+            Assert.Equal(model.LcdWidth, allocated.Capabilities.CssWidth);
+            Assert.Equal(model.LcdHeight, allocated.Capabilities.CssHeight);
+        }
+        Assert.Single(_registry.List());
     }
 
     [Fact]

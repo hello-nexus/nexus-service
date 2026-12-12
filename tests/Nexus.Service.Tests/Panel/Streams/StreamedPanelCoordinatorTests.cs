@@ -380,6 +380,62 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void A_2023_kraken_record_is_restamped_to_square_keeping_id_theme_and_layout()
+    {
+        var record = _registry.Allocate("NZXT Kraken LCD", new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LegacyKraken,
+            Family = "nzxt-kraken",
+            CssWidth = 240,
+            CssHeight = 240,
+        });
+        var layout = new PanelLayoutDto
+        {
+            LayoutSchemaVersion = 2,
+            Surface = PanelSurfaces.LegacyKraken,
+            Pages =
+            [
+                new PanelPageDto
+                {
+                    Id = "p1",
+                    Widgets = [new PanelWidgetDto { Id = "w1", Type = "clock", Size = "2x2round" }],
+                },
+            ],
+        };
+        _registry.Patch(record.Id, new PanelDevicePatch { ThemeMode = "light", AccentColor = "#abc", Layout = layout });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["k-300e"] = new() { PanelDeviceId = record.Id } });
+        _discovery.Devices.Add(new StreamedPanelDeviceInfo
+        {
+            Serial = "k-300e",
+            Profile = new StreamedPanelProfile
+            {
+                Kind = "kraken-round",
+                DisplayName = "NZXT Kraken LCD",
+                Surface = PanelSurfaces.LcdSquare,
+                Family = "nzxt-kraken",
+                CssWidth = 240,
+                CssHeight = 240,
+                Dpi = 240,
+            },
+        });
+
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        var after = _registry.Get(record.Id)!;
+        Assert.Equal(record.Id, Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Equal(PanelSurfaces.LcdSquare, after.Capabilities!.Surface);
+        Assert.Equal(240, after.Capabilities.Dpi);
+        Assert.Equal("light", after.ThemeMode);
+        Assert.Equal("#abc", after.AccentColor);
+        var widget = Assert.Single(Assert.Single(after.Layout!.Pages).Widgets);
+        Assert.Equal("w1", widget.Id);
+        Assert.Equal("clock", widget.Type);
+        Assert.Equal("2x2round", widget.Size);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
     public void A_round_cooler_without_a_stored_entry_does_not_take_the_krakens_record()
     {
         var kraken = _registry.Allocate("Kraken", new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken });

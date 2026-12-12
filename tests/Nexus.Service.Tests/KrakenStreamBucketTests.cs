@@ -593,6 +593,13 @@ public class KrakenStreamBucketTests
         Assert.Empty(new KrakenPanelDiscovery(hub).Discover());
     }
 
+    [Fact]
+    public void Only_0x300E_carries_SquareGlass_in_KrakenModel_All()
+    {
+        var squareIds = KrakenModel.All.Where(m => m.SquareGlass).Select(m => m.ProductId).ToArray();
+        Assert.Equal(new[] { 0x300E }, squareIds);
+    }
+
     /// <summary>Answers every command with its ack report: id+1, same sub-command, [14]=1.</summary>
     private sealed class AckingHidDevice : IHidDevice
     {

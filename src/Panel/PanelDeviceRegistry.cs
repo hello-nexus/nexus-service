@@ -67,8 +67,8 @@ public sealed class PanelDeviceRegistry
     }
 
     /// <summary>
-    /// Whether a stored record belongs to the same single-instance pool as a new capability report. Krakens match by
-    /// family: the 2023 Kraken moved from the round surface to the square one, and its record must follow it.
+    /// Single-instance pool match: same canonical surface, or any single-instance Kraken-family pair (0x300E moved
+    /// from legacy round to square, and a round Kraken report may also reuse a square Kraken record).
     /// </summary>
     internal static bool SameSurfacePool(PanelDeviceCapabilities? record, PanelDeviceCapabilities? incoming)
     {
