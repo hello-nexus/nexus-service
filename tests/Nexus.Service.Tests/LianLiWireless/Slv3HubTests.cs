@@ -4181,12 +4181,55 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_usb_connected_aio_with_nexus_widgets_keeps_its_brightness_byte_on_lock()
+    public void A_usb_connected_aio_with_nexus_widgets_keeps_its_brightness_byte_on_lock_when_panel_is_not_lock_dark()
     {
         var (hub, tx, state, clock) = LockedAioHub(usbConnected: true, nexusWidgets: true);
 
         LockAndSettle(hub, state, clock);
 
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_fades_rf_brightness_to_zero_after_delayed_lock_dark_and_steps_up_on_unlock()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var panelLockDark = false;
+        hub.UsbAioLockDark = () => panelLockDark;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        // Lock starts, but the USB panel is still running its own fade down so IsLockDark is false.
+        state.Set(true);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        clock.AdvanceMs(1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        // USB fade finishes and IsLockDark flips true: RF brightness fades down to 0.
+        clock.AdvanceMs(500);
+        panelLockDark = true;
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        clock.AdvanceMs(750);
+        Assert.True(hub.DriveTick());
+        Assert.InRange(LastAioBrightness(tx), 1, 29);
+        clock.AdvanceMs(2000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Unlock clears lock-dark: RF brightness steps up through the unlock fade back to 30.
+        state.Set(false);
+        panelLockDark = false;
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        clock.AdvanceMs(450);
+        Assert.True(hub.DriveTick());
+        Assert.InRange(LastAioBrightness(tx), 1, 29);
+        clock.AdvanceMs(2000);
+        Assert.True(hub.DriveTick());
         Assert.Equal(30, LastAioBrightness(tx));
     }
 

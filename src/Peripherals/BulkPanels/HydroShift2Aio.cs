@@ -137,6 +137,9 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>The connected head is the round LCD-C.</summary>
     public bool Round => _driver.Round;
 
+    /// <summary>Streamed-panel store key for this unit's glass.</summary>
+    public string StreamSerial => _hub.StreamSerial;
+
     /// <summary>Raised from the loop when <see cref="IsAvailable"/> flips.</summary>
     public event Action? AvailabilityChanged;
 
