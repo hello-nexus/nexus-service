@@ -55,6 +55,9 @@ public sealed class SleepBlackoutCoordinator
     /// <summary>Left for the push itself when the shutdown wait for a rescan uses up its share.</summary>
     private static readonly TimeSpan PushReserve = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>Own bounded cap for the Lian Li wireless shutdown push, run in parallel with OpenRGB well inside <see cref="ShutdownBudget"/>.</summary>
+    internal TimeSpan Slv3ShutdownBudget { get; init; } = TimeSpan.FromMilliseconds(1000);
+
     /// <summary>
     /// Wall clock the ramp runs over. Short because it races the host tearing
     /// down USB: devices behind it stop receiving frames partway with no error,
@@ -418,12 +421,26 @@ public sealed class SleepBlackoutCoordinator
             // what hands them the blank frame to push.
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
 
-            if (reason == "shutdown")
+            Task? slv3Task = null;
+            DateTime slv3Deadline = default;
+            if (reason == "shutdown" && _slv3Writer is not null)
             {
-                _slv3Writer?.BlackoutAndSaveOnShutdown(deadline);
+                slv3Deadline = DateTime.UtcNow + Clamp(Slv3ShutdownBudget, deadline);
+                var writer = _slv3Writer;
+                var dl = slv3Deadline;
+                slv3Task = Task.Run(() => writer.BlackoutAndSaveOnShutdown(dl));
             }
 
             var pushed = PushBridgeBlackout(deadline, settleFirst, persistOff: reason == "shutdown");
+
+            if (slv3Task is not null)
+            {
+                var wait = Clamp(Slv3ShutdownBudget, slv3Deadline);
+                if (wait > TimeSpan.Zero)
+                {
+                    try { slv3Task.Wait(wait); } catch { }
+                }
+            }
             ServiceLog.Info(
                 $"[lighting-sleep] blanked for {reason} (fade={fade}, engine={(published ? "published" : "timeout")}, openrgb={pushed})");
         }

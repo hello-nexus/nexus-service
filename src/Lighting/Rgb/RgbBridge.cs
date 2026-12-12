@@ -1028,6 +1028,18 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    private static bool HasSavedOpenRgbOff(List<string> saved)
+    {
+        for (var i = 0; i < saved.Count; i++)
+        {
+            if (Slv3LightingDeviceProvider.MacFromDeviceId(saved[i]).Length == 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void OnStoreChangedRestoreOff()
     {
         if (!IsActive)
@@ -1035,7 +1047,7 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         var settings = _store.Load();
-        if (settings.Devices.OffSavedLightingDevices.Count == 0)
+        if (!HasSavedOpenRgbOff(settings.Devices.OffSavedLightingDevices))
         {
             return;
         }
@@ -1075,7 +1087,7 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Skips at once when nothing is flagged or the daemon is not connected; a failure keeps the flag.</summary>
     internal void RestoreSavedOffForLightingOff()
     {
-        if (_store.Load().Devices.OffSavedLightingDevices.Count == 0)
+        if (!HasSavedOpenRgbOff(_store.Load().Devices.OffSavedLightingDevices))
         {
             return;
         }
@@ -1108,7 +1120,7 @@ public sealed class RgbBridge : IDisposable
         {
             var settings = _store.Load();
             var saved = settings.Devices.OffSavedLightingDevices;
-            if (saved.Count == 0 || !_controller.IsConnected)
+            if (!HasSavedOpenRgbOff(saved) || !_controller.IsConnected)
             {
                 return 0;
             }
@@ -2543,7 +2555,7 @@ public sealed class RgbBridge : IDisposable
             if (committed)
             {
                 Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
-                if (_store.Load().Devices.OffSavedLightingDevices.Count > 0)
+                if (HasSavedOpenRgbOff(_store.Load().Devices.OffSavedLightingDevices))
                 {
                     QueueRestore();
                 }

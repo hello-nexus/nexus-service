@@ -2399,6 +2399,9 @@ public sealed class LianLiWirelessSettings : System.Text.Json.Serialization.IJso
     /// <summary>LANCOOL 217 chains (MAC hex, uppercase) whose saved state from the old two-ring fan layout was cleared.</summary>
     public List<string> Lancool217Migrated { get; set; } = new();
 
+    /// <summary>Last non-black single-frame RGB bytes (base64) sent per saved-black chain MAC, used to restore when Lighting is off or after reboot.</summary>
+    public Dictionary<string, string> BlackoutRestoreFrames { get; set; } = new();
+
     /// <summary>Built-in wireless themes of TL / SL-INF LCD Flex chains on the radio, keyed by chain MAC hex (uppercase).</summary>
     public Dictionary<string, LianLiFlexWirelessLcdSettings> FlexLcd { get; set; } = new();
 }
