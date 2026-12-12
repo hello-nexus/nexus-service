@@ -999,6 +999,7 @@ namespace Nexus.Service.Serialization;
 // Per-app volume mixer
 [JsonSerializable(typeof(AudioSessionDto))]
 [JsonSerializable(typeof(List<AudioSessionDto>))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSnapshotPayload))]
 [JsonSerializable(typeof(AudioMixerState))]
 [JsonSerializable(typeof(AudioMixerFrame))]
 [JsonSerializable(typeof(AudioMixerLevelDto))]
@@ -1174,7 +1175,6 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OpenFilePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.FocusWindowPayload))]
 // Per-app audio mixer (Core Audio session walk runs in the user-session helper)
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSnapshotPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerStreamPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSetPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioDeviceDefaultPayload))]

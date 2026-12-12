@@ -27,8 +27,7 @@ public interface IAudioSessionProvider
     IReadOnlyList<AudioSessionDto> GetSessions();
 
     /// <summary>Latest sessions together with the default render endpoint id
-    /// they were enumerated against. Default implementation returns an empty
-    /// endpoint id for providers that do not report one.</summary>
+    /// they were enumerated against.</summary>
     AudioSessionSnapshot GetSnapshot() => new(GetSessions(), "");
 
     /// <summary>Applies to every session the strip covers, or only those on the
