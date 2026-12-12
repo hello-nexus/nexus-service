@@ -82,6 +82,7 @@ public sealed class AudioMixerService : IDisposable
 
     internal void LogLevelSaved(string id, double volume, string source)
     {
+        if (IsSystemSounds(id)) return;
         var clamped = Math.Clamp(volume, 0, 1);
         _log($"[audio-mixer] level saved {SanitizeLogToken(id)} volume {clamped:0.00} source={source}");
     }
@@ -90,9 +91,13 @@ public sealed class AudioMixerService : IDisposable
     {
         if (id.Length == 0) return;
         _sessions.SetMuted(id, muted);
+        if (IsSystemSounds(id)) return;
         RememberLevel(id, level => level.Muted = muted);
         _log($"[audio-mixer] mute saved {SanitizeLogToken(id)} muted={(muted ? "true" : "false")} source={source}");
     }
+
+    private static bool IsSystemSounds(string id) =>
+        string.Equals(id, AudioMixerIds.SystemSounds, StringComparison.OrdinalIgnoreCase);
 
     private static string SanitizeLogToken(string value)
     {
@@ -267,7 +272,7 @@ public sealed class AudioMixerService : IDisposable
             {
                 foreach (var app in preset.Apps)
                 {
-                    if (app.Id.Length == 0) continue;
+                    if (app.Id.Length == 0 || IsSystemSounds(app.Id)) continue;
                     var volume = Math.Clamp(app.Volume, 0, 1);
                     if (s.AudioMixer.Levels.TryGetValue(app.Id, out var existing))
                     {
@@ -425,6 +430,7 @@ public sealed class AudioMixerService : IDisposable
 
     private void RememberLevel(string id, Action<AudioMixerLevelDto> mutate)
     {
+        if (IsSystemSounds(id)) return;
         var name = "";
         foreach (var s in _sessions.GetSessions())
         {
@@ -475,6 +481,7 @@ public sealed class AudioMixerService : IDisposable
                 // Add() is the edge test: false means we already saw this strip.
                 if (!_present.Add(s.Id)) continue;
                 if (!settings.StickyLevels) continue;
+                if (IsSystemSounds(s.Id)) continue;
                 if (!settings.Levels.TryGetValue(s.Id, out var level)) continue;
                 (pending ??= new List<(string, AudioMixerLevelDto)>()).Add((s.Id, level));
             }

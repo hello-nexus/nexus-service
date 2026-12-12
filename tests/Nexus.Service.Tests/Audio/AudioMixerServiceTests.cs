@@ -52,6 +52,101 @@ public sealed class AudioMixerServiceTests
     }
 
     [Fact]
+    public void MutingANewAppSavesWithFullVolume()
+    {
+        var (mixer, _, store) = Build(Strip("discord", 0.4, name: "Discord"));
+
+        mixer.SetMuted("discord", true, "mixer");
+
+        var level = store.Load().AudioMixer.Levels["discord"];
+        Assert.True(level.Muted);
+        Assert.Equal(1.0, level.Volume);
+        Assert.Equal("Discord", level.Name);
+    }
+
+    [Fact]
+    public void SystemSoundsIsNeverRestoredEvenWhenASavedLevelExists()
+    {
+        var fake = new FakeSessions();
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.AudioMixer.Levels[AudioMixerIds.SystemSounds] = new AudioMixerLevelDto { Name = "System Sounds", Volume = 0.0 };
+            s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.3 };
+        });
+        _ = new AudioMixerService(fake, new FakeVolume(), new FakeDevices(), store, new MultiplexHub());
+
+        fake.Replace(Strip(AudioMixerIds.SystemSounds, 1.0, "System Sounds"), Strip("spotify", 1.0, "Spotify"));
+
+        Assert.Equal(new List<(string, double)> { ("spotify", 0.3) }, fake.VolumeWrites);
+
+        fake.VolumeWrites.Clear();
+        fake.Replace();
+        fake.Replace(Strip(AudioMixerIds.SystemSounds, 1.0, "System Sounds"), Strip("spotify", 1.0, "Spotify"));
+
+        Assert.Equal(new List<(string, double)> { ("spotify", 0.3) }, fake.VolumeWrites);
+    }
+
+    [Fact]
+    public void SystemSoundsVolumeAndMuteApplyLiveWithoutSavingOrPresetCapture()
+    {
+        var logs = new List<string>();
+        var fake = new FakeSessions();
+        var store = new InMemoryConfigStore();
+        var mixer = new AudioMixerService(fake, new FakeVolume(), new FakeDevices(), store, new MultiplexHub(), logs.Add);
+        fake.Replace(Strip(AudioMixerIds.SystemSounds, 0.8, "System Sounds"), Strip("game", 0.7, "Game"));
+
+        mixer.SetVolume(AudioMixerIds.SystemSounds, 0.4, commit: true, "mixer");
+        mixer.SetMuted(AudioMixerIds.SystemSounds, true, "mixer");
+        mixer.LogLevelSaved(AudioMixerIds.SystemSounds, 0.4, "deck");
+        mixer.SetVolume("game", 0.7, commit: true, "mixer");
+
+        Assert.Contains((AudioMixerIds.SystemSounds, 0.4), fake.VolumeWrites);
+        Assert.Contains((AudioMixerIds.SystemSounds, true), fake.MuteWrites);
+        Assert.False(store.Load().AudioMixer.Levels.ContainsKey(AudioMixerIds.SystemSounds));
+        Assert.Equal(0.7, store.Load().AudioMixer.Levels["game"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved game volume 0.70 source=mixer" }, logs);
+
+        var preset = mixer.SavePreset(new SaveAudioMixerPresetBody { Name = "Live" }).Preset!;
+        Assert.Equal("game", Assert.Single(preset.Apps).Id);
+    }
+
+    [Fact]
+    public void ApplyingAPresetAppliesSystemSoundsLiveWithoutSavingOrLoggingIt()
+    {
+        var logs = new List<string>();
+        var fake = new FakeSessions();
+        var store = new InMemoryConfigStore();
+        var mixer = new AudioMixerService(fake, new FakeVolume(), new FakeDevices(), store, new MultiplexHub(), logs.Add);
+        fake.Replace(Strip(AudioMixerIds.SystemSounds, 1.0, "System Sounds"), Strip("game", 1.0, "Game"));
+
+        var preset = mixer.SavePreset(new SaveAudioMixerPresetBody
+        {
+            Name = "Quiet",
+            Apps = new List<AudioMixerPresetEntryDto>
+            {
+                new() { Id = AudioMixerIds.SystemSounds, Name = "System Sounds", Volume = 0.25, Muted = true },
+                new() { Id = "game", Name = "Game", Volume = 0.6, Muted = false },
+            },
+        }).Preset!;
+        fake.VolumeWrites.Clear();
+        fake.MuteWrites.Clear();
+        logs.Clear();
+
+        Assert.True(mixer.ApplyPreset(preset.Id));
+
+        Assert.Contains((AudioMixerIds.SystemSounds, 0.25), fake.VolumeWrites);
+        Assert.Contains((AudioMixerIds.SystemSounds, true), fake.MuteWrites);
+        Assert.Contains(("game", 0.6), fake.VolumeWrites);
+        Assert.Contains(("game", false), fake.MuteWrites);
+        Assert.False(store.Load().AudioMixer.Levels.ContainsKey(AudioMixerIds.SystemSounds));
+        Assert.Equal(0.6, store.Load().AudioMixer.Levels["game"].Volume);
+        Assert.Equal(
+            new[] { $"[audio-mixer] preset applied Quiet ({preset.Id}): game volume 0.60 source=preset" },
+            logs);
+    }
+
+    [Fact]
     public void ARememberedLevelIsAppliedWhenTheAppComesBack()
     {
         var (mixer, sessions, store) = Build(Strip("game", 1.0));

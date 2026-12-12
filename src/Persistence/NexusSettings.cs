@@ -530,7 +530,11 @@ public sealed class AudioMixerSettings : System.Text.Json.Serialization.IJsonOnD
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+        Levels?.Remove(Nexus.Service.Models.Activity.AudioMixerIds.SystemSounds);
+    }
 
     /// <summary>Re-apply a remembered level when that app next opens a session.
     /// On by default: Windows resets app levels on relaunch and reboot, which is
