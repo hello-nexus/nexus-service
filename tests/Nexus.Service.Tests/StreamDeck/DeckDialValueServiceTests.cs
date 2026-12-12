@@ -434,6 +434,93 @@ public sealed class DeckDialValueServiceTests
         Assert.False(DeckDialTypes.IsValueType("page"));
     }
 
+    [Fact]
+    public void AppVolumeDial_LogsOnceAfterIdleWithFinalValue_WhileMuteLogsImmediately()
+    {
+        var rig = new Rig();
+        var logs = new List<string>();
+        var clock = new TimerTimeProvider(DateTimeOffset.UtcNow);
+        var mixer = new AudioMixerService(rig.Sessions, rig.Volume, rig.Devices, rig.Store, new MultiplexHub(), line => { lock (logs) { logs.Add(line); } });
+        var service = new DeckDialValueService(
+            rig.Volume, rig.Devices, mixer,
+            new DisplayBrightnessController(rig.Displays), rig.Store, rig.Y70, new MultiplexHub(), clock);
+        var action = Rig.Action("appVolume", app: "discord");
+
+        service.Write(action, 20);
+        Assert.True(rig.WaitFor(() => rig.Store.Load().AudioMixer.Levels.TryGetValue("discord", out var l) && Math.Abs(l.Volume - 0.2) < 1e-6 && clock.CreatedCount >= 1));
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+
+        service.Write(action, 65);
+        Assert.True(rig.WaitFor(() => rig.Store.Load().AudioMixer.Levels.TryGetValue("discord", out var l) && Math.Abs(l.Volume - 0.65) < 1e-6 && clock.CreatedCount >= 2));
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+
+        lock (logs) { Assert.Empty(logs); }
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        lock (logs)
+        {
+            Assert.Equal(new[] { "[audio-mixer] level saved discord volume 0.65 source=deck" }, logs);
+        }
+
+        service.SetMuted(action, true);
+        Assert.True(rig.WaitFor(() => { lock (logs) { return logs.Count == 2; } }));
+        lock (logs)
+        {
+            Assert.Equal("[audio-mixer] mute saved discord muted=true source=deck", logs[1]);
+        }
+    }
+
+    private sealed class TimerTimeProvider : TimeProvider
+    {
+        private readonly object _gate = new();
+        private DateTimeOffset _now;
+        private readonly List<Entry> _timers = new();
+
+        public TimerTimeProvider(DateTimeOffset start) => _now = start;
+
+        public override DateTimeOffset GetUtcNow() { lock (_gate) { return _now; } }
+
+        public int CreatedCount { get { lock (_gate) { return _timers.Count; } } }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var entry = new Entry(this, callback, state);
+            entry.Change(dueTime, period);
+            lock (_gate) { _timers.Add(entry); }
+            return entry;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            List<Entry> due;
+            lock (_gate)
+            {
+                _now += delta;
+                due = _timers.Where(t => !t.Disposed && t.DueAt is { } at && at <= _now).ToList();
+                foreach (var t in due) t.DueAt = null;
+            }
+            foreach (var t in due) t.Fire();
+        }
+
+        private sealed class Entry(TimerTimeProvider owner, TimerCallback callback, object? state) : ITimer
+        {
+            public DateTimeOffset? DueAt;
+            public bool Disposed;
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner._gate)
+                {
+                    if (Disposed) return false;
+                    DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
+                    return true;
+                }
+            }
+            public void Fire() => callback(state);
+            public void Dispose() { lock (owner._gate) { Disposed = true; DueAt = null; } }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
+    }
+
     private sealed class InMemoryConfigStore : IConfigStore
     {
         private readonly NexusSettings _settings = new();
