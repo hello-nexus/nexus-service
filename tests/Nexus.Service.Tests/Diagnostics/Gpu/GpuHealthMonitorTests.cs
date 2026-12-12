@@ -1,4 +1,5 @@
 using Nexus.Service.Diagnostics.Gpu;
+using Nexus.Service.Models.Sensors;
 using Xunit;
 
 namespace Nexus.Service.Tests.Diagnostics.Gpu;
@@ -29,5 +30,35 @@ public class GpuHealthMonitorTests
         Assert.Empty(NvmlInterop.MapReasonsToActiveKeys(0));
         Assert.Equal(new[] { "swPower" }, NvmlInterop.MapReasonsToActiveKeys(NvmlInterop.ReasonSwPowerCap));
         Assert.Contains("other", NvmlInterop.MapReasonsToActiveKeys(0x100));
+    }
+
+    [Fact]
+    public void IsNvidiaGpu_PrefersAuthoritativeVendor_WithIdAndNameFallbacks()
+    {
+        Assert.True(GpuHealthMonitor.IsNvidiaGpu(new GpuReadout { Id = "/gpu-nvidia/0", Name = "ASUS ROG Astral", Vendor = "nvidia" }));
+        Assert.False(GpuHealthMonitor.IsNvidiaGpu(new GpuReadout { Id = "/gpu-amd/0", Name = "AMD Radeon RX 7900 XTX", Vendor = "amd" }));
+        Assert.False(GpuHealthMonitor.IsNvidiaGpu(new GpuReadout { Id = "/gpu-intel/0", Name = "Intel Arc A770", Vendor = "intel" }));
+        Assert.False(GpuHealthMonitor.IsNvidiaGpu(new GpuReadout { Id = "gpu/0", Name = "Apple M3 Max", Vendor = "apple" }));
+
+        // Blank vendor falls back to LHM node id or model name.
+        Assert.True(GpuHealthMonitor.IsNvidiaGpu(new GpuReadout { Id = "/gpu-nvidia/0", Name = "Custom Card", Vendor = "" }));
+        Assert.True(GpuHealthMonitor.IsNvidiaGpu(new GpuReadout { Id = "gpu/0", Name = "NVIDIA GeForce RTX 4080", Vendor = "" }));
+        Assert.False(GpuHealthMonitor.IsNvidiaGpu(new GpuReadout { Id = "gpu/0", Name = "AMD Radeon RX 6800", Vendor = "" }));
+    }
+
+    [Fact]
+    public void HasNvidiaGpu_DetectsNvidiaInMixedList_AndRejectsAmdOrIntelOnly()
+    {
+        var amdOnly = new[] { new GpuReadout { Id = "/gpu-amd/0", Name = "AMD Radeon RX 7900 XTX", Vendor = "amd" } };
+        var intelOnly = new[] { new GpuReadout { Id = "/gpu-intel/0", Name = "Intel UHD Graphics 770", Vendor = "intel", Integrated = true } };
+        var mixed = new[]
+        {
+            new GpuReadout { Id = "/gpu-amd/0", Name = "AMD Radeon(TM) Graphics", Vendor = "amd", Integrated = true },
+            new GpuReadout { Id = "/gpu-nvidia/0", Name = "NVIDIA GeForce RTX 4080", Vendor = "nvidia" },
+        };
+
+        Assert.False(GpuHealthMonitor.HasNvidiaGpu(amdOnly));
+        Assert.False(GpuHealthMonitor.HasNvidiaGpu(intelOnly));
+        Assert.True(GpuHealthMonitor.HasNvidiaGpu(mixed));
     }
 }
