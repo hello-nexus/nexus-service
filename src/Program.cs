@@ -1120,6 +1120,17 @@ static void FastServiceShutdown(WebApplication app)
         }),
         fanRelease,
         lightsOff,
+        osShutdown
+            ? Task.Run(async () =>
+            {
+                try
+                {
+                    await lightsOff.ConfigureAwait(false);
+                    sp.GetService<Nexus.Service.Lighting.SleepBlackoutCoordinator>()?.WaitForSlv3Shutdown();
+                }
+                catch { }
+            })
+            : Task.CompletedTask,
         // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
         // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land, and the fan hand-back, which it would refuse.
         Task.Run(async () =>

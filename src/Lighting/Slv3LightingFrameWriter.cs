@@ -103,9 +103,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private readonly object _lastNonBlackLock = new();
     private readonly Dictionary<string, byte[]> _lastNonBlackFrame = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RollingSnapshot> _rollingSnapshots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _missingRestoreLogged = new(StringComparer.OrdinalIgnoreCase);
     private string? _restoreSeen;
     private int _restorePending;
     private int _restoreRetryNeeded;
+    private int _restoreRetryFailures;
     private int _shutdownHoldActive;
     private int _shutdownCancelled;
     private int _lastSentInvalidated;
@@ -1949,6 +1951,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private static readonly TimeSpan LightingOffRestoreBudget = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan UnbindRestoreBudget = TimeSpan.FromSeconds(2);
     private const long RestoreRetryIntervalMs = 2_000;
+    private const long RestoreRetryMaxMs = 240_000;
 
     internal void BeginHostShutdown() => Volatile.Write(ref _shutdownCancelled, 0);
 
@@ -1970,7 +1973,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 return;
             }
-            if (DateTime.UtcNow >= deadline || !_restoreGate.Wait(0))
+            var gateWait = deadline - DateTime.UtcNow;
+            if (gateWait <= TimeSpan.Zero || !_restoreGate.Wait(gateWait))
             {
                 return;
             }
@@ -2090,7 +2094,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 return null;
             }
-            if (DateTime.UtcNow >= deadline || !_restoreGate.Wait(0))
+            var gateWait = deadline - DateTime.UtcNow;
+            if (gateWait <= TimeSpan.Zero || !_restoreGate.Wait(gateWait))
             {
                 return null;
             }
@@ -2223,11 +2228,14 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             return;
         }
-        Volatile.Write(ref _nextRestoreRetryMs, nowMs + RestoreRetryIntervalMs);
+        var failures = Volatile.Read(ref _restoreRetryFailures);
+        var delayMs = Math.Min(RestoreRetryMaxMs, RestoreRetryIntervalMs << Math.Min(failures, 7));
+        Volatile.Write(ref _nextRestoreRetryMs, nowMs + delayMs);
         var settings = _store.Load();
         if (!HasQualifyingSavedChain(settings))
         {
             Volatile.Write(ref _restoreRetryNeeded, 0);
+            Volatile.Write(ref _restoreRetryFailures, 0);
             return;
         }
         QueueRestore();
@@ -2276,6 +2284,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             return;
         }
+        ResetRestoreBackoff();
         QueueRestore();
     }
 
@@ -2290,7 +2299,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             return;
         }
+        ResetRestoreBackoff();
         QueueRestore();
+    }
+
+    private void ResetRestoreBackoff()
+    {
+        Volatile.Write(ref _restoreRetryFailures, 0);
+        Volatile.Write(ref _nextRestoreRetryMs, 0);
+        lock (_lastNonBlackLock) _missingRestoreLogged.Clear();
     }
 
     private void QueueRestore()
@@ -2309,6 +2326,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             }
             catch (Exception ex)
             {
+                Volatile.Write(ref _restoreRetryNeeded, 1);
+                Interlocked.Increment(ref _restoreRetryFailures);
                 ServiceLog.Warn($"[lianli-wireless] restoring saved black failed: {ex.Message}");
             }
         });
@@ -2414,24 +2433,44 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 return 0;
             }
-            var uploadedIds = new List<string>(qualifying.Count);
+            var withFrames = new List<(string Mac, string DeviceId, byte[] Frame, int LedCount)>(qualifying.Count);
             var anyMissingOrFailed = false;
+            foreach (var (macHex, id, frame, ledCount) in qualifying)
+            {
+                if (frame is null)
+                {
+                    anyMissingOrFailed = true;
+                    bool shouldLog;
+                    lock (_lastNonBlackLock) shouldLog = _missingRestoreLogged.Add(id);
+                    if (shouldLog)
+                    {
+                        ServiceLog.Warn($"[lianli-wireless] saved black on {id} not restored: no live or pre-blackout frame available yet");
+                    }
+                    continue;
+                }
+                withFrames.Add((macHex, id, frame, ledCount));
+            }
+            if (withFrames.Count == 0)
+            {
+                if (anyMissingOrFailed)
+                {
+                    Volatile.Write(ref _restoreRetryNeeded, 1);
+                    Interlocked.Increment(ref _restoreRetryFailures);
+                }
+                return 0;
+            }
+            var uploadedIds = new List<string>(withFrames.Count);
             if (!_hub.TryBeginRgbSaveHold(deadline))
             {
                 Volatile.Write(ref _restoreRetryNeeded, 1);
+                Interlocked.Increment(ref _restoreRetryFailures);
                 return 0;
             }
             try
             {
-                foreach (var (macHex, id, frame, ledCount) in qualifying)
+                foreach (var (macHex, id, frame, ledCount) in withFrames)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (frame is null)
-                    {
-                        anyMissingOrFailed = true;
-                        ServiceLog.Warn($"[lianli-wireless] saved black on {id} not restored: no live or pre-blackout frame available yet");
-                        continue;
-                    }
                     if (_hub.SendRestoreAnimation(macHex, frame, ledCount, frameCount: 1, IntervalTicks, out _, deadline))
                     {
                         uploadedIds.Add(id);
@@ -2444,6 +2483,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 if (uploadedIds.Count == 0 || !_hub.SendRestoreSaveCfg(deadline))
                 {
                     Volatile.Write(ref _restoreRetryNeeded, 1);
+                    Interlocked.Increment(ref _restoreRetryFailures);
                     return 0;
                 }
             }
@@ -2468,7 +2508,20 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 }
             });
             _store.FlushNow();
-            Volatile.Write(ref _restoreRetryNeeded, anyMissingOrFailed ? 1 : 0);
+            lock (_lastNonBlackLock)
+            {
+                foreach (var id in toClear) _missingRestoreLogged.Remove(id);
+            }
+            if (anyMissingOrFailed)
+            {
+                Volatile.Write(ref _restoreRetryNeeded, 1);
+                Interlocked.Increment(ref _restoreRetryFailures);
+            }
+            else
+            {
+                Volatile.Write(ref _restoreRetryNeeded, 0);
+                Volatile.Write(ref _restoreRetryFailures, 0);
+            }
             Interlocked.Exchange(ref _lastSentInvalidated, 1);
             return uploadedIds.Count;
         }
@@ -2610,6 +2663,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         lock (_lastNonBlackLock)
         {
             _lastNonBlackFrame[macHex] = bytes;
+            if (_missingRestoreLogged.Remove(Slv3LightingDeviceProvider.DeviceIdFor(macHex)))
+            {
+                Volatile.Write(ref _restoreRetryFailures, 0);
+                Volatile.Write(ref _nextRestoreRetryMs, 0);
+            }
         }
     }
 
@@ -2623,6 +2681,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         lock (_lastNonBlackLock)
         {
             _lastNonBlackFrame[macHex] = copy;
+            if (_missingRestoreLogged.Remove(Slv3LightingDeviceProvider.DeviceIdFor(macHex)))
+            {
+                Volatile.Write(ref _restoreRetryFailures, 0);
+                Volatile.Write(ref _nextRestoreRetryMs, 0);
+            }
         }
     }
 

@@ -131,6 +131,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         {
             SetOsShutdown(true);
             _blackout?.OnHostShutdown();
+            _blackout?.WaitForSlv3Shutdown();
         }
         finally
         {
