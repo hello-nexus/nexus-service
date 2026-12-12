@@ -2663,7 +2663,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         lock (_lastNonBlackLock)
         {
             _lastNonBlackFrame[macHex] = bytes;
-            if (_missingRestoreLogged.Remove(Slv3LightingDeviceProvider.DeviceIdFor(macHex)))
+            if (_missingRestoreLogged.Count > 0 && _missingRestoreLogged.Remove(Slv3LightingDeviceProvider.DeviceIdFor(macHex)))
             {
                 Volatile.Write(ref _restoreRetryFailures, 0);
                 Volatile.Write(ref _nextRestoreRetryMs, 0);
@@ -2681,7 +2681,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         lock (_lastNonBlackLock)
         {
             _lastNonBlackFrame[macHex] = copy;
-            if (_missingRestoreLogged.Remove(Slv3LightingDeviceProvider.DeviceIdFor(macHex)))
+            if (_missingRestoreLogged.Count > 0 && _missingRestoreLogged.Remove(Slv3LightingDeviceProvider.DeviceIdFor(macHex)))
             {
                 Volatile.Write(ref _restoreRetryFailures, 0);
                 Volatile.Write(ref _nextRestoreRetryMs, 0);
