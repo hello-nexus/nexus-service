@@ -93,6 +93,9 @@ public sealed class BulkPanelHub : IDisposable
 
     public string? Serial { get { lock (_lock) { return _hid?.Serial; } } }
 
+    /// <summary>The key the streamed panel is stored under: fixed for a one-per-PC panel, else its USB serial.</summary>
+    public string StreamSerial => _driver.SingleUnitPerPc ? _driver.HandlerId : Serial ?? _driver.HandlerId;
+
     public bool PipeGone { get { lock (_lock) { return _pipe?.IsGone ?? false; } } }
 
     /// <summary>

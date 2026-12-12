@@ -1423,8 +1423,9 @@ public static class NexusServiceCollectionExtensions
             var streamedPanels = new Lazy<Nexus.Service.Panel.Streams.StreamedPanelCoordinator?>(
                 () => sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());
             hub.UsbAioLockDark = () =>
-                streamedStore is not null
-                && streamedStore.TryGetPanelId(Nexus.Service.Peripherals.BulkPanels.HydroShift2LcdDriver.Id, out var panelId)
+                usbAio.Value is { } aio
+                && streamedStore is not null
+                && streamedStore.TryGetPanelId(aio.StreamSerial, out var panelId)
                 && streamedPanels.Value?.IsLockDark(panelId) == true;
             var presence = sp.GetService<Nexus.Service.Devices.Detection.HardwarePresence>();
             hub.UsbAioPresent = () => presence?.UsbPresent(

@@ -30,8 +30,7 @@ public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery
 
     public string? WithheldSerial => _hub.IsConnected && Withheld ? StreamSerial : null;
 
-    /// <summary>The key the stream is stored under: fixed for a one-per-PC panel, else its USB serial.</summary>
-    private string StreamSerial => _hub.Driver.SingleUnitPerPc ? _hub.Driver.HandlerId : _hub.Serial ?? _hub.Driver.HandlerId;
+    private string StreamSerial => _hub.StreamSerial;
 
     public string HandlerId => _hub.Driver.HandlerId;
 
