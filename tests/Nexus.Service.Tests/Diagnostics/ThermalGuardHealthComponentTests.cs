@@ -6,6 +6,7 @@ using Nexus.Service.Diagnostics.Cooling;
 using Nexus.Service.Diagnostics.Gpu;
 using Nexus.Service.Diagnostics.Storage;
 using Nexus.Service.Diagnostics.SystemInfo;
+using Nexus.Service.Models.Sensors;
 using Nexus.Service.Persistence;
 using Xunit;
 
@@ -24,7 +25,7 @@ public class ThermalGuardHealthComponentTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: new PnpProblemSnapshot(true, Array.Empty<PnpProblemDevice>()),
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: true,
             generatedAtUtc: Now,
             thermalTrip: trip);
@@ -64,7 +65,7 @@ public class ThermalGuardHealthComponentTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: new PnpProblemSnapshot(true, Array.Empty<PnpProblemDevice>()),
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: true,
             generatedAtUtc: Now,
             thermalTrip: new ThermalGuardTripRecord

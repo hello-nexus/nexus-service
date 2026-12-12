@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Linq;
 using Nexus.Service.Cooling;
 using Nexus.Service.Models.Cooling;
@@ -9,9 +10,10 @@ namespace Nexus.Service.Tests.Ryujin;
 
 internal sealed class RyujinDeviceFake : IHidDevice
 {
-    private readonly Queue<byte[]> _replies = new();
+    private readonly ConcurrentQueue<byte[]> _replies = new();
 
-    public List<byte[]> Writes { get; } = new();
+    // Written on the worker thread while tests poll ToArray() from SpinWait.
+    public ConcurrentQueue<byte[]> Writes { get; } = new();
     public Action<byte[]>? OnWrite { get; set; }
     public bool WriteResult { get; set; } = true;
     public int ReadResultWhenEmpty { get; set; }
@@ -28,18 +30,17 @@ internal sealed class RyujinDeviceFake : IHidDevice
     public bool Write(ReadOnlySpan<byte> report)
     {
         var copy = report.ToArray();
-        Writes.Add(copy);
+        Writes.Enqueue(copy);
         OnWrite?.Invoke(copy);
         return WriteResult;
     }
 
     public int Read(Span<byte> buffer, int timeoutMs)
     {
-        if (_replies.Count == 0)
+        if (!_replies.TryDequeue(out var reply))
         {
             return ReadResultWhenEmpty;
         }
-        var reply = _replies.Dequeue();
         reply.AsSpan(0, Math.Min(reply.Length, buffer.Length)).CopyTo(buffer);
         return Math.Min(reply.Length, buffer.Length);
     }
@@ -187,9 +188,10 @@ public class RyujinCoolingTests
 
         Assert.True(hub.Poll());
 
-        Assert.Equal(2, fake.Writes.Count);
-        Assert.Equal(0x99, fake.Writes[0][1]);
-        Assert.Equal(0x9A, fake.Writes[1][1]);
+        var writes = fake.Writes.ToArray();
+        Assert.Equal(2, writes.Length);
+        Assert.Equal(0x99, writes[0][1]);
+        Assert.Equal(0x9A, writes[1][1]);
         var snap = hub.Snapshot;
         Assert.True(snap.StatusFresh);
         Assert.Equal(31.5, snap.LiquidTempC, 3);
@@ -302,7 +304,7 @@ public class RyujinCoolingTests
         provider.SetFanSpeed("asus-ryujin-lcd:fan", 40);
         hub.Flush();
 
-        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 64, 40 }, fake.Writes[0][0..5]);
+        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 64, 40 }, Assert.Single(fake.Writes)[0..5]);
     }
 
     [Fact]

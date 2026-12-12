@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using Nexus.Service.Models.Sensors;
+using Nexus.Service.Sensors;
 
 namespace Nexus.Service.Diagnostics.Gpu;
 
@@ -51,6 +53,7 @@ public sealed class GpuHealthMonitor
     // a stuck client retry loop cannot make this re-query NVML continuously.
     private static readonly TimeSpan ForceRefreshFloor = TimeSpan.FromSeconds(5);
 
+    private readonly ISensorProvider? _sensors;
     private readonly object _gate = new();
     private GpuHealthSnapshot _cached = GpuHealthSnapshot.Unsupported;
     private DateTime _cachedAtUtc = DateTime.MinValue;
@@ -58,6 +61,42 @@ public sealed class GpuHealthMonitor
     private bool _initTried;
     private bool _initOk;
     private DateTime _initFailedAtUtc = DateTime.MinValue;
+
+    public GpuHealthMonitor(ISensorProvider? sensors = null)
+    {
+        _sensors = sensors;
+    }
+
+    internal static bool IsNvidiaGpu(GpuReadout gpu)
+    {
+        if (!string.IsNullOrWhiteSpace(gpu.Vendor))
+        {
+            return string.Equals(gpu.Vendor, "nvidia", StringComparison.OrdinalIgnoreCase);
+        }
+        if (gpu.Id.StartsWith("/gpu-nvidia/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return string.Equals(GpuClassifier.FromName(gpu.Name).Vendor, "nvidia", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool HasNvidiaGpu(IReadOnlyList<GpuReadout> gpus)
+    {
+        for (var i = 0; i < gpus.Count; i++)
+        {
+            if (IsNvidiaGpu(gpus[i]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Only skip NVML when sensor enumeration returned GPUs and none are NVIDIA.
+    // An empty list can mean DisableGpuMonitoring=true or LHM not yet open,
+    // where an NVIDIA card may still be present and NVML must still run.
+    internal static bool ShouldProbeNvml(IReadOnlyList<GpuReadout> gpus) =>
+        gpus.Count == 0 || HasNvidiaGpu(gpus);
 
     public GpuHealthSnapshot Snapshot(bool forceRefresh = false)
     {
@@ -72,6 +111,13 @@ public sealed class GpuHealthMonitor
             var honorForce = forceRefresh && now - _cachedAtUtc >= ForceRefreshFloor;
             if (!honorForce && now - _cachedAtUtc < RefreshInterval)
             {
+                return _cached;
+            }
+
+            if (_sensors is not null && !ShouldProbeNvml(_sensors.GetGpus()))
+            {
+                _cached = GpuHealthSnapshot.Unsupported;
+                _cachedAtUtc = now;
                 return _cached;
             }
 

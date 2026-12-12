@@ -45,7 +45,7 @@ public class DiagnosticsReportBuilderTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: new PnpProblemSnapshot(true, Array.Empty<PnpProblemDevice>()),
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: true,
             generatedAtUtc: T0);
 
@@ -162,7 +162,7 @@ public class DiagnosticsReportBuilderTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: PnpProblemSnapshot.Unsupported,
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: false,
             generatedAtUtc: T0);
 
@@ -204,6 +204,48 @@ public class DiagnosticsReportBuilderTests
         // Supported platform with a real (counted, not gated) zero.
         Assert.Equal("0", PdfTestSupport.ExtractNextLiteralAfter(content, "(Bugchecks:) Tj"));
         Assert.Equal("0", PdfTestSupport.ExtractNextLiteralAfter(content, "(Device problems:) Tj"));
+    }
+
+    [Fact]
+    public void Build_AmdOnlyWindowsPc_HasNoUnknownGpuOrUnknownCount()
+    {
+        var smart = new SmartSnapshot
+        {
+            Supported = true,
+            Drives = new List<SmartDriveInfo>
+            {
+                new() { Id = "storage:drive0", Name = "NVMe 0", Bus = "nvme", SizeBytes = 1_000_000_000_000UL, TemperatureC = 40, HealthPercent = 100, Status = "good" },
+            },
+        };
+        var health = DiagnosticsHealthModel.Compute(
+            smart: smart,
+            cooling: new CoolingStallSnapshot(true, Array.Empty<CoolingStallDevice>()),
+            gpu: GpuHealthSnapshot.Unsupported,
+            counts30d: new Dictionary<string, int>(),
+            lastMemoryTest: null,
+            pnp: new PnpProblemSnapshot(true, Array.Empty<PnpProblemDevice>()),
+            knownGpus: new[] { new GpuReadout { Id = "/gpu-amd/0", Name = "AMD Radeon RX 7900 XTX", Vendor = "amd" } },
+            windowsSupported: true,
+            generatedAtUtc: T0);
+
+        var snapshot = BuildSnapshot(1) with
+        {
+            Health = health,
+            Gpu = GpuHealthSnapshot.Unsupported,
+            Specs = new SystemSpecsResponse
+            {
+                PcName = "AMD-PC",
+                OsBuild = "Windows 11 Pro",
+                Processor = "AMD Ryzen 7 9800X3D",
+                GraphicsCard = "AMD Radeon RX 7900 XTX",
+            },
+        };
+
+        var content = PdfTestSupport.ExtractContentStream(DiagnosticsReportBuilder.Build(snapshot));
+
+        Assert.Contains("3 good - 0 watch - 0 attention - 0 unknown", content);
+        Assert.DoesNotContain("Throttle state cannot be read", content);
+        Assert.DoesNotContain("(UNKNOWN) Tj", content);
     }
 
     private static double ExtractYBeforeMarker(string content, string markerText)
