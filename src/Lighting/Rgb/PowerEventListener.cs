@@ -6,8 +6,8 @@ using Microsoft.Extensions.Hosting;
 
 #if WINDOWS
 using Microsoft.Win32;
-using Nexus.Service.Platform;
 #endif
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting.Rgb;
 
@@ -114,15 +114,33 @@ public sealed class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
-            _galleon?.OnSystemResumed();
-            _galleonDials?.OnSystemResumed();
-            try { _curve?.OnSystemResumed(); }
-            catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II Curve resume failed: {ex.Message}"); }
-            try { _aio?.OnSystemResumed(); }
-            catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II resume failed: {ex.Message}"); }
+            RunPeripheralResume(
+                _galleon is null ? null : _galleon.OnSystemResumed,
+                _galleonDials is null ? null : _galleonDials.OnSystemResumed,
+                _curve is null ? null : _curve.OnSystemResumed,
+                _aio is null ? null : _aio.OnSystemResumed);
         }
     }
 #endif
+
+    internal static void RunPeripheralResume(
+        Action? galleon,
+        Action? galleonDials,
+        Action? curve,
+        Action? aio)
+    {
+        TryResume("Galleon", galleon);
+        TryResume("Galleon dials", galleonDials);
+        TryResume("HydroShift II Curve", curve);
+        TryResume("HydroShift II", aio);
+    }
+
+    private static void TryResume(string label, Action? resume)
+    {
+        if (resume is null) return;
+        try { resume(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] {label} resume failed: {ex.Message}"); }
+    }
 
     private void Unsubscribe()
     {
