@@ -14,18 +14,41 @@ namespace Nexus.Service.Audio;
 /// levels remembered across an app restart and named preset sets.</summary>
 public sealed class AudioMixerService : IDisposable
 {
+    internal static readonly TimeSpan FollowDebounce = TimeSpan.FromSeconds(1);
+    internal static readonly TimeSpan EchoSuppressionWindow = TimeSpan.FromMilliseconds(1500);
+    internal static readonly TimeSpan GraceWindow = TimeSpan.FromSeconds(2);
+    internal const double FollowDeltaThreshold = 0.01;
+    private const double DeltaEpsilon = 1e-9;
+
     private readonly IAudioSessionProvider _sessions;
     private readonly IVolumeProvider _volume;
     private readonly IAudioDeviceProvider _devices;
     private readonly IConfigStore _store;
     private readonly MultiplexHub _hub;
     private readonly Action<string> _log;
+    private readonly TimeProvider _clock;
     private readonly object _lock = new();
     /// <summary>Strip ids seen in the last snapshot. A sticky level is applied on
     /// the absent-to-present edge only, so re-applying never fights a user (or
     /// the app itself) who moves the level afterwards.</summary>
     private readonly HashSet<string> _present = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, double> _lastObservedDefaultVolume = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PendingEcho> _pendingEcho = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _restoreGraceUntil = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PendingFollow> _pendingFollows = new(StringComparer.OrdinalIgnoreCase);
+    private string _lastDefaultEndpointId = "";
+    private DateTimeOffset _endpointGraceUntil = DateTimeOffset.MinValue;
+    private bool _disposed;
     private long _configRevision;
+
+    private readonly record struct PendingEcho(double Target, DateTimeOffset ExpiresAt, bool Dragging);
+
+    private sealed class PendingFollow
+    {
+        public double Volume;
+        public long Generation;
+        public ITimer Timer = null!;
+    }
 
     public AudioMixerService(
         IAudioSessionProvider sessions,
@@ -33,7 +56,7 @@ public sealed class AudioMixerService : IDisposable
         IAudioDeviceProvider devices,
         IConfigStore store,
         MultiplexHub hub)
-        : this(sessions, volume, devices, store, hub, ServiceLog.Info)
+        : this(sessions, volume, devices, store, hub, ServiceLog.Info, TimeProvider.System)
     {
     }
 
@@ -43,7 +66,8 @@ public sealed class AudioMixerService : IDisposable
         IAudioDeviceProvider devices,
         IConfigStore store,
         MultiplexHub hub,
-        Action<string> log)
+        Action<string> log,
+        TimeProvider? clock = null)
     {
         _sessions = sessions;
         _volume = volume;
@@ -51,10 +75,21 @@ public sealed class AudioMixerService : IDisposable
         _store = store;
         _hub = hub;
         _log = log;
+        _clock = clock ?? TimeProvider.System;
         _sessions.SessionsChanged += OnSessionsChanged;
     }
 
-    public void Dispose() => _sessions.SessionsChanged -= OnSessionsChanged;
+    public void Dispose()
+    {
+        _sessions.SessionsChanged -= OnSessionsChanged;
+        List<ITimer>? timers;
+        lock (_lock)
+        {
+            _disposed = true;
+            timers = CancelAllPendingFollowsLocked();
+        }
+        DisposeTimers(timers);
+    }
 
     public AudioMixerState GetState()
     {
@@ -72,6 +107,12 @@ public sealed class AudioMixerService : IDisposable
     {
         if (id.Length == 0) return;
         var clamped = Math.Clamp(volume, 0, 1);
+        ITimer? cancelled;
+        lock (_lock)
+        {
+            cancelled = RecordOwnWriteLocked(id, clamped, dragging: !commit, _clock.GetUtcNow());
+        }
+        cancelled?.Dispose();
         _sessions.SetVolume(id, clamped);
         if (commit)
         {
@@ -111,14 +152,26 @@ public sealed class AudioMixerService : IDisposable
 
     public void SetSticky(bool enabled)
     {
-        _store.Update(s => s.AudioMixer.StickyLevels = enabled);
+        List<ITimer>? timers = null;
+        lock (_lock)
+        {
+            _store.Update(s => s.AudioMixer.StickyLevels = enabled);
+            if (!enabled) timers = CancelAllPendingFollowsLocked();
+        }
+        DisposeTimers(timers);
         BumpConfig();
     }
 
     /// <summary>Drops every remembered level.</summary>
     public void ClearLevels()
     {
-        lock (_lock) { _store.Update(s => s.AudioMixer.Levels.Clear()); }
+        List<ITimer>? timers;
+        lock (_lock)
+        {
+            _store.Update(s => s.AudioMixer.Levels.Clear());
+            timers = CancelAllPendingFollowsLocked();
+        }
+        DisposeTimers(timers);
         BumpConfig();
     }
 
@@ -255,6 +308,22 @@ public sealed class AudioMixerService : IDisposable
             _volume.SetVolume(Math.Clamp(master, 0, 1));
             PanelTopics.BroadcastVolume(_hub);
         }
+
+        List<ITimer>? timersToDispose = null;
+        lock (_lock)
+        {
+            var now = _clock.GetUtcNow();
+            foreach (var app in preset.Apps)
+            {
+                if (app.Id.Length == 0) continue;
+                var clamped = Math.Clamp(app.Volume, 0, 1);
+                if (RecordOwnWriteLocked(app.Id, clamped, dragging: false, now) is { } timer)
+                {
+                    (timersToDispose ??= new List<ITimer>()).Add(timer);
+                }
+            }
+        }
+        DisposeTimers(timersToDispose);
 
         foreach (var app in preset.Apps)
         {
@@ -456,45 +525,223 @@ public sealed class AudioMixerService : IDisposable
 
     private void OnSessionsChanged()
     {
-        ApplyStickyToNewSessions();
+        ProcessSessionsSnapshot();
         Broadcast();
     }
 
-    private void ApplyStickyToNewSessions()
+    private void ProcessSessionsSnapshot()
     {
-        var sessions = DefaultOutputSessions(_sessions.GetSessions());
+        var snapshot = _sessions.GetSnapshot();
+        var sessions = DefaultOutputSessions(snapshot.Sessions);
+        var now = _clock.GetUtcNow();
 
         // Every read of and write to AudioMixer.Levels goes through _lock: this
         // runs on the helper-push thread at up to 10Hz while route threads
         // mutate the same dictionary, and a TryGetValue racing a resize
         // corrupts it. _lock is always taken OUTSIDE the store's own lock.
-        List<(string Id, AudioMixerLevelDto Level)>? pending = null;
+        List<(string Id, double Volume)>? pendingRestores = null;
+        List<ITimer>? timersToDispose = null;
         lock (_lock)
         {
+            var endpointId = snapshot.DefaultEndpointId;
+            var endpointSwitched = endpointId.Length > 0
+                && _lastDefaultEndpointId.Length > 0
+                && !string.Equals(_lastDefaultEndpointId, endpointId, StringComparison.Ordinal);
+            _lastDefaultEndpointId = endpointId;
+
+            if (endpointSwitched)
+            {
+                _endpointGraceUntil = now + GraceWindow;
+                timersToDispose = CancelAllPendingFollowsLocked();
+            }
+
             var settings = _store.Load().AudioMixer;
             var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var s in sessions) live.Add(s.Id);
+
+            foreach (var id in _present)
+            {
+                if (live.Contains(id)) continue;
+                _lastObservedDefaultVolume.Remove(id);
+                _restoreGraceUntil.Remove(id);
+                if (CancelPendingFollowLocked(id) is { } timer)
+                {
+                    (timersToDispose ??= new List<ITimer>()).Add(timer);
+                }
+            }
             _present.RemoveWhere(id => !live.Contains(id));
 
             foreach (var s in sessions)
             {
                 // Add() is the edge test: false means we already saw this strip.
-                if (!_present.Add(s.Id)) continue;
+                if (_present.Add(s.Id))
+                {
+                    if (s.DefaultVolume is double initialVol)
+                    {
+                        _lastObservedDefaultVolume[s.Id] = Math.Clamp(initialVol, 0, 1);
+                    }
+                    if (!settings.StickyLevels) continue;
+                    if (IsSystemSounds(s.Id)) continue;
+                    if (!settings.Levels.TryGetValue(s.Id, out var level)) continue;
+
+                    var target = Math.Clamp(level.Volume, 0, 1);
+                    (pendingRestores ??= new List<(string, double)>()).Add((s.Id, target));
+                    _pendingEcho[s.Id] = new PendingEcho(target, now + EchoSuppressionWindow, Dragging: false);
+                    _restoreGraceUntil[s.Id] = now + GraceWindow;
+                    if (s.DefaultVolume.HasValue)
+                    {
+                        _lastObservedDefaultVolume[s.Id] = target;
+                    }
+                    continue;
+                }
+
+                // Missing per-device fields (older helper or no default endpoint) mean no follow.
+                if (endpointId.Length == 0 || s.DefaultVolume is not double rawDefaultVol)
+                {
+                    _lastObservedDefaultVolume.Remove(s.Id);
+                    continue;
+                }
+                var defaultVol = Math.Clamp(rawDefaultVol, 0, 1);
+
+                if (endpointSwitched || now < _endpointGraceUntil)
+                {
+                    _lastObservedDefaultVolume[s.Id] = defaultVol;
+                    continue;
+                }
+
+                if (_pendingEcho.TryGetValue(s.Id, out var echo))
+                {
+                    if (now < echo.ExpiresAt)
+                    {
+                        if (Math.Abs(defaultVol - echo.Target) <= FollowDeltaThreshold + DeltaEpsilon)
+                        {
+                            if (!echo.Dragging) _pendingEcho.Remove(s.Id);
+                            _lastObservedDefaultVolume[s.Id] = defaultVol;
+                        }
+                        continue;
+                    }
+                    _pendingEcho.Remove(s.Id);
+                }
+
+                if (_restoreGraceUntil.TryGetValue(s.Id, out var graceUntil))
+                {
+                    if (now < graceUntil)
+                    {
+                        _lastObservedDefaultVolume[s.Id] = defaultVol;
+                        continue;
+                    }
+                    _restoreGraceUntil.Remove(s.Id);
+                }
+
+                if (!_lastObservedDefaultVolume.TryGetValue(s.Id, out var lastVol))
+                {
+                    _lastObservedDefaultVolume[s.Id] = defaultVol;
+                    continue;
+                }
+
+                if (Math.Abs(defaultVol - lastVol) + DeltaEpsilon < FollowDeltaThreshold)
+                {
+                    continue;
+                }
+                _lastObservedDefaultVolume[s.Id] = defaultVol;
+
                 if (!settings.StickyLevels) continue;
                 if (IsSystemSounds(s.Id)) continue;
-                if (!settings.Levels.TryGetValue(s.Id, out var level)) continue;
-                (pending ??= new List<(string, AudioMixerLevelDto)>()).Add((s.Id, level));
+                if (!settings.Levels.ContainsKey(s.Id)) continue;
+
+                if (ScheduleFollowLocked(s.Id, defaultVol) is { } oldTimer)
+                {
+                    (timersToDispose ??= new List<ITimer>()).Add(oldTimer);
+                }
             }
         }
-        if (pending is null) return;
 
-        foreach (var (id, level) in pending)
+        DisposeTimers(timersToDispose);
+        if (pendingRestores is null) return;
+
+        foreach (var (id, volume) in pendingRestores)
         {
-            var volume = Math.Clamp(level.Volume, 0, 1);
             ServiceLog.Info($"[audio-mixer] sticky restore {id} volume {volume:0.00}");
             // Volume only: a saved mute is never re-applied, since a session
             // reappearing (service start, helper reconnect) is not a user action.
             _sessions.SetVolume(id, volume, defaultOnly: true);
+        }
+    }
+
+    private ITimer? RecordOwnWriteLocked(string id, double volume, bool dragging, DateTimeOffset now)
+    {
+        _pendingEcho[id] = new PendingEcho(volume, now + EchoSuppressionWindow, dragging);
+        if (_lastObservedDefaultVolume.ContainsKey(id))
+        {
+            _lastObservedDefaultVolume[id] = volume;
+        }
+        return CancelPendingFollowLocked(id);
+    }
+
+    private ITimer? ScheduleFollowLocked(string id, double volume)
+    {
+        if (_disposed) return null;
+        var generation = _pendingFollows.TryGetValue(id, out var existing) ? existing.Generation + 1 : 1;
+        var oldTimer = existing?.Timer;
+        var pending = new PendingFollow { Volume = volume, Generation = generation };
+        _pendingFollows[id] = pending;
+        pending.Timer = _clock.CreateTimer(_ => FlushFollow(id, generation), null, FollowDebounce, Timeout.InfiniteTimeSpan);
+        return oldTimer;
+    }
+
+    private ITimer? CancelPendingFollowLocked(string id)
+    {
+        if (!_pendingFollows.Remove(id, out var pending)) return null;
+        return pending.Timer;
+    }
+
+    private List<ITimer>? CancelAllPendingFollowsLocked()
+    {
+        if (_pendingFollows.Count == 0) return null;
+        var timers = new List<ITimer>(_pendingFollows.Count);
+        foreach (var pending in _pendingFollows.Values) timers.Add(pending.Timer);
+        _pendingFollows.Clear();
+        return timers;
+    }
+
+    private static void DisposeTimers(List<ITimer>? timers)
+    {
+        if (timers is null) return;
+        foreach (var timer in timers) timer.Dispose();
+    }
+
+    private void FlushFollow(string id, long generation)
+    {
+        double volume;
+        ITimer timer;
+        var saved = false;
+        lock (_lock)
+        {
+            if (_disposed || !_pendingFollows.TryGetValue(id, out var pending) || pending.Generation != generation)
+            {
+                return;
+            }
+            _pendingFollows.Remove(id);
+            volume = pending.Volume;
+            timer = pending.Timer;
+
+            var settings = _store.Load().AudioMixer;
+            if (settings.StickyLevels && !IsSystemSounds(id) && settings.Levels.ContainsKey(id))
+            {
+                _store.Update(s =>
+                {
+                    if (!s.AudioMixer.StickyLevels) return;
+                    if (!s.AudioMixer.Levels.TryGetValue(id, out var level)) return;
+                    if (Math.Abs(level.Volume - volume) + DeltaEpsilon < FollowDeltaThreshold) return;
+                    level.Volume = volume;
+                    saved = true;
+                });
+            }
+        }
+        timer.Dispose();
+        if (saved)
+        {
+            LogLevelSaved(id, volume, "windows");
         }
     }
 

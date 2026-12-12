@@ -28,6 +28,7 @@ public class AudioSessionDtoSerializationTests
         Assert.Equal("spotify", strip.Id);
         Assert.True(strip.OnDefault);
         Assert.Empty(strip.DeviceIds);
+        Assert.Null(strip.DefaultVolume);
     }
 
     [Fact]
@@ -38,6 +39,7 @@ public class AudioSessionDtoSerializationTests
             Id = "spotify",
             Name = "Spotify",
             Volume = 0.8,
+            DefaultVolume = 0.35,
             OnDefault = false,
             DeviceIds = { "endpoint-a", "endpoint-b" },
         };
@@ -46,6 +48,26 @@ public class AudioSessionDtoSerializationTests
         var roundTripped = JsonSerializer.Deserialize(json, AppJsonContext.Default.AudioSessionDto);
 
         Assert.False(roundTripped!.OnDefault);
+        Assert.Equal(0.35, roundTripped.DefaultVolume);
         Assert.Equal(new[] { "endpoint-a", "endpoint-b" }, roundTripped.DeviceIds);
+    }
+
+    [Fact]
+    public void NullDefaultVolumeIsOmittedAndRoundTripsAsNull()
+    {
+        var strip = new AudioSessionDto
+        {
+            Id = "spotify",
+            Name = "Spotify",
+            Volume = 0.8,
+            DefaultVolume = null,
+            OnDefault = false,
+        };
+
+        var json = JsonSerializer.Serialize(strip, AppJsonContext.Default.AudioSessionDto);
+        Assert.DoesNotContain("defaultVolume", json);
+
+        var roundTripped = JsonSerializer.Deserialize(json, AppJsonContext.Default.AudioSessionDto);
+        Assert.Null(roundTripped!.DefaultVolume);
     }
 }

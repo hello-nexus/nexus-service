@@ -17,6 +17,9 @@ namespace Nexus.Service.Helper.Domains;
 public sealed class AudioMixerSnapshotPayload
 {
     public List<AudioSessionDto> Sessions { get; set; } = new();
+    /// <summary>Default eConsole render endpoint id at snapshot time. Empty
+    /// when no default endpoint exists or when sent by an older helper build.</summary>
+    public string DefaultEndpointId { get; set; } = "";
 }
 
 /// <summary>
