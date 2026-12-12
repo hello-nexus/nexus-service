@@ -11,7 +11,8 @@ public class GalleonSdDialsHubTests
 {
     private long _clock = 1_000_000_000;
 
-    private GalleonSdDialsHub NewHub(FakeLampArrayHid hid) => new(hid, () => _clock);
+    private GalleonSdDialsHub NewHub(FakeLampArrayHid hid, List<string>? logs = null, List<int>? sleeps = null) =>
+        new(hid, () => _clock, ms => sleeps?.Add(ms), logs is null ? null : line => logs.Add(line));
 
     private void Advance(double seconds) => _clock += (long)(seconds * System.Diagnostics.Stopwatch.Frequency);
 
@@ -124,7 +125,9 @@ public class GalleonSdDialsHubTests
             hub.WriteFrame(Solid((byte)i));
         }
 
-        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+        // Initial take + single 3 s post-connect re-send; no periodic control writes after that.
+        Assert.Equal(2, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+        Assert.True(hid.Device.CtrlGets >= 12);
     }
 
     [Fact]
@@ -179,7 +182,8 @@ public class GalleonSdDialsHubTests
             hub.WriteFrame(Solid((byte)(20 + i)));
         }
 
-        Assert.Equal(2, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+        // Initial take + Dynamic Lighting release retake + single 3 s post-connect re-send.
+        Assert.Equal(3, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
     }
 
     [Fact]
@@ -255,7 +259,8 @@ public class GalleonSdDialsHubTests
 
         Advance(11);
         hub.WriteFrame(Solid(20));
-        Assert.Equal(count + 2, hid.Device.Sets.Count);
+        // Keep-alive color frame + single 3 s post-connect autonomous-off re-send.
+        Assert.Equal(count + 3, hid.Device.Sets.Count);
     }
 
     [Fact]
@@ -340,5 +345,206 @@ public class GalleonSdDialsHubTests
         Assert.False(hub.Reconcile(true));
         Assert.False(hub.WriteFrame(Solid(9)));
         Assert.Equal(1, hid.Opens);
+    }
+
+    [Fact]
+    public void Control_read_finding_autonomous_retakes_once_and_logs_time_since_connect()
+    {
+        var hid = new FakeLampArrayHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+        var ctrlBefore = Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count();
+        var rangeBefore = Sent(hid.Device, FakeLampArrayDevice.Range).Count();
+
+        // Another app switches the dials back to autonomous mode.
+        hid.Device.Autonomous = true;
+        Advance(6); // t=10 s after connect
+        Assert.True(hub.WriteFrame(Solid(10)));
+
+        Assert.Equal(1, hid.Device.CtrlGets);
+        Assert.Equal(ctrlBefore + 1, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+        Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 0 }, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Last());
+        Assert.Equal(rangeBefore + 1, Sent(hid.Device, FakeLampArrayDevice.Range).Count());
+        Assert.Contains("[galleon-sd-dials] found on own lighting 10 s after connect, retaking", logs);
+
+        // Rate-limited: flipping back immediately does not read or retake until the next read interval.
+        hid.Device.Autonomous = true;
+        Advance(1);
+        Assert.True(hub.WriteFrame(Solid(10)));
+        Assert.Equal(1, hid.Device.CtrlGets);
+        Assert.Equal(ctrlBefore + 1, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+    }
+
+    [Fact]
+    public void Control_read_finding_autonomous_zero_sends_no_write()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10)); // completes post-connect re-send at t=4 s
+        var setsBefore = hid.Device.Sets.Count;
+
+        // At t=10 s: control read is due (10 s since take), frame is unchanged and inside KeepAliveMs (6 s since t=4 s).
+        Advance(6);
+        Assert.True(hub.WriteFrame(Solid(10)));
+
+        Assert.Equal(1, hid.Device.CtrlGets);
+        Assert.Equal(setsBefore, hid.Device.Sets.Count);
+    }
+
+    [Fact]
+    public void Failed_first_control_read_disables_further_reads_and_logs_unsupported_once()
+    {
+        var hid = new FakeLampArrayHid();
+        hid.Device.FailCtrlGets = true;
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+        var ctrlBefore = Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count();
+
+        for (var i = 0; i < 4; i++)
+        {
+            Advance(10);
+            Assert.True(hub.WriteFrame(Solid((byte)(20 + i))));
+        }
+
+        Assert.Equal(1, hid.Device.CtrlGets);
+        Assert.Equal(ctrlBefore, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+        Assert.Single(logs, l => l.StartsWith("[galleon-sd-dials] control read unsupported ("));
+    }
+
+    [Fact]
+    public void Unparseable_first_control_read_disables_further_reads_and_logs_unsupported_once()
+    {
+        var hid = new FakeLampArrayHid();
+        hid.Device.CtrlGetOverride = new byte[] { FakeLampArrayDevice.Ctrl, 0xFF };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+        var ctrlBefore = Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count();
+
+        for (var i = 0; i < 3; i++)
+        {
+            Advance(10);
+            Assert.True(hub.WriteFrame(Solid((byte)(30 + i))));
+        }
+
+        Assert.Equal(1, hid.Device.CtrlGets);
+        Assert.Equal(ctrlBefore, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+        Assert.Single(logs, l => l.StartsWith("[galleon-sd-dials] control read unsupported (unexpected reply"));
+    }
+
+    [Fact]
+    public void Post_connect_resend_happens_exactly_once_even_for_unchanged_frames()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+
+        hub.WriteFrame(Solid(10));
+        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+
+        Advance(2);
+        hub.WriteFrame(Solid(10));
+        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+
+        Advance(1); // 3 s after first take
+        hub.WriteFrame(Solid(10));
+        Assert.Equal(2, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+
+        for (var i = 0; i < 10; i++)
+        {
+            Advance(5);
+            hub.WriteFrame(Solid(10));
+        }
+        Assert.Equal(2, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+    }
+
+    [Fact]
+    public void Probe_retries_mismatched_lamp_id_and_succeeds_when_it_recovers()
+    {
+        var hid = new FakeLampArrayHid();
+        var lamp0Calls = 0;
+        hid.Device.LampIdOverride = requested =>
+        {
+            if (requested == 0 && ++lamp0Calls <= 2) return 1;
+            return requested;
+        };
+        var sleeps = new List<int>();
+        using var hub = NewHub(hid, sleeps: sleeps);
+
+        Assert.True(hub.Reconcile(true));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, hub.Attached!.Lamps.Select(l => l.LampId));
+        Assert.Equal(2, sleeps.Count);
+    }
+
+    [Fact]
+    public void Probe_fails_without_duplicate_ids_on_persistent_lamp_id_mismatch()
+    {
+        var hid = new FakeLampArrayHid();
+        hid.Device.LampIdOverride = requested => requested == 0 ? 1 : requested;
+        var sleeps = new List<int>();
+        using var hub = NewHub(hid, sleeps: sleeps);
+
+        Assert.False(hub.Reconcile(true));
+        Assert.Null(hub.Attached);
+        Assert.True(hid.Device.Disposed);
+        Assert.Equal(GalleonSdDialsHub.ProbeLampMaxAttempts - 1, sleeps.Count);
+    }
+
+    [Fact]
+    public void Long_healthy_period_sends_no_periodic_control_writes_only_reads()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(1));
+
+        for (var s = 1; s <= 300; s++)
+        {
+            Advance(1);
+            hub.WriteFrame(Solid((byte)((s % 200) + 1)));
+        }
+
+        // Initial take + single 3 s post-connect re-send; zero periodic control writes over 5 minutes.
+        Assert.Equal(2, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+        Assert.Equal(30, hid.Device.CtrlGets);
+    }
+
+    [Fact]
+    public void Takeover_log_caps_at_fifty_per_connection_while_retakes_continue()
+    {
+        var hid = new FakeLampArrayHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+        var ctrlBefore = Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count();
+
+        for (var i = 0; i < GalleonSdDialsHub.MaxTakeoverLogs + 5; i++)
+        {
+            hid.Device.Autonomous = true;
+            Advance(10);
+            Assert.True(hub.WriteFrame(Solid(10)));
+        }
+
+        Assert.Equal(ctrlBefore + GalleonSdDialsHub.MaxTakeoverLogs + 5, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+        var takeoverLines = logs.Where(l => l.StartsWith("[galleon-sd-dials] found on own lighting ")).ToList();
+        Assert.Equal(GalleonSdDialsHub.MaxTakeoverLogs, takeoverLines.Count);
+        Assert.EndsWith("(further takeover lines suppressed)", takeoverLines[^1]);
     }
 }

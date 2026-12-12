@@ -13,6 +13,11 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
     public int LampCount { get; set; } = 4;
     public bool FailSets { get; set; }
     public bool FailGets { get; set; }
+    public bool FailCtrlGets { get; set; }
+    public bool Autonomous { get; set; } = true;
+    public byte[]? CtrlGetOverride { get; set; }
+    public int CtrlGets { get; private set; }
+    public Func<int, int>? LampIdOverride { get; set; }
     public List<byte[]> Sets { get; } = new();
     public bool Disposed { get; private set; }
     private int _requested;
@@ -44,6 +49,7 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
         if (FailSets) return false;
         Sets.Add(report.ToArray());
         if (report[0] == Req) _requested = report[1] | (report[2] << 8);
+        if (report[0] == Ctrl && report.Length >= 2) Autonomous = report[1] != 0;
         return true;
     }
 
@@ -59,11 +65,27 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
         }
         if (buffer[0] == Resp)
         {
-            buffer[1] = (byte)_requested;
-            buffer[3] = (byte)(_requested * 10);
-            buffer[7] = (byte)(_requested * 5);
+            var id = LampIdOverride?.Invoke(_requested) ?? _requested;
+            buffer[1] = (byte)id;
+            buffer[2] = (byte)(id >> 8);
+            buffer[3] = (byte)(id * 10);
+            buffer[7] = (byte)(id * 5);
             buffer[23] = buffer[24] = buffer[25] = buffer[26] = 255;
             _requested++;
+            return true;
+        }
+        if (buffer[0] == Ctrl)
+        {
+            CtrlGets++;
+            if (FailCtrlGets) return false;
+            if (CtrlGetOverride is not null)
+            {
+                var n = Math.Min(buffer.Length, CtrlGetOverride.Length);
+                CtrlGetOverride.AsSpan(0, n).CopyTo(buffer);
+                return true;
+            }
+            if (buffer.Length < 2) return false;
+            buffer[1] = Autonomous ? (byte)1 : (byte)0;
             return true;
         }
         return false;
