@@ -31,6 +31,30 @@ internal sealed class AmdGpuSensorDiag
 
     private readonly object _lock = new();
     private readonly HashSet<string> _logged = new(StringComparer.Ordinal);
+    private bool _adapterListLogged;
+
+    public bool TryFormatAdapterListOnce(string? adapterListDiagnostics, out string message)
+    {
+        if (string.IsNullOrWhiteSpace(adapterListDiagnostics))
+        {
+            message = string.Empty;
+            return false;
+        }
+
+        lock (_lock)
+        {
+            if (_adapterListLogged)
+            {
+                message = string.Empty;
+                return false;
+            }
+
+            _adapterListLogged = true;
+        }
+
+        message = $"[amd-adapters] {adapterListDiagnostics.Trim()}";
+        return true;
+    }
 
     public bool TryFormatOnce(AmdGpuDiagInput input, out string message)
     {

@@ -159,4 +159,40 @@ public class AmdGpuSensorDiagTests
 
         Assert.Null(matched);
     }
+
+    [Fact]
+    public void Logs_adapter_list_once_with_prefix_and_never_repeats()
+    {
+        var diag = new AmdGpuSensorDiag();
+        const string summary = "count=2 chosen=[3-0:idx=1(fallback-active)] adapters=[#0 idx=0 bdf=3:0.0 active=ADL_OK(0) udid=True present=1 id=0x0 family=152 pmLog=ADL_OK/ADL_ERR_INVALID_ADL_IDX(sensors=0)]";
+
+        Assert.True(diag.TryFormatAdapterListOnce(summary, out var first));
+        Assert.False(diag.TryFormatAdapterListOnce(summary, out var second));
+        Assert.Equal($"[amd-adapters] {summary}", first);
+        Assert.Equal(string.Empty, second);
+    }
+
+    [Fact]
+    public void Skips_adapter_list_when_empty_or_whitespace()
+    {
+        var diag = new AmdGpuSensorDiag();
+
+        Assert.False(diag.TryFormatAdapterListOnce(null, out var first));
+        Assert.False(diag.TryFormatAdapterListOnce("   ", out var second));
+        Assert.Equal(string.Empty, first);
+        Assert.Equal(string.Empty, second);
+        Assert.True(diag.TryFormatAdapterListOnce("count=1 chosen=[3-0:idx=0(pmlog)] adapters=[]", out var third));
+        Assert.StartsWith("[amd-adapters] ", third);
+    }
+
+    [Fact]
+    public void Adapter_list_logging_does_not_suppress_missing_temp_logging()
+    {
+        var diag = new AmdGpuSensorDiag();
+
+        Assert.True(diag.TryFormatAdapterListOnce("count=1 chosen=[3-0:idx=0(fallback-legacy)] adapters=[]", out var adapterLine));
+        Assert.True(diag.TryFormatOnce(MakeInput(hasTemperatureSensor: false), out var sensorLine));
+        Assert.StartsWith("[amd-adapters] ", adapterLine);
+        Assert.StartsWith("[amd-sensors] ", sensorLine);
+    }
 }

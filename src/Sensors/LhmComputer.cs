@@ -242,6 +242,12 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                     continue;
                 }
 
+                var diag = hw as IAmdGpuDiagnostics;
+                if (_amdSensorDiag.TryFormatAdapterListOnce(diag?.AdapterListDiagnostics, out var adapterListLine))
+                {
+                    ServiceLog.Info(adapterListLine);
+                }
+
                 bool hasTemp = hw.Sensors.Any(s => s.SensorType == SensorType.Temperature);
                 if (hasTemp)
                 {
@@ -251,7 +257,6 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 adapters ??= GpuAdapterLuids.Enumerate();
                 var pnpId = (hw as GenericGpu)?.DeviceId;
                 var dxgi = AmdGpuSensorDiag.MatchDxgiAdapter(adapters, hw.Name, pnpId);
-                var diag = hw as IAmdGpuDiagnostics;
 
                 var input = new AmdGpuDiagInput(
                     HardwareId: hw.Identifier.ToString(),
