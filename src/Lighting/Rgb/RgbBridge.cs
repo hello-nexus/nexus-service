@@ -582,6 +582,8 @@ public sealed class RgbBridge : IDisposable
     /// hard cap of its own gets less: <see cref="DaemonStopBudget"/> derives that from what a missed deadline still costs.
     /// </summary>
     internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(2000);
+    // Shorter drain-only cap on system resume so in-flight writes finish without delaying recovery if the daemon wedged.
+    internal static readonly TimeSpan ResumeExitDeadline = TimeSpan.FromMilliseconds(1500);
     // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
     internal static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
     // Longest a stop spends restoring a dropped session before it gives up and kills the daemon.
@@ -1582,7 +1584,7 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Exchange(ref _daemonFailures, 0);
         _ = Task.Run(async () =>
         {
-            // A daemon that is wedged, or whose devices just re-enumerated after sleep, has no writes worth waiting for.
+            // Wedged daemons are killed immediately; system resume drains in-flight writes under a shorter cap without releasing controllers.
             await StopForBounceAsync(reason).ConfigureAwait(false);
             // Failures counted against the old daemon (a reconnect during its exit, a refused write) say nothing about the new one.
             Interlocked.Exchange(ref _daemonFailures, 0);
@@ -1610,19 +1612,24 @@ public sealed class RgbBridge : IDisposable
     }
 
     /// <summary>
-    /// The daemon stop of a bounce. A forced stop (wedged daemon, resume) cannot ask for anything and leaves a pending
-    /// release for the next stop that can; a graceful one carries it, and it is spent only once the daemon exited by itself
-    /// without reporting a controller left unreleased.
+    /// The daemon stop of a bounce. Forced stops (wedged daemon) kill without asking and leave a pending release for
+    /// the next stop that can; system resume asks for a drain-only stop under <see cref="ResumeExitDeadline"/> so
+    /// in-flight writes finish on Modern Standby / powered-USB devices without releasing controllers during the
+    /// lock-screen blackout, also leaving a pending release for later; other graceful stops carry it and spend it
+    /// only once the daemon exited cleanly.
     /// </summary>
-    internal async Task StopForBounceAsync(string reason)
+    internal async Task<OpenRgbProcessManager.GracefulStopOutcome> StopForBounceAsync(string reason)
     {
-        var graceful = reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume");
-        var carry = graceful && Volatile.Read(ref _pendingRelease) != 0;
-        var outcome = await StopDaemonAsync(graceful, release: carry).ConfigureAwait(false);
+        var isResume = reason == "system-resume";
+        var graceful = reason is not ("watchdog" or "settle-stall" or "lhm-stall");
+        var carry = graceful && !isResume && Volatile.Read(ref _pendingRelease) != 0;
+        var deadline = isResume ? ResumeExitDeadline : (TimeSpan?)null;
+        var outcome = await StopDaemonAsync(graceful, deadline, release: carry).ConfigureAwait(false);
         if (carry && outcome == OpenRgbProcessManager.GracefulStopOutcome.Exited)
         {
             Volatile.Write(ref _pendingRelease, 0);
         }
+        return outcome;
     }
 
     /// <summary>Test seam: ask for a release the way a device leaving Nexus control does.</summary>

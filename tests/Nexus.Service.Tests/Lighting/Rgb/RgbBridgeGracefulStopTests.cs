@@ -14,8 +14,11 @@ public class RgbBridgeGracefulStopTests : IDisposable
         public TimeSpan DrainBudget;
         public bool LastRelease;
         public bool HangReconnect;
+        public bool HangRequest;
         public Func<GracefulExitRequest>? Answer;
         public Action? OnRequest;
+        public Action? OnDisconnect;
+        public Action? OnTryConnect;
 
         public bool Connected = true;
         public bool ConnectSucceeds = true;
@@ -25,29 +28,34 @@ public class RgbBridgeGracefulStopTests : IDisposable
         public event Action? DetectionProgress { add { } remove { } }
         public event Action<int, uint, uint>? WriteRejected { add { } remove { } }
 
-        public Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default, bool release = false)
+        public async Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default, bool release = false)
         {
-            Calls.Add("request");
+            lock (Calls) { Calls.Add("request"); }
             LastRelease = release;
             DrainBudget = drainBudget();
             // Like the real controller, nothing can be sent without a session.
             if (!Connected)
             {
-                return Task.FromResult(GracefulExitRequest.NotSent);
+                return GracefulExitRequest.NotSent;
+            }
+            if (HangRequest)
+            {
+                await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
             }
             OnRequest?.Invoke();
-            return Task.FromResult(Answer?.Invoke() ?? GracefulExitRequest.Drained);
+            return Answer?.Invoke() ?? GracefulExitRequest.Drained;
         }
 
         public Task<bool> TryConnectAsync(CancellationToken ct = default)
         {
-            Calls.Add("announcing-connect");
+            lock (Calls) { Calls.Add("announcing-connect"); }
+            OnTryConnect?.Invoke();
             return Task.FromResult(true);
         }
 
         public async Task<bool> ReconnectForExitAsync(CancellationToken ct = default)
         {
-            Calls.Add("connect");
+            lock (Calls) { Calls.Add("connect"); }
             if (HangReconnect)
             {
                 await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
@@ -55,7 +63,11 @@ public class RgbBridgeGracefulStopTests : IDisposable
             Connected = ConnectSucceeds;
             return ConnectSucceeds;
         }
-        public Task DisconnectAsync() => Task.CompletedTask;
+        public Task DisconnectAsync()
+        {
+            OnDisconnect?.Invoke();
+            return Task.CompletedTask;
+        }
         public Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
         public Task<IReadOnlyList<RgbDevice>> GetDevicesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<RgbDevice>>(Array.Empty<RgbDevice>());
         public Task SetDirectModeAsync(RgbDevice device, CancellationToken ct = default) => Task.CompletedTask;
@@ -306,5 +318,151 @@ public class RgbBridgeGracefulStopTests : IDisposable
 
         Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.NotRunning, outcome);
         Assert.Empty(_controller.Calls);
+    }
+
+    [NonWindowsFact]
+    public async Task System_resume_sends_drain_only_exit_request_and_responsive_daemon_exits_gracefully()
+    {
+        AdoptChild(honorsFlag: true);
+        var sw = Stopwatch.StartNew();
+
+        var outcome = await _bridge.StopForBounceAsync("system-resume");
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.Exited, outcome);
+        Assert.Equal(new[] { "request" }, _controller.Calls);
+        Assert.False(_controller.LastRelease);
+        Assert.True(_controller.DrainBudget > TimeSpan.Zero);
+        Assert.True(_controller.DrainBudget < RgbBridge.ResumeExitDeadline, $"drain budget {_controller.DrainBudget} is not under resume deadline");
+        Assert.True(sw.Elapsed < RgbBridge.ResumeExitDeadline, $"stop took {sw.Elapsed}");
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task System_resume_keeps_release_false_even_with_a_pending_release()
+    {
+        AdoptChild(honorsFlag: true);
+        _bridge.RequestReleaseForTest();
+
+        var outcome = await _bridge.StopForBounceAsync("system-resume");
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.Exited, outcome);
+        Assert.Equal(new[] { "request" }, _controller.Calls);
+        Assert.False(_controller.LastRelease);
+        Assert.True(_bridge.PendingReleaseForTest);
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task System_resume_kills_wedged_daemon_that_never_answers_exit_request_within_resume_deadline()
+    {
+        AdoptChild(honorsFlag: false);
+        _controller.OnRequest = null;
+        _controller.HangRequest = true;
+        var sw = Stopwatch.StartNew();
+
+        var outcome = await _bridge.StopForBounceAsync("system-resume");
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.KilledNotSent, outcome);
+        Assert.Equal(new[] { "request" }, _controller.Calls);
+        Assert.False(_controller.LastRelease);
+        Assert.True(_controller.DrainBudget > TimeSpan.Zero && _controller.DrainBudget < RgbBridge.ResumeExitDeadline);
+        Assert.True(sw.Elapsed >= RgbBridge.ResumeExitDeadline - TimeSpan.FromMilliseconds(100), $"killed early after {sw.Elapsed}");
+        Assert.True(sw.Elapsed < RgbBridge.ResumeExitDeadline + TimeSpan.FromSeconds(2), $"stop took {sw.Elapsed}");
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task System_resume_kills_wedged_daemon_that_never_exits_after_request_within_resume_deadline()
+    {
+        AdoptChild(honorsFlag: false);
+        _controller.OnRequest = null;
+        var sw = Stopwatch.StartNew();
+
+        var outcome = await _bridge.StopForBounceAsync("system-resume");
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.KilledAtDeadline, outcome);
+        Assert.False(_controller.LastRelease);
+        Assert.True(sw.Elapsed >= RgbBridge.ResumeExitDeadline - TimeSpan.FromMilliseconds(100), $"killed early after {sw.Elapsed}");
+        Assert.True(sw.Elapsed < RgbBridge.ResumeExitDeadline + TimeSpan.FromSeconds(2), $"stop took {sw.Elapsed}");
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task System_resume_kills_daemon_promptly_when_sdk_is_unreachable()
+    {
+        AdoptChild(honorsFlag: false);
+        _controller.Connected = false;
+        _controller.ConnectSucceeds = false;
+        var sw = Stopwatch.StartNew();
+
+        var outcome = await _bridge.StopForBounceAsync("system-resume");
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.KilledNotSent, outcome);
+        Assert.Equal(new[] { "connect", "request" }, _controller.Calls);
+        Assert.False(_controller.LastRelease);
+        Assert.True(sw.Elapsed < RgbBridge.ResumeExitDeadline, $"stop took {sw.Elapsed}");
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task System_resume_bounce_kills_wedged_daemon_and_continues_recovery()
+    {
+        var initialConnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _controller.Connected = false;
+        _controller.OnTryConnect = () =>
+        {
+            _controller.Connected = true;
+            initialConnected.TrySetResult();
+        };
+        _bridge.DaemonUptimeProbe = () => TimeSpan.FromSeconds(1);
+
+        _bridge.Activate();
+        await _bridge.PendingStart;
+        await initialConnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        AdoptChild(honorsFlag: false);
+        _controller.OnRequest = null;
+        _controller.HangRequest = true;
+        _controller.OnDisconnect = () => _controller.Connected = false;
+        var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _controller.OnTryConnect = () =>
+        {
+            _controller.Connected = true;
+            reconnected.TrySetResult();
+        };
+
+        var sw = Stopwatch.StartNew();
+        _bridge.OnSystemResume();
+
+        await reconnected.Task.WaitAsync(RgbBridge.ResumeExitDeadline + TimeSpan.FromSeconds(4));
+
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+        Assert.False(_controller.LastRelease);
+        Assert.True(_controller.DrainBudget > TimeSpan.Zero && _controller.DrainBudget < RgbBridge.ResumeExitDeadline);
+        Assert.Equal(1, _bridge.BounceCount);
+        Assert.True(sw.Elapsed >= RgbBridge.ResumeExitDeadline - TimeSpan.FromMilliseconds(100), $"recovered early after {sw.Elapsed}");
+        lock (_controller.Calls)
+        {
+            Assert.Contains("request", _controller.Calls);
+            Assert.Contains("announcing-connect", _controller.Calls);
+        }
+    }
+
+    [NonWindowsTheory]
+    [InlineData("watchdog")]
+    [InlineData("settle-stall")]
+    [InlineData("lhm-stall")]
+    public async Task Forced_bounce_reasons_still_kill_immediately_without_request(string reason)
+    {
+        AdoptChild(honorsFlag: false);
+        _controller.Connected = false;
+        var sw = Stopwatch.StartNew();
+
+        var outcome = await _bridge.StopForBounceAsync(reason);
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.KilledWithoutRequest, outcome);
+        Assert.Empty(_controller.Calls);
+        Assert.True(sw.Elapsed < RgbBridge.ResumeExitDeadline, $"forced stop took {sw.Elapsed}");
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
     }
 }
