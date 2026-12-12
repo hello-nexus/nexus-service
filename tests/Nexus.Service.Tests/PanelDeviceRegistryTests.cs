@@ -286,6 +286,23 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void FitToSpace_SurvivesStoreReload_AndStaysScopedToItsDevice()
+    {
+        var first = _registry.Allocate("Round A", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound, Family = "nzxt-kraken" });
+        var second = _registry.Allocate("Round B", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound, Family = "corsair-link-lcd" });
+        Assert.NotEqual(first.Id, second.Id);
+
+        _registry.Patch(first.Id, new PanelDevicePatch { FitToSpace = true });
+        _store.FlushNow();
+
+        using var reloadedStore = new JsonConfigStore(_path);
+        var reloaded = new PanelDeviceRegistry(reloadedStore) { SeeThroughHost = false };
+
+        Assert.True(reloaded.Get(first.Id)!.FitToSpace);
+        Assert.Null(reloaded.Get(second.Id)!.FitToSpace);
+    }
+
+    [Fact]
     public void Patch_OmittedWidgetPadding_DoesNotClobberStoredValue()
     {
         var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
