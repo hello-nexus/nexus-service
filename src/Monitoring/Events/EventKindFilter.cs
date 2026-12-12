@@ -54,6 +54,11 @@ public sealed class EventKindFilter
             {
                 continue;
             }
+            if (entry == ".")
+            {
+                error = "a bare \".\" is not a valid kind prefix";
+                return false;
+            }
             if (entry.Length > MaxEntryLength)
             {
                 error = $"a kind entry is longer than {MaxEntryLength} characters";

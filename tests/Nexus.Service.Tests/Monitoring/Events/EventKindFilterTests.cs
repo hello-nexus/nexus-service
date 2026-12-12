@@ -122,4 +122,14 @@ public class EventKindFilterTests
         Assert.NotNull(longError);
         Assert.True(EventKindFilter.TryParseList(new string('x', EventKindFilter.MaxEntryLength), out _, out _));
     }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("auto.,.")]
+    [InlineData(" . ")]
+    public void ParseRejectsABareDot(string raw)
+    {
+        Assert.False(EventKindFilter.TryParseList(raw, out _, out var error));
+        Assert.NotNull(error);
+    }
 }
