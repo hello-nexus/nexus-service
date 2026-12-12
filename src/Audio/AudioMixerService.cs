@@ -18,7 +18,7 @@ public sealed class AudioMixerService : IDisposable
     internal static readonly TimeSpan EchoSuppressionWindow = TimeSpan.FromMilliseconds(1500);
     internal static readonly TimeSpan GraceWindow = TimeSpan.FromSeconds(2);
     internal const double FollowDeltaThreshold = 0.01;
-    // Wide enough to absorb float32 rounding on a 1% step (e.g. 0.51f - 0.50).
+    // Wide enough to absorb float32 rounding on a single-percent step.
     private const double DeltaEpsilon = 1e-6;
 
     private readonly IAudioSessionProvider _sessions;
@@ -46,6 +46,7 @@ public sealed class AudioMixerService : IDisposable
     private sealed class PendingEcho
     {
         public double Target;
+        public double? PreWriteVolume;
         public DateTimeOffset ExpiresAt;
         public bool Dragging;
         public long Generation;
@@ -563,6 +564,7 @@ public sealed class AudioMixerService : IDisposable
             if (endpointSwitched)
             {
                 _endpointGraceUntil = now + GraceWindow;
+                // Cancel rather than flush: a sample read across the switch belongs to the old endpoint.
                 timersToDispose = CancelAllPendingFollowsLocked();
                 CancelAllPendingEchoesLocked(ref timersToDispose);
             }
@@ -603,6 +605,7 @@ public sealed class AudioMixerService : IDisposable
                     _pendingEcho[s.Id] = new PendingEcho
                     {
                         Target = target,
+                        PreWriteVolume = s.DefaultVolume is double restoreInitial ? Math.Clamp(restoreInitial, 0, 1) : null,
                         ExpiresAt = now + EchoSuppressionWindow,
                         Dragging = false,
                         Generation = ++_nextGeneration,
@@ -712,12 +715,15 @@ public sealed class AudioMixerService : IDisposable
         {
             (timersToDispose ??= new List<ITimer>()).Add(followTimer);
         }
+        double? previousPreWrite = _pendingEcho.TryGetValue(id, out var existingEcho) ? existingEcho.PreWriteVolume : null;
         CancelPendingEchoLocked(id, ref timersToDispose);
         if (!_present.Contains(id)) return;
 
+        double? preWrite = previousPreWrite ?? (_lastObservedDefaultVolume.TryGetValue(id, out var observed) ? observed : null);
         _pendingEcho[id] = new PendingEcho
         {
             Target = volume,
+            PreWriteVolume = preWrite,
             ExpiresAt = now + EchoSuppressionWindow,
             Dragging = dragging,
             Generation = ++_nextGeneration,
@@ -766,6 +772,17 @@ public sealed class AudioMixerService : IDisposable
         }
         if (!_lastObservedDefaultVolume.TryGetValue(id, out var lastVol))
         {
+            _lastObservedDefaultVolume[id] = suppressedVol;
+            return;
+        }
+        if (Math.Abs(suppressedVol - echo.Target) + DeltaEpsilon < FollowDeltaThreshold)
+        {
+            _lastObservedDefaultVolume[id] = suppressedVol;
+            return;
+        }
+        if (echo.PreWriteVolume is double preWrite && Math.Abs(suppressedVol - preWrite) + DeltaEpsilon < FollowDeltaThreshold)
+        {
+            // Equal to the pre-write level means a stale sample; rebaseline without following.
             _lastObservedDefaultVolume[id] = suppressedVol;
             return;
         }

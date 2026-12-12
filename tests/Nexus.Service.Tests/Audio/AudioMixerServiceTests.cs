@@ -1051,6 +1051,43 @@ public sealed class AudioMixerServiceTests
     }
 
     [Fact]
+    public void StalePreWriteSnapshotInsideEchoWindowIsNotFollowedOnExpiryOrAppExit()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.80 });
+
+        mixer.SetVolume("spotify", 0.30, commit: true, "mixer");
+        logs.Clear();
+
+        // Stale pre-write sample arrives inside the echo window; confirming snapshot arrives only after expiry.
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.30, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+
+        // Same stale pre-write sample, followed by app exit after expiry before any late confirmation.
+        var (mixer2, sessions2, store2, clock2, logs2) = BuildWithClock("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        store2.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.80 });
+
+        mixer2.SetVolume("spotify", 0.30, commit: true, "mixer");
+        logs2.Clear();
+
+        clock2.Advance(TimeSpan.FromMilliseconds(200));
+        sessions2.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        clock2.Advance(TimeSpan.FromSeconds(2));
+        sessions2.ReplaceWithEndpoint("out-a");
+
+        Assert.Equal(0.30, store2.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs2);
+        mixer2.Dispose();
+    }
+
+    [Fact]
     public void FollowDetectsSinglePercentFloat32Step()
     {
         var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.50f, name: "Spotify"));
