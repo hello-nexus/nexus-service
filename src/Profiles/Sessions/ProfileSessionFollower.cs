@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 
@@ -208,6 +209,8 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
 
             _profiles.SwitchProfile(target, "follow");
             _onSwitched();
+            var name = manifest.Profiles.FirstOrDefault(p => string.Equals(p.Id, target, StringComparison.Ordinal))?.Name;
+            HandledEvents.Record(HandledEventKinds.ProfileSwitched, "Profile switched for the signed-in user", name);
         }
         catch (KeyNotFoundException) { /* the target vanished; the next event re-evaluates */ }
         catch (Exception ex)

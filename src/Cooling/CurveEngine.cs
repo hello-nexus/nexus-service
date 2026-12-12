@@ -263,12 +263,17 @@ public sealed class CurveEngine : BackgroundService
             return;
         }
         // Idempotent steps first; the pending mark is cleared only once the retake succeeded, so a throw retries on the next tick.
-        lock (_lastWrite) { _lastWrite.Clear(); }
+        bool hadDriven;
+        lock (_lastWrite) { hadDriven = _lastWrite.Count > 0; _lastWrite.Clear(); }
         ClearManualReplayed();
         _fans.RetakeControlAfterResume();
         if (Interlocked.CompareExchange(ref _resumeWalkSeq, -1, pending) == pending)
         {
             ServiceLog.Info($"[curve-engine] resume: re-drive fired after sensor walk {_guard.WalkCompletedSeq()}, every curve and manual duty is written again");
+            if (hadDriven)
+            {
+                Nexus.Service.Monitoring.Events.HandledEvents.Record(Nexus.Service.Monitoring.Events.HandledEventKinds.FanRetaken, "Fan control retaken after wake");
+            }
         }
     }
 

@@ -630,9 +630,14 @@ public static class NexusServiceCollectionExtensions
         // resolution is deferred to host build, so registration order across
         // AddNexusX methods does not matter.
         services.AddSingleton<Nexus.Service.Monitoring.Events.IMonitoringEventStore>(sp =>
-            new Nexus.Service.Monitoring.Events.BroadcastingMonitoringEventStore(
+        {
+            var store = new Nexus.Service.Monitoring.Events.BroadcastingMonitoringEventStore(
                 (Nexus.Service.Monitoring.Events.IMonitoringEventStore)sp.GetRequiredService<Nexus.Service.Monitoring.History.IMetricsHistoryStore>(),
-                sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
+                sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>());
+            // The automatic-action recorder flushes anything held from before the store existed.
+            Nexus.Service.Monitoring.Events.HandledEvents.Shared.Attach(store);
+            return store;
+        });
         services.AddSingleton<Nexus.Service.Monitoring.Events.MonitoringEventCollector>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Monitoring.Events.MonitoringEventCollector>());
         return services;

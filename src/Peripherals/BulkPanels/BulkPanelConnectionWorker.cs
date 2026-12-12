@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Platform;
 
@@ -50,6 +51,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var driver = _hub.Driver;
+        bool droppedBefore = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             bool sessionOpened = false;
@@ -89,6 +91,11 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 sessionOpened = true;
                 _hub.SetOpenFailed(false);
                 ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}");
+                if (droppedBefore)
+                {
+                    droppedBefore = false;
+                    HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Panel reconnected after a drop", driver.Name);
+                }
                 try
                 {
                     // The hub never detaches on a failed transfer, so presence, or a pipe that knows its
@@ -122,6 +129,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
                 finally
                 {
+                    droppedBefore = !stoppingToken.IsCancellationRequested && !driver.RebootWanted && _gate.IsClaimed(driver.HandlerId);
                     _hub.Detach();
                     ServiceLog.Info($"[{driver.HandlerId}] disconnected");
                 }

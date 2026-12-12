@@ -1133,6 +1133,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
             {
                 _history.RemoveAt(0);
             }
+            Nexus.Service.Monitoring.Events.HandledEvents.Record(Nexus.Service.Monitoring.Events.HandledEventKinds.Alert, "Sensor alert fired", rule.Sensor.Name);
         }
         if ((effect & SensorAlertEffect.Raised) != 0)
         {

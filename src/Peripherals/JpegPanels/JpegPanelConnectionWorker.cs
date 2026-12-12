@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.JpegPanels;
@@ -45,6 +46,7 @@ public sealed class JpegPanelConnectionWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var model = _hub.Model;
+        bool droppedBefore = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -102,6 +104,11 @@ public sealed class JpegPanelConnectionWorker : BackgroundService
                 {
                     ServiceLog.Info($"[{model.HandlerId}] connected: {model.Name}, {model.Width}x{model.Height}");
                 }
+                if (droppedBefore)
+                {
+                    droppedBefore = false;
+                    HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Panel reconnected after a drop", model.Name);
+                }
                 long connectedMs = Environment.TickCount64;
                 try
                 {
@@ -131,6 +138,7 @@ public sealed class JpegPanelConnectionWorker : BackgroundService
                 {
                     bool dropped = !_hub.IsConnected && !stoppingToken.IsCancellationRequested && _gate.IsEnabled(model.HandlerId);
                     _hub.Detach();
+                    droppedBefore = !stoppingToken.IsCancellationRequested && _gate.IsEnabled(model.HandlerId);
                     if (dropped)
                     {
                         NoteFailedCycle("handle dropped");

@@ -435,6 +435,11 @@ public sealed class UpdateService : BackgroundService
             // non-empty string sees the already-committed ticks value.
             Volatile.Write(ref _justUpdatedToSetAtTicks, DateTime.UtcNow.Ticks);
             Volatile.Write(ref _justUpdatedTo, BuildInfo.Version);
+            // Only the "always" mode installs without the user pressing install; a channel switch is the user's own move.
+            if (s.Update.UpdateMode == "always" && !marker.ExactVersion)
+            {
+                Nexus.Service.Monitoring.Events.HandledEvents.Record(Nexus.Service.Monitoring.Events.HandledEventKinds.Updated, "Nexus updated itself", BuildInfo.Version);
+            }
             StagedInstallMarkerStore.Delete();
             UnixUpdateApplier.DeleteExtractedPayload();
 #if WINDOWS

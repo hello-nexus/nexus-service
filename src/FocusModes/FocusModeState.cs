@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 
@@ -225,6 +226,8 @@ public sealed class FocusModeState : BackgroundService
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         FocusModeSettings? became = null;
         var changed = false;
+        string? autoOnTrigger = null;
+        long autoOffSeconds = -1;
 
         lock (_lock)
         {
@@ -267,6 +270,16 @@ public sealed class FocusModeState : BackgroundService
 
             if (chosen?.Id != _activeModeId)
             {
+                if (chosen is null && _reason == "auto" && _activatedUtcMs > 0)
+                {
+                    autoOffSeconds = Math.Max(0, (nowMs - _activatedUtcMs) / 1000);
+                }
+                if (chosen is not null && reason == "auto")
+                {
+                    autoOnTrigger = chosen.Trigger == FocusTriggers.Game
+                        ? _games.Values.OrderBy(g => g.StartedUtcMs).Select(g => g.Name).FirstOrDefault() ?? chosen.Name
+                        : "OBS";
+                }
                 _activeModeId = chosen?.Id;
                 _activatedUtcMs = chosen is null ? 0 : nowMs;
                 became = chosen;
@@ -280,6 +293,14 @@ public sealed class FocusModeState : BackgroundService
             ServiceLog.Info(became is null
                 ? "[focus] inactive"
                 : $"[focus] active: {became.Name} ({Reason}){FormatGames()}");
+            if (autoOnTrigger is not null)
+            {
+                HandledEvents.Record(HandledEventKinds.FocusOn, "Focus mode turned on", autoOnTrigger);
+            }
+            if (autoOffSeconds >= 0)
+            {
+                HandledEvents.Record(HandledEventKinds.FocusOff, "Focus mode turned off", autoOffSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             ActiveChanged?.Invoke(became);
         }
     }

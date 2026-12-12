@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
@@ -1185,6 +1186,7 @@ public sealed class RgbBridge : IDisposable
         Volatile.Write(ref _devicesAtResume, known);
         Interlocked.Exchange(ref _resumeTicks, NowTicks());
         BounceSubprocess("system-resume");
+        HandledEvents.Record(HandledEventKinds.RgbRecovered, "OpenRGB restarted after wake", "resume");
     }
 
     /// <summary>User-initiated rescan: re-runs detection inside the daemon (restarting it only when that cannot work).</summary>
@@ -1670,6 +1672,7 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         BounceSubprocess("watchdog");
+        HandledEvents.Record(HandledEventKinds.RgbRecovered, "OpenRGB restarted by watchdog", "watchdog");
     }
 
     /// <summary>Spends one of the shared watchdog restarts: false inside the floor, or once the window's cap is used (then the watchdog gives up until the next rescan).</summary>
@@ -3720,7 +3723,27 @@ public sealed class RgbBridge : IDisposable
             Interlocked.Exchange(ref _lastBounceTicks, now);
             ServiceLog.Info($"[rgb-bridge] usb arrival {arrivals[0]} not registered within {HotplugGrace.TotalSeconds:F0}s, re-detecting");
             Redetect("usb-topology", detectorsChanged: false);
+            await WaitForArrivalsAsync(arrivals).ConfigureAwait(false);
         });
+    }
+
+    /// <summary>Records the re-detect only when it actually surfaced the plugged-in device.</summary>
+    private async Task WaitForArrivalsAsync(List<string> arrivals)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (IsActive && !IsListed(arrivals))
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+            await Task.WhenAny(Volatile.Read(ref _listCommitted).Task, Task.Delay(remaining)).ConfigureAwait(false);
+        }
+        if (IsActive)
+        {
+            HandledEvents.Record(HandledEventKinds.RgbRedetected, "RGB re-detected a plugged-in device", arrivals.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
     }
 
     internal void OnFrame(ReadOnlyMemory<byte> frameMem)

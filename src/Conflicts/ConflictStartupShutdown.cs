@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nexus.Service.Models.Conflicts;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Conflicts;
@@ -65,6 +66,7 @@ public sealed class ConflictStartupShutdown : IHostedService
     private readonly Func<long> _clockMs;
     private readonly Nexus.Service.Lifecycle.FeatureGates _gates;
     private readonly Func<WindowsDynamicLightingState?> _dynamicLightingOff;
+    private readonly Func<bool> _dynamicLightingIsOn;
     private readonly CancellationTokenSource _stopping = new();
 
     // id:pid pairs already ended (or tried) and still detected, so a kill that
@@ -95,8 +97,10 @@ public sealed class ConflictStartupShutdown : IHostedService
         Func<long>? clockMs = null,
         Nexus.Service.Lifecycle.FeatureGates? gates = null,
         Func<WindowsDynamicLightingState?>? dynamicLightingOff = null,
-        Func<ConflictAppDefinition, bool>? backOffRunning = null)
+        Func<ConflictAppDefinition, bool>? backOffRunning = null,
+        Func<bool>? dynamicLightingIsOn = null)
     {
+        _dynamicLightingIsOn = dynamicLightingIsOn ?? DefaultDynamicLightingIsOn;
         _backOffRunning = backOffRunning ?? (def => ConflictKiller.AnyBackOffOnlyRunning(def, ConflictSignerGate.Default));
         _dynamicLightingOff = dynamicLightingOff ?? DefaultDynamicLightingOff;
         _gates = gates ?? Nexus.Service.Lifecycle.FeatureGates.AllEnabled;
@@ -305,6 +309,7 @@ public sealed class ConflictStartupShutdown : IHostedService
                 _log.LogInformation("Conflict shutdown: ended {App}.", def.DisplayName);
                 if (throttleNotice && !NoticeDue(def.Id)) continue;
                 killed.Add(def.DisplayName);
+                HandledEvents.Record(HandledEventKinds.ConflictEnded, "Ended a conflicting app", def.DisplayName);
             }
             catch (Exception ex)
             {
@@ -337,6 +342,9 @@ public sealed class ConflictStartupShutdown : IHostedService
             return true;
         }
     }
+
+    private static bool DefaultDynamicLightingIsOn() =>
+        WindowsDynamicLighting.IsSupported() && WindowsDynamicLighting.ReadEnabled().Enabled;
 
     private static WindowsDynamicLightingState? DefaultDynamicLightingOff() =>
         WindowsDynamicLighting.IsSupported() ? WindowsDynamicLighting.Write(enabled: false, countDevices: false) : null;
@@ -376,9 +384,11 @@ public sealed class ConflictStartupShutdown : IHostedService
             {
                 return;
             }
+            var wasOn = _dynamicLightingIsOn();
             var after = _dynamicLightingOff();
             if (after is null) return;
-            var (_, warn, message) = DescribeDynamicLightingOff(after, trigger);
+            var (switchedOff, warn, message) = DescribeDynamicLightingOff(after, trigger);
+            if (switchedOff && wasOn) HandledEvents.Record(HandledEventKinds.DynamicLightingOff, "Windows Dynamic Lighting turned off");
             if (warn) _log.LogWarning("Startup conflict shutdown: {Message}", message);
             else _log.LogInformation("Startup conflict shutdown: {Message}", message);
         }

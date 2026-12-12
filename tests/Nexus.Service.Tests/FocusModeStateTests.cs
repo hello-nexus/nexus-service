@@ -4,6 +4,7 @@ using System.Linq;
 using Nexus.Service.FocusModes;
 using Nexus.Service.Persistence;
 using Xunit;
+using Nexus.Service.Tests.Monitoring.Events;
 
 namespace Nexus.Service.Tests;
 
@@ -311,5 +312,37 @@ public class FocusModeStateTests
     public void OnlyImplementedTriggersAreAccepted(string? id, bool known)
     {
         Assert.Equal(known, FocusTriggers.IsKnown(id));
+    }
+
+    [Fact]
+    public void AnAutoActivatedGameModeRecordsOnAndThenOffWithTheActiveSeconds()
+    {
+        using var capture = new HandledEventsCapture();
+        var (state, _, alive) = Build();
+
+        state.NoteGameStarted("steam:77", "Handled Test Game", AlivePid);
+        state.SweepForTests();
+        alive.Remove(AlivePid);
+        state.SweepForTests();
+
+        var on = Assert.Single(capture.Of("auto.focus-on"));
+        Assert.Equal("Handled Test Game", on.Detail);
+        var off = Assert.Single(capture.Of("auto.focus-off"));
+        Assert.True(long.TryParse(off.Detail, out var seconds) && seconds >= 0);
+    }
+
+    [Fact]
+    public void AManualActivationIsNotAnAutomaticAction()
+    {
+        using var capture = new HandledEventsCapture();
+        var (state, _, _) = Build();
+
+        state.ActivateManually(FocusModeSettings.GameModeId);
+        state.SweepForTests();
+        state.ActivateManually("");
+        state.SweepForTests();
+
+        Assert.Empty(capture.Of("auto.focus-on"));
+        Assert.Empty(capture.Of("auto.focus-off"));
     }
 }

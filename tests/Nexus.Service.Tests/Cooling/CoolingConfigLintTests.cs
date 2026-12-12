@@ -478,4 +478,21 @@ public class CoolingConfigLintTests
             IReadOnlyList<string> fanIds, System.IProgress<FanCalibrationProgress> progress, System.Threading.CancellationToken ct)
             => System.Threading.Tasks.Task.FromResult<IReadOnlyList<FanCalibration>>(new List<FanCalibration>());
     }
+
+    [Fact]
+    public void AnAutomaticHealRecordsTheChannelCountAndAManualOneDoesNot()
+    {
+        using var capture = new Nexus.Service.Tests.Monitoring.Events.HandledEventsCapture();
+        var fans = new LintFans(T1Channels(), Sources());
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Cooling.Curves.Add(Graph("quiet", "/amdcpu/0/temperature/2", Fan1, (30, 20), (95, 50))));
+        var controller = new ThermalGuardController(fans, store);
+
+        controller.HealNow(automatic: false);
+        Assert.Empty(capture.Of("auto.fan-curve-healed"));
+
+        controller.HealNow(automatic: true);
+
+        Assert.Equal("1", Assert.Single(capture.Of("auto.fan-curve-healed")).Detail);
+    }
 }

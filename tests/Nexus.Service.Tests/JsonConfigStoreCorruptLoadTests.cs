@@ -245,4 +245,18 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
 
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_path + ".bak"));
     }
+
+    [Fact]
+    public void Recovering_from_the_bak_records_a_settings_rescue()
+    {
+        using var capture = new Nexus.Service.Tests.Monitoring.Events.HandledEventsCapture();
+        File.WriteAllText(_path, "{ \"lighting\": { \"globalBrightness\": 0.4 } }");
+        File.Move(_path, _path + ".bak");
+        File.WriteAllBytes(_path, new byte[256]);
+
+        using var store = new JsonConfigStore(_path);
+        store.Load();
+
+        Assert.NotEmpty(capture.Of("auto.settings-rescued"));
+    }
 }

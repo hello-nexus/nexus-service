@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Rgb;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Platform;
 using Nexus.Service.Persistence;
 
@@ -227,6 +228,7 @@ public sealed class SleepBlackoutCoordinator
                 return;
             }
             EngageLockBlackout();
+            HandledEvents.Record(HandledEventKinds.LightsOff, "Lights turned off on lock", "lock");
         }
         catch (Exception ex)
         {
@@ -259,6 +261,7 @@ public sealed class SleepBlackoutCoordinator
                 return;
             }
             _engine.BeginBlackoutRelease(UnlockFadeDuration);
+            HandledEvents.Record(HandledEventKinds.LightingRestored, "Lighting restored on unlock", "unlock");
             ServiceLog.Info($"[lighting-lock] fading in over {(int)UnlockFadeDuration.TotalMilliseconds}ms");
         }
         catch (Exception ex)
@@ -416,6 +419,10 @@ public sealed class SleepBlackoutCoordinator
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
 
             var pushed = PushBridgeBlackout(deadline, settleFirst, persistOff: reason == "shutdown");
+            if (reason == "suspend")
+            {
+                HandledEvents.Record(HandledEventKinds.LightsOff, "Lights turned off on sleep", "sleep");
+            }
             ServiceLog.Info(
                 $"[lighting-sleep] blanked for {reason} (fade={fade}, engine={(published ? "published" : "timeout")}, openrgb={pushed})");
         }
@@ -482,6 +489,7 @@ public sealed class SleepBlackoutCoordinator
             }
             _engine.SetBlackout(false);
             ServiceLog.Info("[lighting-sleep] released blackout after resume");
+            HandledEvents.Record(HandledEventKinds.LightingRestored, "Lighting restored on wake", "resume");
         }
         catch (Exception ex)
         {

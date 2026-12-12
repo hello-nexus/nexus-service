@@ -5,6 +5,7 @@ using Nexus.Service.Lighting;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Platform;
 using RgbColor = Nexus.Service.Peripherals.Hyte.Np50.RgbColor;
 
@@ -1136,6 +1137,7 @@ public sealed partial class Slv3Hub : IDisposable
         _videoModeActive = false;
         _videoModePreppedCount = 0;
         ServiceLog.Info("[lianli-wireless] TX reopened");
+        HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Lian Li wireless link reconnected after a drop", "Lian Li wireless link");
     }
 
     // L-Connect ResetTx: UsbResetAnother on the RX handle restarts the TX.
@@ -3352,6 +3354,7 @@ public sealed partial class Slv3Hub : IDisposable
         _rxOpenFailures = 0;
         _nextRxOpenMs = 0;
         ServiceLog.Info("[lianli-wireless] RX reopened");
+        HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Lian Li wireless link reconnected after a drop", "Lian Li wireless link");
     }
 
     // Bound to us = our master MAC and a valid slot. A release clears both in

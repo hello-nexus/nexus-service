@@ -1,5 +1,6 @@
 using System;
 using Nexus.Service.Persistence;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting.IdleDim;
@@ -178,9 +179,14 @@ public sealed class IdleDimController
             var level = Math.Clamp(settings.Level, 0, 100) / 100f;
             if (!_dimmed || level != _target)
             {
+                var wasDimmed = _dimmed;
                 _dimmed = true;
                 _target = level;
                 _ramp.RampTo(level, SleepBlackoutCoordinator.LockFadeDuration);
+                if (!wasDimmed)
+                {
+                    HandledEvents.Record(HandledEventKinds.IdleDim, "Lighting dimmed while idle");
+                }
                 ServiceLog.Info($"[idle-dim] dimming to {settings.Level}% ({(_armedDisplay ? "display off" : $"input idle {_armedThreshold}s")})");
             }
         }

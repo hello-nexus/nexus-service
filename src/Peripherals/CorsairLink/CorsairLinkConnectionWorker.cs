@@ -8,6 +8,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lighting;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
@@ -342,6 +343,11 @@ public sealed class CorsairLinkConnectionWorker : BackgroundService
                 ownEchoLogged = false;
 
                 ServiceLog.Info($"{Tag(hub)} connected fw={hub.State.Firmware} devices={hub.State.Devices.Count}");
+                if (redetect.Dropped)
+                {
+                    redetect.Dropped = false;
+                    HandledEvents.Record(HandledEventKinds.DeviceReconnected, "Corsair hub reconnected after a drop", "Corsair iCUE LINK hub");
+                }
                 EnsureLcd();
                 _lighting.OnHubStateUpdated();
                 _cooling.ReassertControl(hub);
@@ -363,6 +369,7 @@ public sealed class CorsairLinkConnectionWorker : BackgroundService
                         ownsLcd = false;
                     }
                     hub.Detach(handBack);
+                    redetect.Dropped = !stoppingToken.IsCancellationRequested && !_retired && _gate.IsEnabled("corsair") && !hub.ForeignHostSeen;
                     ServiceLog.Info($"{Tag(hub)} disconnected");
                     _lighting.OnHubStateUpdated();
                 }
@@ -402,6 +409,8 @@ public sealed class CorsairLinkConnectionWorker : BackgroundService
         public long? LastMs;
         // The broken channel set a re-detect already failed to map; never auto-retried.
         public string? Unfixed;
+        // The last session ended on a drop, so the next connect is a reconnect.
+        public bool Dropped;
     }
 
     private static string BrokenSignature(CorsairLinkHub hub) =>

@@ -315,6 +315,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 Persist(_cached);
             }
             Console.Error.WriteLine($"[nexus-service] ERR settings.json was unusable; recovered from {backup}");
+            Nexus.Service.Monitoring.Events.HandledEvents.Record(Nexus.Service.Monitoring.Events.HandledEventKinds.SettingsRescued, "Settings recovered from backup");
             return true;
         }
         catch (Exception ex)

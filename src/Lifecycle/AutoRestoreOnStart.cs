@@ -7,6 +7,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Lighting;
 using Nexus.Service.Models.Common;
 using Nexus.Service.Models.Lighting;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Sockets;
@@ -43,6 +44,7 @@ internal sealed class AutoRestoreOnStart : BackgroundService
     // stomping it with the previously-persisted value.
     private readonly string _coolingPresetAtBoot;
     private readonly string _lightingSyncAtBoot;
+    private bool _coolingReapplied;
 
     public AutoRestoreOnStart(
         IConfigStore store,
@@ -89,8 +91,18 @@ internal sealed class AutoRestoreOnStart : BackgroundService
         try { if (RestoreCooling()) PanelTopics.BroadcastCooling(_hub); }
         catch (Exception ex) { ServiceLog.Error($"[auto-restore] cooling failed: {ex.Message}"); }
 
-        try { if (RestoreLighting()) PanelTopics.BroadcastLighting(_hub); }
+        var lightingRestored = false;
+        try
+        {
+            lightingRestored = RestoreLighting();
+            if (lightingRestored) PanelTopics.BroadcastLighting(_hub);
+        }
         catch (Exception ex) { ServiceLog.Error($"[auto-restore] lighting failed: {ex.Message}"); }
+
+        if (lightingRestored || _coolingReapplied)
+        {
+            HandledEvents.Record(HandledEventKinds.SetupRestored, "Saved lighting and cooling restored");
+        }
     }
 
     private bool RestoreCooling()
@@ -117,6 +129,7 @@ internal sealed class AutoRestoreOnStart : BackgroundService
                 return seeded;
             }
             FanProfiles.Apply(current, _fans, _store);
+            _coolingReapplied = true;
             Console.WriteLine($"[auto-restore] cooling preset re-applied: {current}");
             return true;
         }

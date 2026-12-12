@@ -11,6 +11,7 @@ using Nexus.Service.Persistence;
 using Nexus.Service.Routes;
 using Nexus.Service.Sockets;
 using Xunit;
+using Nexus.Service.Tests.Monitoring.Events;
 
 namespace Nexus.Service.Tests.Conflicts;
 
@@ -448,5 +449,49 @@ public class DynamicLightingConflictTests
         await shutdown.StopAsync(CancellationToken.None);
 
         Assert.Equal(0, writes);
+    }
+
+    [Fact]
+    public void TheSweepRecordsEachAppItEnds()
+    {
+        using var capture = new HandledEventsCapture();
+        var store = OnboardedStore();
+        store.Update(s => s.Ui.ConflictAutoKillExclusions = new List<string>());
+        var detector = new FakeDetector { Conflicts = new[] { new DetectedConflict { Id = Id, DisplayName = "x", IsSetting = true } } };
+        var shutdown = new ConflictStartupShutdown(store, detector, NullLogger<ConflictStartupShutdown>.Instance, _ => { }, _ => false);
+
+        shutdown.EndRunningApps();
+
+        var e = Assert.Single(capture.Of("auto.conflict-ended"), x => x.Detail == "Windows Dynamic Lighting");
+        Assert.False(e.Custom);
+    }
+
+    [Fact]
+    public void ADeclinedKillRecordsNothing()
+    {
+        using var capture = new HandledEventsCapture();
+        var store = OnboardedStore();
+        store.Update(s => s.Ui.ConflictAutoKillExclusions = new List<string>());
+        var detector = new FakeDetector { Conflicts = new[] { new DetectedConflict { Id = Id, DisplayName = "x", IsSetting = true } } };
+        var shutdown = new ConflictStartupShutdown(store, detector, NullLogger<ConflictStartupShutdown>.Instance, _ => { }, _ => true);
+
+        shutdown.EndRunningApps();
+
+        Assert.Empty(capture.Of("auto.conflict-ended"));
+    }
+
+    [Theory]
+    [InlineData(true, true, 1)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 0)]
+    public void TurningDynamicLightingOffRecordsOnlyWhenItWasOnAndIsNowOff(bool wasOn, bool nowOff, int expected)
+    {
+        using var capture = new HandledEventsCapture();
+        var shutdown = new ConflictStartupShutdown(OnboardedStore(), new FakeDetector(), NullLogger<ConflictStartupShutdown>.Instance,
+            _ => { }, _ => false, null, null, () => State(enabled: !nowOff), dynamicLightingIsOn: () => wasOn);
+
+        shutdown.TurnOffWindowsDynamicLighting("start");
+
+        Assert.Equal(expected, capture.Of("auto.dynamic-lighting-off").Count);
     }
 }

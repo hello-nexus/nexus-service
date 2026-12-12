@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Models.Conflicts;
+using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Conflicts;
@@ -64,6 +65,10 @@ public sealed class ConflictExitRecovery : BackgroundService
 
         ServiceLog.Info($"[conflicts] {string.Join(", ", exited)} closed; restarting OpenRGB to reclaim its devices");
         _recover();
+        foreach (var name in exited)
+        {
+            HandledEvents.Record(HandledEventKinds.RgbReclaimed, "OpenRGB restarted to reclaim devices", name);
+        }
     }
 }
 

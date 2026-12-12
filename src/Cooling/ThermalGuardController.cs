@@ -376,6 +376,7 @@ public sealed class ThermalGuardController
         catch { step = "unknown"; }
         Console.Error.WriteLine($"[thermal-guard] curve engine stalled for {stalled / 1000} s at: {step}; entering cooling mode: fans driven to full speed");
         DriveCoolingMode(requireLatch: false);
+        HandledEvents.Record(HandledEventKinds.FansWatchdog, "Fans forced to full speed after an engine stall");
         // Only now may the engine re-drive: it can never run ahead of a cooling-mode write still in flight.
         lock (_gate) { _watchdogPending = true; }
         if (latchedNow)
@@ -875,6 +876,7 @@ public sealed class ThermalGuardController
                     }
                 }
                 Console.Error.WriteLine($"[thermal-guard] GPU {name} at {coreTemp:0.#} C near its {limit} C slowdown threshold: fan handed back to the driver");
+                HandledEvents.Record(HandledEventKinds.GpuFanHandoff, "GPU fan handed to the driver", name);
             }
             // A backup with a guard that is Normal is a handback a previous run never finished.
             if (resumed || (state == GpuGuardStates.Normal && !handBack && guarded.Any(backup.ContainsKey)))
@@ -1327,6 +1329,10 @@ public sealed class ThermalGuardController
         }
         Console.Error.WriteLine($"[thermal-guard] healed {result.Healed.Count} channel(s): {string.Join(", ", result.Healed.Select(h => h.ChannelId))}");
         Raise(ThermalGuardNotices.HealedTitle, ThermalGuardNotices.HealedText(result.Healed.Count));
+        if (automatic)
+        {
+            HandledEvents.Record(HandledEventKinds.FanCurveHealed, "Fan curves auto-healed", result.Healed.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
         return BuildHealState(_store.Load().Cooling);
     }
 

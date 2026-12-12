@@ -1,5 +1,6 @@
 using Nexus.Service.Persistence;
 using Nexus.Service.Profiles.Sessions;
+using Nexus.Service.Tests.Monitoring.Events;
 
 namespace Nexus.Service.Tests.Profiles.Sessions;
 
@@ -466,5 +467,35 @@ public class ProfileSessionFollowerTests
             Assert.Equal(b, f.Active);
             Assert.Equal(switches, f.Switched);
         }
+    }
+
+    [Fact]
+    public void A_follow_switch_records_the_profile_name()
+    {
+        using var capture = new HandledEventsCapture();
+        using var f = new SessionFixture();
+        var mine = f.Add("Handled Test Profile");
+        f.Profiles.SwitchProfile(f.Profiles.GetManifest().Profiles[0].Id);
+        Assign(f, mine, "S-1-5-21-1-1001");
+        f.Source.SignIn(FakeSessionSource.Std());
+
+        f.Follower.Evaluate();
+
+        var e = Assert.Single(capture.Of("auto.profile-switched"));
+        Assert.Equal("Handled Test Profile", e.Detail);
+    }
+
+    [Fact]
+    public void A_skipped_follow_records_nothing()
+    {
+        using var capture = new HandledEventsCapture();
+        using var f = new SessionFixture();
+        f.Add("Handled Skip Profile");
+        Assign(f, f.Active, "S-1-5-21-1-1001");
+        f.Source.SignIn(FakeSessionSource.Std());
+
+        f.Follower.Evaluate();
+
+        Assert.DoesNotContain(capture.Of("auto.profile-switched"), e => e.Detail == "Handled Skip Profile");
     }
 }
