@@ -116,7 +116,7 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
         {
             var p = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.AudioMixerSnapshotPayload);
             if (p is null) return;
-            lock (_lock) { _snapshot = new AudioSessionSnapshot(p.Sessions, p.DefaultEndpointId ?? ""); }
+            lock (_lock) { _snapshot = new AudioSessionSnapshot(p.Sessions, p.DefaultEndpointId); }
             SessionsChanged?.Invoke();
         }
         catch (Exception ex)
