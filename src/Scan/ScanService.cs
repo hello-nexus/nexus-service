@@ -1,0 +1,487 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Nexus.Service.Models;
+using Nexus.Service.Platform;
+
+namespace Nexus.Service.Scan;
+
+/// <summary>Runs scans single-flight off the request path, keeps the findings current and performs the two confirmed actions.</summary>
+public sealed class ScanService
+{
+    public const int ExplainBatchSize = 80;
+    public const int MaxExplainPerScan = 400;
+    public const int NewWindowDays = 7;
+
+    private readonly IScanPlatform _platform;
+    private readonly Func<IReadOnlyList<ScanProcessSeed>> _processes;
+    private readonly IScanUsageSource _usage;
+    private readonly ScanFindingsStore _store;
+    private readonly IScanExplainTransport? _ai;
+    private readonly Func<long> _now;
+    private readonly object _gate = new();
+
+    private Task? _run;
+    private CancellationTokenSource? _cts;
+    private string? _scanId;
+    private string? _phase;
+    private long _startedMs;
+    private long _lastDurationMs;
+    private string? _lastResult;
+    private string? _lastError;
+
+    public ScanService(
+        IScanPlatform platform, Func<IReadOnlyList<ScanProcessSeed>> processes, IScanUsageSource usage,
+        ScanFindingsStore store, IScanExplainTransport? ai, Func<long>? now = null)
+    {
+        _platform = platform;
+        _processes = processes;
+        _usage = usage;
+        _store = store;
+        _ai = ai;
+        _now = now ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+
+    public bool Supported => _platform.Supported;
+
+    /// <summary>The running (or last) scan, for callers that wait on it.</summary>
+    public Task? Current
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _run;
+            }
+        }
+    }
+
+    public ScanRunResponse Start()
+    {
+        lock (_gate)
+        {
+            if (!Supported)
+            {
+                return new ScanRunResponse();
+            }
+            if (_run is { IsCompleted: false })
+            {
+                return new ScanRunResponse { ScanId = _scanId ?? "", Started = false };
+            }
+            var id = Guid.NewGuid().ToString("N");
+            var cts = new CancellationTokenSource();
+            _scanId = id;
+            _cts = cts;
+            _startedMs = _now();
+            _phase = "inventory";
+            _run = Task.Run(() => RunAsync(cts));
+            return new ScanRunResponse { ScanId = id, Started = true };
+        }
+    }
+
+    public bool Cancel()
+    {
+        lock (_gate)
+        {
+            if (_run is not { IsCompleted: false } || _cts is null)
+            {
+                return false;
+            }
+            _cts.Cancel();
+            return true;
+        }
+    }
+
+    public ScanStatusResponse Status()
+    {
+        var last = _store.Read(f => (f.LastScanUtcMs, f.Items.Count(ScanMerge.NeedsExplanation)));
+        lock (_gate)
+        {
+            var running = _run is { IsCompleted: false };
+            return new ScanStatusResponse
+            {
+                Supported = Supported,
+                Running = running,
+                Progress = running ? PhaseProgress(_phase) : null,
+                State = running ? "running" : "idle",
+                ScanId = _scanId,
+                Phase = running ? _phase : null,
+                StartedUtcMs = _startedMs,
+                LastScanUtcMs = last.LastScanUtcMs,
+                LastScanDurationMs = _lastDurationMs,
+                LastResult = running ? null : _lastResult,
+                LastError = running ? null : _lastError,
+                UnexplainedCount = last.Item2,
+                AiAvailable = _ai is not null,
+            };
+        }
+    }
+
+    private static double PhaseProgress(string? phase) => phase switch
+    {
+        "grouping" => 0.5,
+        "explaining" => 0.75,
+        _ => 0.1,
+    };
+
+    public ScanFindingsResponse Findings()
+    {
+        return _store.Read(file =>
+        {
+            var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
+            var now = _now();
+            var items = file.Items.Select(i => Project(i, marks, file.BaselineUtcMs, now)).ToList();
+            items.Sort((a, b) =>
+            {
+                var byFlag = b.Flagged.CompareTo(a.Flagged);
+                if (byFlag != 0)
+                {
+                    return byFlag;
+                }
+                var byStatus = string.CompareOrdinal(a.Status, b.Status);
+                return byStatus != 0 ? -byStatus : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            });
+            return new ScanFindingsResponse
+            {
+                LastScanUtcMs = file.LastScanUtcMs,
+                Supported = Supported,
+                Items = items,
+                Changes = file.Changes.OrderByDescending(c => c.TUtcMs).ToList(),
+            };
+        });
+    }
+
+    public ScanMarksResponse Marks() => _store.Read(f => new ScanMarksResponse { Marks = f.Marks.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase).ToList() });
+
+    public bool SetMark(string key, string? mark, string? note) =>
+        mark is not null && _store.Update(f => ScanMerge.SetMark(f, key, mark, note, _now()));
+
+    public bool RemoveMark(string key) => _store.Update(f => ScanMerge.RemoveMark(f, key, _now()));
+
+    public async Task<ScanStartupResponse> SetStartupAsync(string key, bool enabled, CancellationToken ct)
+    {
+        if (!Supported)
+        {
+            return StartupFail("not supported on this platform");
+        }
+        if (IsRunning())
+        {
+            return StartupFail("a scan is running");
+        }
+        var item = _store.Read(f => f.Items.FirstOrDefault(i => i.Key == key)?.Copy());
+        if (item is null || item.Status != "present")
+        {
+            return StartupFail("item is not in the current findings");
+        }
+        if (item.Ai?.Category == "essential")
+        {
+            return StartupFail("refusing to change an essential item");
+        }
+        var group = await FindGroupAsync(key, ct).ConfigureAwait(false);
+        if (group is null)
+        {
+            return StartupFail("item is no longer present");
+        }
+        if (group.Protected)
+        {
+            return StartupFail("refusing to change a Windows or Nexus item");
+        }
+
+        var changed = 0;
+        if (!enabled)
+        {
+            var records = new List<ScanStartupRecordEntry>();
+            foreach (var entry in group.Entries.Where(e => e.Enabled))
+            {
+                if (_platform.DisableEntry(entry) is { } record)
+                {
+                    record.ChangedUtcMs = _now();
+                    records.Add(record);
+                }
+            }
+            changed = records.Count;
+            if (records.Count > 0)
+            {
+                _store.Update(f =>
+                {
+                    var existing = f.Startup.FirstOrDefault(r => r.Key == key);
+                    if (existing is null)
+                    {
+                        existing = new ScanStartupRecord { Key = key };
+                        f.Startup.Add(existing);
+                    }
+                    foreach (var r in records.Where(r => !existing.Entries.Any(e => e.Kind == r.Kind && e.Id == r.Id)))
+                    {
+                        existing.Entries.Add(r);
+                    }
+                });
+            }
+        }
+        else
+        {
+            var records = _store.Read(f => f.Startup.FirstOrDefault(r => r.Key == key)?.Entries.ToList()) ?? new List<ScanStartupRecordEntry>();
+            var restored = records.Where(_platform.RestoreEntry).ToList();
+            changed = restored.Count;
+            if (restored.Count > 0)
+            {
+                _store.Update(f =>
+                {
+                    var existing = f.Startup.FirstOrDefault(r => r.Key == key);
+                    existing?.Entries.RemoveAll(e => restored.Any(r => r.Kind == e.Kind && r.Id == e.Id));
+                    f.Startup.RemoveAll(r => r.Entries.Count == 0);
+                });
+            }
+        }
+
+        var after = await FindGroupAsync(key, ct).ConfigureAwait(false);
+        var remaining = after is null || enabled
+            ? new List<ScanSource>()
+            : after.Item.Sources.Where(s => s.Kind is ScanSourceKinds.Run or ScanSourceKinds.StartupFolder or ScanSourceKinds.Task or ScanSourceKinds.Service && s.Enabled == !enabled).ToList();
+        var startupEnabled = after?.Item.StartupEnabled ?? false;
+        _store.Update(f =>
+        {
+            var stored = f.Items.FirstOrDefault(i => i.Key == key);
+            if (stored is null)
+            {
+                return;
+            }
+            if (after is not null)
+            {
+                stored.Sources = after.Item.Sources;
+                stored.StartupEnabled = startupEnabled;
+            }
+            if (changed > 0)
+            {
+                ScanMerge.AddChange(f, _now(), stored, enabled ? ScanChangeTypes.StartupEnabled : ScanChangeTypes.StartupDisabled, remaining.Count > 0 ? "partial" : null);
+            }
+        });
+
+        if (changed == 0 && remaining.Count > 0)
+        {
+            return new ScanStartupResponse { Error = true, Msg = "could not change the startup entries", StartupEnabled = startupEnabled, Remaining = remaining };
+        }
+        return new ScanStartupResponse
+        {
+            Error = false,
+            Msg = remaining.Count > 0 ? "partly changed" : "Ok",
+            StartupEnabled = startupEnabled,
+            Changed = changed,
+            Remaining = remaining,
+        };
+    }
+
+    public async Task<ScanUninstallResponse> UninstallAsync(string key, CancellationToken ct)
+    {
+        if (!Supported)
+        {
+            return UninstallFail("not supported on this platform");
+        }
+        var item = _store.Read(f => f.Items.FirstOrDefault(i => i.Key == key)?.Copy());
+        if (item is null || item.Status != "present")
+        {
+            return UninstallFail("item is not in the current findings");
+        }
+        var group = await FindGroupAsync(key, ct).ConfigureAwait(false);
+        if (group is null)
+        {
+            return UninstallFail("item is no longer present");
+        }
+        if (group.Protected)
+        {
+            return UninstallFail("refusing to uninstall a Windows or Nexus item");
+        }
+        string? reason = "no uninstaller is registered for this item";
+        foreach (var program in group.Programs.Where(p => !p.IsStoreApp))
+        {
+            var plan = ScanUninstallRules.Compose(program.UninstallString, WindowsDir(), ProtectedRoots());
+            if (plan is null)
+            {
+                continue;
+            }
+            var launch = await Task.Run(() => _platform.LaunchUninstaller(plan, item.Publisher), ct).ConfigureAwait(false);
+            if (launch.Launched)
+            {
+                _store.Update(f =>
+                {
+                    f.PendingUninstalls.RemoveAll(p => p.Key == key);
+                    f.PendingUninstalls.Add(new ScanPendingUninstall { Key = key, RequestedUtcMs = _now() });
+                });
+                return new ScanUninstallResponse { Error = false, Msg = "Ok", Launched = true, Elevated = launch.Elevated };
+            }
+            reason = launch.Reason;
+        }
+        return UninstallFail(reason ?? "the uninstaller was refused");
+    }
+
+    private static ScanStartupResponse StartupFail(string msg) => new() { Error = true, Msg = msg };
+
+    private static ScanUninstallResponse UninstallFail(string msg) => new() { Error = true, Msg = msg };
+
+    private bool IsRunning()
+    {
+        lock (_gate)
+        {
+            return _run is { IsCompleted: false };
+        }
+    }
+
+    private static string WindowsDir() => Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+
+    private static List<string> ProtectedRoots() => new()
+    {
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+    };
+
+    private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now)
+    {
+        var item = stored.Copy();
+        if (marks.TryGetValue(item.Key, out var mark))
+        {
+            item.Mark = new ScanMark { Mark = mark.Mark, Note = mark.Note, MarkedUtcMs = mark.MarkedUtcMs };
+        }
+        item.Flagged = ScanMerge.IsFlagged(item, mark is not null);
+        item.IsNew = item.FirstSeenUtcMs > baselineMs && now - item.FirstSeenUtcMs < (long)TimeSpan.FromDays(NewWindowDays).TotalMilliseconds;
+        return item;
+    }
+
+    private async Task<ScanGroup?> FindGroupAsync(string key, CancellationToken ct)
+    {
+        var tracked = _store.Read(f => f.Startup.SelectMany(r => r.Entries.Select(e => e.Id)).ToList());
+        var inventory = await Task.Factory.StartNew(
+            () => _platform.Collect(_processes(), tracked, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+        return ScanGrouper.Group(inventory, _platform).FirstOrDefault(g => g.Item.Key == key);
+    }
+
+    private async Task RunAsync(CancellationTokenSource cts)
+    {
+        var token = cts.Token;
+        var started = _now();
+        try
+        {
+            var tracked = _store.Read(f => f.Startup.SelectMany(r => r.Entries.Select(e => e.Id)).ToList());
+            var seeds = _processes();
+            var inventory = await Task.Factory.StartNew(
+                () => _platform.Collect(seeds, tracked, token), token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+
+            SetPhase("grouping");
+            var groups = ScanGrouper.Group(inventory, _platform);
+            var usage = _usage.Read(_now());
+            foreach (var g in groups)
+            {
+                ApplyUsage(g, usage);
+            }
+            token.ThrowIfCancellationRequested();
+
+            var now = _now();
+            _store.Update(f => ScanMerge.ApplyScan(f, groups.Select(g => g.Item).ToList(), now));
+
+            SetPhase("explaining");
+            await ExplainAsync(inventory, token).ConfigureAwait(false);
+            Finish("ok", null, started);
+        }
+        catch (OperationCanceledException)
+        {
+            Finish("cancelled", null, started);
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[scan] failed: {ex.GetType().Name}: {ex.Message}");
+            Finish("failed", ex.GetType().Name, started);
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+    }
+
+    private async Task ExplainAsync(ScanInventory inventory, CancellationToken ct)
+    {
+        if (_ai is null)
+        {
+            return;
+        }
+        var tokens = new List<string> { inventory.UserName, inventory.MachineName };
+        if (!string.IsNullOrEmpty(inventory.UserProfile))
+        {
+            tokens.Add(ScanPaths.FileName(inventory.UserProfile));
+        }
+        var batch = _store.Read(f => ScanPrivacy.Build(f.Items.Where(ScanMerge.NeedsExplanation).Take(MaxExplainPerScan), tokens));
+        for (var offset = 0; offset < batch.Items.Count; offset += ExplainBatchSize)
+        {
+            ct.ThrowIfCancellationRequested();
+            var chunk = batch.Items.Skip(offset).Take(ExplainBatchSize).ToList();
+            var outcome = await _ai.ExplainAsync(chunk, ct).ConfigureAwait(false);
+            if (outcome.Status != ScanExplainStatus.Ok || outcome.Response is null)
+            {
+                return;
+            }
+            var mapped = new List<ScanExplainResult>();
+            foreach (var result in outcome.Response.Results)
+            {
+                if (batch.KeyMap.TryGetValue(result.Key, out var itemKey))
+                {
+                    result.Key = itemKey;
+                    mapped.Add(result);
+                }
+            }
+            var now = _now();
+            _store.Update(f => ScanMerge.ApplyAi(f, mapped, now));
+        }
+    }
+
+    internal static void ApplyUsage(ScanGroup group, ScanUsage usage)
+    {
+        var names = new HashSet<string>(group.ProcessNames, StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(group.Item.ExeName))
+        {
+            var exe = group.Item.ExeName;
+            names.Add(exe);
+            names.Add(exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exe[..^4] : exe);
+        }
+        var cpu = Sum(names, usage.CpuAvg7d);
+        var mem = Sum(names, usage.MemAvg7d);
+        var gameCpu = Sum(names, usage.InGameCpu);
+        var gameMem = Sum(names, usage.InGameMem);
+        group.Item.CpuPct7d = Math.Round(cpu ?? 0, 2);
+        group.Item.MemMb7d = mem is null ? null : Math.Round(mem.Value, 1);
+        group.Item.InGameCpuPct = gameCpu is null ? null : Math.Round(gameCpu.Value, 2);
+        group.Item.InGameMemMb = gameMem is null ? null : Math.Round(gameMem.Value, 1);
+    }
+
+    private static double? Sum(HashSet<string> names, IReadOnlyDictionary<string, double> values)
+    {
+        double? total = null;
+        foreach (var name in names)
+        {
+            if (values.TryGetValue(name, out var v))
+            {
+                total = (total ?? 0) + v;
+            }
+        }
+        return total;
+    }
+
+    private void SetPhase(string phase)
+    {
+        lock (_gate)
+        {
+            _phase = phase;
+        }
+    }
+
+    private void Finish(string result, string? error, long started)
+    {
+        lock (_gate)
+        {
+            _lastResult = result;
+            _lastError = error;
+            _lastDurationMs = Math.Max(0, _now() - started);
+            _phase = null;
+        }
+    }
+}

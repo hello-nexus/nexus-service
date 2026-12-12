@@ -1,0 +1,162 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Nexus.Service.Scan;
+
+namespace Nexus.Service.Tests.Scan;
+
+internal sealed class FakeScanPlatform : IScanPlatform
+{
+    public Func<FakeScanPlatform, ScanInventory> Build { get; set; } = _ => new ScanInventory();
+    public Dictionary<string, ScanSignerInfo> Signers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Existing { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> OwnPaths { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Disabled { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> CannotDisable { get; } = new(StringComparer.Ordinal);
+    public ManualResetEventSlim? Gate { get; set; }
+    public List<ScanUninstallPlan> Launched { get; } = new();
+    public ScanLaunchResult LaunchResult { get; set; } = new(true, true, null);
+    public int Collects;
+
+    public bool Supported => true;
+
+    public ScanInventory Collect(IReadOnlyList<ScanProcessSeed> processes, IReadOnlyCollection<string> trackedEntries, CancellationToken ct)
+    {
+        Interlocked.Increment(ref Collects);
+        Gate?.Wait(ct);
+        return Build(this);
+    }
+
+    public ScanSignerInfo ReadSigner(string path) => Signers.TryGetValue(path, out var s) ? s : ScanSignerInfo.Unknown;
+
+    public bool FileExists(string path) => Existing.Contains(path);
+
+    public bool IsOwnExecutable(string path) => OwnPaths.Contains(path);
+
+    public ScanStartupRecordEntry? DisableEntry(ScanEntryRef entry)
+    {
+        if (CannotDisable.Contains(entry.Id))
+        {
+            return null;
+        }
+        Disabled.Add(entry.Id);
+        return new ScanStartupRecordEntry { Kind = entry.Kind, Id = entry.Id, PreviousEnabled = true };
+    }
+
+    public bool RestoreEntry(ScanStartupRecordEntry record) => Disabled.Remove(record.Id);
+
+    public ScanLaunchResult LaunchUninstaller(ScanUninstallPlan plan, string publisher)
+    {
+        Launched.Add(plan);
+        return LaunchResult;
+    }
+
+    public bool IsEnabled(string id) => !Disabled.Contains(id);
+}
+
+internal sealed class FakeTransport : IScanExplainTransport
+{
+    public Func<IReadOnlyList<ScanExplainItem>, ScanExplainOutcome> Respond { get; set; } = _ => new ScanExplainOutcome(ScanExplainStatus.Unavailable, null);
+    public List<List<ScanExplainItem>> Requests { get; } = new();
+
+    public Task<ScanExplainOutcome> ExplainAsync(IReadOnlyList<ScanExplainItem> items, CancellationToken ct)
+    {
+        Requests.Add(new List<ScanExplainItem>(items));
+        return Task.FromResult(Respond(items));
+    }
+
+    /// <summary>Answers every item whose key is not in <paramref name="pendingKeys"/>.</summary>
+    public static ScanExplainOutcome Answer(IReadOnlyList<ScanExplainItem> items, ISet<string>? pendingKeys = null)
+    {
+        var response = new ScanExplainResponse();
+        foreach (var item in items)
+        {
+            var key = ScanKey.ForRequest(item.Kind, item.Name, item.Publisher, item.Signer, item.Exe);
+            if (pendingKeys?.Contains(key) == true)
+            {
+                response.Pending.Add(key);
+                continue;
+            }
+            response.Results.Add(new ScanExplainResult
+            {
+                Key = key, What = "does a thing", Category = "optional", GamingImpact = "low", SafeToRemove = "maybe", Note = "ok", Source = "ai",
+            });
+        }
+        return new ScanExplainOutcome(ScanExplainStatus.Ok, response);
+    }
+}
+
+internal sealed class FixedUsage : IScanUsageSource
+{
+    public ScanUsage Usage { get; set; } = ScanUsage.Empty;
+
+    public ScanUsage Read(long nowUtcMs) => Usage;
+}
+
+internal static class ScanFixtures
+{
+    public const string Windows = @"C:\Windows";
+    public const string Profile = @"C:\Users\alice";
+
+    public static ScanInventory Sample() => new()
+    {
+        UserName = "alice",
+        MachineName = "ALICE-PC",
+        UserProfile = Profile,
+        WindowsDir = Windows,
+        Programs =
+        {
+            new ScanProgram("NZXT CAM 4.76.9", "NZXT, Inc.", @"C:\Program Files\NZXT CAM", @"""C:\Program Files\NZXT CAM\unins000.exe""", null, false),
+            new ScanProgram("Microsoft Edge", "Microsoft Corporation", @"C:\Program Files (x86)\Microsoft\Edge", @"""C:\Program Files (x86)\Microsoft\Edge\setup.exe""", null, false),
+            new ScanProgram("Nexus version 3.1.14", "Nexus", @"C:\Program Files\Nexus", @"""C:\Program Files\Nexus\uninstall.exe""", null, false),
+        },
+        Runs =
+        {
+            new ScanRunEntry("run-machine", "Qos", @"""C:\Program Files\Qos\Qos.exe""", true),
+            new ScanRunEntry("run-user", "mytool", @"C:\Users\alice\tools\mytool.bat", true),
+            new ScanRunEntry("run-user", "Nexus", @"""C:\Program Files\Nexus\Nexus.exe""", true),
+            new ScanRunEntry("run-machine", "Gone", @"""C:\Program Files\Gone\gone.exe""", true),
+        },
+        Tasks =
+        {
+            new ScanTaskEntry(@"\Vendor\NZXT Update", "NZXT, Inc.", @"""C:\Program Files\NZXT CAM\update.exe""", "", true, true),
+            new ScanTaskEntry(@"\MyScript", @"ALICE-PC\alice", "powershell.exe", @"-File C:\Users\alice\scripts\clean.ps1", true, false),
+        },
+        Services =
+        {
+            new ScanServiceEntry("CAMService", "NZXT CAM Service", @"""C:\Program Files\NZXT CAM\service.exe""", true, true),
+            new ScanServiceEntry("NexusService", "Nexus", @"""C:\Program Files\Nexus\Nexus.exe""", true, true),
+            new ScanServiceEntry("WinThing", "Windows Thing", @"C:\Windows\System32\thing.exe", true, true),
+        },
+        Processes =
+        {
+            new ScanProcessEntry(10, 4, "service", @"C:\Program Files\NZXT CAM\service.exe", 40),
+            new ScanProcessEntry(11, 10, "portable", @"D:\Tools\portable.exe", 12),
+        },
+    };
+
+    public static FakeScanPlatform SamplePlatform()
+    {
+        var p = new FakeScanPlatform { Build = _ => Sample() };
+        p.Signers[@"C:\Program Files\NZXT CAM\service.exe"] = new ScanSignerInfo(ScanSignStates.Signed, "NZXT, Inc.");
+        p.Signers[@"C:\Program Files\NZXT CAM\update.exe"] = new ScanSignerInfo(ScanSignStates.Signed, "NZXT, Inc.");
+        p.Signers[@"C:\Program Files\Qos\Qos.exe"] = new ScanSignerInfo(ScanSignStates.Unsigned, null);
+        p.Signers[@"C:\Program Files\Nexus\Nexus.exe"] = new ScanSignerInfo(ScanSignStates.Signed, "Nexus");
+        p.Signers[@"C:\Users\alice\tools\mytool.bat"] = new ScanSignerInfo(ScanSignStates.Unsigned, null);
+        p.Signers[@"C:\Users\alice\scripts\clean.ps1"] = new ScanSignerInfo(ScanSignStates.Unsigned, null);
+        p.Signers[@"D:\Tools\portable.exe"] = new ScanSignerInfo(ScanSignStates.Unsigned, null);
+        p.Existing.Add(@"C:\Program Files\NZXT CAM\service.exe");
+        p.Existing.Add(@"C:\Program Files\NZXT CAM\update.exe");
+        p.Existing.Add(@"C:\Program Files\Qos\Qos.exe");
+        p.Existing.Add(@"C:\Program Files\Nexus\Nexus.exe");
+        p.Existing.Add(@"C:\Users\alice\tools\mytool.bat");
+        p.Existing.Add(@"C:\Users\alice\scripts\clean.ps1");
+        p.OwnPaths.Add(@"C:\Program Files\Nexus\Nexus.exe");
+        return p;
+    }
+
+    public static ScanService NewService(
+        IScanPlatform platform, ScanFindingsStore store, IScanExplainTransport? ai = null, Func<long>? now = null, IScanUsageSource? usage = null) =>
+        new(platform, () => Array.Empty<ScanProcessSeed>(), usage ?? new FixedUsage(), store, ai, now);
+}

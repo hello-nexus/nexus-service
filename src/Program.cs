@@ -827,6 +827,7 @@ app.MapAiEndpoints();
 app.MapCloudBillingEndpoints();
 app.MapAiAssistantEndpoints();
 app.MapWingmanEndpoints();
+app.MapScanEndpoints();
 app.MapWingmanWidgetEndpoints();
 #endif
 #if DEV_TOOLS

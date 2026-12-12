@@ -1,0 +1,137 @@
+[
+  {
+    "name": "NZXT CAM 4.76.9",
+    "publisher": "NZXT, Inc.",
+    "kind": "app",
+    "key": "nzxt|nzxt cam"
+  },
+  {
+    "name": "  nzxt   cam 5.0.1 ",
+    "publisher": "nzxt inc",
+    "kind": "app",
+    "key": "nzxt|nzxt cam"
+  },
+  {
+    "name": "Git",
+    "publisher": "The Git Development Community",
+    "kind": "store-app",
+    "key": "the git development community|git"
+  },
+  {
+    "name": "HWiNFOr 64",
+    "publisher": "Martin Malik, REALiX s.r.o.",
+    "kind": "app",
+    "key": "martin malik realix|hwinfor"
+  },
+  {
+    "name": "7-Zip 23.01 (x64)",
+    "publisher": "Igor Pavlov",
+    "kind": "app",
+    "key": "igor pavlov|7zip"
+  },
+  {
+    "name": "Microsoft Visual C++ 2015-2022 Redistributable (x64)",
+    "publisher": "Microsoft Corporation",
+    "kind": "app",
+    "key": "microsoft|microsoft visual c++ redistributable"
+  },
+  {
+    "name": "Windows Driver Package - Actions Semiconductor Co., LTD (WinUSB) USB  (08/08/2013 2.0.0.3)",
+    "publisher": "Actions Semiconductor Co., LTD",
+    "kind": "app",
+    "key": "actions semiconductor|windows driver package actions semiconductor co ltd usb"
+  },
+  {
+    "name": "Warhammer 40,000: Boltgun",
+    "publisher": "Auroch Digital",
+    "kind": "app",
+    "key": "auroch digital|warhammer 40000 boltgun"
+  },
+  {
+    "name": "ULTRAKILL",
+    "publisher": "Arsi &quot;Hakita&quot; Patala",
+    "kind": "app",
+    "key": "arsi quot hakita quot patala|ultrakill"
+  },
+  {
+    "name": "Eclipse Temurin JRE with Hotspot 21.0.13+9 (x64)",
+    "publisher": "Eclipse Adoptium",
+    "kind": "app",
+    "key": "eclipse adoptium|eclipse temurin jre with hotspot 21013+9"
+  },
+  {
+    "name": "7 Zip",
+    "kind": "app",
+    "key": "|7 zip"
+  },
+  {
+    "name": "DrillBots",
+    "kind": "app",
+    "key": "|drillbots"
+  },
+  {
+    "name": "Foo Bar - x64",
+    "publisher": "Foo (UK) Ltd.",
+    "kind": "app",
+    "key": "foo uk|foo bar"
+  },
+  {
+    "name": "Inno Setup version 6.7.1",
+    "publisher": "jrsoftware.org",
+    "kind": "app",
+    "key": "jrsoftwareorg|inno setup version"
+  },
+  {
+    "name": "Spotify",
+    "publisher": "Spotify AB",
+    "kind": "store-app",
+    "key": "spotify|spotify"
+  },
+  {
+    "name": "CAMService",
+    "signer": "NZXT, Inc.",
+    "exe": "C:\\Program Files\\NZXT CAM\\Service.EXE",
+    "kind": "service",
+    "key": "nzxt|service.exe"
+  },
+  {
+    "name": "Odd Task",
+    "kind": "task",
+    "key": "|odd task"
+  },
+  {
+    "name": "RtkAudUService",
+    "signer": "Realtek Semiconductor Corp.",
+    "exe": "RtkAudUService64.exe",
+    "kind": "startup",
+    "key": "realtek semiconductor|rtkauduservice64.exe"
+  },
+  {
+    "name": "steamwebhelper",
+    "signer": "Valve Corporation",
+    "exe": "steamwebhelper.exe",
+    "kind": "process",
+    "key": "valve|steamwebhelper.exe"
+  },
+  {
+    "name": "Updater",
+    "signer": "Google LLC",
+    "publisher": "ignored",
+    "exe": "C:/Program Files/Google/Update/GoogleUpdate.exe",
+    "kind": "task",
+    "key": "google|googleupdate.exe"
+  },
+  {
+    "name": "Unity Hub",
+    "publisher": "Unity Technologies SF",
+    "signer": "ignored",
+    "kind": "app",
+    "key": "unity technologies sf|unity hub"
+  },
+  {
+    "name": "Ünïcode App™ 2.0",
+    "publisher": "Café Games® GmbH",
+    "kind": "app",
+    "key": "café games|ünïcode apptm"
+  }
+]

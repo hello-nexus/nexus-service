@@ -133,6 +133,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(List<PanelLayoutWidget>))]
 [JsonSerializable(typeof(Dictionary<string, System.Text.Json.JsonElement>))]
 [JsonSerializable(typeof(System.Text.Json.JsonElement))]
+[JsonSerializable(typeof(Nexus.Service.Scan.ScanFindingsFile))]
 // MachineCaseStore: this machine's PC case pick and its pending-sync flag.
 [JsonSerializable(typeof(MachineCaseFile))]
 [JsonSerializable(typeof(SystemPreviewMeta))]

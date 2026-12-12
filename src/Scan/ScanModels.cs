@@ -1,0 +1,296 @@
+using System.Collections.Generic;
+using Nexus.Service.Models;
+
+namespace Nexus.Service.Scan;
+
+public static class ScanKinds
+{
+    public const string App = "app";
+    public const string Service = "service";
+    public const string Task = "task";
+    public const string Startup = "startup";
+    public const string Process = "process";
+    public const string StoreApp = "store-app";
+}
+
+public static class ScanSourceKinds
+{
+    public const string Program = "program";
+    public const string StoreApp = "store-app";
+    public const string Run = "run";
+    public const string StartupFolder = "startup-folder";
+    public const string Task = "task";
+    public const string Service = "service";
+}
+
+public static class ScanChangeTypes
+{
+    public const string Appeared = "appeared";
+    public const string Gone = "gone";
+    public const string StartupDisabled = "startup-disabled";
+    public const string StartupEnabled = "startup-enabled";
+    public const string Uninstalled = "uninstalled";
+    public const string Marked = "marked";
+    public const string Unmarked = "unmarked";
+    public const string Explained = "explained";
+}
+
+public static class ScanLocalClass
+{
+    public const string Nexus = "nexus";
+    public const string Yours = "yours";
+}
+
+public static class ScanSignStates
+{
+    public const string Signed = "signed";
+    public const string Unsigned = "unsigned";
+    public const string Unknown = "unknown";
+}
+
+public sealed class ScanSource
+{
+    public string Kind { get; set; } = "";
+    public string Detail { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+}
+
+public sealed class ScanAi
+{
+    public string What { get; set; } = "";
+    public string Category { get; set; } = "";
+    public string GamingImpact { get; set; } = "";
+    public string SafeToRemove { get; set; } = "";
+    public string Note { get; set; } = "";
+    public long ExplainedUtcMs { get; set; }
+}
+
+public sealed class ScanMark
+{
+    public string Mark { get; set; } = "";
+    public string? Note { get; set; }
+    public long MarkedUtcMs { get; set; }
+}
+
+public sealed class ScanItem
+{
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Publisher { get; set; } = "";
+    public List<string> Kinds { get; set; } = new();
+    public List<ScanSource> Sources { get; set; } = new();
+    public string? Signer { get; set; }
+    public bool Signed { get; set; }
+    /// <summary>signed, unsigned or unknown: a file that could not be read is not reported as unsigned.</summary>
+    public string SignState { get; set; } = ScanSignStates.Unknown;
+    public bool RunsAsSystem { get; set; }
+    public bool Orphan { get; set; }
+    public bool MissingFile { get; set; }
+    public string? Parent { get; set; }
+    public double MemMb { get; set; }
+    public double? MemMb7d { get; set; }
+    public double CpuPct7d { get; set; }
+    public double? InGameCpuPct { get; set; }
+    public double? InGameMemMb { get; set; }
+    public bool StartupEnabled { get; set; }
+    public bool CanToggleStartup { get; set; }
+    public bool CanUninstall { get; set; }
+    public long FirstSeenUtcMs { get; set; }
+    public long LastSeenUtcMs { get; set; }
+    public string Status { get; set; } = "present";
+    public bool IsNew { get; set; }
+    public string? LocalClass { get; set; }
+    /// <summary>The leaf name of the primary executable; part of the identity of an item with no installed program.</summary>
+    public string? ExeName { get; set; }
+    /// <summary>The kind the explain request carries and the key rule follows.</summary>
+    public string PrimaryKind { get; set; } = ScanKinds.Process;
+    public ScanAi? Ai { get; set; }
+    public ScanMark? Mark { get; set; }
+    public bool Flagged { get; set; }
+
+    public ScanItem Copy() => (ScanItem)MemberwiseClone();
+}
+
+public sealed class ScanChange
+{
+    public long TUtcMs { get; set; }
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Type { get; set; } = "";
+    public string? Detail { get; set; }
+}
+
+public sealed class ScanMarkEntry
+{
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Mark { get; set; } = "";
+    public string? Note { get; set; }
+    public long MarkedUtcMs { get; set; }
+}
+
+/// <summary>What was changed on one startup entry and what it held before, so the change reverses exactly.</summary>
+public sealed class ScanStartupRecordEntry
+{
+    public string Kind { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string? PreviousApproved { get; set; }
+    public int? PreviousStart { get; set; }
+    public bool? PreviousDelayed { get; set; }
+    public bool? PreviousEnabled { get; set; }
+    public long ChangedUtcMs { get; set; }
+}
+
+public sealed class ScanStartupRecord
+{
+    public string Key { get; set; } = "";
+    public List<ScanStartupRecordEntry> Entries { get; set; } = new();
+}
+
+public sealed class ScanPendingUninstall
+{
+    public string Key { get; set; } = "";
+    public long RequestedUtcMs { get; set; }
+}
+
+/// <summary>The one persisted findings file, updated in place by every scan.</summary>
+public sealed class ScanFindingsFile
+{
+    public int Version { get; set; } = 1;
+    public long LastScanUtcMs { get; set; }
+    public long BaselineUtcMs { get; set; }
+    public List<ScanItem> Items { get; set; } = new();
+    public List<ScanMarkEntry> Marks { get; set; } = new();
+    public List<ScanChange> Changes { get; set; } = new();
+    public List<ScanStartupRecord> Startup { get; set; } = new();
+    public List<ScanPendingUninstall> PendingUninstalls { get; set; } = new();
+}
+
+public sealed class ScanFindingsResponse
+{
+    public long LastScanUtcMs { get; set; }
+    public bool Supported { get; set; }
+    public List<ScanItem> Items { get; set; } = new();
+    public List<ScanChange> Changes { get; set; } = new();
+}
+
+public sealed class ScanStatusResponse
+{
+    public bool Supported { get; set; }
+    public bool Running { get; set; }
+    /// <summary>0 to 1 while a scan runs, by phase; absent when idle.</summary>
+    public double? Progress { get; set; }
+    /// <summary>idle or running.</summary>
+    public string State { get; set; } = "idle";
+    public string? ScanId { get; set; }
+    public string? Phase { get; set; }
+    public long StartedUtcMs { get; set; }
+    public long LastScanUtcMs { get; set; }
+    public long LastScanDurationMs { get; set; }
+    /// <summary>ok, cancelled or failed; null before the first scan of this run of the service.</summary>
+    public string? LastResult { get; set; }
+    public string? LastError { get; set; }
+    /// <summary>Items still waiting for an explanation after the last scan.</summary>
+    public int UnexplainedCount { get; set; }
+    public bool AiAvailable { get; set; }
+}
+
+public sealed class ScanRunResponse
+{
+    public string ScanId { get; set; } = "";
+    public bool Started { get; set; }
+}
+
+public sealed class ScanMarkBody
+{
+    public string? Mark { get; set; }
+    public string? Note { get; set; }
+}
+
+public sealed class ScanMarksResponse
+{
+    public List<ScanMarkEntry> Marks { get; set; } = new();
+}
+
+public sealed class ScanStartupBody
+{
+    public bool Enabled { get; set; }
+}
+
+public sealed class ScanStartupResponse : ApiResponse
+{
+    public bool StartupEnabled { get; set; }
+    public int Changed { get; set; }
+    /// <summary>Entries that still start with Windows after the change: the action is only reported as done when this is empty.</summary>
+    public List<ScanSource> Remaining { get; set; } = new();
+}
+
+public sealed class ScanUninstallResponse : ApiResponse
+{
+    public bool Launched { get; set; }
+    public bool Elevated { get; set; }
+}
+
+public sealed class ScanExplainItem
+{
+    public string Name { get; set; } = "";
+    public string? Publisher { get; set; }
+    public string? Signer { get; set; }
+    public string? Exe { get; set; }
+    public string Kind { get; set; } = ScanKinds.App;
+}
+
+public sealed class ScanExplainRequest
+{
+    public List<ScanExplainItem> Items { get; set; } = new();
+}
+
+public sealed class ScanExplainResult
+{
+    public string Key { get; set; } = "";
+    public string What { get; set; } = "";
+    public string Category { get; set; } = "";
+    public string GamingImpact { get; set; } = "";
+    public string SafeToRemove { get; set; } = "";
+    public string Note { get; set; } = "";
+    public string? Source { get; set; }
+}
+
+public sealed class ScanExplainResponse
+{
+    public List<ScanExplainResult> Results { get; set; } = new();
+    public List<string> Pending { get; set; } = new();
+}
+
+public sealed class McpScanItem
+{
+    public string Name { get; set; } = "";
+    public string Publisher { get; set; } = "";
+    public string Status { get; set; } = "";
+    public bool Flagged { get; set; }
+    public string? What { get; set; }
+    public string? Category { get; set; }
+    public string? GamingImpact { get; set; }
+    public string? SafeToRemove { get; set; }
+    public string? Note { get; set; }
+    public double MemMb { get; set; }
+    public double CpuPct7d { get; set; }
+    public double? InGameCpuPct { get; set; }
+    public bool StartsWithWindows { get; set; }
+    public bool RunsAsSystem { get; set; }
+    public bool Unsigned { get; set; }
+    public bool Orphan { get; set; }
+    public bool MissingFile { get; set; }
+    public string? UserMark { get; set; }
+    public string? LocalClass { get; set; }
+}
+
+public sealed class McpScanFindingsResult
+{
+    public bool Supported { get; set; }
+    public long LastScanUtcMs { get; set; }
+    public int Total { get; set; }
+    public int Flagged { get; set; }
+    public string? Message { get; set; }
+    public List<McpScanItem> Items { get; set; } = new();
+}

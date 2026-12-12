@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Nexus.Service.Scan;
+
+/// <summary>Pure rules that fold a scan, AI answers and user marks into the persisted findings file.</summary>
+public static class ScanMerge
+{
+    public const int MaxChanges = 1000;
+    public const int GoneRetentionDays = 90;
+    public const int PendingUninstallDays = 7;
+
+    public static readonly HashSet<string> Categories = new(StringComparer.Ordinal)
+    {
+        "essential", "driver-hardware", "game-launcher", "useful", "optional", "bloat", "suspicious", "unknown",
+    };
+
+    public static readonly HashSet<string> GamingImpacts = new(StringComparer.Ordinal) { "none", "low", "medium", "high" };
+    public static readonly HashSet<string> SafeValues = new(StringComparer.Ordinal) { "yes", "no", "maybe" };
+    public static readonly HashSet<string> MarkValues = new(StringComparer.Ordinal) { "known", "ignored" };
+
+    public static bool IsFlagged(ScanItem item, bool marked)
+    {
+        if (marked || item.Status != "present" || item.LocalClass == ScanLocalClass.Nexus)
+        {
+            return false;
+        }
+        if (item.LocalClass == ScanLocalClass.Yours)
+        {
+            return item.MissingFile;
+        }
+        return item.Ai?.Category is "bloat" or "suspicious"
+            || item.Orphan
+            || item.MissingFile
+            || (item.SignState == ScanSignStates.Unsigned && item.RunsAsSystem);
+    }
+
+    public static bool NeedsExplanation(ScanItem item) =>
+        item.Status == "present" && item.Ai is null && item.LocalClass is null;
+
+    public static void ApplyScan(ScanFindingsFile file, IReadOnlyList<ScanItem> scanned, long now)
+    {
+        var baseline = file.LastScanUtcMs == 0;
+        var byKey = new Dictionary<string, ScanItem>(StringComparer.Ordinal);
+        foreach (var existing in file.Items)
+        {
+            byKey[existing.Key] = existing;
+        }
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fresh in scanned)
+        {
+            if (!seen.Add(fresh.Key))
+            {
+                continue;
+            }
+            if (byKey.TryGetValue(fresh.Key, out var current))
+            {
+                var returned = current.Status == "gone";
+                Carry(current, fresh);
+                current.Status = "present";
+                current.LastSeenUtcMs = now;
+                if (returned)
+                {
+                    AddChange(file, now, current, ScanChangeTypes.Appeared, "returned");
+                }
+            }
+            else
+            {
+                fresh.Status = "present";
+                fresh.FirstSeenUtcMs = now;
+                fresh.LastSeenUtcMs = now;
+                file.Items.Add(fresh);
+                byKey[fresh.Key] = fresh;
+                if (!baseline)
+                {
+                    AddChange(file, now, fresh, ScanChangeTypes.Appeared, null);
+                }
+            }
+        }
+
+        foreach (var item in file.Items)
+        {
+            if (item.Status != "present" || seen.Contains(item.Key))
+            {
+                continue;
+            }
+            item.Status = "gone";
+            item.StartupEnabled = false;
+            item.MemMb = 0;
+            var pending = file.PendingUninstalls.FirstOrDefault(p => p.Key == item.Key);
+            if (pending is not null)
+            {
+                file.PendingUninstalls.Remove(pending);
+                AddChange(file, now, item, ScanChangeTypes.Uninstalled, null);
+            }
+            else
+            {
+                AddChange(file, now, item, ScanChangeTypes.Gone, null);
+            }
+        }
+
+        var cutoff = now - (long)TimeSpan.FromDays(GoneRetentionDays).TotalMilliseconds;
+        file.Items.RemoveAll(i => i.Status == "gone" && i.LastSeenUtcMs < cutoff);
+        var pendingCutoff = now - (long)TimeSpan.FromDays(PendingUninstallDays).TotalMilliseconds;
+        file.PendingUninstalls.RemoveAll(p => p.RequestedUtcMs < pendingCutoff);
+        var live = file.Items.Select(i => i.Key).ToHashSet(StringComparer.Ordinal);
+        file.Startup.RemoveAll(r => !live.Contains(r.Key));
+        file.LastScanUtcMs = now;
+        if (baseline)
+        {
+            file.BaselineUtcMs = now;
+        }
+    }
+
+    /// <summary>Stores valid answers for items still waiting; returns how many were taken. Invalid rows and unknown keys are ignored so the item stays unexplained and is retried.</summary>
+    public static int ApplyAi(ScanFindingsFile file, IEnumerable<ScanExplainResult> results, long now)
+    {
+        var taken = 0;
+        foreach (var r in results)
+        {
+            var item = file.Items.FirstOrDefault(i => i.Key == r.Key);
+            if (item is null || item.Ai is not null || item.LocalClass is not null || !IsValid(r))
+            {
+                continue;
+            }
+            item.Ai = new ScanAi
+            {
+                What = Trim(r.What, 120),
+                Category = r.Category,
+                GamingImpact = r.GamingImpact,
+                SafeToRemove = r.SafeToRemove,
+                Note = Trim(r.Note, 160),
+                ExplainedUtcMs = now,
+            };
+            taken++;
+            if (item.FirstSeenUtcMs > file.BaselineUtcMs)
+            {
+                AddChange(file, now, item, ScanChangeTypes.Explained, null);
+            }
+        }
+        return taken;
+    }
+
+    public static bool IsValid(ScanExplainResult r) =>
+        !string.IsNullOrWhiteSpace(r.What)
+        && Categories.Contains(r.Category)
+        && GamingImpacts.Contains(r.GamingImpact)
+        && SafeValues.Contains(r.SafeToRemove);
+
+    public static bool SetMark(ScanFindingsFile file, string key, string mark, string? note, long now)
+    {
+        if (!MarkValues.Contains(mark))
+        {
+            return false;
+        }
+        var item = file.Items.FirstOrDefault(i => i.Key == key);
+        var name = item?.Name ?? file.Marks.FirstOrDefault(m => m.Key == key)?.Name;
+        if (name is null)
+        {
+            return false;
+        }
+        file.Marks.RemoveAll(m => m.Key == key);
+        file.Marks.Add(new ScanMarkEntry { Key = key, Name = name, Mark = mark, Note = string.IsNullOrWhiteSpace(note) ? null : Trim(note, 280), MarkedUtcMs = now });
+        file.Changes.Add(new ScanChange { TUtcMs = now, Key = key, Name = name, Type = ScanChangeTypes.Marked, Detail = mark });
+        Trim(file);
+        return true;
+    }
+
+    public static bool RemoveMark(ScanFindingsFile file, string key, long now)
+    {
+        var mark = file.Marks.FirstOrDefault(m => m.Key == key);
+        if (mark is null)
+        {
+            return false;
+        }
+        file.Marks.Remove(mark);
+        file.Changes.Add(new ScanChange { TUtcMs = now, Key = key, Name = mark.Name, Type = ScanChangeTypes.Unmarked });
+        Trim(file);
+        return true;
+    }
+
+    public static void AddChange(ScanFindingsFile file, long now, ScanItem item, string type, string? detail)
+    {
+        file.Changes.Add(new ScanChange { TUtcMs = now, Key = item.Key, Name = item.Name, Type = type, Detail = detail });
+        Trim(file);
+    }
+
+    private static void Trim(ScanFindingsFile file)
+    {
+        if (file.Changes.Count > MaxChanges)
+        {
+            file.Changes.RemoveRange(0, file.Changes.Count - MaxChanges);
+        }
+    }
+
+    // The scan-derived fields are replaced; identity, first-seen time and the AI answer are kept.
+    private static void Carry(ScanItem into, ScanItem from)
+    {
+        into.Name = from.Name;
+        into.Publisher = from.Publisher;
+        into.Kinds = from.Kinds;
+        into.Sources = from.Sources;
+        into.Signer = from.Signer;
+        into.Signed = from.Signed;
+        into.SignState = from.SignState;
+        into.RunsAsSystem = from.RunsAsSystem;
+        into.Orphan = from.Orphan;
+        into.MissingFile = from.MissingFile;
+        into.Parent = from.Parent;
+        into.MemMb = from.MemMb;
+        into.MemMb7d = from.MemMb7d;
+        into.CpuPct7d = from.CpuPct7d;
+        into.InGameCpuPct = from.InGameCpuPct;
+        into.InGameMemMb = from.InGameMemMb;
+        into.StartupEnabled = from.StartupEnabled;
+        into.CanToggleStartup = from.CanToggleStartup;
+        into.CanUninstall = from.CanUninstall;
+        into.LocalClass = from.LocalClass;
+        into.ExeName = from.ExeName;
+        into.PrimaryKind = from.PrimaryKind;
+    }
+
+    private static string Trim(string? value, int max)
+    {
+        var text = new string((value ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return text.Length <= max ? text : text[..max];
+    }
+}

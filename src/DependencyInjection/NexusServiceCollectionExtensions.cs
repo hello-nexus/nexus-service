@@ -3476,12 +3476,44 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetGameSessionsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetScreenTimeTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetProcessInfoTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetScanFindingsTool>();
+        services.AddNexusScan();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.AddMonitoringEventTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.CalibrateFansTool>();
 
         services.AddSingleton<Nexus.Service.Mcp.McpToolRegistry>();
         services.AddSingleton<Nexus.Service.Mcp.McpServerHost>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Mcp.McpServerHost>());
+        return services;
+    }
+
+    /// <summary>Wingman Scan: findings store, platform reader, usage source and the optional cloud explain transport.</summary>
+    public static IServiceCollection AddNexusScan(this IServiceCollection services)
+    {
+        services.AddSingleton<Nexus.Service.Scan.ScanFindingsStore>();
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Scan.IScanPlatform, Nexus.Service.Scan.WindowsScanPlatform>();
+#else
+        services.AddSingleton<Nexus.Service.Scan.IScanPlatform, Nexus.Service.Scan.UnsupportedScanPlatform>();
+#endif
+        services.AddSingleton<Nexus.Service.Scan.IScanUsageSource>(sp => new Nexus.Service.Scan.HistoryScanUsageSource(
+            sp.GetRequiredService<Nexus.Service.Monitoring.History.IAppUsageHistoryStore>(),
+            sp.GetService<Nexus.Service.Games.GameReportStore>()));
+        services.AddSingleton(sp =>
+        {
+            var monitor = sp.GetRequiredService<Nexus.Service.Activity.ProcessMonitor>();
+            Nexus.Service.Scan.IScanExplainTransport? transport =
+                Nexus.Service.Common.ClientCredential.IsOfficial && sp.GetService<Nexus.Service.Cloud.CloudAccountService>() is { } accounts
+                    ? new Nexus.Service.Scan.CloudScanExplainTransport(
+                        accounts, sp.GetService<Nexus.Service.Cloud.CloudBillingService>(), sp.GetRequiredService<System.Net.Http.IHttpClientFactory>())
+                    : null;
+            return new Nexus.Service.Scan.ScanService(
+                sp.GetRequiredService<Nexus.Service.Scan.IScanPlatform>(),
+                () => monitor.GetProcesses().Select(p => new Nexus.Service.Scan.ScanProcessSeed(p.Pid, p.Name, p.MemoryMb)).ToList(),
+                sp.GetRequiredService<Nexus.Service.Scan.IScanUsageSource>(),
+                sp.GetRequiredService<Nexus.Service.Scan.ScanFindingsStore>(),
+                transport);
+        });
         return services;
     }
 

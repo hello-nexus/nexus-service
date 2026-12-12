@@ -16,7 +16,7 @@ public static class WingmanToolScope
         "get_system_overview", "get_sensors", "get_cooling_state", "get_lighting_state", "list_profiles",
         "get_system_specs", "list_device_settings", "get_health", "get_storage_health", "get_gpu_health", "get_conflicts", "get_update_status",
         "get_incidents", "get_temperature_history", "get_history_summary", "query_sensor_history", "query_events",
-        "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time",
+        "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time", "get_scan_findings",
         // Writes
         "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario",
         "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "nexus_action",
@@ -52,6 +52,7 @@ public static class WingmanToolScope
         ["query_app_history"] = "One app's {t, avg, max} points for one metric, plus peak, exact peakAt and stepSeconds. Window: minutes or from/to (offset-less ISO = PC local). Call get_top_apps first for the exact name.",
         ["get_top_apps"] = "Top apps by average usage for one metric over a window (minutes or from/to), each with max and maxAt. gpu and vram take a :<gpuId> suffix. Disk and network totals: query_sensor_history.",
         ["get_screen_time"] = "Per-app focus time: 'date' (a day), 'date'+'hour', 'from'+'to' (per-day totals), or 'app'+'from'+'to' (one app's days). trackingEnabled false: tracking is off.",
+        ["get_scan_findings"] = "Last PC scan: what each installed app, service, task and startup item is, category, gaming impact, safe to remove, memory and CPU cost, flagged first. 'query' finds one app by name.",
         ["get_process_info"] = "File, version, signature and path detail for a process by exact name. Call get_top_apps first for the name.",
         ["end_process"] = "Ends every instance of an app by exact process name (like End task). You can close apps. To free RAM or CPU: get_top_apps, say which to close, then call this; the user approves each call and can decline. Use get_process_info if unsure what an app is.",
         ["apply_cooling_preset"] = "Applies a preset (off, silent, balanced, turbo, max) to every unpinned fan channel. Pinned fans and fans on their own curve are left alone.",

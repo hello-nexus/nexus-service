@@ -66,6 +66,7 @@ public static partial class WingmanOpenTargets
         ("devices", None),
         ("settings", new[] { Enum("section", SettingsSections, string.Join("|", SettingsSections.Keys)) }),
         ("settings.wingman", None),
+        ("wingman.scan", None),
     };
 
     private static readonly Dictionary<string, Rule[]> RulesByPlace = Table.ToDictionary(e => e.Place, e => e.Rules, StringComparer.Ordinal);

@@ -1,0 +1,58 @@
+using System.Threading;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Nexus.Service.Models;
+using Nexus.Service.Scan;
+using Nexus.Service.Serialization;
+
+namespace Nexus.Service.Routes;
+
+/// <summary>Wingman Scan: inventory findings, marks and the two confirmed actions.</summary>
+public static class ScanRoutes
+{
+    public static void MapScanEndpoints(this WebApplication app)
+    {
+        app.MapPost("/scan/run", (ScanService scan) =>
+            Results.Json(scan.Start(), AppJsonContext.Default.ScanRunResponse));
+
+        app.MapPost("/scan/cancel", (ScanService scan) =>
+            scan.Cancel() ? Results.Ok(ApiResponse.Ok()) : Results.Conflict(ApiResponse.Fail("no scan is running")));
+
+        app.MapGet("/scan/status", (ScanService scan) =>
+            Results.Json(scan.Status(), AppJsonContext.Default.ScanStatusResponse));
+
+        app.MapGet("/scan/findings", (ScanService scan) =>
+            Results.Json(scan.Findings(), AppJsonContext.Default.ScanFindingsResponse));
+
+        app.MapGet("/scan/marks", (ScanService scan) =>
+            Results.Json(scan.Marks(), AppJsonContext.Default.ScanMarksResponse));
+
+        app.MapPut("/scan/marks/{key}", (string key, ScanMarkBody? body, ScanService scan) =>
+        {
+            if (body?.Mark is not { } mark || !ScanMerge.MarkValues.Contains(mark))
+            {
+                return Results.BadRequest(ApiResponse.Fail("mark must be known or ignored"));
+            }
+            return scan.SetMark(key, mark, body.Note) ? Results.Ok(ApiResponse.Ok()) : Results.NotFound(ApiResponse.Fail("item not found"));
+        });
+
+        app.MapDelete("/scan/marks/{key}", (string key, ScanService scan) =>
+            scan.RemoveMark(key) ? Results.Ok(ApiResponse.Ok()) : Results.NotFound(ApiResponse.Fail("mark not found")));
+
+        app.MapPost("/scan/items/{key}/startup", async (string key, ScanStartupBody? body, ScanService scan, CancellationToken ct) =>
+        {
+            if (body is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail("enabled is required"));
+            }
+            var result = await scan.SetStartupAsync(key, body.Enabled, ct);
+            return result.Error ? Results.BadRequest(result) : Results.Json(result, AppJsonContext.Default.ScanStartupResponse);
+        });
+
+        app.MapPost("/scan/items/{key}/uninstall", async (string key, ScanService scan, CancellationToken ct) =>
+        {
+            var result = await scan.UninstallAsync(key, ct);
+            return result.Error ? Results.BadRequest(result) : Results.Json(result, AppJsonContext.Default.ScanUninstallResponse);
+        });
+    }
+}

@@ -122,6 +122,7 @@ src/
   Persistence/         # settings, profiles, atomic JSON files, data paths
   Migration/           # Nexus 2 and FanControl config import
   Benchmarks/          # in-app hardware benchmark runner
+  Scan/                # Wingman Scan: PC inventory (registry, Task Scheduler store, process table) grouped per product, findings store, AI explain client, reversible startup toggle, uninstall launch
   Actions/ Common/ Defaults/ DependencyInjection/ Models/ Notifications/ Plugins/ Serialization/   # shared plumbing
 docs/
   subsystems.md        # per-subsystem detail: routes, invariants, security notes
