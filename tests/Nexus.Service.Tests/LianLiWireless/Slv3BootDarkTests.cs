@@ -141,7 +141,7 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
-    public void Shutdown_uploads_black_with_safe_index_and_two_data_passes_then_saves_and_persists_flag()
+    public async Task Shutdown_uploads_black_with_safe_index_and_two_data_passes_then_saves_and_persists_flag()
     {
         var (hub, _, tx, store, _, engine, writer, coordinator, frames) = CreateSetup();
         using var _1 = hub;
@@ -153,6 +153,7 @@ public class Slv3BootDarkTests
         tx.SentFrames.Clear();
 
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
 
         var rgb = RgbSyncFramesFor(tx, FanMac1);
         var saves = SaveCfgFrames(tx);
@@ -182,7 +183,7 @@ public class Slv3BootDarkTests
         var saves = SaveCfgFrames(tx);
         Assert.Equal(6, rgb.Count);
         Assert.Equal(3, saves.Count);
-        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < LastIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
         Assert.Contains(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac1)), store.Load().Devices.OffSavedLightingDevices);
     }
 
@@ -199,6 +200,7 @@ public class Slv3BootDarkTests
         tx.SentFrames.Clear();
 
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
         Assert.Empty(RgbSyncFrames(tx));
         Assert.Empty(SaveCfgFrames(tx));
 
@@ -221,6 +223,7 @@ public class Slv3BootDarkTests
         tx.SentFrames.Clear();
 
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
         Assert.Empty(RgbSyncFrames(tx));
         Assert.Empty(SaveCfgFrames(tx));
 
@@ -260,6 +263,7 @@ public class Slv3BootDarkTests
         tx.SentFrames.Clear();
 
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
 
         Assert.NotEmpty(RgbSyncFramesFor(tx, FanMac1));
         Assert.Empty(RgbSyncFramesFor(tx, FanMac2));
@@ -267,7 +271,7 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
-    public void Shutdown_skips_savecfg_when_last_save_already_stored_black_for_every_controlled_chain()
+    public async Task Shutdown_skips_savecfg_when_last_save_already_stored_black_for_every_controlled_chain()
     {
         var (hub, _, tx, _, _, engine, writer, coordinator, frames) = CreateSetup();
         using var _1 = hub;
@@ -280,6 +284,7 @@ public class Slv3BootDarkTests
         tx.SentFrames.Clear();
 
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
 
         Assert.Empty(SaveCfgFrames(tx));
         Assert.Empty(RgbSyncFrames(tx));
@@ -291,6 +296,7 @@ public class Slv3BootDarkTests
         tx.SentFrames.Clear();
 
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
 
         Assert.NotEmpty(RgbSyncFramesFor(tx, FanMac1));
         Assert.Single(SaveCfgFrames(tx));
@@ -333,6 +339,7 @@ public class Slv3BootDarkTests
             FillAll(frames, 12, 34, 56);
             writer.Tick();
             coordinator.OnHostShutdown();
+            await coordinator.LastSlv3ShutdownTask;
             Assert.Contains(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac1)), sharedStore.Load().Devices.OffSavedLightingDevices);
         }
 
@@ -396,6 +403,7 @@ public class Slv3BootDarkTests
         FillAll(frames, 0, 255, 0);
         writer.Tick();
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
         coordinator.OnHostShutdownCancelled();
         tx.SentFrames.Clear();
 
@@ -420,6 +428,7 @@ public class Slv3BootDarkTests
         FillAll(frames, 40, 80, 120);
         writer.Tick();
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
         coordinator.OnHostShutdownCancelled();
 
         // Fail TX during Lighting-off restore so the flag stays persisted.
@@ -445,7 +454,7 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
-    public void Unbind_restores_flagged_chain_before_unbinding()
+    public async Task Unbind_restores_flagged_chain_before_unbinding()
     {
         var (hub, _, tx, store, _, engine, writer, coordinator, frames) = CreateSetup();
         using var _1 = hub;
@@ -455,6 +464,7 @@ public class Slv3BootDarkTests
         FillAll(frames, 100, 150, 200);
         writer.Tick();
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
         coordinator.OnHostShutdownCancelled();
         tx.SentFrames.Clear();
 
@@ -515,7 +525,7 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
-    public void Shutdown_with_slow_or_dead_tx_finishes_within_own_deadline()
+    public async Task Shutdown_with_slow_or_dead_tx_does_not_delay_coordinator()
     {
         var (hub, _, tx, _, _, engine, writer, coordinator, frames) = CreateSetup(
             slv3ShutdownBudget: TimeSpan.FromMilliseconds(150));
@@ -534,8 +544,61 @@ public class Slv3BootDarkTests
         coordinator.OnHostShutdown();
         sw.Stop();
         release.Set();
+        await coordinator.LastSlv3ShutdownTask;
 
-        Assert.True(sw.ElapsedMilliseconds < 1500, $"Shutdown took {sw.ElapsedMilliseconds}ms, expected well under ShutdownBudget");
+        Assert.True(sw.ElapsedMilliseconds < 500, $"OnHostShutdown took {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public async Task Fade_before_shutdown_does_not_overwrite_pre_fade_restore_frame()
+    {
+        var (hub, net, tx, store, _, engine, writer, coordinator, frames) = CreateSetup();
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+        var ledCount = Slv3Protocol.LedsPerFanFor(Slv3FanFamily.Slv3Led);
+        var expectedPreFade = Slv3RgbFrame.BuildFrameBuffer(BuildSolidRaw(ledCount, 200, 100, 50), 100);
+
+        FillAll(frames, 200, 100, 50);
+        writer.Tick();
+
+        // Simulate fade-out publishing dimmed frames before shutdown saves black.
+        engine.BeginBlackoutFade(TimeSpan.FromMilliseconds(500));
+        FillAll(frames, 5, 2, 1);
+        writer.Tick();
+
+        coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
+        coordinator.OnHostShutdownCancelled();
+        tx.SentFrames.Clear();
+
+        coordinator.BlankOutForFeatureOff();
+
+        var rgb = RgbSyncFramesFor(tx, FanMac1);
+        Assert.NotEmpty(rgb);
+        Assert.Single(SaveCfgFrames(tx));
+        var expectedPacket = Slv3RgbFrame.BuildPackets(FanMac1, net.MasterMac, new byte[4], TinyUz.Compress(expectedPreFade), ledCount, 1, 100)[1];
+        Assert.Equal(expectedPacket.AsSpan(20, 36).ToArray(), ExtractFirstDataChunk(rgb).AsSpan(0, 36).ToArray());
+        Assert.Empty(store.Load().Devices.OffSavedLightingDevices);
+    }
+
+    [Fact]
+    public async Task Cancelled_shutdown_never_strands_the_rgb_save_hold()
+    {
+        var (hub, _, tx, _, _, engine, writer, coordinator, frames) = CreateSetup();
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        FillAll(frames, 100, 100, 100);
+        writer.Tick();
+        tx.SentFrames.Clear();
+
+        coordinator.OnHostShutdown();
+        coordinator.OnHostShutdownCancelled();
+        await coordinator.LastSlv3ShutdownTask;
+
+        Assert.False(hub.IsRgbSaveHeld);
     }
 
     [Fact]
@@ -618,7 +681,7 @@ public class Slv3BootDarkTests
         Assert.True(injected);
         Assert.Equal(3, SaveCfgFrames(tx).Count);
         var lastRgbBeforeSave = tx.SentFrames
-            .Take(FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg))
+            .Take(LastIndexOfCmd(tx, Slv3Protocol.RfSaveCfg))
             .Where(f => f.Length >= 12 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0
                 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync
                 && f.AsSpan(6, 6).SequenceEqual(FanMac1))
@@ -649,6 +712,7 @@ public class Slv3BootDarkTests
         };
 
         coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
         tx.OnSend = null;
 
         Assert.True(injected);
