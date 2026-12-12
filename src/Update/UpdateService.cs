@@ -469,7 +469,7 @@ public sealed class UpdateService : BackgroundService
                 {
                     return;
                 }
-                ApplyPendingInstall(marker, s, ct, automatic: true);
+                ApplyPendingInstall(marker, s, ct, automatic: marker.Automatic);
             }
             // notify/download: staged installer waits for POST /update/start.
             return;
@@ -684,7 +684,7 @@ public sealed class UpdateService : BackgroundService
             else
             {
                 Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
-                var outcome = ApplyPendingInstall(marker, s, ct);
+                var outcome = ApplyPendingInstall(marker, s, ct, automatic: marker.Automatic);
                 if (outcome == OtaLaunchResult.Launched)
                 {
                     return false;
@@ -1579,6 +1579,8 @@ public sealed class UpdateService : BackgroundService
                     InstallerPath = installerPath,
                     Sha256 = manifest.Sha256 ?? "",
                     State = StagedInstallMarkerStore.StatePending,
+                    // Staged in the background: whoever applies it later without the user asking is the service.
+                    Automatic = true,
                 });
                 UpdateStatusState("ready");
                 UpdateStatusUpdateReady(true);

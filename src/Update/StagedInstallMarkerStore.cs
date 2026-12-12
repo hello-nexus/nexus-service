@@ -106,6 +106,7 @@ public static class StagedInstallMarkerStore
         State = StatePending,
         ReopenDashboard = marker.ReopenDashboard,
         ExactVersion = marker.ExactVersion,
+        Automatic = marker.Automatic,
     };
 
     public static void Write(StagedInstallMarker marker)

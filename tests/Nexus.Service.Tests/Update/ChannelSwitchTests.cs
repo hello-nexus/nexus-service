@@ -312,4 +312,15 @@ public sealed class ChannelSwitchTests
         Assert.True(JsonSerializer.Deserialize(bytes, AppJsonContext.Default.StagedInstallMarker)!.Automatic);
         Assert.Contains("\"automatic\":true", Encoding.UTF8.GetString(bytes));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AsPending_keeps_who_started_the_install(bool automatic)
+    {
+        var pending = StagedInstallMarkerStore.AsPending(new StagedInstallMarker { Version = "v3.1.0", State = StagedInstallMarkerStore.StateAttempted, Automatic = automatic });
+
+        Assert.Equal(StagedInstallMarkerStore.StatePending, pending.State);
+        Assert.Equal(automatic, pending.Automatic);
+    }
 }
