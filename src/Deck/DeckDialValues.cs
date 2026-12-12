@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Activity;
 using Nexus.Service.Audio;
@@ -126,6 +128,8 @@ public sealed class DeckDialValueService : IDeckDialValues
     private static readonly TimeSpan SlowRefreshAfter = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan OptimisticFor = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan DefaultInputTtl = TimeSpan.FromSeconds(5);
+    /// <summary>Idle window before a spun app-volume dial logs its final saved level.</summary>
+    internal static readonly TimeSpan AppVolumeLogIdle = TimeSpan.FromSeconds(1);
 
     private readonly IVolumeProvider _volume;
     private readonly IAudioDeviceProvider _devices;
@@ -140,6 +144,15 @@ public sealed class DeckDialValueService : IDeckDialValues
     private readonly ConcurrentDictionary<string, LatestValueWriter> _writers = new(StringComparer.Ordinal);
     private readonly object _inputLock = new();
     private (string Id, DateTimeOffset At)? _defaultInput;
+    private readonly object _appLogLock = new();
+    private readonly Dictionary<string, PendingAppLog> _pendingAppLogs = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed class PendingAppLog
+    {
+        public double Volume;
+        public long Generation;
+        public ITimer Timer = null!;
+    }
 
     private sealed class Entry
     {
@@ -385,7 +398,9 @@ public sealed class DeckDialValueService : IDeckDialValues
             case DeckDialTypes.AppVolume:
                 if (!string.IsNullOrEmpty(action.AppId))
                 {
-                    _mixer.SetVolume(action.AppId, percent / 100.0, commit: true, "deck");
+                    var volume = percent / 100.0;
+                    _mixer.SetVolume(action.AppId, volume, commit: true, "deck", log: false);
+                    ScheduleAppVolumeLog(action.AppId, volume);
                 }
                 return;
             case DeckDialTypes.DisplayBrightness:
@@ -454,6 +469,38 @@ public sealed class DeckDialValueService : IDeckDialValues
                 ServiceLog.Warn($"[streamdeck] dial mute failed ({action.Type}): {ex.Message}");
             }
         });
+    }
+
+    private void ScheduleAppVolumeLog(string appId, double volume)
+    {
+        ITimer? oldTimer = null;
+        lock (_appLogLock)
+        {
+            var generation = _pendingAppLogs.TryGetValue(appId, out var existing) ? existing.Generation + 1 : 1;
+            oldTimer = existing?.Timer;
+            var pending = new PendingAppLog { Volume = volume, Generation = generation };
+            _pendingAppLogs[appId] = pending;
+            pending.Timer = _clock.CreateTimer(_ => FlushAppVolumeLog(appId, generation), null, AppVolumeLogIdle, Timeout.InfiniteTimeSpan);
+        }
+        oldTimer?.Dispose();
+    }
+
+    private void FlushAppVolumeLog(string appId, long generation)
+    {
+        double volume;
+        ITimer timer;
+        lock (_appLogLock)
+        {
+            if (!_pendingAppLogs.TryGetValue(appId, out var pending) || pending.Generation != generation)
+            {
+                return;
+            }
+            _pendingAppLogs.Remove(appId);
+            volume = pending.Volume;
+            timer = pending.Timer;
+        }
+        timer.Dispose();
+        _mixer.LogLevelSaved(appId, volume, "deck");
     }
 
     /// <summary>Identity of the thing a dial controls, so two dials on one target share a cache entry and writer.</summary>

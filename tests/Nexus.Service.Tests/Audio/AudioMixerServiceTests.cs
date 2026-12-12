@@ -4,7 +4,6 @@ using Nexus.Service.Activity;
 using Nexus.Service.Audio;
 using Nexus.Service.Models.Activity;
 using Nexus.Service.Persistence;
-using Nexus.Service.Platform;
 using Nexus.Service.Sockets;
 using Xunit;
 
@@ -508,30 +507,34 @@ public sealed class AudioMixerServiceTests
     [Fact]
     public void PersistedWritesAndPresetApplyLogTheirSourceAndMidDragDoesNot()
     {
-        var liveId = "drag-" + Guid.NewGuid().ToString("N")[..8];
-        var savedId = "save-" + Guid.NewGuid().ToString("N")[..8];
-        var mutedId = "mute-" + Guid.NewGuid().ToString("N")[..8];
-        var presetAppId = "pre-" + Guid.NewGuid().ToString("N")[..8];
-        var (mixer, _, _) = Build(Strip(liveId, 1.0), Strip(savedId, 1.0), Strip(mutedId, 1.0));
+        var logs = new List<string>();
+        var fake = new FakeSessions();
+        var store = new InMemoryConfigStore();
+        var mixer = new AudioMixerService(fake, new FakeVolume(), new FakeDevices(), store, new MultiplexHub(), logs.Add);
+        fake.Replace(Strip("spotify", 1.0), Strip("discord", 1.0));
 
-        mixer.SetVolume(liveId, 0.2, commit: false, "mixer");
-        mixer.SetVolume(savedId, 0.35, commit: true, "volume-target");
-        mixer.SetMuted(mutedId, true, "deck");
+        mixer.SetVolume("spotify", 0.2, commit: false, "mixer");
+        mixer.SetVolume("spotify\r\nforged", 0.35, commit: true, "volume-target");
+        mixer.SetMuted("discord\nfake", true, "deck");
         var preset = mixer.SavePreset(new SaveAudioMixerPresetBody
         {
             Name = "Stream",
             Apps = new List<AudioMixerPresetEntryDto>
             {
-                new() { Id = presetAppId, Name = "App", Volume = 0.4, Muted = false },
+                new() { Id = "", Name = "Skipped", Volume = 0.1, Muted = true },
+                new() { Id = "game", Name = "Game", Volume = 0.4, Muted = true },
             },
         }).Preset!;
         mixer.ApplyPreset(preset.Id);
 
-        var recent = ServiceLog.RecentLines();
-        Assert.DoesNotContain(liveId, recent);
-        Assert.Contains($"[audio-mixer] level saved {savedId} volume 0.35 source=volume-target", recent);
-        Assert.Contains($"[audio-mixer] mute saved {mutedId} muted=true source=deck", recent);
-        Assert.Contains($"[audio-mixer] preset applied Stream ({preset.Id}): {presetAppId} volume 0.40 muted=false", recent);
+        Assert.Equal(
+            new[]
+            {
+                "[audio-mixer] level saved spotifyforged volume 0.35 source=volume-target",
+                "[audio-mixer] mute saved discordfake muted=true source=deck",
+                $"[audio-mixer] preset applied Stream ({preset.Id}): game volume 0.40 source=preset",
+            },
+            logs);
     }
 
     private static void SeedLevels(InMemoryConfigStore store, params string[] ids) =>
