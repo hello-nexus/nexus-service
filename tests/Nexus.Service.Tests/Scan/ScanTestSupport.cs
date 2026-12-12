@@ -20,6 +20,7 @@ internal sealed class FakeScanPlatform : IScanPlatform
     public ScanLaunchResult LaunchResult { get; set; } = new(true, true, null);
     public List<string> Calls { get; } = new();
     public Func<ScanUninstallPlan, ScanLaunchResult>? LaunchFunc { get; set; }
+    public int? UninstallerPid { get; set; }
     public int InstalledChecksBeforeGone { get; set; }
     public bool RestorePointCreated { get; set; } = true;
     public ScanLaunchResult StoreRemoveResult { get; set; } = new(true, false, null);
@@ -75,7 +76,8 @@ internal sealed class FakeScanPlatform : IScanPlatform
     {
         Launched.Add(plan);
         Calls.Add("uninstall:" + (plan.Quiet ? "quiet" : "interactive"));
-        return LaunchFunc?.Invoke(plan) ?? LaunchResult;
+        var result = LaunchFunc?.Invoke(plan) ?? LaunchResult;
+        return result.Launched && UninstallerPid is { } pid ? result with { Pid = pid } : result;
     }
 
     public bool IsInstalled(ScanProgram program)

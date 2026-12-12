@@ -99,10 +99,95 @@ public sealed class ScanSecurityTests : IDisposable
     [InlineData("CrowdStrike, Inc.", true)]
     [InlineData("NordVPN S.A.", true)]
     [InlineData("Veeam Software", true)]
+    [InlineData("Avira Operations GmbH", true)]
+    [InlineData("Cybereason Inc.", true)]
+    [InlineData("Huntress Labs", true)]
+    [InlineData("Check Point Software Technologies", true)]
+    [InlineData("VIPRE Security", true)]
+    [InlineData("Elastic N.V.", true)]
+    [InlineData("Rapid7 LLC", true)]
+    [InlineData("Tanium Inc.", true)]
+    [InlineData("WithSecure Oyj", true)]
+    [InlineData("F-Secure Corporation", true)]
+    [InlineData("Palo Alto Networks", true)]
+    [InlineData("Fortinet Inc", true)]
+    [InlineData("Xcitium", true)]
+    [InlineData("WatchGuard Technologies", true)]
+    [InlineData("Proton AG", true)]
     [InlineData("Valve Corporation", false)]
     [InlineData("Avastar Games", false)]
     public void Security_vendor_list_matches_whole_words(string publisher, bool expected) =>
         Assert.Equal(expected, ScanSecurityVendors.IsSecurityVendor(publisher, null, null));
+
+    [Fact]
+    public void The_signer_is_matched_first_and_names_and_service_names_only_when_there_is_no_signer()
+    {
+        Assert.True(ScanSecurityVendors.IsSecurityVendor("Unknown", "Sophos Limited", "Helper"));
+        Assert.False(ScanSecurityVendors.IsSecurityVendor("Unknown", "Contoso Ltd", "Sophos Helper"));
+        Assert.True(ScanSecurityVendors.IsSecurityVendor("Unknown", null, "Sophos Helper"));
+        Assert.True(ScanSecurityVendors.IsSecurityVendor(null, null, "Tunnel", "WireGuardTunnel$office"));
+        Assert.True(ScanSecurityVendors.IsSecurityVendor(null, "", "Tunnel", "OpenVPNService"));
+        Assert.False(ScanSecurityVendors.IsSecurityVendor(null, "Contoso Ltd", "Tunnel", "WireGuardTunnel$office"));
+        Assert.False(ScanSecurityVendors.IsSecurityVendor(null, null, "Notepad", "Spooler"));
+    }
+
+    [Fact]
+    public void Windows_promo_tasks_never_attach_to_a_third_party_product_with_a_similar_name()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        var inv = new ScanInventory
+        {
+            WindowsDir = ScanFixtures.Windows,
+            Programs = { new ScanProgram("SoftLanding Tools", "Contoso", @"C:\Program Files\SoftLanding", null, null, false) { FromMachine = true } },
+            Tasks = { new ScanTaskEntry(@"\Microsoft\Windows\SoftLanding\SoftLandingCreativeManagementTask", "Microsoft Corporation", "comhandler:{AAAA}", "", true, false) },
+        };
+
+        var groups = ScanGrouper.Group(inv, platform);
+
+        Assert.Equal(2, groups.Count);
+        var tools = groups.Single(g => g.Item.Name == "SoftLanding Tools");
+        Assert.DoesNotContain(tools.Entries, e => e.Kind == "task");
+        Assert.True(groups.Single(g => g.Item.Name != "SoftLanding Tools").IsMicrosoft);
+    }
+
+    [Fact]
+    public async Task A_tracked_uninstaller_blocks_a_second_one_until_its_process_exits()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        platform.UninstallerPid = 4321;
+        platform.RunningPids.Add(4321);
+        var store = new ScanFindingsStore(Path.Combine(_dir, "u.json"));
+        var service = ScanFixtures.NewService(platform, store, null, () => Interlocked.Add(ref _clock, 10));
+        service.Start();
+        await service.Current!;
+
+        var first = await service.UninstallAsync("nzxt|nzxt cam", CancellationToken.None);
+        var blocked = await service.UninstallAsync("nzxt|nzxt cam", CancellationToken.None);
+        platform.RunningPids.Remove(4321);
+        var after = await service.UninstallAsync("nzxt|nzxt cam", CancellationToken.None);
+
+        Assert.False(first.Error);
+        Assert.Equal(ScanCodes.UninstallerRunning, blocked.Code);
+        Assert.False(after.Error);
+        Assert.Equal(2, platform.Launched.Count);
+    }
+
+    [Fact]
+    public async Task When_the_corrupt_findings_cannot_be_set_aside_destructive_actions_are_refused_with_a_code()
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "scan-findings.json");
+        File.WriteAllText(path, "not json");
+        var store = new ScanFindingsStore(path, (_, _) => throw new IOException("locked"));
+        var service = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), store, null, () => Interlocked.Add(ref _clock, 10));
+
+        Assert.True(store.Unavailable);
+        Assert.Equal(ScanCodes.StoreUnavailable, (await service.SetStartupAsync("k", false, CancellationToken.None)).Code);
+        Assert.Equal(ScanCodes.StoreUnavailable, (await service.UninstallAsync("k", CancellationToken.None)).Code);
+        Assert.Equal(ScanCodes.StoreUnavailable, service.StartCleanup(new ScanCleanupBody { Actions = new() { new ScanCleanupAction { Key = "k", Action = ScanActions.Stop } } }).Code);
+        store.Update(f => f.Items.Add(new ScanItem { Key = "x|x" }));
+        Assert.Equal("not json", File.ReadAllText(path));
+    }
 
     [Fact]
     public void Grouper_flags_security_vendors_protected_services_and_driver_packages()
@@ -223,11 +308,16 @@ public sealed class ScanSecurityTests : IDisposable
             new ScanAce("S-1-1-0", true, 0x40000, true),
             new ScanAce("S-1-5-32-545", false, 0x2, false),
         };
-        Assert.True(ScanAcl.IsAdminOnly(good));
-        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-5-32-545", true, 0x2, false))));
-        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-5-11", true, 0x4, false))));
-        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-1-0", true, 0x10000000, false))));
-        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-5-21-1-2-3-1001", true, 0x10000, false))));
+        Assert.True(ScanAcl.IsAdminOnly(good, "S-1-5-18"));
+        Assert.True(ScanAcl.IsAdminOnly(good, "S-1-5-32-544"));
+        Assert.True(ScanAcl.IsAdminOnly(good, trustedInstaller));
+        Assert.False(ScanAcl.IsAdminOnly(good, "S-1-5-21-1-2-3-1001"));
+        Assert.False(ScanAcl.IsAdminOnly(good, "S-1-5-32-545"));
+        Assert.False(ScanAcl.IsAdminOnly(good, null));
+        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-5-32-545", true, 0x2, false)), "S-1-5-18"));
+        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-5-11", true, 0x4, false)), "S-1-5-18"));
+        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-1-0", true, 0x10000000, false)), "S-1-5-18"));
+        Assert.False(ScanAcl.IsAdminOnly(good.Append(new ScanAce("S-1-5-21-1-2-3-1001", true, 0x10000, false)), "S-1-5-18"));
     }
 
     [Fact]

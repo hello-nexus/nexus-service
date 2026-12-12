@@ -216,9 +216,63 @@ public sealed class WindowsScanPlatform : IScanPlatform
         {
             return new ScanLaunchResult(false, false, reason);
         }
+        // Started as the user directly the process id is known; an elevated start goes through a one-shot task, so its process is found by name.
+        if (!elevated && UserSessionProcess.Start(plan.Exe, plan.Arguments) is { } started)
+        {
+            return new ScanLaunchResult(true, false, null, started);
+        }
+        var before = ProcessIdsNamed(plan.Exe);
         var command = $"\"{plan.Exe}\" {plan.Arguments}".Trim();
         var ran = UserHelperBootstrapper.RunInUserSession(command, "scan-uninstall", "NexusScanUninstall", elevated);
-        return ran ? new ScanLaunchResult(true, elevated, null) : new ScanLaunchResult(false, false, "could not start the uninstaller in the user session");
+        return ran
+            ? new ScanLaunchResult(true, elevated, null, WaitForNewProcess(plan.Exe, before))
+            : new ScanLaunchResult(false, false, "could not start the uninstaller in the user session");
+    }
+
+    private static HashSet<int> ProcessIdsNamed(string exe)
+    {
+        var ids = new HashSet<int>();
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
+        {
+            ids.Add(p.Id);
+            p.Dispose();
+        }
+        return ids;
+    }
+
+    // Polls for the one condition that matters (the new process exists), bounded.
+    private static int? WaitForNewProcess(string exe, HashSet<int> before)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (var id in ProcessIdsNamed(exe))
+            {
+                if (!before.Contains(id))
+                {
+                    return id;
+                }
+            }
+            Thread.Sleep(250);
+        }
+        return null;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "GetFinalPathNameByHandleW")]
+    private static extern uint GetFinalPathNameByHandle(IntPtr file, System.Text.StringBuilder path, uint length, uint flags);
+
+    /// <summary>The real location of the file once junctions, symlinks and subst drives are followed.</summary>
+    private static string? FinalPath(string path)
+    {
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var builder = new System.Text.StringBuilder(1024);
+        var length = GetFinalPathNameByHandle(handle.DangerousGetHandle(), builder, (uint)builder.Capacity, 0);
+        if (length == 0 || length >= builder.Capacity)
+        {
+            return null;
+        }
+        var final = builder.ToString();
+        return final.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? null : final.StartsWith(@"\\?\", StringComparison.Ordinal) ? final[4..] : final;
     }
 
     public bool IsAdminOnlyPath(string exePath)
@@ -231,18 +285,20 @@ public sealed class WindowsScanPlatform : IScanPlatform
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
                 Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             };
-            var root = roots.FirstOrDefault(r => r.Length > 0 && ScanPaths.IsUnder(exePath, r));
-            if (root is null || !File.Exists(exePath))
+            if (!File.Exists(exePath) || FinalPath(exePath) is not { } real)
             {
                 return false;
             }
-            if (!ScanAcl.IsAdminOnly(AceList(new FileInfo(exePath).GetAccessControl(System.Security.AccessControl.AccessControlSections.Access))))
+            // The chain is judged on the real location, and a folder that is itself a reparse point could be repointed by whoever owns it.
+            var root = roots.FirstOrDefault(r => r.Length > 0 && ScanPaths.IsUnder(real, r));
+            var file = new FileInfo(real);
+            if (root is null || file.Attributes.HasFlag(FileAttributes.ReparsePoint) || !AdminOnly(file))
             {
                 return false;
             }
-            for (var dir = new DirectoryInfo(ScanPaths.Directory(exePath)); dir is not null; dir = dir.Parent)
+            for (var dir = file.Directory; dir is not null; dir = dir.Parent)
             {
-                if (!ScanAcl.IsAdminOnly(AceList(dir.GetAccessControl(System.Security.AccessControl.AccessControlSections.Access))))
+                if (dir.Attributes.HasFlag(FileAttributes.ReparsePoint) || !AdminOnly(dir))
                 {
                     return false;
                 }
@@ -257,6 +313,15 @@ public sealed class WindowsScanPlatform : IScanPlatform
         {
             return false;
         }
+    }
+
+    private static bool AdminOnly(FileSystemInfo info)
+    {
+        var security = info is FileInfo file
+            ? (System.Security.AccessControl.FileSystemSecurity)file.GetAccessControl(System.Security.AccessControl.AccessControlSections.Access | System.Security.AccessControl.AccessControlSections.Owner)
+            : ((DirectoryInfo)info).GetAccessControl(System.Security.AccessControl.AccessControlSections.Access | System.Security.AccessControl.AccessControlSections.Owner);
+        var owner = security.GetOwner(typeof(System.Security.Principal.SecurityIdentifier))?.Value;
+        return ScanAcl.IsAdminOnly(AceList(security), owner);
     }
 
     private static List<ScanAce> AceList(System.Security.AccessControl.FileSystemSecurity security) =>
@@ -1402,9 +1467,15 @@ internal static class UserSessionProcess
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr handle);
 
+    /// <summary>Starts the process in the user's session without waiting and returns its id, or null when it could not be started.</summary>
+    public static int? Start(string exe, string arguments) => Launch(exe, arguments, null, out var pid) is null ? null : pid;
+
     /// <summary>The exit code, <see cref="TimedOut"/> when the process was ended after the timeout, or null when it could not be started.</summary>
-    public static int? RunAndWait(string exe, string arguments, TimeSpan timeout)
+    public static int? RunAndWait(string exe, string arguments, TimeSpan timeout) => Launch(exe, arguments, timeout, out _);
+
+    private static int? Launch(string exe, string arguments, TimeSpan? timeout, out int pid)
     {
+        pid = 0;
         var session = WTSGetActiveConsoleSessionId();
         if (session == 0xFFFFFFFF || !WTSQueryUserToken(session, out var token) || token == IntPtr.Zero)
         {
@@ -1423,9 +1494,14 @@ internal static class UserSessionProcess
             {
                 return null;
             }
+            pid = info.ProcessId;
             try
             {
-                if (WaitForSingleObject(info.Process, (uint)timeout.TotalMilliseconds) != WaitObject0)
+                if (timeout is not { } limit)
+                {
+                    return 0;
+                }
+                if (WaitForSingleObject(info.Process, (uint)limit.TotalMilliseconds) != WaitObject0)
                 {
                     TerminateProcess(info.Process, 1);
                     return TimedOut;

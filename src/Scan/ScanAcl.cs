@@ -28,9 +28,13 @@ public static class ScanAcl
         "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
     };
 
-    /// <summary>True when no one but SYSTEM, Administrators and TrustedInstaller is allowed to modify the object.</summary>
-    public static bool IsAdminOnly(IEnumerable<ScanAce> aces)
+    /// <summary>True when SYSTEM, Administrators or TrustedInstaller owns the object and no one else is allowed to modify it: an owner can always rewrite the DACL.</summary>
+    public static bool IsAdminOnly(IEnumerable<ScanAce> aces, string? ownerSid)
     {
+        if (ownerSid is null || !Trusted.Contains(ownerSid))
+        {
+            return false;
+        }
         foreach (var ace in aces)
         {
             if (ace.Allow && !ace.InheritOnly && (ace.Rights & Modifying) != 0 && !Trusted.Contains(ace.Sid))

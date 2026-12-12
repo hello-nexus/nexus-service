@@ -60,6 +60,7 @@ public static class ScanCodes
     public const string ScanRunning = "scan-running";
     public const string Unsupported = "unsupported";
     public const string Invalid = "invalid-request";
+    public const string StoreUnavailable = "store-unavailable";
     public const string Unexpected = "unexpected";
 }
 

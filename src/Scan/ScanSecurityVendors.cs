@@ -8,11 +8,25 @@ public static class ScanSecurityVendors
 {
     private static readonly string[] Security =
     {
-        "kaspersky", "bitdefender", "norton", "nortonlifelock", "gen digital", "avast", "avg", "mcafee", "trellix", "eset", "sophos",
-        "malwarebytes", "crowdstrike", "sentinelone", "carbon black", "symantec", "trend micro", "secure", "withsecure", "webroot", "comodo",
-        "cylance", "blackberry", "palo alto", "cisco", "fortinet", "check point", "zscaler", "defender", "panda", "emsisoft", "g data",
-        "nordvpn", "nord security", "proton", "expressvpn", "openvpn", "wireguard", "surfshark", "cyberghost", "mullvad", "tailscale", "private internet access",
-        "acronis", "veeam", "backblaze", "carbonite", "macrium", "idrive", "crashplan", "druva",
+        "avira", "cybereason", "huntress", "zonealarm", "check point", "vipre", "elastic", "rapid7", "tanium",
+        "sophos", "eset", "kaspersky", "bitdefender", "malwarebytes", "trend micro", "mcafee", "trellix",
+        "norton", "nortonlifelock", "gen digital", "avast", "avg", "webroot", "f secure", "withsecure",
+        "sentinelone", "crowdstrike", "carbon black", "vmware carbon", "defender", "windows security", "sense",
+        "palo alto", "cortex", "fortinet", "forticlient", "cisco secure", "cisco amp", "anyconnect", "comodo", "xcitium",
+        "g data", "emsisoft", "panda", "watchguard", "bullguard", "symantec", "cylance", "blackberry", "zscaler", "crashplan", "druva",
+        "acronis", "veeam", "backblaze", "carbonite", "macrium", "idrive",
+        "nordvpn", "nord security", "protonvpn", "proton ag", "expressvpn", "openvpn", "wireguard", "surfshark", "cyberghost", "mullvad",
+        "tailscale", "private internet access", "windscribe", "ipvanish", "hotspot shield", "tunnelbear",
+    };
+
+    // Service names run the vendor name together ("WireGuardTunnel$x"), so they are matched as substrings.
+    private static readonly string[] ServiceNeedles =
+    {
+        "avira", "cybereason", "huntress", "zonealarm", "vipre", "rapid7", "tanium", "sophos", "ekrn", "kaspersky", "bdservice", "bitdefender",
+        "malwarebytes", "mbamservice", "mcafee", "trellix", "norton", "avast", "avgsvc", "webroot", "fsecure", "withsecure", "sentinel",
+        "csfalcon", "crowdstrike", "carbonblack", "cbdefense", "forticlient", "fortinet", "cortex", "comodo", "xcitium", "emsisoft", "psanhost",
+        "bullguard", "acronis", "veeam", "backblaze", "nordvpn", "expressvpn", "openvpn", "wireguard", "surfshark", "cyberghost", "mullvad",
+        "tailscale", "windscribe", "ipvanish", "protonvpn", "pia-service", "anyconnect", "vpnagent",
     };
 
     private static readonly string[] DriverVendors =
@@ -21,9 +35,22 @@ public static class ScanSecurityVendors
         "synaptics", "elan", "goodix", "logitech", "tobii", "asmedia", "via technologies", "conexant", "waves",
     };
 
-    public static bool IsSecurityVendor(string? publisher, string? signer, string? name) => Contains(Security, publisher, signer, name);
+    /// <summary>The signer decides when the file is signed; the publisher the entry names also counts, and the item's name and service names are the fallback when there is no signer.</summary>
+    public static bool IsSecurityVendor(string? publisher, string? signer, string? name, params string[] serviceNames)
+    {
+        if (Contains(Security, publisher, signer))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(signer))
+        {
+            return false;
+        }
+        return Contains(Security, name)
+            || serviceNames.Any(n => ServiceNeedles.Any(needle => n.Contains(needle, StringComparison.OrdinalIgnoreCase)));
+    }
 
-    public static bool IsDriverVendor(string? publisher, string? signer) => Contains(DriverVendors, publisher, signer, null);
+    public static bool IsDriverVendor(string? publisher, string? signer) => Contains(DriverVendors, publisher, signer);
 
     private static bool Contains(string[] list, params string?[] values)
     {

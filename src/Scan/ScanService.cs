@@ -234,6 +234,10 @@ public sealed partial class ScanService
         {
             return StartupFail("not supported on this platform", ScanCodes.Unsupported);
         }
+        if (_store.Unavailable)
+        {
+            return StartupFail("the saved findings could not be read or set aside", ScanCodes.StoreUnavailable);
+        }
         if (IsRunning())
         {
             return StartupFail("a scan is running", ScanCodes.ScanRunning);
@@ -344,6 +348,10 @@ public sealed partial class ScanService
         {
             return UninstallFail("not supported on this platform", ScanCodes.Unsupported);
         }
+        if (_store.Unavailable)
+        {
+            return UninstallFail("the saved findings could not be read or set aside", ScanCodes.StoreUnavailable);
+        }
         var item = ProjectOne(key);
         if (item is null || item.Status != "present")
         {
@@ -389,6 +397,10 @@ public sealed partial class ScanService
                         f.PendingUninstalls.RemoveAll(p => p.Key == key);
                         f.PendingUninstalls.Add(new ScanPendingUninstall { Key = key, RequestedUtcMs = _now() });
                     });
+                    if (launch.Pid is { } pid)
+                    {
+                        _uninstallerPids[key] = pid;
+                    }
                     return (launch, plan.Quiet, program, null);
                 }
                 reason = launch.Reason;

@@ -16,6 +16,7 @@ public sealed partial class ScanService
     private static readonly TimeSpan InteractiveUninstallTimeout = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan UninstallerWindow = TimeSpan.FromMinutes(15);
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _uninstallerPids = new(StringComparer.Ordinal);
     private readonly object _jobsGate = new();
     private readonly List<CleanupJob> _jobs = new();
 
@@ -58,6 +59,10 @@ public sealed partial class ScanService
         if (requested.GroupBy(a => (a.Key, a.Action)).Any(g => g.Count() > 1))
         {
             return new ScanCleanupStartResponse { Error = true, Msg = "an action was listed twice", Code = ScanCodes.Invalid };
+        }
+        if (_store.Unavailable)
+        {
+            return new ScanCleanupStartResponse { Error = true, Msg = "the saved findings could not be read or set aside", Code = ScanCodes.StoreUnavailable };
         }
         if (IsRunning())
         {
@@ -110,7 +115,10 @@ public sealed partial class ScanService
         }
     }
 
-    /// <summary>True while an uninstaller this service started for the key may still be open: in a cleanup, or launched from the item's own button recently and the item is not gone yet.</summary>
+    /// <summary>
+    /// True while an uninstaller this service started for the key may still be open: in a cleanup job, or its tracked process
+    /// is alive. When no process could be tracked, a recent launch counts for a while instead.
+    /// </summary>
     internal bool UninstallerRunning(string key)
     {
         lock (_jobsGate)
@@ -119,6 +127,16 @@ public sealed partial class ScanService
             {
                 return true;
             }
+        }
+        if (_uninstallerPids.TryGetValue(key, out var pid))
+        {
+            if (_platform.RunningOf(new[] { pid }).Count > 0)
+            {
+                return true;
+            }
+            _uninstallerPids.TryRemove(key, out _);
+            ClearPendingUninstall(key);
+            return false;
         }
         var cutoff = _now() - (long)UninstallerWindow.TotalMilliseconds;
         return _store.Read(f => f.PendingUninstalls.Any(p => p.Key == key && p.RequestedUtcMs > cutoff));

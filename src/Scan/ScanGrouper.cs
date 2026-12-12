@@ -156,7 +156,21 @@ public static class ScanGrouper
                 continue;
             }
             var name = ScanPaths.FileName(task.FullPath.Replace('\\', '/'));
-            var b = Owner(target, name, name);
+            Builder? b;
+            if (inMicrosoftFolder)
+            {
+                // Windows' own promo tasks are items of their own, keyed by task path: never folded into a third-party product.
+                var pre = "mstask:" + task.FullPath;
+                if (!builders.TryGetValue(pre, out b))
+                {
+                    b = new Builder { Key = pre, Unowned = true };
+                    builders[pre] = b;
+                }
+            }
+            else
+            {
+                b = Owner(target, name, name);
+            }
             if (b is null)
             {
                 continue;
@@ -354,7 +368,8 @@ public static class ScanGrouper
         item.MissingFile = b.Entries.Any(e => e.Target is { } t && ScanPaths.IsRooted(t) && !t.Contains('%', StringComparison.Ordinal) && !platform.FileExists(t));
         item.Orphan = !hasProgram && startupEntries.Count > 0 && !microsoft && !nexus && !yours;
         item.IsMicrosoft = microsoft;
-        item.IsSecurity = b.LaunchProtected || ScanSecurityVendors.IsSecurityVendor(publisher, signer.Signer, name);
+        item.IsSecurity = b.LaunchProtected || ScanSecurityVendors.IsSecurityVendor(
+            publisher, signer.Signer, name, b.Entries.Where(e => e.Ref.Kind == "service").SelectMany(e => new[] { e.Ref.Id, e.Label }).ToArray());
         item.IsDriver = b.Programs.Any(IsDriverProgram)
             || (b.Entries.Any(e => e.Ref.Kind == "service") && ScanSecurityVendors.IsDriverVendor(publisher, signer.Signer));
         item.StartupEntryKinds = startupEntries.Select(e => e.Ref.Kind).Distinct(StringComparer.Ordinal).ToList();

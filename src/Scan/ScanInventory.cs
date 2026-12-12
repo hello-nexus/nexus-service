@@ -57,7 +57,7 @@ public sealed record ScanEntryRef(string Kind, string Id, bool Enabled);
 /// <summary>FromMachine is true only when the registration came from the machine-wide hive; AdminOnlyTarget is true when the exe sits in an administrator-only folder.</summary>
 public sealed record ScanUninstallPlan(string Exe, string Arguments, bool AdminOnlyTarget, bool Quiet = false, bool FromMachine = false);
 
-public sealed record ScanLaunchResult(bool Launched, bool Elevated, string? Reason);
+public sealed record ScanLaunchResult(bool Launched, bool Elevated, string? Reason, int? Pid = null);
 
 /// <summary>The operating-system side of a scan: reads and the few writes. Everything else is pure and shared.</summary>
 public interface IScanPlatform

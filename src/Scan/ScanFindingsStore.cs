@@ -14,14 +14,34 @@ public sealed class ScanFindingsStore
     private readonly object _lock = new();
     private ScanFindingsFile? _file;
     private bool _keepOnDisk;
+    private readonly Action<string, string> _move;
 
     public ScanFindingsStore() : this(Path.Combine(NexusDataPaths.NexusRoot(), "scan-findings.json"))
     {
     }
 
     public ScanFindingsStore(string path)
+        : this(path, File.Move)
+    {
+    }
+
+    internal ScanFindingsStore(string path, Action<string, string> move)
     {
         _path = path;
+        _move = move;
+    }
+
+    /// <summary>True when the unreadable file could not be set aside: nothing can be saved, so changes that rely on saved undo records must not run.</summary>
+    public bool Unavailable
+    {
+        get
+        {
+            lock (_lock)
+            {
+                Load();
+                return _keepOnDisk;
+            }
+        }
     }
 
     public T Read<T>(Func<ScanFindingsFile, T> reader)
@@ -80,7 +100,7 @@ public sealed class ScanFindingsStore
     {
         try
         {
-            File.Move(_path, _path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture));
+            _move(_path, _path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
