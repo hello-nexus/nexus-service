@@ -74,7 +74,7 @@ public class ConflictPillarFilterTests
     [InlineData("zmatrices", "arc")]
     [InlineData("deepcool", "deepcool-mystique")]
     [InlineData("elgato-stream-deck", "streamdeck")]
-    public void DedicatedDeviceApps_CompeteOnlyWhileAHandlerIsInUse(string id, string handler)
+    public void DedicatedDeviceApps_ReportWhilePresentAndAutoEndOnlyWhileDriven(string id, string handler)
     {
         var def = App(id);
         Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true));

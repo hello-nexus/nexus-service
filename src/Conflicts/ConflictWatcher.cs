@@ -29,10 +29,10 @@ public interface IConflictDetector
     IReadOnlyList<DetectedConflict> GetConflicts();
 
     /// <summary>Every catalog app currently running, before pillar and device-presence filters, for diagnostics and exit detection.</summary>
-    IReadOnlyList<DetectedConflict> GetAllRunning() => GetConflicts();
+    IReadOnlyList<DetectedConflict> GetAllRunning();
 
     /// <summary>Whether an automatic end path may terminate <paramref name="def"/> right now (always true for non-handler-gated apps; for dedicated-device apps, requires a connected device with Nexus Control on).</summary>
-    bool CanAutoEnd(ConflictAppDefinition def) => true;
+    bool CanAutoEnd(ConflictAppDefinition def);
 
     /// <summary>Ids of every catalog app running at the last scan, before the pillar filter; a consumer tracking launches uses it to tell an app that was running all along from one that just started.</summary>
     IReadOnlyCollection<string> RunningIds => GetConflicts().Select(c => c.Id).ToArray();
