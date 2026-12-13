@@ -151,7 +151,7 @@ public sealed class McpCreateAppLightingPresetResult
     public string App { get; set; } = "";
     public string ProcessName { get; set; } = "";
     public string Effect { get; set; } = "";
-    /// <summary>The preset active before, reactivated so the global look is unchanged.</summary>
+    /// <summary>The preset the lighting returns to when the app loses focus: the one already active, or the Default just saved.</summary>
     public string? PreviousPreset { get; set; }
     /// <summary>True when the current look was saved as a Default preset first, since none was active.</summary>
     public bool SavedDefault { get; set; }

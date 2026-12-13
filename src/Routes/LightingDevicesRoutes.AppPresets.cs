@@ -27,50 +27,65 @@ public static partial class DevicesRoutes
         Nexus.Service.Persistence.LayoutPreset? created = null;
         store.Update(s =>
         {
-            if (s.Lighting.LayoutPresets.Count >= MaxLayoutPresets)
-            {
-                return;
-            }
-            // With no preset active, fresh would discard the only copy of the live look.
-            wasFresh = wantFresh && s.Lighting.LayoutPresets.Exists(p => p.Id == s.Lighting.ActiveLayoutPresetId);
-            var id = Guid.NewGuid().ToString("n");
-            created = new Nexus.Service.Persistence.LayoutPreset
-            {
-                Id = id,
-                Name = name,
-                Layouts = DeepCopyLayouts(s.Lighting.DeviceLayouts),
-                Look = look ?? Nexus.Service.Lighting.LightingPresetLooks.Capture(
-                    wasFresh ? new Nexus.Service.Persistence.LightingSettings() : s.Lighting),
-                SceneView = CopySceneView(s.Lighting.SceneView),
-                Apps = apps,
-            };
-            CaptureDeviceSlices(s, created);
-            if (wasFresh)
-            {
-                // Unsaved pins and prefs live only in the settings, so the outgoing preset takes them before the reset.
-                CaptureDeviceSlices(s, s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId)!);
-                // A fresh LightingSettings has no template bundles, which captures slot -1 and would keep the user's selected slot.
-                created.Look!.AnimateSlot = 0;
-                created.Look.StaticSlot = 0;
-                created.DevicePins = new();
-                // Color order is a wiring correction, so it survives the reset.
-                created.DevicePrefs = new();
-                foreach (var kv in s.Devices.LightingDevicePrefs)
-                {
-                    if (kv.Value?.ColorOrder is { } order)
-                    {
-                        created.DevicePrefs[kv.Key] = new Nexus.Service.Persistence.LightingDevicePreference { ColorOrder = order };
-                    }
-                }
-            }
-            s.Lighting.LayoutPresets.Add(created);
-            // Fresh keeps the old active id until ActivateLayoutPreset sets it with the look, so no live mirror lands in between.
-            if (!wasFresh && makeActive)
-            {
-                s.Lighting.ActiveLayoutPresetId = id;
-            }
+            created = AddLayoutPreset(s, name, wantFresh, out wasFresh, look, apps, makeActive);
         });
         fresh = wasFresh;
+        return created;
+    }
+
+    /// <summary>The body of <see cref="CreateLayoutPreset"/> for a caller already inside a store update.</summary>
+    internal static Nexus.Service.Persistence.LayoutPreset? AddLayoutPreset(
+        Nexus.Service.Persistence.NexusSettings s,
+        string name,
+        bool wantFresh,
+        out bool wasFresh,
+        Nexus.Service.Persistence.LightingPresetLook? look = null,
+        List<Nexus.Service.Persistence.PresetAppBinding>? apps = null,
+        bool makeActive = true)
+    {
+        wasFresh = false;
+        if (s.Lighting.LayoutPresets.Count >= MaxLayoutPresets)
+        {
+            return null;
+        }
+        // With no preset active, fresh would discard the only copy of the live look.
+        wasFresh = wantFresh && s.Lighting.LayoutPresets.Exists(p => p.Id == s.Lighting.ActiveLayoutPresetId);
+        var id = Guid.NewGuid().ToString("n");
+        var created = new Nexus.Service.Persistence.LayoutPreset
+        {
+            Id = id,
+            Name = name,
+            Layouts = DeepCopyLayouts(s.Lighting.DeviceLayouts),
+            Look = look ?? Nexus.Service.Lighting.LightingPresetLooks.Capture(
+                wasFresh ? new Nexus.Service.Persistence.LightingSettings() : s.Lighting),
+            SceneView = CopySceneView(s.Lighting.SceneView),
+            Apps = apps,
+        };
+        CaptureDeviceSlices(s, created);
+        if (wasFresh)
+        {
+            // Unsaved pins and prefs live only in the settings, so the outgoing preset takes them before the reset.
+            CaptureDeviceSlices(s, s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId)!);
+            // A fresh LightingSettings has no template bundles, which captures slot -1 and would keep the user's selected slot.
+            created.Look!.AnimateSlot = 0;
+            created.Look.StaticSlot = 0;
+            created.DevicePins = new();
+            // Color order is a wiring correction, so it survives the reset.
+            created.DevicePrefs = new();
+            foreach (var kv in s.Devices.LightingDevicePrefs)
+            {
+                if (kv.Value?.ColorOrder is { } order)
+                {
+                    created.DevicePrefs[kv.Key] = new Nexus.Service.Persistence.LightingDevicePreference { ColorOrder = order };
+                }
+            }
+        }
+        s.Lighting.LayoutPresets.Add(created);
+        // Fresh keeps the old active id until ActivateLayoutPreset sets it with the look, so no live mirror lands in between.
+        if (!wasFresh && makeActive)
+        {
+            s.Lighting.ActiveLayoutPresetId = id;
+        }
         return created;
     }
 

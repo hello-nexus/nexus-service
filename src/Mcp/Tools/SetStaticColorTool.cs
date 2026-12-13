@@ -35,7 +35,7 @@ public sealed class SetStaticColorTool : IMcpTool
         "Fills every RGB device that follows the global mode with one exact flat color. " +
         "Devices pinned to their own look keep it. Use when the user asks for a specific solid color " +
         "(e.g. 'make it red', '#ff8800'). For a " +
-        "named animated look use apply_lighting_scenario instead.";
+        "named animated look use apply_lighting_scenario instead. For app- or game-specific lighting use create_app_lighting_preset.";
 
     public McpCapability Capability => McpCapability.Lighting;
     public bool ReadOnly => false;

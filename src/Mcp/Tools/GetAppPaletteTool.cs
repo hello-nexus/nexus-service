@@ -36,7 +36,7 @@ public sealed class GetAppPaletteTool : IMcpTool
     public string Description =>
         "Dominant colors of a game's or app's icon (hex plus hue, saturation and value on the 0 to 1 color wheel) and 2 to 3 ready " +
         "gradient looks built from them, each an effect with params for create_app_lighting_preset. Pass 'game' (a gameKey from " +
-        "get_game_sessions) or 'process' (an exact name from get_top_apps). Use it before offering lighting that matches an app.";
+        "get_game_sessions) or 'process' (an exact name from get_top_apps). Use it for lighting tied to an app or game, then offer the looks to the user as choices.";
 
     public McpCapability Capability => McpCapability.Lighting;
     public bool ReadOnly => true;

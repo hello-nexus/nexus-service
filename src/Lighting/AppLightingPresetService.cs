@@ -93,45 +93,48 @@ public sealed class AppLightingPresetService
     private AppLightingPresetOutcome CreateLocked(
         AppTarget target, string key, List<KeyValuePair<string, float>> values, string presetName)
     {
-        var settings = _store.Load();
-        var presets = new List<LayoutPreset>(settings.Lighting.LayoutPresets);
         var resolved = DevicesRoutes.ResolveBindings(_store, _shortcuts, new[]
         {
             new PresetAppDto { Id = "proc:" + target.ProcessName, Name = target.DisplayName },
         });
-        if (DevicesRoutes.FindAppConflict(presets, null, resolved) is { } conflict)
-        {
-            return new($"{target.DisplayName} already switches the lighting preset '{conflict.Owner.Name}'. Change or remove that preset in Lighting first.");
-        }
 
-        var active = presets.Find(x => x.Id == settings.Lighting.ActiveLayoutPresetId);
-        var needed = active is null ? 2 : 1;
-        if (presets.Count + needed > DevicesRoutes.MaxLayoutPresets)
-        {
-            return new($"Lighting presets are full ({DevicesRoutes.MaxLayoutPresets} of {DevicesRoutes.MaxLayoutPresets}). Delete one in Lighting first"
-                + (active is null ? ", and leave room for a Default preset that holds the current look." : "."));
-        }
-
+        // One write for the conflict check, the Default and the app preset, so a route writing the preset
+        // list at the same time cannot slip in between and leave a Default behind.
+        string? problem = null;
+        LayoutPreset? created = null;
+        string? previousName = null;
         var savedDefault = false;
-        string? previousName = active?.Name;
-        if (active is null)
+        _store.Update(s =>
         {
-            // Made active by the capture, so it is what the switcher restores after the app loses focus.
-            var fallback = DevicesRoutes.CreateLayoutPreset(_store, UniqueName(presets, DefaultPresetName), false, out _);
-            if (fallback is null)
+            var presets = s.Lighting.LayoutPresets;
+            if (DevicesRoutes.FindAppConflict(presets, null, resolved) is { } conflict)
             {
-                return new("Lighting presets are full. Delete one in Lighting first.");
+                problem = $"{target.DisplayName} already switches the lighting preset '{conflict.Owner.Name}'. Change or remove that preset in Lighting first.";
+                return;
             }
-            previousName = fallback.Name;
-            savedDefault = true;
-        }
+            var active = presets.Find(x => x.Id == s.Lighting.ActiveLayoutPresetId);
+            var needed = active is null ? 2 : 1;
+            if (presets.Count + needed > DevicesRoutes.MaxLayoutPresets)
+            {
+                problem = $"Lighting presets are full ({DevicesRoutes.MaxLayoutPresets} of {DevicesRoutes.MaxLayoutPresets}). Delete one in Lighting first"
+                    + (active is null ? ", and leave room for a Default preset that holds the current look." : ".");
+                return;
+            }
 
-        var start = LightingEffectActions.BuildGlobalStart(_store.Load().Lighting, key, values);
-        var look = LightingPresetLooks.ForStart(_store.Load().Lighting, start);
-        var created = DevicesRoutes.CreateLayoutPreset(_store, presetName, false, out _, look, resolved, makeActive: false);
-        return created is null
-            ? new("Lighting presets are full. Delete one in Lighting first.")
-            : new(null, created, previousName, savedDefault);
+            previousName = active?.Name;
+            if (active is null)
+            {
+                // Made active by the capture, so it is what the switcher restores after the app loses focus.
+                var fallback = DevicesRoutes.AddLayoutPreset(s, UniqueName(presets, DefaultPresetName), false, out _)!;
+                previousName = fallback.Name;
+                savedDefault = true;
+            }
+
+            var start = LightingEffectActions.BuildGlobalStart(s.Lighting, key, values);
+            var look = LightingPresetLooks.ForStart(s.Lighting, start);
+            created = DevicesRoutes.AddLayoutPreset(s, presetName, false, out _, look, resolved, makeActive: false);
+        });
+        return problem is not null ? new(problem) : new(null, created, previousName, savedDefault);
     }
 
     private static string UniqueName(List<LayoutPreset> presets, string name)

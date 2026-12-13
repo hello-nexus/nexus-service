@@ -27,7 +27,7 @@ public sealed class CreateAppLightingPresetTool : IMcpTool
         "Creates a lighting preset that turns on while one game or app has focus and reverts to the current look after. " +
         "Does not change the current lighting. Pass 'app' (a gameKey from get_game_sessions or an exact process name from " +
         "get_top_apps) plus an 'effect' and its 'params' (use a look from get_app_palette). Fails if the app already has a preset " +
-        "or the preset limit is reached. Use instead of set_static_color or apply_lighting_scenario when lighting is tied to an app.";
+        "or the preset limit is reached. This is the way to do app or game lighting: never change the global look (set_static_color, apply_lighting_scenario) for such requests.";
 
     public McpCapability Capability => McpCapability.Lighting;
     public bool ReadOnly => false;

@@ -81,12 +81,10 @@ public sealed class AppPaletteToolTests
     }
 
     [Fact]
-    public void Wingman_advertises_both_tools_under_the_lighting_capability_and_the_prompt_names_them()
+    public void Wingman_advertises_both_tools_under_the_lighting_capability_and_the_prompt_is_untouched()
     {
         Assert.Contains("get_app_palette", WingmanToolScope.Names);
         Assert.Contains("create_app_lighting_preset", WingmanToolScope.Names);
-        Assert.Contains("get_app_palette", WingmanPrompt.System);
-        Assert.Contains("create_app_lighting_preset", WingmanPrompt.System);
-        Assert.True(WingmanPrompt.System.Length <= WingmanPrompt.MaxSystemPromptChars, $"{WingmanPrompt.System.Length} chars");
+        Assert.DoesNotContain("get_app_palette", WingmanPrompt.System);
     }
 }

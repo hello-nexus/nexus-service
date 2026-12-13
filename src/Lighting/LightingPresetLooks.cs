@@ -57,7 +57,8 @@ public static class LightingPresetLooks
             Saturation = start.Saturation,
             Contrast = start.Contrast,
             Params = new Dictionary<string, float>(),
-            Sensors = SensorBinding.CopyMap(start.Sensors),
+            // Sensor bindings only matter to animate effects; a static look saves none.
+            Sensors = StaticEffectCatalog.Contains(key) ? null : SensorBinding.CopyMap(start.Sensors),
         };
         foreach (var p in start.Params)
         {

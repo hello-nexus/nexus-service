@@ -45,7 +45,7 @@ public sealed class ApplyLightingScenarioTool : IMcpTool
     public string Description =>
         "Starts a shipped lighting animation effect (e.g. rainbow, fire, aurora, plasma) across every " +
         "synced RGB device. Use when the user asks for a lighting mood, theme, or names a specific " +
-        "effect. For a single flat color use set_static_color instead.";
+        "effect. For a single flat color use set_static_color instead. For app- or game-specific lighting use create_app_lighting_preset.";
 
     public McpCapability Capability => McpCapability.Lighting;
     public bool ReadOnly => false;
