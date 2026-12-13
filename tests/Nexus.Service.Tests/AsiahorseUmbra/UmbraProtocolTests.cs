@@ -267,4 +267,44 @@ public class UmbraProtocolTests
         Assert.Equal(info, UmbraProtocol.Normalize(prefixed).ToArray());
         Assert.Equal(info, UmbraProtocol.Normalize(info).ToArray());
     }
+
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2")]
+    [InlineData(UmbraProtocol.ProductIdV1, "Asiahorse UMBRA V1")]
+    public void Both_v1_and_v2_pids_are_supported_with_their_model_names_and_drive_identical_frames(int productId, string expectedName)
+    {
+        Assert.Contains(productId, UmbraProtocol.ProductIds);
+        Assert.True(UmbraProtocol.IsSupportedProductId(productId));
+        Assert.False(UmbraProtocol.IsSupportedProductId(0x1234));
+        Assert.Equal(expectedName, UmbraProtocol.ModelNameFor(productId));
+
+        var fake = new UmbraDeviceFake(productId: productId);
+        fake.Ports[9][0] = 6;
+        using var hub = new UmbraHub();
+        hub.Attach(fake);
+
+        Assert.True(hub.Connect());
+        Assert.Equal(productId, hub.ProductId);
+        Assert.Equal(expectedName, hub.ModelName);
+
+        fake.Writes.Clear();
+        var syncBlock = new UmbraEffectBlock(0x01, 0x03, 0x01, 0x99, DefaultColors);
+        var rgb = new byte[18];
+        for (var i = 0; i < 6; i++)
+        {
+            rgb[i * 3] = 0xFF;
+            rgb[i * 3 + 2] = 0xB5;
+        }
+
+        Assert.True(hub.SendFrame(UmbraProtocol.EncodeSyncEffect(syncBlock)));
+        Assert.True(hub.SendFrames(UmbraProtocol.EncodeStream(rgb)));
+        Assert.True(hub.SetFanSync(false));
+        Assert.True(hub.SetFanDuty(20));
+
+        Assert.Equal(4, fake.Writes.Count);
+        Assert.Equal(Padded("52 42 3c 00 03 ff ff 01 03 01 99 ff 00 00 00 ff 00 00 00 ff ff ff 00", 59, 0x6A), fake.Writes[0]);
+        Assert.Equal(Padded("88 01 01 ff 00 b5 ff 00 b5 ff 00 b5 ff 00 b5 ff 00 b5 ff 00 b5", 63, 0xC2), fake.Writes[1]);
+        Assert.Equal(Padded("52 42 07 00 08 01 a4"), fake.Writes[2]);
+        Assert.Equal(Padded("52 42 07 00 fb 14 aa"), fake.Writes[3]);
+    }
 }

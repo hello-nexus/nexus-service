@@ -217,27 +217,71 @@ public class UmbraConnectionWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2)]
+    [InlineData(UmbraProtocol.ProductIdV1)]
+    public async Task Worker_discovers_and_connects_to_both_v2_and_v1_pids(int productId)
+    {
+        var store = new InMemoryConfigStore();
+        var hub = new UmbraHub();
+        var fake = new UmbraDeviceFake(productId: productId);
+        var gate = new DeviceControlGate(store);
+        var worker = new UmbraConnectionWorker(
+            new FakeEnumerator(fake),
+            hub,
+            new AsiahorseUmbraLightingDeviceProvider(hub, store),
+            new AsiahorseUmbraCoolingProvider(hub, store),
+            gate,
+            new HardwarePresence(new FakeUsb(productId)),
+            store);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!hub.IsConnected && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.True(hub.IsConnected);
+            Assert.Equal(productId, hub.ProductId);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Dispose();
+        }
+    }
+
     private sealed class FakeEnumerator : IHidEnumerator
     {
         private readonly UmbraDeviceFake _device;
 
         public FakeEnumerator(UmbraDeviceFake device) { _device = device; }
 
-        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => new[]
-        {
-            new HidDeviceInfo { VendorId = vendorId, ProductId = productId, Path = "fake", InputReportByteLength = 65, OutputReportByteLength = 65 },
-        };
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) =>
+            vendorId == _device.VendorId && productId == _device.ProductId
+                ? new[]
+                {
+                    new HidDeviceInfo { VendorId = vendorId, ProductId = productId, Path = "fake", InputReportByteLength = 65, OutputReportByteLength = 65 },
+                }
+                : Array.Empty<HidDeviceInfo>();
 
-        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(UmbraProtocol.VendorId, UmbraProtocol.ProductId);
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(_device.VendorId, _device.ProductId);
 
         public IHidDevice? Open(string path, bool forInput = false) => _device;
     }
 
     private sealed class FakeUsb : IUsbEnumerator
     {
+        private readonly int _productId;
+
+        public FakeUsb(int productId = UmbraProtocol.ProductIdV2) { _productId = productId; }
+
         public List<UsbDeviceEntry> Enumerate() => new()
         {
-            new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId },
+            new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = _productId },
         };
     }
 }

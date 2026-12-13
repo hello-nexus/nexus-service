@@ -65,7 +65,7 @@ public sealed class UmbraConnectionWorker : BackgroundService
         {
             try
             {
-                if (!_gate.IsEnabled(HandlerId) || !_presence.UsbPresent(UmbraProtocol.VendorId, UmbraProtocol.ProductId))
+                if (!_gate.IsEnabled(HandlerId) || !IsUsbPresent())
                 {
                     await WaitAsync(RetryMs(), stoppingToken).ConfigureAwait(false);
                     continue;
@@ -266,18 +266,33 @@ public sealed class UmbraConnectionWorker : BackgroundService
         }
     }
 
+    private bool IsUsbPresent()
+    {
+        foreach (var pid in UmbraProtocol.ProductIds)
+        {
+            if (_presence.UsbPresent(UmbraProtocol.VendorId, pid))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private IHidDevice? FindAndOpen()
     {
         HidDeviceInfo? best = null;
-        foreach (var info in _hid.Find(UmbraProtocol.VendorId, UmbraProtocol.ProductId))
+        foreach (var pid in UmbraProtocol.ProductIds)
         {
-            if (info.OutputReportByteLength < UmbraProtocol.FrameLength || info.InputReportByteLength <= 0)
+            foreach (var info in _hid.Find(UmbraProtocol.VendorId, pid))
             {
-                continue;
-            }
-            if (best is null || info.InputReportByteLength > best.InputReportByteLength)
-            {
-                best = info;
+                if (info.OutputReportByteLength < UmbraProtocol.FrameLength || info.InputReportByteLength <= 0)
+                {
+                    continue;
+                }
+                if (best is null || info.InputReportByteLength > best.InputReportByteLength)
+                {
+                    best = info;
+                }
             }
         }
         // forInput=true for overlapped I/O so Read honors its timeout on Windows.

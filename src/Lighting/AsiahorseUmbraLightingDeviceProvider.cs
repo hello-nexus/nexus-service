@@ -72,7 +72,10 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
             return "none";
         }
         // The source takes part: a source change flips the cards' device page reason.
-        var sb = new StringBuilder(UmbraLightingPlan.SourceOf(_store.Load().Devices.AsiahorseUmbra)).Append(':');
+        var sb = new StringBuilder(UmbraLightingPlan.SourceOf(_store.Load().Devices.AsiahorseUmbra))
+            .Append(':')
+            .Append(_hub.ProductId)
+            .Append(':');
         foreach (var p in _hub.Snapshot.Ports)
         {
             sb.Append(p.LedCount).Append(',');
@@ -104,7 +107,7 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
         {
             if (ports[p].LedCount > 0)
             {
-                resp.Devices.Add(BuildCard(BuildPortStructure(p, ports[p].LedCount), slot++, settings, reason));
+                resp.Devices.Add(BuildCard(BuildPortStructure(p, ports[p].LedCount, _hub.ProductId), slot++, settings, reason));
             }
         }
         return resp;
@@ -214,19 +217,19 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
         {
             if (ports[p].LedCount > 0)
             {
-                structures.Add(BuildPortStructure(p, ports[p].LedCount));
+                structures.Add(BuildPortStructure(p, ports[p].LedCount, _hub.ProductId));
             }
         }
         return structures;
     }
 
-    internal static DeviceStructure BuildPortStructure(int portIndex, int ledCount)
+    internal static DeviceStructure BuildPortStructure(int portIndex, int ledCount, int productId = UmbraProtocol.ProductIdV2)
     {
         var id = PortId(portIndex);
         var number = portIndex + 1;
-        var name = $"Asiahorse Umbra V2 Port {number}";
+        var name = $"{UmbraProtocol.ModelNameFor(productId)} Port {number}";
         var rawName = $"Port {number}";
-        var key = DeviceKeyComputer.ForFirstParty(UmbraProtocol.VendorId, UmbraProtocol.ProductId, $"port{number}");
+        var key = DeviceKeyComputer.ForFirstParty(UmbraProtocol.VendorId, productId, $"port{number}");
         var structure = new DeviceStructure { DeviceId = id, Name = name, DeviceKey = key, Partitionable = false };
         structure.Segments.Add(new StructureSegment
         {

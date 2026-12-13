@@ -36,6 +36,7 @@ public sealed class UmbraHub : IDisposable
 
     private volatile bool _isConnected;
     private volatile bool _isRestarting;
+    private volatile int _productId;
     private volatile UmbraSnapshot _snapshot = UmbraSnapshot.Empty;
     private long _connectEpoch;
 
@@ -47,6 +48,10 @@ public sealed class UmbraHub : IDisposable
     // Increments on every successful connect so writers re-assert state after a reconnect.
     public long ConnectEpoch => Interlocked.Read(ref _connectEpoch);
 
+    public int ProductId => _productId;
+
+    public string ModelName => UmbraProtocol.ModelNameFor(_productId);
+
     public UmbraSnapshot Snapshot => _snapshot;
 
     public void Attach(IHidDevice device)
@@ -55,6 +60,7 @@ public sealed class UmbraHub : IDisposable
         {
             _device?.Dispose();
             _device = device;
+            _productId = device.ProductId;
         }
     }
 
@@ -323,6 +329,7 @@ public sealed class UmbraHub : IDisposable
                 }
             }
             _isConnected = false;
+            _productId = 0;
             _snapshot = UmbraSnapshot.Empty;
             _device?.Dispose();
             _device = null;
@@ -335,6 +342,7 @@ public sealed class UmbraHub : IDisposable
         lock (_lock)
         {
             _isConnected = false;
+            _productId = 0;
             _snapshot = UmbraSnapshot.Empty;
             _device?.Dispose();
             _device = null;
@@ -351,6 +359,7 @@ public sealed class UmbraHub : IDisposable
             }
             _disposed = true;
             _isConnected = false;
+            _productId = 0;
             _snapshot = UmbraSnapshot.Empty;
             _device?.Dispose();
             _device = null;

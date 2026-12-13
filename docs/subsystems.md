@@ -97,7 +97,7 @@ Q-series screens.
   iBUYPOWER AW5; Tryx; Nollie ARGB channel controllers (the 32-channel
   board's two Strimer connectors present as one port each, pre-wired with
   the Lian Li cable; what a board runs once Nexus lets go is set through
-  `/devices/nollie`, `Routes/NollieRoutes.cs`); the Asiahorse Umbra V2 ARGB/PWM
+  `/devices/nollie`, `Routes/NollieRoutes.cs`); the Asiahorse Umbra (V1, V2) ARGB/PWM
   controller (`Peripherals/AsiahorseUmbra/`, `Routes/AsiahorseUmbraRoutes.cs`),
   whose LED zones and fan channel exist only in the modes that hand them to
   Nexus; the Logitech G560 speaker's G HUB pages (Acoustics, Surround

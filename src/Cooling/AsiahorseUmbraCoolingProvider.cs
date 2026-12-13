@@ -14,10 +14,11 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
 {
     public const string FanChannelId = "asiahorse-umbra:fan";
     private const string DeviceId = "asiahorse-umbra";
-    private const string DeviceName = "Asiahorse Umbra V2";
 
     private readonly UmbraHub _hub;
     private readonly IConfigStore _store;
+
+    private string DeviceName => _hub.ModelName;
 
     private readonly object _ctrlLock = new();
     private bool _fanSw;
