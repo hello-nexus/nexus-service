@@ -326,9 +326,9 @@ public class UmbraProviderTests
     }
 
     [Theory]
-    [InlineData(UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2")]
-    [InlineData(UmbraProtocol.ProductIdV1, "Asiahorse UMBRA V1")]
-    public void Handler_lighting_and_cooling_show_the_connected_model_name_and_device_key(int productId, string expectedModelName)
+    [InlineData(UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2", true)]
+    [InlineData(UmbraProtocol.ProductIdV1, "Asiahorse Umbra V1", false)]
+    public void Handler_lighting_and_cooling_show_the_connected_model_name_and_device_key(int productId, string expectedModelName, bool expectsCooling)
     {
         var hub = new UmbraHub();
         var handler = new Nexus.Service.Devices.Handlers.AsiahorseUmbraHandler(hub);
@@ -355,8 +355,20 @@ public class UmbraProviderTests
                 card.DeviceKey);
 
             var cooling = new AsiahorseUmbraCoolingProvider(hub, _store);
-            Assert.Equal(expectedModelName, Assert.Single(cooling.GetFanChannels()).DeviceName);
-            Assert.Equal(expectedModelName, Assert.Single(cooling.GetAll()).Name);
+            if (expectsCooling)
+            {
+                Assert.Equal(expectedModelName, Assert.Single(cooling.GetFanChannels()).DeviceName);
+                Assert.Equal(expectedModelName, Assert.Single(cooling.GetAll()).Name);
+            }
+            else
+            {
+                fake.Writes.Clear();
+                Assert.Empty(cooling.GetFanChannels());
+                Assert.Empty(cooling.GetAll());
+                Assert.False(cooling.ApplyFanSync());
+                cooling.OnConnected();
+                Assert.Empty(fake.Writes);
+            }
         }
     }
 }

@@ -431,6 +431,7 @@ internal static class AsiahorseUmbraRouteLogic
         return new UmbraStateResponse
         {
             IsConnected = connected,
+            Model = connected && snap.ProductId != 0 ? UmbraProtocol.ModelNameFor(snap.ProductId) : "",
             DeviceId = snap.DeviceId,
             Firmware = snap.Firmware,
             Lighting = new UmbraLightingDto
@@ -519,6 +520,7 @@ public sealed class UmbraEffectDto
 public sealed class UmbraStateResponse
 {
     public bool IsConnected { get; set; }
+    public string Model { get; set; } = "";
     public string DeviceId { get; set; } = "";
     public string Firmware { get; set; } = "";
     public UmbraLightingDto Lighting { get; set; } = new();

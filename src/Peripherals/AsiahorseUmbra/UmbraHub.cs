@@ -50,6 +50,8 @@ public sealed class UmbraHub : IDisposable
 
     public int ProductId => _productId;
 
+    public bool SupportsCooling => UmbraProtocol.SupportsCooling(_productId);
+
     public string ModelName => UmbraProtocol.ModelNameFor(_productId);
 
     public UmbraSnapshot Snapshot => _snapshot;
@@ -82,7 +84,7 @@ public sealed class UmbraHub : IDisposable
             {
                 return false;
             }
-            if (info.ModelCode != UmbraProtocol.ModelCode)
+            if (_productId == UmbraProtocol.ProductIdV2 && info.ModelCode != UmbraProtocol.ModelCode)
             {
                 if (_rejectedModel != info.ModelCode)
                 {
@@ -95,19 +97,20 @@ public sealed class UmbraHub : IDisposable
             {
                 return false;
             }
-            var config = UmbraProtocol.DecodePortConfig(portReply);
+            var config = UmbraProtocol.DecodePortConfig(portReply, ignoreOutOfRangeLedCounts: _productId == UmbraProtocol.ProductIdV1);
             if (config is null)
             {
                 return false;
             }
             _rejectedModel = -1;
-            _snapshot = new UmbraSnapshot(info.DeviceId, info.Firmware, info.BootMemory, info.SelfCheck, config.Ports, config.BrightnessCap, -1);
+            _snapshot = new UmbraSnapshot(info.DeviceId, info.Firmware, info.BootMemory, info.SelfCheck, config.Ports, config.BrightnessCap, -1, _productId);
             _isConnected = true;
             _isRestarting = false;
             Interlocked.Increment(ref _connectEpoch);
             var waiter = _reconnect;
             _reconnect = null;
             waiter?.TrySetResult(true);
+            ServiceLog.Info($"[asiahorse-umbra] connected pid=0x{_productId:X4} model={info.ModelCode} id={info.DeviceId} fw={info.Firmware} info={Convert.ToHexString(infoReply)} ports={Convert.ToHexString(portReply)}");
             return true;
         }
     }
@@ -213,7 +216,7 @@ public sealed class UmbraHub : IDisposable
         {
             return false;
         }
-        var config = UmbraProtocol.DecodePortConfig(reply);
+        var config = UmbraProtocol.DecodePortConfig(reply, ignoreOutOfRangeLedCounts: _productId == UmbraProtocol.ProductIdV1);
         if (config is null)
         {
             return false;

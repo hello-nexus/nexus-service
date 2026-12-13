@@ -289,7 +289,7 @@ public static class LightingDevicesCatalog
         Native("Lian Li", "Uni Fan TL LCD",         "light",    "0x04FC", "0x7393", screen: true),
 
         // Asiahorse - VID/PIDs from src/Peripherals/AsiahorseUmbra/UmbraProtocol.cs. ARGB + PWM controllers.
-        Native("Asiahorse", "UMBRA V1",             "fan",      "0x1A86", "0xFE05"),
+        Native("Asiahorse", "Umbra V1",             "fan",      "0x1A86", "0xFE05"),
         Native("Asiahorse", "Umbra V2",             "fan",      "0x1A86", "0xFE04"),
 
         // Nollie - VID/PIDs from src/Peripherals/Nollie/NollieProtocol.cs. ARGB

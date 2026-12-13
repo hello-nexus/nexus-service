@@ -13,7 +13,7 @@ internal static class UmbraProtocol
     public const int ProductIdV1 = 0xFE05;
     public static readonly int[] ProductIds = { ProductIdV2, ProductIdV1 };
     public const int FrameLength = 64;
-    // The vendor app pairs this model code with the product id.
+    // V2 (FE04) reports model code 5 in its 00 info reply; FE05 model code is unverified on hardware.
     public const int ModelCode = 5;
     public const int PortCount = 10;
     public const int MaxLedCount = 120;
@@ -23,9 +23,12 @@ internal static class UmbraProtocol
     public static bool IsSupportedProductId(int productId) =>
         productId == ProductIdV2 || productId == ProductIdV1;
 
+    // Cooling writes (08/FB) are withheld for FE05 until lighting and wire parity are verified on hardware.
+    public static bool SupportsCooling(int productId) => productId == ProductIdV2;
+
     public static string ModelNameFor(int productId) => productId switch
     {
-        ProductIdV1 => "Asiahorse UMBRA V1",
+        ProductIdV1 => "Asiahorse Umbra V1",
         ProductIdV2 => "Asiahorse Umbra V2",
         _ => "Asiahorse Umbra",
     };
@@ -234,7 +237,7 @@ internal static class UmbraProtocol
         return new UmbraInfo(model, id, firmware, reply[InfoBootModeOffset] != 0x01, reply[InfoSelfCheckOffset] != 0x01);
     }
 
-    public static UmbraPortConfig? DecodePortConfig(ReadOnlySpan<byte> reply)
+    public static UmbraPortConfig? DecodePortConfig(ReadOnlySpan<byte> reply, bool ignoreOutOfRangeLedCounts = false)
     {
         if (reply.Length < PortCapOffset + 2 || !IsReplyTo(reply, CmdReadPorts))
         {
@@ -244,7 +247,13 @@ internal static class UmbraProtocol
         for (var p = 0; p < PortCount; p++)
         {
             var o = PortRecordsOffset + PortRecordLength * p;
-            ports[p] = new UmbraPort(reply[o], reply[o + 1], reply[o + 2] != 0, reply[o + 3], reply[o + 4]);
+            var ledCount = reply[o];
+            if (ignoreOutOfRangeLedCounts && ledCount > MaxLedCount)
+            {
+                ports[p] = new UmbraPort(0, 0, true, p, 0);
+                continue;
+            }
+            ports[p] = new UmbraPort(ledCount, reply[o + 1], reply[o + 2] != 0, reply[o + 3], reply[o + 4]);
         }
         var cap = (reply[PortCapOffset] << 8) | reply[PortCapOffset + 1];
         return new UmbraPortConfig(ports, cap);

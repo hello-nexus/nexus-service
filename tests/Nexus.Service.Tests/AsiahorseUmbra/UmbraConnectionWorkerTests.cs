@@ -254,6 +254,50 @@ public class UmbraConnectionWorkerTests
         }
     }
 
+    [Fact]
+    public async Task Fe05_connect_and_handback_never_send_fan_opcode_08_and_publish_no_fan_channel()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.AsiahorseUmbra.FanSyncMb = false);
+        var hub = new UmbraHub();
+        var fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1) { ModelCode = 4 };
+        fake.Ports[0][0] = 8;
+        var gate = new DeviceControlGate(store);
+        var lighting = new AsiahorseUmbraLightingDeviceProvider(hub, store);
+        var cooling = new AsiahorseUmbraCoolingProvider(hub, store);
+        var worker = new UmbraConnectionWorker(
+            new FakeEnumerator(fake),
+            hub,
+            lighting,
+            cooling,
+            gate,
+            new HardwarePresence(new FakeUsb(UmbraProtocol.ProductIdV1)),
+            store);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!hub.IsConnected && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.True(hub.IsConnected);
+            Assert.Single(lighting.GetAll().Devices);
+            Assert.Empty(cooling.GetFanChannels());
+            Assert.Empty(cooling.GetAll());
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Dispose();
+        }
+
+        Assert.DoesNotContain(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync);
+        Assert.DoesNotContain(fake.Writes, w => w[4] == UmbraProtocol.CmdFanDuty);
+    }
+
     private sealed class FakeEnumerator : IHidEnumerator
     {
         private readonly UmbraDeviceFake _device;

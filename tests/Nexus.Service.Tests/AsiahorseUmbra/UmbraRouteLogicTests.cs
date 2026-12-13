@@ -327,4 +327,17 @@ public class UmbraRouteLogicTests
         Assert.True(tile.Direction);
         Assert.True(tile.Merge);
     }
+
+    [Theory]
+    [InlineData(true, UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2")]
+    [InlineData(true, UmbraProtocol.ProductIdV1, "Asiahorse Umbra V1")]
+    [InlineData(false, UmbraProtocol.ProductIdV1, "")]
+    [InlineData(true, 0, "")]
+    public void State_reports_the_connected_model_name_or_empty_when_disconnected(bool connected, int productId, string expectedModel)
+    {
+        var snap = Snapshot().With(productId: productId);
+        var state = AsiahorseUmbraRouteLogic.BuildState(connected, snap, new NexusSettings(), 0);
+
+        Assert.Equal(expectedModel, state.Model);
+    }
 }

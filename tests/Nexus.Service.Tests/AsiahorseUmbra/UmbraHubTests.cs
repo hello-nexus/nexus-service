@@ -350,6 +350,23 @@ public class UmbraHubTests
         Assert.Equal(0, hub.ConnectEpoch);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(10)]
+    public void Connect_accepts_any_model_code_for_fe05(int modelCode)
+    {
+        var fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1) { ModelCode = modelCode };
+        using var hub = new UmbraHub();
+        hub.Attach(fake);
+
+        Assert.True(hub.Connect());
+        Assert.True(hub.IsConnected);
+        Assert.Equal(UmbraProtocol.ProductIdV1, hub.ProductId);
+        Assert.Equal("Asiahorse Umbra V1", hub.ModelName);
+        Assert.Equal(1, hub.ConnectEpoch);
+    }
+
     [Fact]
     public async Task RestartAsync_fails_without_a_connection()
     {

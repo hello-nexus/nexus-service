@@ -86,10 +86,9 @@ public sealed class UmbraConnectionWorker : BackgroundService
                     if (_hub.Connect())
                     {
                         started = true;
-                        ServiceLog.Info("[asiahorse-umbra] connected");
                         _coolingApplied = false;
                         HandBackStalePillars();
-                        if (_gates.Cooling)
+                        if (_gates.Cooling && _hub.SupportsCooling)
                         {
                             _coolingTouched = true;
                             _coolingApplied = true;
@@ -152,8 +151,13 @@ public sealed class UmbraConnectionWorker : BackgroundService
             {
                 failures = 0;
                 if (_gates.Lighting) _lightingTouched = true;
-                // Cooling off: no fan mode or duty writes. The switch-off edge hands the fans back to the PWM header; a later switch-on applies the persisted fan mode again.
-                if (!_gates.Cooling)
+                // Cooling off or unsupported: no fan mode or duty writes. The switch-off edge hands the fans back to the PWM header; a later switch-on applies the persisted fan mode again.
+                if (!_hub.SupportsCooling)
+                {
+                    _coolingApplied = false;
+                    _coolingTouched = false;
+                }
+                else if (!_gates.Cooling)
                 {
                     if (_coolingApplied)
                     {
@@ -211,7 +215,7 @@ public sealed class UmbraConnectionWorker : BackgroundService
             frames.AddRange(UmbraLightingPlan.Build(plan, _hub.Snapshot.Ports, master.Level, settings.Devices.LightingDevicePrefs, master.Scales));
         }
         // Fans stop following the software duty and go back to the PWM input header.
-        if (cooling && !ls.FanSyncMb)
+        if (cooling && _hub.SupportsCooling && !ls.FanSyncMb)
         {
             frames.Add(UmbraProtocol.EncodeFanSync(true));
         }
@@ -223,7 +227,7 @@ public sealed class UmbraConnectionWorker : BackgroundService
     {
         try
         {
-            if (!_hub.ReleaseWithHandBack(HandBackFrames(_lightingTouched || _gates.Lighting, _coolingTouched || _gates.Cooling)))
+            if (!_hub.ReleaseWithHandBack(HandBackFrames(_lightingTouched || _gates.Lighting, (_coolingTouched || _gates.Cooling) && _hub.SupportsCooling)))
             {
                 ServiceLog.Warn("[asiahorse-umbra] hand-back write failed; the next connect retries");
                 return false;
@@ -245,7 +249,7 @@ public sealed class UmbraConnectionWorker : BackgroundService
     internal void HandBackStalePillars()
     {
         var lighting = _lightingTouched && !_gates.Lighting;
-        var cooling = _coolingTouched && !_gates.Cooling;
+        var cooling = _coolingTouched && !_gates.Cooling && _hub.SupportsCooling;
         if (!lighting && !cooling)
         {
             return;
