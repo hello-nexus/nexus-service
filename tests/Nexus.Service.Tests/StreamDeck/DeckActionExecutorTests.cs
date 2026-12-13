@@ -817,7 +817,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     {
         var system = new Nexus.Service.Actions.SystemActions(
             _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
-            new ServiceCollection().BuildServiceProvider());
+            new ServiceCollection().BuildServiceProvider(), _launcher);
         return new DeckActionExecutor(
             system, _lightingDevices, _lighting, _fans, _store, _y70, new DisplayBrightnessController(_displayProvider), _media, new MultiplexHub(),
             new Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(() => _deckSurface),

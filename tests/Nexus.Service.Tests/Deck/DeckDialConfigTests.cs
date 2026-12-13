@@ -190,6 +190,19 @@ public sealed class DeckDialConfigTests
     }
 
     [Theory]
+    [InlineData("gallery", "Images")]
+    [InlineData("presets", "LayoutGrid")]
+    [InlineData("toggle", "ArrowLeftRight")]
+    [InlineData(null, "Images")]
+    public void TryxSource_GetsAnIconPerMode_ThatHasAKeyPng(string? mode, string icon)
+    {
+        var action = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "tryxSource", Mode = mode } };
+
+        Assert.Equal(icon, DeckIconDefaults.AutoIconName(action));
+        Assert.Contains($"deck-icon-{icon}.png", typeof(DeckIconDefaults).Assembly.GetManifestResourceNames());
+    }
+
+    [Theory]
     [InlineData("screenshot", "Camera")]
     [InlineData("screenRecord", "Video")]
     [InlineData("taskManager", "Activity")]
