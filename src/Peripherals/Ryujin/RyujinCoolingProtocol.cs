@@ -48,6 +48,9 @@ internal static class RyujinCoolingProtocol
 
     public const int ReportLength = 65;
     public const byte ReportId = 0xEC;
+    public const int Ryujin2UsagePage = 0xFF72;
+    public const int Ryujin2Usage = 0x00A1;
+    public const int Ryujin2Interface = 1;
 
     private const byte CmdSetDuty = 0x1A;
     private const byte DutyChannel = 1;
@@ -83,7 +86,7 @@ internal static class RyujinCoolingProtocol
     /// <summary>Polls without a parsed duty reply before the fallback applies.</summary>
     public const int DutyReplyGraceCycles = 3;
 
-    public static byte[] EncodeSetDuty(int pumpPercent, int fanPercent, int productId = ProductId)
+    public static byte[] EncodeSetDuty(int pumpPercent, int fanPercent, int productId)
     {
         var report = new byte[ReportLength];
         report[0] = ReportId;
@@ -103,7 +106,7 @@ internal static class RyujinCoolingProtocol
     public static int ClampFan(int percent) => Math.Clamp(percent, 0, 100);
 
     /// <summary>Liquid temperature in degrees C and the two speeds in rpm.</summary>
-    public static bool TryParseStatus(ReadOnlySpan<byte> report, out double liquidTempC, out int pumpRpm, out int fanRpm, int productId = ProductId)
+    public static bool TryParseStatus(ReadOnlySpan<byte> report, out double liquidTempC, out int pumpRpm, out int fanRpm, int productId)
     {
         liquidTempC = 0;
         pumpRpm = 0;

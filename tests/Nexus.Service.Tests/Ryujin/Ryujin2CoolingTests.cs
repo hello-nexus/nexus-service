@@ -187,9 +187,12 @@ public class Ryujin2CoolingTests
             Assert.Equal(29.8f, temp.Value, 2);
 
             fake.Writes.Clear();
+            var debugLines = new List<string>();
+            hub.Debug = debugLines.Add;
             provider.SetFanSpeed("asus-ryujin-lcd:pump", 70);
             Assert.True(hub.Flush());
             Assert.Equal(new byte[] { 0xEC, 0x1A, 0x00, 70, 40 }, Assert.Single(fake.Writes)[0..5]);
+            Assert.Single(debugLines, l => l.Contains("ryujin2 duty write") && l.Contains("pump=70%") && l.Contains("fan=40%"));
 
             fake.Writes.Clear();
             provider.SetFanSpeed("asus-ryujin-lcd:fan", 55);
@@ -205,6 +208,142 @@ public class Ryujin2CoolingTests
         {
             hub.Detach();
         }
+    }
+
+    [Fact]
+    public void Ryujin2_does_not_periodically_rewrite_duty_on_reassert_or_unchanged_apply()
+    {
+        var (hub, provider, fake) = ConnectedRyujin2();
+        try
+        {
+            fake.QueueReply(Ryujin2StatusReply(30, 0, 2200, 1000));
+            fake.QueueReply(DutyReply(50, 30));
+            Assert.True(hub.Poll());
+            fake.Writes.Clear();
+
+            provider.SetFanSpeed("asus-ryujin-lcd:pump", 65);
+            Assert.True(hub.Flush());
+            Assert.Single(fake.Writes);
+            fake.Writes.Clear();
+
+            // Periodic keepalive and identical duty writes must not emit new 0x1A reports for 1988.
+            provider.ReassertControl();
+            Assert.True(hub.Flush());
+            provider.DriveFanSpeed("asus-ryujin-lcd:pump", 65);
+            Assert.True(hub.Flush());
+            Assert.Empty(fake.Writes);
+
+            // Status poll still runs normally.
+            fake.QueueReply(Ryujin2StatusReply(31, 0, 2300, 1050));
+            fake.QueueReply(DutyReply(65, 30));
+            Assert.True(hub.Poll());
+            Assert.Equal(2, fake.Writes.Count);
+            Assert.All(fake.Writes, w => Assert.Contains(w[1], new byte[] { 0x99, 0x9A }));
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Theory]
+    [InlineData(0x1BCB)]
+    [InlineData(0x1ADA)]
+    public void Ryujin3_still_rewrites_duty_on_reassert(int pid)
+    {
+        var fake = new RyujinDeviceFake();
+        var hub = new RyujinCoolingHub();
+        hub.Attach(fake, pid);
+        try
+        {
+            fake.QueueReply(Ryujin3StatusReply(30, 0, 2200, 1000));
+            fake.QueueReply(DutyReply(50, 30));
+            Assert.True(hub.Poll());
+            var provider = new RyujinCoolingProvider(hub);
+            provider.SetFanSpeed("asus-ryujin-lcd:pump", 65);
+            Assert.True(hub.Flush());
+            fake.Writes.Clear();
+
+            provider.ReassertControl();
+            Assert.True(hub.Flush());
+
+            Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 65, 30 }, Assert.Single(fake.Writes)[0..5]);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task Worker_picks_ryujin2_mi01_ff72_00a1_over_longer_foreign_collection()
+    {
+        var fake = new RyujinDeviceFake();
+        fake.QueueReply(Ryujin2StatusReply(31, 2, 2400, 900));
+        fake.QueueReply(DutyReply(50, 30));
+        var openedPaths = new List<string>();
+        var hid = new MultiCollectionEnumerator(
+            new[]
+            {
+                new HidDeviceInfo { VendorId = 0x0B05, ProductId = 0x1988, Path = @"\\?\hid#vid_0b05&pid_1988&mi_02#foreign", UsagePage = 0xFF00, Usage = 0x0001, InputReportByteLength = 128, OutputReportByteLength = 128 },
+                new HidDeviceInfo { VendorId = 0x0B05, ProductId = 0x1988, Path = @"\\?\hid#vid_0b05&pid_1988&mi_00#wrong-mi", UsagePage = 0xFF72, Usage = 0x00A1, InputReportByteLength = 128, OutputReportByteLength = 128 },
+                new HidDeviceInfo { VendorId = 0x0B05, ProductId = 0x1988, Path = @"\\?\hid#vid_0b05&pid_1988&mi_01#target", UsagePage = 0xFF72, Usage = 0x00A1, InputReportByteLength = 65, OutputReportByteLength = 65 },
+            },
+            path =>
+            {
+                openedPaths.Add(path);
+                return fake;
+            });
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new OnlyPidUsb(0x1988)), store, new StubSensorProvider());
+        gate.SetEnabled("asus-ryujin-extreme", true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected, 10000));
+            await worker.StopAsync(CancellationToken.None);
+
+            Assert.Equal(@"\\?\hid#vid_0b05&pid_1988&mi_01#target", Assert.Single(openedPaths));
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task Worker_skips_ryujin2_when_only_foreign_hid_collections_exist()
+    {
+        var opened = false;
+        var hid = new MultiCollectionEnumerator(
+            new[]
+            {
+                new HidDeviceInfo { VendorId = 0x0B05, ProductId = 0x1988, Path = @"\\?\hid#vid_0b05&pid_1988&mi_02#foreign", UsagePage = 0xFF00, Usage = 0x0001, InputReportByteLength = 65, OutputReportByteLength = 65 },
+            },
+            _ =>
+            {
+                opened = true;
+                return new RyujinDeviceFake();
+            });
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new OnlyPidUsb(0x1988)), store, new StubSensorProvider());
+        gate.SetEnabled("asus-ryujin-extreme", true);
+
+        await worker.StartAsync(CancellationToken.None);
+        Assert.True(SpinWait.SpinUntil(() => worker.GateChecks >= 1 && hid.FindCount >= 1, 8000));
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.False(opened);
+        Assert.False(hub.IsConnected);
     }
 
     [Fact]
@@ -344,10 +483,47 @@ public class Ryujin2CoolingTests
 
         public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => productId != _pid
             ? new List<HidDeviceInfo>()
-            : new[] { new HidDeviceInfo { VendorId = vendorId, ProductId = productId, Path = "fake", InputReportByteLength = 65, OutputReportByteLength = 65 } };
+            : new[]
+            {
+                new HidDeviceInfo
+                {
+                    VendorId = vendorId,
+                    ProductId = productId,
+                    Path = @"\\?\hid#vid_0b05&pid_1988&mi_01#fake",
+                    UsagePage = RyujinCoolingProtocol.Ryujin2UsagePage,
+                    Usage = RyujinCoolingProtocol.Ryujin2Usage,
+                    InputReportByteLength = 65,
+                    OutputReportByteLength = 65,
+                },
+            };
 
         public IReadOnlyList<HidDeviceInfo> FindAll() => Find(0x0B05, _pid);
 
         public IHidDevice? Open(string path, bool forInput = false) => _device;
+    }
+
+    private sealed class MultiCollectionEnumerator : IHidEnumerator
+    {
+        private readonly IReadOnlyList<HidDeviceInfo> _infos;
+        private readonly Func<string, IHidDevice?> _open;
+        private int _findCount;
+
+        public int FindCount => Volatile.Read(ref _findCount);
+
+        public MultiCollectionEnumerator(IReadOnlyList<HidDeviceInfo> infos, Func<string, IHidDevice?> open)
+        {
+            _infos = infos;
+            _open = open;
+        }
+
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId)
+        {
+            Interlocked.Increment(ref _findCount);
+            return _infos.Where(i => i.VendorId == vendorId && i.ProductId == productId).ToList();
+        }
+
+        public IReadOnlyList<HidDeviceInfo> FindAll() => _infos;
+
+        public IHidDevice? Open(string path, bool forInput = false) => _open(path);
     }
 }

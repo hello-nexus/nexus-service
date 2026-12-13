@@ -180,6 +180,9 @@ public static class ServiceLog
         }
     }
 
+    /// <summary>Verbose diagnostic trace - logged at DBG.</summary>
+    public static void Debug(string message) => Write("DBG", message, isError: false);
+
     /// <summary>Routine status (lifecycle, connect, discovery) - logged at INF.</summary>
     public static void Info(string message) => Write("INF", message, isError: false);
 

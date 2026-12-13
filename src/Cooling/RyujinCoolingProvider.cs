@@ -243,10 +243,10 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
         };
     }
 
-    /// <summary>Resends the commanded duties; the worker calls it once per keepalive cycle.</summary>
+    /// <summary>Resends the commanded duties; the worker calls it once per keepalive cycle. Skipped for Ryujin II (writes on change only).</summary>
     public void ReassertControl()
     {
-        if (!_hub.IsConnected)
+        if (!_hub.IsConnected || _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2)
         {
             return;
         }
@@ -271,10 +271,17 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             ServiceLog.Warn("[asus-ryujin-cooling] duty write dropped: cooler not connected");
             return;
         }
+        bool isRyujin2 = _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2;
         int? pumpOut;
         int? fanOut;
         lock (_ctrlLock)
         {
+            if (isRyujin2
+                && (pump is null || (_pumpSw && _pumpCommanded == pump))
+                && (fan is null || (_fanSw && _fanCommanded == fan)))
+            {
+                return;
+            }
             if (pump is { } p)
             {
                 _pumpSw = true;

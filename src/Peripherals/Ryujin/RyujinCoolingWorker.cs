@@ -802,6 +802,17 @@ public sealed class RyujinCoolingWorker : BackgroundService
     }
 
     private bool _skippedLogged;
+    private bool _ryujin2MismatchLogged;
+
+    internal static bool IsRyujin2HidInterface(HidDeviceInfo info)
+    {
+        if (info.UsagePage != RyujinCoolingProtocol.Ryujin2UsagePage || info.Usage != RyujinCoolingProtocol.Ryujin2Usage)
+        {
+            return false;
+        }
+        int mi = BulkPanels.DesktopModeExit.InterfaceOf(info.Path);
+        return mi < 0 || mi == RyujinCoolingProtocol.Ryujin2Interface;
+    }
 
     private IHidDevice? FindAndOpen(out int productId)
     {
@@ -810,9 +821,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
         foreach (int pid in RyujinCoolingProtocol.ProductIds)
         {
             HidDeviceInfo? best = null;
+            bool sawAny = false;
             foreach (var info in _hid.Find(RyujinCoolingProtocol.VendorId, pid))
             {
+                sawAny = true;
                 if (info.OutputReportByteLength < RyujinCoolingProtocol.ReportLength || info.InputReportByteLength <= 0)
+                {
+                    continue;
+                }
+                if (pid == RyujinCoolingProtocol.ProductIdRyujin2 && !IsRyujin2HidInterface(info))
                 {
                     continue;
                 }
@@ -823,6 +840,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             if (best is null)
             {
+                if (sawAny && pid == RyujinCoolingProtocol.ProductIdRyujin2 && !_ryujin2MismatchLogged)
+                {
+                    _ryujin2MismatchLogged = true;
+                    ServiceLog.Warn("[asus-ryujin-cooling] ROG Ryujin II HID collection MI_01 (up=FF72 u=00A1) not found; skipping");
+                }
                 continue;
             }
             if (opened is not null)
@@ -839,6 +861,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             if (opened is not null)
             {
                 productId = pid;
+                if (pid == RyujinCoolingProtocol.ProductIdRyujin2)
+                {
+                    _ryujin2MismatchLogged = false;
+                }
             }
         }
         return opened;

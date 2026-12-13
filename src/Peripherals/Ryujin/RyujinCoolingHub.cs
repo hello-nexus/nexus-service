@@ -53,6 +53,7 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public const string KeepaliveReason = "keepalive";
 
+    internal Action<string> Debug { get; set; } = ServiceLog.Debug;
     internal Action<string> Info { get; set; } = ServiceLog.Info;
     internal Action<string> Warn { get; set; } = ServiceLog.Warn;
 
@@ -369,6 +370,10 @@ public sealed class RyujinCoolingHub : IDisposable
             _snapshot = _snapshot with { PumpDuty = pump, FanDuty = fan };
             // Any write that changes the pump from what the cooler held counts, a fallback included.
             _pumpMoved |= oldPump != pump;
+        }
+        if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
+        {
+            Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pump}% fan={fan}% ({reason})");
         }
         if (oldPump != pump || oldFan != fan)
         {
