@@ -55,6 +55,9 @@ public sealed class ConflictAppDefinition
     /// <summary>One of "lighting", "cooling", "peripherals", "monitoring" - drives the UI hint.</summary>
     public string Category { get; init; } = "";
 
+    /// <summary>Handler ids for the specific device(s) this app drives when its overlap with Nexus is only those devices (not a whole pillar or OpenRGB vendor). When non-empty, the app competes only while Nexus Control is on for one of them and its device is present.</summary>
+    public string[] Handlers { get; init; } = Array.Empty<string>();
+
     /// <summary>Handler ids that carry <see cref="AlsoCategory"/> for this app. When non-empty, the app competes on that secondary pillar only while Nexus Control is on for one of them and its device is present; empty means the overlap is pillar-level (motherboard fans, generic RGB).</summary>
     public string[] AlsoHandlers { get; init; } = Array.Empty<string>();
 
@@ -176,7 +179,7 @@ public static class ConflictAppCatalog
             DisplayName = "NZXT Kraken",
             Category = "cooling",
             AlsoCategory = "lighting",
-            AlsoHandlers = new[] { "nzxt-kraken" },
+            Handlers = new[] { "nzxt-kraken" },
             DisplayHandlers = new[] { "nzxt-kraken" },
             ProcessNames = new[] { "NZXT Kraken" },
         },
@@ -490,7 +493,7 @@ public static class ConflictAppCatalog
             DisplayName = "AsiaHorse UMBRA",
             Category = "lighting",
             AlsoCategory = "cooling",
-            AlsoHandlers = new[] { "asiahorse-umbra" },
+            Handlers = new[] { "asiahorse-umbra" },
             ProcessNames = new[] { "Sync_light" },
         },
 
@@ -503,6 +506,7 @@ public static class ConflictAppCatalog
             DefaultWhitelisted = true,
             DisplayName = "Tryx Kanali",
             Category = "cooling",
+            Handlers = new[] { "tryx" },
             DisplayHandlers = new[] { "tryx" },
             ProcessNames = new[] { "Kanali" },
         },
@@ -516,6 +520,7 @@ public static class ConflictAppCatalog
             DefaultWhitelisted = true,
             DisplayName = "ZMatrices",
             Category = "cooling",
+            Handlers = new[] { "zmatrices-lcd", "zmatrices-max-e87" },
             DisplayHandlers = new[] { "zmatrices-lcd", "zmatrices-max-e87" },
             ProcessNames = new[] { "ZMatrices", "zmUsbSendJpg" },
         },
@@ -529,6 +534,7 @@ public static class ConflictAppCatalog
             DefaultWhitelisted = true,
             DisplayName = "DeepCool",
             Category = "cooling",
+            Handlers = new[] { "deepcool-mystique" },
             DisplayHandlers = new[] { "deepcool-mystique" },
             ProcessNames = new[] { "DeepCool", "deep_service" },
             // Unconfirmed as an SCM service; a missing one stops as NotFound and the process is still ended.
@@ -549,6 +555,7 @@ public static class ConflictAppCatalog
             Vendors = new[] { "Elgato" },
             DisplayName = "Elgato Stream Deck",
             Category = "peripherals",
+            Handlers = new[] { StreamDeckHandler.HandlerId },
             // macOS runs it as "Stream Deck" (with a space).
             ProcessNames = new[] { "StreamDeck", "Stream Deck" },
             Signers = new[] { "Corsair", "Elgato" },
@@ -725,8 +732,11 @@ public static class ConflictAppCatalog
     /// <summary>
     /// False when every pillar the app controls is off, so the conflict system
     /// ignores it, unless it drives a display Nexus is using
-    /// (<paramref name="displayInUse"/> takes a handler id). Apps outside
-    /// lighting and cooling (peripherals, monitoring) and
+    /// (<paramref name="displayInUse"/> takes a handler id). Apps with
+    /// <see cref="ConflictAppDefinition.Handlers"/> compete only while Nexus
+    /// Control is on for one of them and its device is present
+    /// (<paramref name="handlerInUse"/>). Other apps outside lighting and
+    /// cooling (peripherals, monitoring) and
     /// <see cref="ConflictAppDefinition.AlwaysEnded"/> apps always compete.
     /// </summary>
     public static bool Competes(
@@ -735,13 +745,24 @@ public static class ConflictAppCatalog
         if (def.AlwaysEnded) return true;
         var primaryPillar = def.Category is "lighting" or "cooling";
         var alsoPillar = def.AlsoCategory is "lighting" or "cooling";
-        if (!primaryPillar && !alsoPillar) return true;
+        bool AnyHandler(string[] ids) => handlerInUse is not null && Array.Exists(ids, h => handlerInUse(h));
+        if (!primaryPillar && !alsoPillar)
+        {
+            return def.Handlers.Length == 0 || AnyHandler(def.Handlers);
+        }
         bool On(string category) => category == "lighting" ? lightingOn : category == "cooling" && coolingOn;
-        if (primaryPillar && On(def.Category)) return true;
-        if (alsoPillar && On(def.AlsoCategory)
-            && (def.AlsoHandlers.Length == 0 || (handlerInUse is not null && Array.Exists(def.AlsoHandlers, h => handlerInUse(h)))))
+        if (primaryPillar && On(def.Category)
+            && (def.Handlers.Length == 0 || AnyHandler(def.Handlers)))
         {
             return true;
+        }
+        if (alsoPillar && On(def.AlsoCategory))
+        {
+            var alsoGate = def.AlsoHandlers.Length > 0 ? def.AlsoHandlers : def.Handlers;
+            if (alsoGate.Length == 0 || AnyHandler(alsoGate))
+            {
+                return true;
+            }
         }
         return displayInUse is not null && Array.Exists(def.DisplayHandlers, h => displayInUse(h));
     }

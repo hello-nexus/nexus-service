@@ -156,8 +156,8 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     /// <summary>How long the display- and handler-in-use answers are reused, since each can cost a USB enumeration. Tests set 0.</summary>
     internal long HandlerCacheMs { get; set; } = 2000;
 
-    private static readonly string[] DisplayHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.DisplayHandlers).Distinct().ToArray();
-    private static readonly string[] AlsoHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.AlsoHandlers).Distinct().ToArray();
+    private static readonly string[] DisplayHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.DisplayHandlers).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    private static readonly string[] HandlerIds = ConflictAppCatalog.All.SelectMany(a => a.Handlers.Concat(a.AlsoHandlers)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     private readonly object _filterLock = new();
     private Dictionary<string, bool> _handlerCache = new();
     private long _handlerCacheAt = long.MinValue / 2;
@@ -171,7 +171,7 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         {
             snapshot["d:" + id] = _displayInUse?.Invoke(id) == true;
         }
-        foreach (var id in AlsoHandlerIds)
+        foreach (var id in HandlerIds)
         {
             snapshot["h:" + id] = _handlerInUse?.Invoke(id) == true;
         }
@@ -186,17 +186,16 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         {
             var lighting = _gates.Lighting;
             var cooling = _gates.Cooling;
-            // Handler state only matters while a pillar is off; with both on nothing is filtered.
-            var handlers = lighting && cooling ? null : HandlerSnapshot();
             var all = _all;
+            // Lazily snapshotted so USB enumeration only runs when a running app actually checks handler state.
+            Dictionary<string, bool>? handlers = null;
+            bool DisplayInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("d:" + h, out var inUse) && inUse;
+            bool HandlerInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("h:" + h, out var inUse) && inUse;
             var kept = new List<DetectedConflict>(all.Count);
             foreach (var d in all)
             {
                 if (FindById(d.Id) is { } def
-                    && ConflictAppCatalog.Competes(
-                        def, lighting, cooling,
-                        h => handlers is not null && handlers.TryGetValue("d:" + h, out var inUse) && inUse,
-                        h => handlers is not null && handlers.TryGetValue("h:" + h, out var inUse) && inUse))
+                    && ConflictAppCatalog.Competes(def, lighting, cooling, DisplayInUse, HandlerInUse))
                 {
                     kept.Add(d);
                 }
