@@ -94,6 +94,8 @@ public class ConflictLaunchNotifierTickTests
         public int Scans;
         public bool IsAppRunning(string appId) => Conflicts.Any(c => c.Id == appId);
         public IReadOnlyList<DetectedConflict> GetConflicts() { Scans++; return Conflicts; }
+        public IReadOnlyList<DetectedConflict> GetAllRunning() => Conflicts;
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
         // Unfiltered running ids; defaults to the filtered list.
         public string[]? Running;

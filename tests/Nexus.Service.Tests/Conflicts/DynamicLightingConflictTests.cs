@@ -48,6 +48,8 @@ public class DynamicLightingConflictTests
         public IReadOnlyList<DetectedConflict> Conflicts = Array.Empty<DetectedConflict>();
         public bool IsAppRunning(string appId) => Conflicts.Any(c => c.Id == appId);
         public IReadOnlyList<DetectedConflict> GetConflicts() => Conflicts;
+        public IReadOnlyList<DetectedConflict> GetAllRunning() => Conflicts;
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
     }
 
@@ -189,6 +191,8 @@ public class DynamicLightingConflictTests
             if (Whitelist) _store.Update(s => s.Ui.ConflictAutoKillExclusions = new List<string> { Id });
             return Conflicts;
         }
+        public IReadOnlyList<DetectedConflict> GetAllRunning() => Conflicts;
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
     }
 

@@ -211,6 +211,7 @@ public class ConflictExitRecoveryTickTests
         public bool IsAppRunning(string appId) => false;
         public IReadOnlyList<DetectedConflict> GetConflicts() => Conflicts;
         public IReadOnlyList<DetectedConflict> GetAllRunning() => AllRunning ?? Conflicts;
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
     }
 

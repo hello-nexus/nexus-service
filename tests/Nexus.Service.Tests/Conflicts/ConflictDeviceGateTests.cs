@@ -153,30 +153,43 @@ public class ConflictDeviceGateTests
     }
 
     [Fact]
-    public void UmbraV2ArrivingAfterStartup_UnderDefaultSettings_EndsAppOnceAtNextTick()
+    public void UmbraV2ArrivingMidSession_UnderDefaultSettings_DoesNotEndOutsideAnExistingEndWindow()
     {
         // Default settings: AutoKillConflictsAtStartup = true, EndConflictsOnLaunch = false.
         var store = OnboardedStore(endOnLaunch: false);
-        var pid = 100;
-        var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light", pid));
+        var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
 
-        // Startup sweep with no hub leaves the app running and records it as waiting for a driven hub.
+        // Startup sweep with no hub leaves the app running.
         shutdown.EndRunningApps(sweep: true);
         Assert.Empty(watcher.GetConflicts());
         Assert.Empty(killed);
 
-        // Hub enumerates or is plugged in after the 30s startup window; EndOnLaunchTick ends it once.
+        // Hub arrives mid-session outside any launch window: reported, but not ended under default settings.
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
+
+        shutdown.EndOnLaunchTick();
+        Assert.Empty(killed);
+
+        // At the next existing launch window (start or logon), the driven hub causes the app to be ended.
+        shutdown.EndRunningApps(sweep: true);
+        Assert.Equal(new[] { "asiahorse-umbra" }, killed);
+    }
+
+    [Fact]
+    public void UmbraV2ArrivingLater_WithEndOnLaunchEnabled_EndsAppAtNextEndOnLaunchTick()
+    {
+        var store = OnboardedStore(endOnLaunch: true);
+        var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
+
+        shutdown.EndRunningApps(sweep: true);
+        Assert.Empty(killed);
+
         usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
         Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
 
         shutdown.EndOnLaunchTick();
         Assert.Equal(new[] { "asiahorse-umbra" }, killed);
-
-        // A later manual relaunch while the hub is already driven is NOT auto-ended with EndConflictsOnLaunch off.
-        pid = 200;
-        watcher.PillarsChanged();
-        shutdown.EndOnLaunchTick();
-        Assert.Single(killed);
     }
 
     [Fact]
@@ -212,7 +225,7 @@ public class ConflictDeviceGateTests
     [InlineData("zmatrices", "ZMatrices", "arc")]
     [InlineData("deepcool", "DeepCool", "deepcool-mystique")]
     [InlineData("elgato-stream-deck", "StreamDeck", "streamdeck")]
-    public void EveryDeviceGatedApp_ReportsWhenPresentAndEndsOnlyWhenDrivenUnderDefaultSettings(
+    public void EveryDeviceGatedApp_ReportsWhenPresentAndEndsOnlyWhenDrivenAtExistingEndMoments(
         string appId, string processName, string handlerId)
     {
         var store = OnboardedStore(endOnLaunch: false);
@@ -248,12 +261,16 @@ public class ConflictDeviceGateTests
         // Device present with Nexus Control off: reported for the device-page prompt, not ended.
         present = true;
         Assert.Equal(new[] { appId }, watcher.GetConflicts().Select(c => c.Id));
+        shutdown.EndRunningApps(sweep: true);
+        Assert.Empty(killed);
+
+        // Device becomes driven mid-session under default settings: not ended outside an existing end moment.
+        inUse = true;
         shutdown.EndOnLaunchTick();
         Assert.Empty(killed);
 
-        // Nexus Control turns on (device now driven): ended once on the next tick under default settings.
-        inUse = true;
-        shutdown.EndOnLaunchTick();
+        // At the next existing end moment (launch window or end-on-launch enabled), it is ended.
+        shutdown.EndRunningApps(sweep: true);
         Assert.Equal(new[] { appId }, killed);
     }
 
