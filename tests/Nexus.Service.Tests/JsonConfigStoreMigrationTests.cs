@@ -1410,4 +1410,99 @@ public class JsonConfigStoreMigrationTests : IDisposable
             store.Dispose();
         }
     }
+
+    [Fact]
+    public void Load_NewInstallDefaultsReadRamTemperaturesOffAndPersistsIt()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(store.Load().ReadRamTemperatures);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        // Reloading the freshly created settings.json keeps it off (does not trigger the upgrade migration).
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(reloaded.Load().ReadRamTemperatures);
+            Assert.Matches("\"readRamTemperatures\":\\s*false", File.ReadAllText(_settingsPath));
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 32 }""", true)]
+    [InlineData("""{ "schemaVersion": 33 }""", true)]
+    [InlineData("""{ "startupDelaySeconds": 5 }""", true)]
+    [InlineData("""{ "schemaVersion": 32, "readRamTemperatures": true }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "readRamTemperatures": true }""", true)]
+    [InlineData("""{ "schemaVersion": 32, "readRamTemperatures": false }""", false)]
+    [InlineData("""{ "schemaVersion": 33, "readRamTemperatures": false }""", false)]
+    public void Load_ReadRamTemperatures_MigratesMissingKeyOnAndPreservesExplicitValues(string json, bool expected)
+    {
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(expected, store.Load().ReadRamTemperatures);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        // Reloading verifies the migrated/preserved value was persisted cleanly.
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(expected, reloaded.Load().ReadRamTemperatures);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Update_TogglingReadRamTemperatures_PersistsAndFiresOnChanged()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(store.Load().ReadRamTemperatures);
+            var changes = 0;
+            store.OnChanged += () => changes++;
+
+            store.Update(s => s.ReadRamTemperatures = true);
+            Assert.True(store.Load().ReadRamTemperatures);
+            Assert.Equal(1, changes);
+
+            store.Update(s => s.ReadRamTemperatures = false);
+            Assert.False(store.Load().ReadRamTemperatures);
+            Assert.Equal(2, changes);
+            store.FlushNow();
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(reloaded.Load().ReadRamTemperatures);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
 }
