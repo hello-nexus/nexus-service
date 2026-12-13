@@ -323,26 +323,27 @@ public class WindowsFpsProviderRecoveryTests
         {
             provider.SetDemand("t", true);
             Assert.True(WaitFor(() => runner.StartedCount == 1));
-            Assert.True(WaitFor(() => runner.Stopped.Count >= 1));
+            // Each failed attempt stops twice (FailCapture, then TraceLoop's finally).
+            Assert.True(WaitFor(() => runner.Stopped.Count >= 2));
             Assert.Equal(1, time.LiveTimers);
 
-            // Inside 10s backoff: does not retry yet.
+            // Inside the base backoff: does not retry yet.
             time.Advance(9);
             provider.SetDemand("t", true);
             Assert.Equal(1, runner.StartedCount);
 
-            // Past 10s backoff: retries (attempt 2) and backs off 20s.
+            // Past the base backoff: retries (attempt 2) and the backoff doubles.
             time.Advance(2);
             provider.SetDemand("t", true);
             Assert.True(WaitFor(() => runner.StartedCount == 2));
-            Assert.True(WaitFor(() => runner.Stopped.Count >= 2));
+            Assert.True(WaitFor(() => runner.Stopped.Count >= 4));
 
-            // Inside 20s backoff: does not retry yet.
+            // Inside the doubled backoff: does not retry yet.
             time.Advance(15);
             provider.SetDemand("t", true);
             Assert.Equal(2, runner.StartedCount);
 
-            // Clear the fault and advance past 20s: attempt 3 succeeds and delivers presents.
+            // Clear the fault and advance past the doubled backoff: attempt 3 succeeds and delivers presents.
             runner.ThrowOnRun = null;
             time.Advance(6);
             provider.SetDemand("t", true);
