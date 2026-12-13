@@ -168,7 +168,7 @@ public static class DiagnosticsHealthRoutes
                 MachineName = "<pc>",
                 ExportedAtUtc = DateTime.UtcNow.ToString("O"),
                 ServiceUptimeSeconds = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds,
-                ConflictsRunning = conflicts.GetConflicts().Select(c => c.IsSetting ? $"{c.Id} (Windows setting)" : $"{c.Id} (pid {c.Pid})").ToList(),
+                ConflictsRunning = conflicts.GetAllRunning().Select(c => c.IsSetting ? $"{c.Id} (Windows setting)" : $"{c.Id} (pid {c.Pid})").ToList(),
                 ConflictScanReady = conflicts.DetectionReady,
                 DynamicLighting = Nexus.Service.Conflicts.WindowsDynamicLighting.Describe(),
                 LightingBridgeActive = bridge?.IsActive ?? false,
@@ -181,7 +181,7 @@ public static class DiagnosticsHealthRoutes
                     new[] { Path.Combine(ServiceLog.LogsDirectory, Nexus.Service.Helper.HelperPollerDiagnostics.DisableFileName) },
                     Nexus.Service.Persistence.NexusDataPaths.NexusRoot()),
                 VendorSoftware = VendorSoftwareProbe.Collect(
-                    conflicts.GetConflicts().Select(c => c.Id).ToHashSet(),
+                    conflicts.GetAllRunning().Select(c => c.Id).ToHashSet(),
                     id => sp.GetService<Nexus.Service.Conflicts.IConflictAppInstallProbe>()?.IsInstalled(id) ?? false),
             };
             var identity = SupportBundleExtras.CollectIdentity(

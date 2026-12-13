@@ -55,7 +55,7 @@ public sealed class ConflictExitRecovery : BackgroundService
             return;
         }
 
-        var exited = _tracker.Observe(_detector.GetConflicts(), nowMs, out var capped);
+        var exited = _tracker.Observe(_detector.GetAllRunning(), nowMs, out var capped);
         if (capped is not null)
         {
             ServiceLog.Info($"[conflicts] {string.Join(", ", capped)} keeps cycling; no further OpenRGB restarts for it for {ConflictExitTracker.CapWindow.TotalMinutes:0} min");
