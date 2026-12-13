@@ -70,6 +70,8 @@ public sealed class ConflictStartupShutdown : IHostedService
     // id:pid pairs already ended (or tried) and still detected, so a kill that
     // did not stick is not retried every tick while a relaunch under a new pid is.
     private readonly HashSet<string> _attempted = new(StringComparer.OrdinalIgnoreCase);
+    // Dedicated-device app ids observed running while not driven; ended once if their device becomes driven later.
+    private readonly HashSet<string> _waitingForDrive = new(StringComparer.OrdinalIgnoreCase);
     // App id -> when the end-on-launch path last reported ending it.
     private readonly Dictionary<string, long> _lastNoticeMs = new(StringComparer.OrdinalIgnoreCase);
     // id:pid -> when the end-on-launch path first tried it; long.MaxValue once reported as surviving.
@@ -178,7 +180,15 @@ public sealed class ConflictStartupShutdown : IHostedService
 
     internal void EndOnLaunchTick()
     {
-        if (EndOnLaunchAllowed(_store.Load())) EndRunningApps(throttleNotice: true);
+        var settings = _store.Load();
+        if (EndOnLaunchAllowed(settings))
+        {
+            EndRunningApps(throttleNotice: true);
+        }
+        else if (SweepAllowed(settings))
+        {
+            EndRunningApps(sweep: true, throttleNotice: true, gatedOnly: true);
+        }
     }
 
     internal void OnSessionLogon()
@@ -226,17 +236,17 @@ public sealed class ConflictStartupShutdown : IHostedService
     }
 
     /// <summary>Ends every detected app not on the whitelist (only <see cref="ConflictAppDefinition.AlwaysEnded"/> ones without <paramref name="sweep"/>) and not already tried under its current pid, then raises <see cref="AppsTerminated"/> for the ones confirmed gone.</summary>
-    internal void EndRunningApps(bool sweep = true, bool throttleNotice = false)
+    internal void EndRunningApps(bool sweep = true, bool throttleNotice = false, bool gatedOnly = false)
     {
         // The targets are picked under the lock; the ends run outside it, so a graceful wait
         // does not hold up the other tick. A pid already in _attempted is never picked twice.
         List<ConflictAppDefinition> targets;
-        lock (_attempted) targets = PickTargetsLocked(sweep, throttleNotice);
+        lock (_attempted) targets = PickTargetsLocked(sweep, throttleNotice, gatedOnly);
         if (targets.Count == 0) return;
         EndTargets(targets, throttleNotice);
     }
 
-    private List<ConflictAppDefinition> PickTargetsLocked(bool sweep, bool throttleNotice)
+    private List<ConflictAppDefinition> PickTargetsLocked(bool sweep, bool throttleNotice, bool gatedOnly)
     {
         // The "before" set is captured up front, for every target, and the
         // outcome is read from it afterwards. Per-app Killed flags undercount:
@@ -246,12 +256,22 @@ public sealed class ConflictStartupShutdown : IHostedService
         // turn comes, reports "not running before me", and drops out of the
         // notification the user sees.
         var detectedNow = _watcher.GetConflicts();
+        var allRunning = _watcher.GetAllRunning();
         // Read after the scan, which can take a while: a whitelist change landing during it (the user switching Dynamic Lighting on) must be honored.
         var excluded = new HashSet<string>(_store.Load().Ui.ConflictAutoKillExclusions, StringComparer.OrdinalIgnoreCase);
         var current = new HashSet<string>(detectedNow.Select(d => $"{d.Id}:{d.Pid}"), StringComparer.OrdinalIgnoreCase);
         // Forget pids that are gone, so a self-restarting app cannot grow the sets without bound.
         _attempted.IntersectWith(current);
         foreach (var gone in _endTriedAtMs.Keys.Where(k => !current.Contains(k)).ToList()) _endTriedAtMs.Remove(gone);
+        var runningIds = new HashSet<string>(allRunning.Select(d => d.Id), StringComparer.OrdinalIgnoreCase);
+        _waitingForDrive.IntersectWith(runningIds);
+        foreach (var running in allRunning)
+        {
+            if (ConflictWatcher.FindById(running.Id) is { Handlers.Length: > 0 } gatedDef && !_watcher.CanAutoEnd(gatedDef))
+            {
+                _waitingForDrive.Add(gatedDef.Id);
+            }
+        }
         var now = _clockMs();
         var targets = new List<ConflictAppDefinition>();
         var survivors = new List<DetectedConflict>();
@@ -259,6 +279,20 @@ public sealed class ConflictStartupShutdown : IHostedService
         {
             var def = ConflictWatcher.FindById(detected.Id);
             if (def is null || detected.BackOffOnly) continue;
+            if (def.Handlers.Length > 0)
+            {
+                if (!_watcher.CanAutoEnd(def))
+                {
+                    _waitingForDrive.Add(def.Id);
+                    continue;
+                }
+                var wasWaiting = _waitingForDrive.Remove(def.Id);
+                if (gatedOnly && !wasWaiting) continue;
+            }
+            else if (gatedOnly)
+            {
+                continue;
+            }
             if (!def.AlwaysEnded && (!sweep || excluded.Contains(detected.Id))) continue;
             // Not marked as tried: the app is ended once the installer is gone.
             if (def.BackOffOnlyProcessNames.Length > 0 && _backOffRunning(def)) continue;

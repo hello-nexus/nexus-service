@@ -15,8 +15,10 @@ using Xunit;
 namespace Nexus.Service.Tests.Conflicts;
 
 /// <summary>
-/// Dedicated-device vendor apps are only reported and ended while Nexus drives
-/// a connected supported device (present + Nexus Control on).
+/// Dedicated-device vendor apps are reported whenever a supported device is
+/// present (so the device page can prompt to close them before enabling Nexus
+/// Control), and ended automatically only when a supported device is present
+/// and Nexus Control is on for it.
 /// </summary>
 public class ConflictDeviceGateTests
 {
@@ -26,7 +28,7 @@ public class ConflictDeviceGateTests
         public List<UsbDeviceEntry> Enumerate() => Devices;
     }
 
-    private static InMemoryConfigStore OnboardedStore(bool endOnLaunch = true)
+    private static InMemoryConfigStore OnboardedStore(bool endOnLaunch = false)
     {
         var store = new InMemoryConfigStore();
         store.Update(s =>
@@ -62,7 +64,9 @@ public class ConflictDeviceGateTests
             h => manager.IsDisplayInUse(h),
             processes,
             h => manager.IsHandlerInUse(h),
-            ConflictWatcherPillarTests.TrustAll)
+            ConflictWatcherPillarTests.TrustAll,
+            null,
+            h => manager.IsHandlerPresent(h))
         {
             HandlerCacheMs = 0,
         };
@@ -79,7 +83,7 @@ public class ConflictDeviceGateTests
     [Fact]
     public void UmbraV2PresentAndControlOn_IsReportedAndEndedOnStartupAndLaunch()
     {
-        var store = OnboardedStore();
+        var store = OnboardedStore(endOnLaunch: true);
         var pid = 100;
         var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light", pid));
         usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
@@ -97,15 +101,16 @@ public class ConflictDeviceGateTests
     }
 
     [Fact]
-    public void UmbraAbsentOrUnsupportedHardware_IsNotReportedAndNotEnded()
+    public void UmbraAbsentOrUnsupportedHardware_IsNotReportedAndNotEnded_ButStaysInDiagnostics()
     {
-        var store = OnboardedStore();
+        var store = OnboardedStore(endOnLaunch: true);
         var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
         // Different USB device (for example an unsupported UMBRA V1) does not match V2 VID/PID.
         usb.Devices.Add(new UsbDeviceEntry { VendorId = 0x1A86, ProductId = 0x1234 });
 
         Assert.Empty(watcher.GetConflicts());
         Assert.True(watcher.IsAppRunning("asiahorse-umbra"));
+        Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetAllRunning().Select(c => c.Id));
 
         shutdown.EndRunningApps(sweep: true);
         shutdown.EndOnLaunchTick();
@@ -113,16 +118,17 @@ public class ConflictDeviceGateTests
     }
 
     [Fact]
-    public void UmbraV2PresentWithNexusControlOff_IsNotReportedAndNotEnded()
+    public void UmbraV2PresentWithNexusControlOff_IsReportedForPrompt_ButNotEnded()
     {
-        var store = OnboardedStore();
+        var store = OnboardedStore(endOnLaunch: true);
         var (watcher, shutdown, usb, gate, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
         usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
         gate.SetEnabled("asiahorse-umbra", false);
         // Even if the user manually un-whitelists the app, Nexus Control is still off.
         store.Update(s => s.Ui.ConflictAutoKillExclusions.Clear());
 
-        Assert.Empty(watcher.GetConflicts());
+        // Reported so the device page's "close the app first" prompt sees it when enabling Nexus Control.
+        Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
 
         shutdown.EndRunningApps(sweep: true);
         shutdown.EndOnLaunchTick();
@@ -130,22 +136,71 @@ public class ConflictDeviceGateTests
     }
 
     [Fact]
-    public void UmbraV2ArrivingAfterStartup_EndsAppAtNextEndOpportunity()
+    public void WhitelistedAppPausedByVendorAppControlPause_RemainsVisibleWhenDeviceIsPresent()
     {
-        var store = OnboardedStore();
-        var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
+        var store = OnboardedStore(endOnLaunch: false);
+        store.Update(s => s.Ui.ConflictAutoKillExclusions.Add("asiahorse-umbra"));
+        var (watcher, shutdown, usb, gate, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        var pause = new VendorAppControlPause(gate, watcher, store);
+        pause.Refresh();
 
-        // Startup sweep with no hub leaves the app running and does not mark its pid as attempted.
+        Assert.False(gate.IsEnabled("asiahorse-umbra"));
+        Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
+
+        shutdown.EndRunningApps(sweep: true);
+        Assert.Empty(killed);
+    }
+
+    [Fact]
+    public void UmbraV2ArrivingAfterStartup_UnderDefaultSettings_EndsAppOnceAtNextTick()
+    {
+        // Default settings: AutoKillConflictsAtStartup = true, EndConflictsOnLaunch = false.
+        var store = OnboardedStore(endOnLaunch: false);
+        var pid = 100;
+        var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light", pid));
+
+        // Startup sweep with no hub leaves the app running and records it as waiting for a driven hub.
         shutdown.EndRunningApps(sweep: true);
         Assert.Empty(watcher.GetConflicts());
         Assert.Empty(killed);
 
-        // Hub is plugged in later; the next end opportunity ends the already-running app.
+        // Hub enumerates or is plugged in after the 30s startup window; EndOnLaunchTick ends it once.
         usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
         Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
 
         shutdown.EndOnLaunchTick();
         Assert.Equal(new[] { "asiahorse-umbra" }, killed);
+
+        // A later manual relaunch while the hub is already driven is NOT auto-ended with EndConflictsOnLaunch off.
+        pid = 200;
+        watcher.PillarsChanged();
+        shutdown.EndOnLaunchTick();
+        Assert.Single(killed);
+    }
+
+    [Fact]
+    public void LaunchNotifier_DoesNotSilenceGatedAppThatShutdownWillNotEnd()
+    {
+        var store = OnboardedStore(endOnLaunch: true);
+        var processes = new Dictionary<string, List<(int Pid, string? Path)>>(StringComparer.OrdinalIgnoreCase);
+        var (watcher, shutdown, usb, gate, killed) = BuildUmbraRig(store, () => processes);
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        gate.SetEnabled("asiahorse-umbra", false);
+        store.Update(s => s.Ui.ConflictAutoKillExclusions.Clear());
+
+        var notifier = new ConflictLaunchNotifier(watcher, store, shutdown);
+        var launched = new List<string>();
+        notifier.AppLaunched += a => launched.Add(a.Id);
+
+        notifier.Tick(0);
+        processes["Sync_light"] = new() { (100, null) };
+        watcher.PillarsChanged();
+        shutdown.EndOnLaunchTick();
+        notifier.Tick(6_000);
+
+        Assert.Empty(killed);
+        Assert.Equal(new[] { "asiahorse-umbra" }, launched);
     }
 
     [Theory]
@@ -154,20 +209,26 @@ public class ConflictDeviceGateTests
     [InlineData("tryx-kanali", "Kanali", "tryx")]
     [InlineData("zmatrices", "ZMatrices", "zmatrices-lcd")]
     [InlineData("zmatrices", "ZMatrices", "zmatrices-max-e87")]
+    [InlineData("zmatrices", "ZMatrices", "arc")]
     [InlineData("deepcool", "DeepCool", "deepcool-mystique")]
     [InlineData("elgato-stream-deck", "StreamDeck", "streamdeck")]
-    public void EveryDeviceGatedApp_IsIgnoredUntilDrivenAndEndedOnceDeviceArrives(string appId, string processName, string handlerId)
+    public void EveryDeviceGatedApp_ReportsWhenPresentAndEndsOnlyWhenDrivenUnderDefaultSettings(
+        string appId, string processName, string handlerId)
     {
-        var store = OnboardedStore();
+        var store = OnboardedStore(endOnLaunch: false);
+        var present = false;
         var inUse = false;
+        // Separate fakes so a wrong Handlers id cannot hide behind DisplayHandlers.
         var watcher = new ConflictWatcher(
             new MultiplexHub(),
             null,
             new FeatureGates(store),
-            h => inUse && string.Equals(h, handlerId, StringComparison.OrdinalIgnoreCase),
+            displayInUse: _ => false,
             () => Running(processName),
-            h => inUse && string.Equals(h, handlerId, StringComparison.OrdinalIgnoreCase),
-            ConflictWatcherPillarTests.TrustAll)
+            handlerInUse: h => inUse && string.Equals(h, handlerId, StringComparison.OrdinalIgnoreCase),
+            ConflictWatcherPillarTests.TrustAll,
+            dynamicLighting: null,
+            handlerPresent: h => present && string.Equals(h, handlerId, StringComparison.OrdinalIgnoreCase))
         {
             HandlerCacheMs = 0,
         };
@@ -179,13 +240,19 @@ public class ConflictDeviceGateTests
             def => killed.Add(def.Id),
             _ => false);
 
+        // Device absent: not reported, not ended.
         shutdown.EndRunningApps(sweep: true);
         Assert.Empty(watcher.GetConflicts());
         Assert.Empty(killed);
 
-        inUse = true;
+        // Device present with Nexus Control off: reported for the device-page prompt, not ended.
+        present = true;
         Assert.Equal(new[] { appId }, watcher.GetConflicts().Select(c => c.Id));
+        shutdown.EndOnLaunchTick();
+        Assert.Empty(killed);
 
+        // Nexus Control turns on (device now driven): ended once on the next tick under default settings.
+        inUse = true;
         shutdown.EndOnLaunchTick();
         Assert.Equal(new[] { appId }, killed);
     }
@@ -196,15 +263,17 @@ public class ConflictDeviceGateTests
     [InlineData("hyte-nexus-2", "HYTE Nexus")]
     public void PillarAndAlwaysEndedApps_AreStillEndedWithNoHandlerInUse(string appId, string processName)
     {
-        var store = OnboardedStore();
+        var store = OnboardedStore(endOnLaunch: false);
         var watcher = new ConflictWatcher(
             new MultiplexHub(),
             null,
             new FeatureGates(store),
-            _ => false,
+            displayInUse: _ => false,
             () => Running(processName),
-            _ => false,
-            ConflictWatcherPillarTests.TrustAll)
+            handlerInUse: _ => false,
+            ConflictWatcherPillarTests.TrustAll,
+            dynamicLighting: null,
+            handlerPresent: _ => false)
         {
             HandlerCacheMs = 0,
         };

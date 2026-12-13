@@ -55,7 +55,7 @@ public sealed class ConflictAppDefinition
     /// <summary>One of "lighting", "cooling", "peripherals", "monitoring" - drives the UI hint.</summary>
     public string Category { get; init; } = "";
 
-    /// <summary>Handler ids for the specific device(s) this app drives when its overlap with Nexus is only those devices (not a whole pillar or OpenRGB vendor). When non-empty, the app competes only while Nexus Control is on for one of them and its device is present.</summary>
+    /// <summary>Handler ids for the specific device(s) this app drives when its overlap with Nexus is only those devices (not a whole pillar or OpenRGB vendor). When non-empty, the app is reported while one of them is present, and ended automatically only while Nexus Control is also on for it.</summary>
     public string[] Handlers { get; init; } = Array.Empty<string>();
 
     /// <summary>Handler ids that carry <see cref="AlsoCategory"/> for this app. When non-empty, the app competes on that secondary pillar only while Nexus Control is on for one of them and its device is present; empty means the overlap is pillar-level (motherboard fans, generic RGB).</summary>
@@ -520,8 +520,8 @@ public static class ConflictAppCatalog
             DefaultWhitelisted = true,
             DisplayName = "ZMatrices",
             Category = "cooling",
-            Handlers = new[] { "zmatrices-lcd", "zmatrices-max-e87" },
-            DisplayHandlers = new[] { "zmatrices-lcd", "zmatrices-max-e87" },
+            Handlers = new[] { "zmatrices-lcd", "zmatrices-max-e87", "arc" },
+            DisplayHandlers = new[] { "zmatrices-lcd", "zmatrices-max-e87", "arc" },
             ProcessNames = new[] { "ZMatrices", "zmUsbSendJpg" },
         },
 
@@ -733,39 +733,54 @@ public static class ConflictAppCatalog
     /// False when every pillar the app controls is off, so the conflict system
     /// ignores it, unless it drives a display Nexus is using
     /// (<paramref name="displayInUse"/> takes a handler id). Apps with
-    /// <see cref="ConflictAppDefinition.Handlers"/> compete only while Nexus
-    /// Control is on for one of them and its device is present
-    /// (<paramref name="handlerInUse"/>). Other apps outside lighting and
-    /// cooling (peripherals, monitoring) and
+    /// <see cref="ConflictAppDefinition.Handlers"/> are reported while one of
+    /// those devices is present (<paramref name="handlerPresent"/>, falling back
+    /// to <paramref name="handlerInUse"/> when omitted) so the device page can
+    /// prompt to close the app before Nexus Control is turned on. Other apps
+    /// outside lighting and cooling (peripherals, monitoring) and
     /// <see cref="ConflictAppDefinition.AlwaysEnded"/> apps always compete.
     /// </summary>
     public static bool Competes(
-        ConflictAppDefinition def, bool lightingOn, bool coolingOn, Func<string, bool>? displayInUse = null, Func<string, bool>? handlerInUse = null)
+        ConflictAppDefinition def,
+        bool lightingOn,
+        bool coolingOn,
+        Func<string, bool>? displayInUse = null,
+        Func<string, bool>? handlerInUse = null,
+        Func<string, bool>? handlerPresent = null)
     {
         if (def.AlwaysEnded) return true;
         var primaryPillar = def.Category is "lighting" or "cooling";
         var alsoPillar = def.AlsoCategory is "lighting" or "cooling";
-        bool AnyHandler(string[] ids) => handlerInUse is not null && Array.Exists(ids, h => handlerInUse(h));
+        var presentCheck = handlerPresent ?? handlerInUse;
+        bool Any(string[] ids, Func<string, bool>? check) => check is not null && Array.Exists(ids, h => check(h));
         if (!primaryPillar && !alsoPillar)
         {
-            return def.Handlers.Length == 0 || AnyHandler(def.Handlers);
+            return def.Handlers.Length == 0 || Any(def.Handlers, presentCheck);
         }
         bool On(string category) => category == "lighting" ? lightingOn : category == "cooling" && coolingOn;
         if (primaryPillar && On(def.Category)
-            && (def.Handlers.Length == 0 || AnyHandler(def.Handlers)))
+            && (def.Handlers.Length == 0 || Any(def.Handlers, presentCheck)))
         {
             return true;
         }
         if (alsoPillar && On(def.AlsoCategory))
         {
-            var alsoGate = def.AlsoHandlers.Length > 0 ? def.AlsoHandlers : def.Handlers;
-            if (alsoGate.Length == 0 || AnyHandler(alsoGate))
+            if (def.AlsoHandlers.Length > 0)
+            {
+                if (Any(def.AlsoHandlers, handlerInUse)) return true;
+            }
+            else if (def.Handlers.Length == 0 || Any(def.Handlers, presentCheck))
             {
                 return true;
             }
         }
         return displayInUse is not null && Array.Exists(def.DisplayHandlers, h => displayInUse(h));
     }
+
+    /// <summary>True when an automatic end path may terminate <paramref name="def"/>: always true for non-handler-gated apps, and for dedicated-device apps only while one of <see cref="ConflictAppDefinition.Handlers"/> is driven (present and Nexus Control on).</summary>
+    public static bool CanAutoEnd(ConflictAppDefinition def, Func<string, bool>? handlerInUse) =>
+        def.Handlers.Length == 0
+        || (handlerInUse is not null && Array.Exists(def.Handlers, h => handlerInUse(h)));
 
     /// <summary>Ids of every <see cref="ConflictAppDefinition.DefaultWhitelisted"/> app: the whitelist a fresh install starts with.</summary>
     public static List<string> DefaultWhitelistedIds()

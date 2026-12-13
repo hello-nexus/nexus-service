@@ -71,14 +71,19 @@ public class ConflictPillarFilterTests
     [InlineData("tryx-kanali", "tryx")]
     [InlineData("zmatrices", "zmatrices-lcd")]
     [InlineData("zmatrices", "zmatrices-max-e87")]
+    [InlineData("zmatrices", "arc")]
     [InlineData("deepcool", "deepcool-mystique")]
     [InlineData("elgato-stream-deck", "streamdeck")]
     public void DedicatedDeviceApps_CompeteOnlyWhileAHandlerIsInUse(string id, string handler)
     {
         var def = App(id);
         Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true));
-        Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, null, _ => false));
-        Assert.True(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, null, h => h == handler));
+        Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, null, _ => false, _ => false));
+        // Present with Nexus Control off: reported for the device page prompt, but not auto-ended.
+        Assert.True(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, _ => false, _ => false, h => h == handler));
+        Assert.False(ConflictAppCatalog.CanAutoEnd(def, _ => false));
+        // Present with Nexus Control on: reported and eligible for auto-end.
+        Assert.True(ConflictAppCatalog.CanAutoEnd(def, h => h == handler));
     }
 
     [Fact]
