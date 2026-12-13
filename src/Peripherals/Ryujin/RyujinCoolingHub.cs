@@ -318,6 +318,7 @@ public sealed class RyujinCoolingHub : IDisposable
     private bool FlushCore()
     {
         IHidDevice? device;
+        int productId;
         int pump;
         int fan;
         int? oldPump;
@@ -347,11 +348,12 @@ public sealed class RyujinCoolingHub : IDisposable
             oldFan = snap.FanDuty >= 0 ? snap.FanDuty : null;
             reason = _wantReason ?? KeepaliveReason;
             device = _device;
+            productId = _productId;
             _wantPump = null;
             _wantFan = null;
             _wantReason = null;
         }
-        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan)))
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan, productId)))
         {
             LastFailure = $"duty write failed (write error {device.LastWriteError})";
             lock (_stateLock)
@@ -513,7 +515,7 @@ public sealed class RyujinCoolingHub : IDisposable
                 }
                 continue;
             }
-            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan))
+            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan, _productId))
             {
                 bool first;
                 lock (_stateLock)

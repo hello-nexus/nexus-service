@@ -168,6 +168,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 return;
             }
         }
+        else if (!profile.HasDisplay)
+        {
+            ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}");
+            _appliedMode = ModeDefault;
+        }
         else
         {
             if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), display.Rotation, display.Brightness, _appliedCount)))
@@ -433,8 +438,13 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// </summary>
     private bool ApplyScreenMode(CancellationToken ct)
     {
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        if (!profile.HasDisplay)
+        {
+            return false;
+        }
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        if (profile.IsWhite)
         {
             return ApplyWhiteScreenMode(wanted, ct);
         }
@@ -717,8 +727,13 @@ public sealed class RyujinCoolingWorker : BackgroundService
     {
         // Taken before the settings are read: a request is noted after its setting is stored.
         bool requested = _hub.TakeBrightnessRequest();
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        if (!profile.HasDisplay)
+        {
+            return false;
+        }
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        if (profile.IsWhite)
         {
             ApplyWhiteBrightness(wanted, requested);
             return false;

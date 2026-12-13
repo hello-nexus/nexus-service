@@ -1,0 +1,353 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Nexus.Service.Cooling;
+using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
+using Nexus.Service.Devices.Handlers;
+using Nexus.Service.Models.Cooling;
+using Nexus.Service.Peripherals;
+using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Peripherals.Ryujin;
+using Nexus.Service.Routes;
+using Nexus.Service.Tests.Integration;
+using Xunit;
+
+namespace Nexus.Service.Tests.Ryujin;
+
+public class Ryujin2CoolingTests
+{
+    private static byte[] Ryujin2StatusReply(int tempWhole, int tempTenth, int pumpRpm, int fanRpm)
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x19;
+        r[3] = (byte)tempWhole;
+        r[4] = (byte)tempTenth;
+        r[5] = (byte)(pumpRpm & 0xFF);
+        r[6] = (byte)(pumpRpm >> 8);
+        r[7] = (byte)(fanRpm & 0xFF);
+        r[8] = (byte)(fanRpm >> 8);
+        return r;
+    }
+
+    private static byte[] Ryujin3StatusReply(int tempWhole, int tempTenth, int pumpRpm, int fanRpm)
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x19;
+        r[5] = (byte)tempWhole;
+        r[6] = (byte)tempTenth;
+        r[7] = (byte)(pumpRpm & 0xFF);
+        r[8] = (byte)(pumpRpm >> 8);
+        r[10] = (byte)(fanRpm & 0xFF);
+        r[11] = (byte)(fanRpm >> 8);
+        return r;
+    }
+
+    private static byte[] DutyReply(int pump, int fan)
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x1A;
+        r[4] = (byte)pump;
+        r[5] = (byte)fan;
+        return r;
+    }
+
+    private static (RyujinCoolingHub hub, RyujinCoolingProvider provider, RyujinDeviceFake fake) ConnectedRyujin2()
+    {
+        var fake = new RyujinDeviceFake();
+        var hub = new RyujinCoolingHub();
+        hub.Attach(fake, RyujinCoolingProtocol.ProductIdRyujin2);
+        return (hub, new RyujinCoolingProvider(hub), fake);
+    }
+
+    [Fact]
+    public void Product_id_and_model_name_are_registered()
+    {
+        Assert.Equal(0x1988, RyujinCoolingProtocol.ProductIdRyujin2);
+        Assert.True(RyujinCoolingProtocol.IsSupportedProduct(0x1988));
+        Assert.Equal("ROG Ryujin II", RyujinCoolingProtocol.ModelName(0x1988));
+        Assert.DoesNotContain(0x1AA2, RyujinCoolingProtocol.ProductIds);
+    }
+
+    [Theory]
+    [InlineData(20, 0, 0x14, 0x00)]
+    [InlineData(55, 40, 0x37, 0x28)]
+    [InlineData(100, 100, 0x64, 0x64)]
+    [InlineData(0, 150, 0x14, 0x64)]
+    public void Duty_report_uses_channel_zero_and_clamps(int pump, int fan, byte pumpByte, byte fanByte)
+    {
+        var report = RyujinCoolingProtocol.EncodeSetDuty(pump, fan, RyujinCoolingProtocol.ProductIdRyujin2);
+
+        Assert.Equal(65, report.Length);
+        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x00, pumpByte, fanByte }, report[0..5]);
+        Assert.All(report[5..], b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Status_reply_parses_ryujin2_offsets_and_little_endian_rpms()
+    {
+        var reply = Ryujin2StatusReply(34, 6, 0x0BB8, 0x05DC);
+
+        var ok = RyujinCoolingProtocol.TryParseStatus(reply, out var temp, out var pump, out var fan, RyujinCoolingProtocol.ProductIdRyujin2);
+
+        Assert.True(ok);
+        Assert.Equal(34.6, temp, 3);
+        Assert.Equal(3000, pump);
+        Assert.Equal(1500, fan);
+    }
+
+    [Fact]
+    public void Status_reply_rejects_short_wrong_header_or_implausible_temp()
+    {
+        var badHeader = Ryujin2StatusReply(30, 0, 2000, 1000);
+        badHeader[1] = 0x1A;
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(badHeader, out _, out _, out _, RyujinCoolingProtocol.ProductIdRyujin2));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(new byte[8], out _, out _, out _, RyujinCoolingProtocol.ProductIdRyujin2));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(Ryujin2StatusReply(101, 0, 2000, 1000), out _, out _, out _, RyujinCoolingProtocol.ProductIdRyujin2));
+        Assert.True(RyujinCoolingProtocol.TryParseStatus(Ryujin2StatusReply(100, 0, 2000, 1000), out _, out _, out _, RyujinCoolingProtocol.ProductIdRyujin2));
+    }
+
+    [Theory]
+    [InlineData(0x1BCB)]
+    [InlineData(0x1ADA)]
+    public void Ryujin3_models_keep_channel_one_and_existing_status_offsets(int pid)
+    {
+        var duty = RyujinCoolingProtocol.EncodeSetDuty(65, 45, pid);
+        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 65, 45 }, duty[0..5]);
+        Assert.All(duty[5..], b => Assert.Equal(0, b));
+
+        var reply = Ryujin3StatusReply(32, 7, 2700, 1200);
+        Assert.True(RyujinCoolingProtocol.TryParseStatus(reply, out var temp, out var pump, out var fan, pid));
+        Assert.Equal(32.7, temp, 3);
+        Assert.Equal(2700, pump);
+        Assert.Equal(1200, fan);
+
+        var fake = new RyujinDeviceFake();
+        var hub = new RyujinCoolingHub();
+        hub.Attach(fake, pid);
+        try
+        {
+            fake.QueueReply(reply);
+            fake.QueueReply(DutyReply(65, 45));
+            Assert.True(hub.Poll());
+            Assert.Equal(32.7, hub.Snapshot.LiquidTempC, 3);
+            Assert.Equal(2700, hub.Snapshot.PumpRpm);
+            Assert.Equal(1200, hub.Snapshot.FanRpm);
+            fake.Writes.Clear();
+
+            var provider = new RyujinCoolingProvider(hub);
+            provider.SetFanSpeed("asus-ryujin-lcd:pump", 75);
+            Assert.True(hub.Flush());
+            Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 75, 45 }, Assert.Single(fake.Writes)[0..5]);
+            Assert.Contains(provider.GetFanChannels(), c => c.Name == "Ryujin III Pump");
+            Assert.Contains(provider.GetFanChannels(), c => c.Name == "Ryujin III Fan");
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public void Hub_and_provider_poll_and_drive_ryujin2_channels_and_sensors()
+    {
+        var (hub, provider, fake) = ConnectedRyujin2();
+        try
+        {
+            fake.QueueReply(Ryujin2StatusReply(29, 8, 2250, 1350));
+            fake.QueueReply(DutyReply(60, 40));
+
+            Assert.True(hub.Poll());
+
+            var pollWrites = fake.Writes.ToArray();
+            Assert.Equal(2, pollWrites.Length);
+            Assert.Equal(new byte[] { 0xEC, 0x99 }, pollWrites[0][0..2]);
+            Assert.Equal(new byte[] { 0xEC, 0x9A }, pollWrites[1][0..2]);
+
+            var channels = provider.GetFanChannels();
+            var pump = Assert.Single(channels, c => c.Kind == FanKinds.Pump);
+            var fan = Assert.Single(channels, c => c.Kind == FanKinds.Fan);
+            Assert.Equal("Ryujin II Pump", pump.Name);
+            Assert.Equal("Ryujin II Fan", fan.Name);
+            Assert.Equal("ASUS ROG Ryujin II", pump.DeviceName);
+            Assert.Equal("ASUS ROG Ryujin II", fan.DeviceName);
+            Assert.Equal(2250, pump.Rpm);
+            Assert.Equal(60, pump.DutyPercent);
+            Assert.Equal(1350, fan.Rpm);
+            Assert.Equal(40, fan.DutyPercent);
+
+            var temp = Assert.Single(provider.GetTemperatureSources());
+            Assert.Equal("asus-ryujin-lcd:liquid", temp.Id);
+            Assert.Equal("ASUS ROG Ryujin II", temp.DeviceName);
+            Assert.Equal(29.8f, temp.Value, 2);
+
+            fake.Writes.Clear();
+            provider.SetFanSpeed("asus-ryujin-lcd:pump", 70);
+            Assert.True(hub.Flush());
+            Assert.Equal(new byte[] { 0xEC, 0x1A, 0x00, 70, 40 }, Assert.Single(fake.Writes)[0..5]);
+
+            fake.Writes.Clear();
+            provider.SetFanSpeed("asus-ryujin-lcd:fan", 55);
+            Assert.True(hub.Flush());
+            Assert.Equal(new byte[] { 0xEC, 0x1A, 0x00, 70, 55 }, Assert.Single(fake.Writes)[0..5]);
+
+            fake.Writes.Clear();
+            provider.ReleaseForDisconnect();
+            Assert.True(hub.Flush());
+            Assert.Equal(new byte[] { 0xEC, 0x1A, 0x00, 100, 55 }, Assert.Single(fake.Writes)[0..5]);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public void Handler_and_device_list_name_ryujin2_before_and_after_attach()
+    {
+        var hub = new RyujinCoolingHub();
+        var presence = new HardwarePresence(new OnlyPidUsb(0x1988));
+        var handler = new RyujinExtremeHandler(hub, presence);
+
+        Assert.Contains(handler.Identifiers, i => i.VendorId == 0x0B05 && i.ProductId == 0x1988);
+        Assert.True(handler.IsConnected(new List<UsbDeviceEntry> { new() { VendorId = 0x0B05, ProductId = 0x1988 } }));
+        Assert.Equal("ASUS ROG Ryujin II", handler.Name);
+
+        var manager = new DeviceManager(
+            new[] { (IDeviceHandler)handler },
+            new OnlyPidUsb(0x1988),
+            new Nexus.Service.Plugins.PluginProviderRegistry(),
+            new DeviceControlGate(new InMemoryConfigStore()));
+        var row = Assert.Single(manager.GetAll());
+        Assert.Equal("ASUS ROG Ryujin II", row.Name);
+        Assert.True(row.Connected);
+
+        hub.Attach(new RyujinDeviceFake(), 0x1988);
+        try
+        {
+            Assert.Equal("ASUS ROG Ryujin II", new RyujinExtremeHandler(hub, new HardwarePresence(new OnlyPidUsb(0x1BCB))).Name);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task Worker_with_control_off_leaves_ryujin2_untouched()
+    {
+        var fake = new RyujinDeviceFake();
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            new OnlyPidEnumerator(fake, 0x1988), hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new OnlyPidUsb(0x1988)), store, new StubSensorProvider());
+
+        await worker.StartAsync(CancellationToken.None);
+        Assert.True(SpinWait.SpinUntil(() => worker.GateChecks >= 1, 8000));
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.False(hub.IsConnected);
+        Assert.Empty(fake.Writes.ToArray());
+    }
+
+    [Fact]
+    public async Task Worker_with_control_on_sends_only_cooling_polls_and_no_display_or_controller_commands()
+    {
+        var fake = new RyujinDeviceFake();
+        fake.QueueReply(Ryujin2StatusReply(31, 2, 2400, 900));
+        fake.QueueReply(DutyReply(50, 30));
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            new OnlyPidEnumerator(fake, 0x1988), hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new OnlyPidUsb(0x1988)), store, new StubSensorProvider());
+        gate.SetEnabled("asus-ryujin-extreme", true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.Snapshot.StatusFresh && hub.Snapshot.PumpDuty == 50, 10000));
+            Assert.Equal(0x1988, hub.ProductId);
+            await worker.StopAsync(CancellationToken.None);
+
+            var writes = fake.Writes.ToArray();
+            Assert.NotEmpty(writes);
+            Assert.All(writes, w => Assert.Contains(w[1], new byte[] { 0x99, 0x9A }));
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public void Display_routes_reject_writes_and_media_picks_for_ryujin2()
+    {
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 50 }, RyujinDisplayProfile.Ryujin2));
+
+        var hub = new RyujinCoolingHub();
+        hub.Attach(new RyujinDeviceFake(), 0x1988);
+        try
+        {
+            Assert.NotNull(DevicesRoutes.RefuseMediaPick(hub));
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public void Inventory_and_catalog_include_ryujin2_without_screen_or_rgb()
+    {
+        var row = DeviceInventoryMapper.FromRyujinExtreme(true, "394C35653330", 0x1988)!;
+        Assert.Equal("asus:ryujin-2", row.ModelKey);
+        Assert.Equal("ROG Ryujin II", row.Model);
+        Assert.Equal(0x0B05, row.Vid);
+        Assert.Equal(0x1988, row.Pid);
+
+        var catalogRow = Assert.Single(LightingDevicesCatalog.All, d => d.VendorId == "0x0B05" && d.ProductId == "0x1988");
+        Assert.Equal("nexus", catalogRow.Source);
+        Assert.Equal("ASUS", catalogRow.Vendor);
+        Assert.Equal("ROG Ryujin II", catalogRow.Model);
+        Assert.Equal("aio", catalogRow.Category);
+        Assert.Empty(catalogRow.Capabilities);
+    }
+
+    private sealed class OnlyPidUsb : IUsbEnumerator
+    {
+        private readonly int[] _pids;
+
+        public OnlyPidUsb(params int[] pids) => _pids = pids;
+
+        public List<UsbDeviceEntry> Enumerate() => _pids.Select(pid => new UsbDeviceEntry { VendorId = 0x0B05, ProductId = pid }).ToList();
+    }
+
+    private sealed class OnlyPidEnumerator : IHidEnumerator
+    {
+        private readonly IHidDevice _device;
+        private readonly int _pid;
+
+        public OnlyPidEnumerator(IHidDevice device, int pid)
+        {
+            _device = device;
+            _pid = pid;
+        }
+
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => productId != _pid
+            ? new List<HidDeviceInfo>()
+            : new[] { new HidDeviceInfo { VendorId = vendorId, ProductId = productId, Path = "fake", InputReportByteLength = 65, OutputReportByteLength = 65 } };
+
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(0x0B05, _pid);
+
+        public IHidDevice? Open(string path, bool forInput = false) => _device;
+    }
+}

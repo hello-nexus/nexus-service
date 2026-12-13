@@ -59,12 +59,13 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             pumpWant = _pumpCommanded;
             fanWant = _fanCommanded;
         }
+        string channelPrefix = _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2 ? "Ryujin II" : "Ryujin III";
         return new[]
         {
             new FanChannel
             {
                 Id = PumpChannelId,
-                Name = "Ryujin III Pump",
+                Name = $"{channelPrefix} Pump",
                 DutyPercent = snap.PumpDuty >= 0 ? snap.PumpDuty : pumpSw ? pumpWant : 0,
                 Rpm = fresh ? snap.PumpRpm : 0,
                 RpmUnavailable = !fresh,
@@ -78,7 +79,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             new FanChannel
             {
                 Id = FanChannelId,
-                Name = "Ryujin III Fan",
+                Name = $"{channelPrefix} Fan",
                 DutyPercent = snap.FanDuty >= 0 ? snap.FanDuty : fanSw ? fanWant : 0,
                 Rpm = fresh ? snap.FanRpm : 0,
                 RpmUnavailable = !fresh,
