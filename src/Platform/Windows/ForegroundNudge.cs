@@ -85,7 +85,7 @@ public static class ForegroundNudge
             Directory.CreateDirectory(dir);
             var before = SnapshotExplorerWindows();
             LaunchFocus.Arm();
-            Process.Start(new ProcessStartInfo
+            Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo
             {
                 FileName = "explorer.exe",
                 Arguments = $"\"{dir}\"",
@@ -125,7 +125,7 @@ public static class ForegroundNudge
         {
             var before = SnapshotExplorerWindows();
             LaunchFocus.Arm();
-            Process.Start(new ProcessStartInfo
+            Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo
             {
                 FileName = "explorer.exe",
                 Arguments = $"/select,\"{filePath}\"",
@@ -195,7 +195,7 @@ public static class ForegroundNudge
         {
             var before = SnapshotWindowsByClass("ApplicationFrameWindow");
             LaunchFocus.Arm();
-            Process.Start(new ProcessStartInfo("ms-settings:") { UseShellExecute = true });
+            Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("ms-settings:") { UseShellExecute = true });
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -227,7 +227,7 @@ public static class ForegroundNudge
         try
         {
             LaunchFocus.Arm();
-            var proc = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            var proc = Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             if (proc is null)
             {
                 return;
@@ -247,7 +247,7 @@ public static class ForegroundNudge
         try
         {
             LaunchFocus.Arm();
-            var proc = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            var proc = Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             if (proc is null)
             {
                 return;

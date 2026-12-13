@@ -56,8 +56,8 @@ public class TempComponentRingStoreTests : IDisposable
         store.Append(new[] { ComponentSample(0, new ComponentTempReading("ram:0", "ram", "A", 40)) });
         store.Append(new[] { ComponentSample(0, new ComponentTempReading("storage:serial1", "storage", "B", 35)) });
 
-        Assert.True(File.Exists(Path.Combine(_dir, "0.ring")));
-        Assert.True(File.Exists(Path.Combine(_dir, "1.ring")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "0.ring.hist")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "1.ring.hist")));
 
         var readings = store.Query(0, 0)[0];
         Assert.Contains(readings, r => r.ComponentId == "ram:0" && r.ValueC == 40);
@@ -77,15 +77,15 @@ public class TempComponentRingStoreTests : IDisposable
     }
 
     [Fact]
-    public void SecondRing_WrapsPastCapacity_OldTimestampReadsAsAbsent()
+    public void SecondRing_KeepsTimestampsBeyondTheLegacyCapacity()
     {
         using var store = CreateStore(secondCapacity: 10);
         store.Append(new[] { ComponentSample(5, new ComponentTempReading("ram:0", "ram", "A", 40)) });
-        store.Append(new[] { ComponentSample(15, new ComponentTempReading("ram:0", "ram", "A", 50)) }); // 15 mod 10 == 5 mod 10
+        store.Append(new[] { ComponentSample(15, new ComponentTempReading("ram:0", "ram", "A", 50)) });
 
         var byTs = store.Query(0, 100);
 
-        Assert.False(byTs.ContainsKey(5));
+        Assert.True(byTs.ContainsKey(5));
         var reading = Assert.Single(byTs[15]);
         Assert.Equal(50, reading.ValueC);
     }

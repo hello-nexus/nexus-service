@@ -174,7 +174,12 @@ public static class ProfileSharing
         switch (Normalize(category))
         {
             case Lighting:
-                target.Lighting = new LightingSettings { FreeRotationLayouts = true };
+                var migrated = target.Lighting.Msi761JafRemovedMigrated;
+                target.Lighting = new LightingSettings
+                {
+                    FreeRotationLayouts = true,
+                    Msi761JafRemovedMigrated = migrated is { Count: > 0 } ? new List<string>(migrated) : new List<string>(),
+                };
                 break;
             case Cooling:
                 var dashboardFields = target.Cooling;

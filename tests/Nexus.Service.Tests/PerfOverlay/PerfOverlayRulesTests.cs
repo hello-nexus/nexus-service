@@ -21,7 +21,7 @@ public class PerfOverlayRulesTests
     public void A_new_install_gets_the_standard_preset_with_no_override()
     {
         var s = PerfOverlayRules.Normalized(new PerfOverlaySettings());
-        Assert.False(s.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeOff, s.Mode);
         Assert.Equal("top-left", s.Corner);
         Assert.Equal("", s.DisplayId);
         Assert.Equal(100, s.ScalePercent);
@@ -328,13 +328,13 @@ public class PerfOverlayRulesTests
     {
         var current = new PerfOverlaySettings
         {
-            Enabled = true, DisplayId = "disp-1", HideFromCapture = true, Corner = "bottom-right",
+            Mode = PerfOverlayRules.ModeAlways, DisplayId = "disp-1", HideFromCapture = true, Corner = "bottom-right",
             OffsetX = 30, OffsetY = 40, ScalePercent = 150,
         };
         var next = PerfOverlayRoutes.Apply(current, new PerfOverlaySettingsPatch { Preset = "frames" });
         Assert.Equal("frames", next.Preset);
         Assert.Equal(new[] { "fps", "fps.low1", "fps.avg", "frametime" }, Ids(next.Items!));
-        Assert.True(next.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeAlways, next.Mode);
         Assert.Equal("disp-1", next.DisplayId);
         Assert.True(next.HideFromCapture);
         Assert.Equal("bottom-right", next.Corner);
@@ -399,16 +399,16 @@ public class PerfOverlayRulesTests
     [Fact]
     public void Moving_the_overlay_stores_no_override()
     {
-        var s = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Corner = "top-center", OffsetX = 5, ScalePercent = 120, DisplayId = "x", Enabled = true, HideFromCapture = true });
+        var s = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Corner = "top-center", OffsetX = 5, ScalePercent = 120, DisplayId = "x", Mode = PerfOverlayRules.ModeAlways, HideFromCapture = true });
         Assert.Empty(s.PresetOverrides);
     }
 
     [Fact]
     public void A_patch_changes_only_the_fields_it_carries()
     {
-        var current = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Enabled = true, Corner = "bottom-right", Items = new List<PerfOverlayItem> { M("fps") } });
+        var current = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Mode = PerfOverlayRules.ModeAlways, Corner = "bottom-right", Items = new List<PerfOverlayItem> { M("fps") } });
         var next = PerfOverlayRoutes.Apply(current, new PerfOverlaySettingsPatch { ScalePercent = 150 });
-        Assert.True(next.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeAlways, next.Mode);
         Assert.Equal("bottom-right", next.Corner);
         Assert.Equal(new[] { "fps" }, Ids(next.Items!));
         Assert.Equal(150, next.ScalePercent);
@@ -508,12 +508,12 @@ public class PerfOverlayRulesTests
     [Fact]
     public void Resetting_position_restores_the_global_defaults_only()
     {
-        var s = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "frames", Corner = "bottom-right", OffsetX = 9, OffsetY = 3, ScalePercent = 150, DisplayId = "d", Enabled = true, HideFromCapture = true, ValueColor = "#00FF00" });
+        var s = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "frames", Corner = "bottom-right", OffsetX = 9, OffsetY = 3, ScalePercent = 150, DisplayId = "d", Mode = PerfOverlayRules.ModeGames, HideFromCapture = true, ValueColor = "#00FF00" });
         var reset = PerfOverlayRoutes.ResetPart(s, "position", out var status, out var changed);
         Assert.Equal(200, status);
         Assert.True(changed);
         Assert.Equal(("", "top-left", 0, 0, 100), (reset.DisplayId, reset.Corner, reset.OffsetX, reset.OffsetY, reset.ScalePercent));
-        Assert.True(reset.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeGames, reset.Mode);
         Assert.True(reset.HideFromCapture);
         Assert.Equal("#00FF00", reset.ValueColor);
         PerfOverlayRoutes.ResetPart(reset, "position", out _, out var again);
@@ -753,7 +753,7 @@ public class PerfOverlayRulesTests
     [Fact]
     public void The_state_block_carries_the_shown_items_with_label_unit_tags_and_format_and_the_editing_flag()
     {
-        var applied = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "detailed", Enabled = true });
+        var applied = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "detailed", Mode = PerfOverlayRules.ModeAlways });
         var state = PerfOverlayRoutes.State(applied, editing: true);
         Assert.True(state.Editing);
         var load = state.Items.Single(i => i.Id == "gpu.load");

@@ -208,6 +208,12 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             consumed.Add("volume");
             action.Volume = volumeNum;
         }
+        if (root.TryGetProperty("soundIndex", out var soundIndexEl) && soundIndexEl.ValueKind == JsonValueKind.Number &&
+            soundIndexEl.TryGetInt32(out var soundIndexNum))
+        {
+            consumed.Add("soundIndex");
+            action.SoundIndex = soundIndexNum;
+        }
 
         if (root.TryGetProperty("action", out var actionEl))
         {
@@ -406,6 +412,11 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
         {
             written.Add("volume");
             writer.WriteNumber("volume", value.Volume.Value);
+        }
+        if (value.SoundIndex is not null)
+        {
+            written.Add("soundIndex");
+            writer.WriteNumber("soundIndex", value.SoundIndex.Value);
         }
 
         switch (value.Type)

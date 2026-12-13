@@ -25,6 +25,7 @@ public sealed class PerfOverlayFeed
     private readonly IConfigStore _store;
     private readonly IFocusDetailsProvider? _focus;
     private readonly GameCatalog? _catalog;
+    private readonly PerfOverlayEditing? _editing;
     private readonly object _gameGate = new();
     private string? _lastExe;
     private bool _lastExeIsGame;
@@ -32,7 +33,7 @@ public sealed class PerfOverlayFeed
     private const long GameRecheckMs = 30_000;
 
     public PerfOverlayFeed(ISensorProvider sensors, IFpsProvider fps, IConfigStore store,
-        IFocusDetailsProvider? focus = null, GameCatalog? catalog = null)
+        IFocusDetailsProvider? focus = null, GameCatalog? catalog = null, PerfOverlayEditing? editing = null)
     {
         _sensors = sensors;
         SensorIndex = new PerfOverlaySensorIndex(sensors, PreferredGpu);
@@ -40,6 +41,7 @@ public sealed class PerfOverlayFeed
         _store = store;
         _focus = focus;
         _catalog = catalog;
+        _editing = editing;
         _tick = new PerfOverlayTickSources(sensors);
         _store.OnChanged += OnSettingsChanged;
     }
@@ -47,7 +49,11 @@ public sealed class PerfOverlayFeed
     private string? PreferredGpu() => _store.Load().Cooling?.PreferredGpuId;
 
     // The normalized settings block, built once per settings change so a tick only reads the cached shown items.
-    private sealed record Compiled(bool Enabled, PerfOverlayItem[] Items, Needs Needs, bool WantsFps, string? PreferredGpu);
+    private sealed record Compiled(string Mode, PerfOverlayItem[] Items, Needs Needs, bool WantsFps, string? PreferredGpu)
+    {
+        public bool Active => PerfOverlayRules.IsActive(Mode);
+        public bool GamesOnly => Mode == PerfOverlayRules.ModeGames;
+    }
 
     private readonly object _readGate = new();
     private readonly PerfOverlayTickSources _tick;
@@ -80,8 +86,9 @@ public sealed class PerfOverlayFeed
         {
             if (item.Sensor is { } sensor) SensorIndex.Find(sensor);
         }
-        var compiled = new Compiled(s.Enabled, items, Needs.Of(items), PerfOverlayRules.WantsFps(s), settings.Cooling?.PreferredGpuId);
-        _fps.SetDemand(FpsDemandSource, compiled.Enabled && compiled.WantsFps);
+        var compiled = new Compiled(s.Mode, items, Needs.Of(items), PerfOverlayRules.WantsFps(s), settings.Cooling?.PreferredGpuId);
+        // Games mode needs PresentMon running to know whether the focused game is presenting, even without an fps item.
+        _fps.SetDemand(FpsDemandSource, compiled.Active && (compiled.WantsFps || compiled.GamesOnly));
         _compiled = compiled;
         return compiled;
     }
@@ -94,11 +101,28 @@ public sealed class PerfOverlayFeed
         }
     }
 
+    /// <summary>Presents of the last <see cref="LiveWindow"/> the first poll gets; later polls get only newer ones.</summary>
+    public static readonly TimeSpan LiveWindow = TimeSpan.FromSeconds(10);
+
+    /// <summary>The presents since <paramref name="cursor"/> while a frame-time graph is shown; empty otherwise.</summary>
+    public PerfOverlayFramesResponse ReadFrames(long cursor)
+    {
+        bool graph;
+        lock (_readGate)
+        {
+            var compiled = Current();
+            graph = (compiled.Active || _editing?.Active == true) && compiled.Needs.FrameGraph;
+        }
+        if (!graph || !_fps.TryReadFramesSince(cursor, LiveWindow, out var frames) || frames is null)
+            return new PerfOverlayFramesResponse();
+        return new PerfOverlayFramesResponse { Cursor = frames.Cursor, Ago = frames.AgoMs, Ms = frames.FrameMs };
+    }
+
     private PerfOverlayFeedResponse ReadLocked()
     {
         var compiled = Current();
         var response = new PerfOverlayFeedResponse();
-        if (!compiled.Enabled)
+        if (!compiled.Active && _editing?.Active != true)
             return response;
 
         response.Game = FocusedIsGame();
@@ -120,7 +144,7 @@ public sealed class PerfOverlayFeed
             needs.GpuTemp && gpu is not null ? PerfOverlayReadings.TempLimits(rules, PerfOverlayReadings.GpuRuleId(gpu.Id)) : default);
 
         FramePacing? pacing = null;
-        if (needs.Fps)
+        if (needs.Fps || (compiled.GamesOnly && response.Game))
         {
             if (_fps.TryReadFramePacing(StatsWindow, out var read) && read is not null)
                 pacing = read;
@@ -179,8 +203,6 @@ public sealed class PerfOverlayFeed
             PerfOverlayCatalog.FrametimeId => Math.Round(pacing.FrameMs, 2),
             _ => null,
         },
-        // The graph's point for this tick: the worst frame of the last second, so a stutter stays a spike.
-        Peak = pacing is not null && id == PerfOverlayCatalog.FrametimeId ? Round(pacing.PeakMs, 2) : null,
     };
 
     /// <summary>Which sources the configured items need.</summary>

@@ -68,6 +68,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private enum DispatchOutcome { Ok, Unknown }
 
     private readonly FeatureGates _gates;
+    private readonly Nexus.Service.Soundpad.SoundpadService _soundpad;
 
     public DeckActionExecutor(
         SystemActions system,
@@ -87,6 +88,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         Nexus.Service.Lighting.Engine.LightingEngine engine,
         Nexus.Service.Panel.PanelDeviceRegistry panels,
         FeatureGates? gates = null,
+        Nexus.Service.Soundpad.SoundpadService? soundpad = null,
         Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? tryx = null,
         Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService? deviceSettings = null)
     {
@@ -109,6 +111,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         _engine = engine;
         _panels = panels;
         _gates = gates ?? FeatureGates.AllEnabled;
+        _soundpad = soundpad ?? new Nexus.Service.Soundpad.SoundpadService(null);
     }
 
     /// <summary>Test seam: the most recent dispatch's outcome ("ok" | "unknown" | "failed") and, for a failure, its error text - mirrors the [streamdeck] dispatch log line without needing a console-capture harness.</summary>
@@ -243,6 +246,17 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "playAudio":
                 _audioPlayer.Play(action.Path, action.Volume);
                 return DispatchOutcome.Ok;
+            case "soundpad":
+            {
+                var result = action.Op == "stop"
+                    ? await _soundpad.StopAsync(ct).ConfigureAwait(false)
+                    : await _soundpad.PlayAsync(action.SoundIndex ?? 0, action.Path, ct).ConfigureAwait(false);
+                if (result != "ok")
+                {
+                    throw new InvalidOperationException($"soundpad {result}");
+                }
+                return DispatchOutcome.Ok;
+            }
             default:
                 // "page" is worker-handled (StreamDeckConnectionWorker
                 // intercepts it before ever reaching the executor) and
@@ -624,8 +638,12 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return;
             case "perfOverlayToggle":
-                _store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
-                // An open Settings page refetches on prefs, so its switch follows a hotkey press.
+                _store.Update(s => s.PerfOverlay = Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(s.PerfOverlay));
+                // An open Settings page refetches on prefs, so its selector follows a hotkey press.
+                PanelTopics.BroadcastPrefs(_hub);
+                return;
+            case "perfOverlayNextPreset":
+                _store.Update(s => s.PerfOverlay = Nexus.Service.Routes.PerfOverlayRoutes.NextPreset(s.PerfOverlay));
                 PanelTopics.BroadcastPrefs(_hub);
                 return;
             case "tryxSource":

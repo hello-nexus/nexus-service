@@ -173,6 +173,12 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             doc.Diagnostics.Notifications.Enabled = false;
             pinsMigrated = true;
         }
+        // RAM temperature reading defaults off for a new install only; a stored file without the key was written when it defaulted on.
+        if (!HasStoredReadRamTemperatures(json))
+        {
+            doc.ReadRamTemperatures = true;
+            pinsMigrated = true;
+        }
         // Keyed on the file's own content rather than the schema version, so it runs once on any build.
         if (Nexus.Service.Lighting.StrimerEffectsMigration.Apply(doc, keptJson))
         {
@@ -345,6 +351,14 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             || (TryGetIgnoreCase(doc.RootElement, "diagnostics", out var d)
                 && TryGetIgnoreCase(d, "notifications", out var n)
                 && TryGetIgnoreCase(n, "enabled", out _));
+    }
+
+    /// <summary>True when the document is not an object, or its top level carries a readRamTemperatures property.</summary>
+    private static bool HasStoredReadRamTemperatures(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.ValueKind != JsonValueKind.Object
+            || TryGetIgnoreCase(doc.RootElement, "readRamTemperatures", out _);
     }
 
     private static bool TryGetIgnoreCase(JsonElement parent, string name, out JsonElement value)

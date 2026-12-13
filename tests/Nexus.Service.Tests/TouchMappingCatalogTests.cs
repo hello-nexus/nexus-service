@@ -41,6 +41,26 @@ public sealed class TouchMappingCatalogTests
     }
 
     [Fact]
+    public void MatchDisplay_finds_horizon_by_its_edid_and_scopes_it_to_its_digitizer()
+    {
+        var entry = TouchPanelCatalog.MatchDisplay(@"\\?\DISPLAY#IPA0100#5&00000000&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}", 1920, 440);
+
+        Assert.NotNull(entry);
+        Assert.Equal("horizon", entry!.Family);
+        Assert.True(TouchPanelCatalog.MatchesDigitizer(entry, @"\\?\HID#VID_A108&PID_AD11&MI_02#a&00000000&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"));
+        Assert.False(TouchPanelCatalog.MatchesDigitizer(entry, Y70DigitizerPath));
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(1920, 1080)]
+    [InlineData(1280, 480)]
+    public void MatchDisplay_ignores_the_horizon_edid_at_another_resolution(int? width, int? height)
+    {
+        Assert.Null(TouchPanelCatalog.MatchDisplay(@"\\?\DISPLAY#IPA0100#5&00000000&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}", width, height));
+    }
+
+    [Fact]
     public void MatchDisplay_returns_null_for_an_unknown_display()
     {
         Assert.Null(TouchPanelCatalog.MatchDisplay(OtherMonitorPath));

@@ -20,6 +20,17 @@ public sealed class PerfOverlayFeedResponse
     public double? MedianMs { get; set; }
 }
 
+/// <summary>GET /overlay/perf/frames: the presents since the overlay's cursor, polled continuously while a frame-time graph is shown.</summary>
+public sealed class PerfOverlayFramesResponse
+{
+    /// <summary>Passed back as ?after= so the next poll gets only newer presents; 0 when nothing is presenting.</summary>
+    public long Cursor { get; set; }
+    /// <summary>Per present, oldest first: ms between it and this response.</summary>
+    public float[] Ago { get; set; } = System.Array.Empty<float>();
+    /// <summary>Per present, oldest first: its frame time in ms.</summary>
+    public float[] Ms { get; set; } = System.Array.Empty<float>();
+}
+
 /// <summary>One configured item's current reading.</summary>
 public sealed class PerfOverlayReading
 {
@@ -30,8 +41,6 @@ public sealed class PerfOverlayReading
     public double? Total { get; set; }
     /// <summary>"ok" | "warn" | "critical"; only set for graded metrics (temperatures, RAM).</summary>
     public string? Level { get; set; }
-    /// <summary>The worst frame time of the last second (frametime only): the graph's one point per tick.</summary>
-    public double? Peak { get; set; }
     /// <summary>Per-core load in percent (cpu.cores only).</summary>
     public double[]? Cores { get; set; }
 }
@@ -46,7 +55,7 @@ public static class PerfOverlayLevels
 /// <summary>The perfOverlay block of GET /overlay/state: everything the overlay compiles its layout from.</summary>
 public sealed class PerfOverlayStateDto
 {
-    public bool Enabled { get; set; }
+    public string Mode { get; set; } = PerfOverlayRules.ModeOff;
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
@@ -94,7 +103,7 @@ public sealed class PerfOverlaySettingsResponse
 {
     public bool Supported { get; set; }
     public bool CaptureExclusionSupported { get; set; }
-    public bool Enabled { get; set; }
+    public string Mode { get; set; } = PerfOverlayRules.ModeOff;
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
@@ -141,7 +150,7 @@ public sealed class PerfOverlayPresetDto
 /// <summary>POST /perf-overlay: only the fields present change. Order of effect: preset, scalars, items. Look fields are stored into the selected preset.</summary>
 public sealed class PerfOverlaySettingsPatch
 {
-    public bool? Enabled { get; set; }
+    public string? Mode { get; set; }
     public string? DisplayId { get; set; }
     public bool? HideFromCapture { get; set; }
     public string? Corner { get; set; }

@@ -427,6 +427,41 @@ public class ClassifyAdbVisibilityTests
         var phone = new[] { new DeviceData { Serial = "PHONE1", State = DeviceState.Online } };
         Assert.Contains("adb blind", QSeriesPortWatcher.ClassifyAdbVisibility(phone, [Entry()], Known));
     }
+
+    [Fact]
+    public void A_panel_never_seen_online_listed_unauthorized_is_named_unauthorized()
+    {
+        // Field case: generic serial, model empty on an unauthorized row, never online this run.
+        var adb = new[] { new DeviceData { Serial = "0123456789ABCDEF", State = DeviceState.Unauthorized } };
+        var usb = new UsbDeviceEntry { VendorId = 0x0E8D, ProductId = 0x201D, Name = "HYTE Q60 Display", Serial = "0123456789ABCDEF" };
+        var none = new HashSet<string>(StringComparer.Ordinal);
+
+        Assert.Equal("0123456789ABCDEF", QSeriesPortWatcher.FindUnauthorizedQSeries(adb, [usb], none));
+        Assert.Contains("unauthorized", QSeriesPortWatcher.ClassifyAdbVisibility(adb, [usb], none));
+    }
+
+    [Fact]
+    public void A_known_panel_serial_listed_unauthorized_is_found()
+    {
+        var adb = new[] { new DeviceData { Serial = "S", State = DeviceState.Unauthorized } };
+        Assert.Equal("S", QSeriesPortWatcher.FindUnauthorizedQSeries(adb, [Entry()], Known));
+    }
+
+    [Fact]
+    public void An_unauthorized_phone_is_not_the_panel()
+    {
+        var phone = new[] { new DeviceData { Serial = "PHONE1", State = DeviceState.Unauthorized } };
+        var phoneUsb = new UsbDeviceEntry { VendorId = 0x0E8D, ProductId = 0x2008, Name = "Some Phone", Serial = "PHONE1" };
+        Assert.Null(QSeriesPortWatcher.FindUnauthorizedQSeries(phone, [phoneUsb, Entry()], Known));
+    }
+
+    [Fact]
+    public void An_offline_panel_is_not_unauthorized()
+    {
+        var offline = new[] { new DeviceData { Serial = "S", State = DeviceState.Offline } };
+        Assert.Null(QSeriesPortWatcher.FindUnauthorizedQSeries(offline, [Entry()], Known));
+        Assert.Contains("protocol", QSeriesPortWatcher.ClassifyAdbVisibility(offline, [Entry()], Known));
+    }
 }
 
 public class PostRebootReenumTests

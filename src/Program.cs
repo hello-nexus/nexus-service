@@ -563,6 +563,14 @@ if (emitOpenApiPath is not null)
 var app = builder.Build();
 Nexus.Service.Lifecycle.BootTimer.Mark("after builder.Build()");
 
+// The user-facing text the service renders itself follows the saved UI language, read on every use.
+// A test host keeps the English default so parallel tests never see another test's language.
+if (!testHost)
+{
+    var languageStore = app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+    Nexus.Service.Localization.ServiceText.UseLanguageSource(() => languageStore.Load().Theme.Language);
+}
+
 // Arm before hosted services start - LhmWarmupService constructs LhmComputer
 // (and with it the SuperIO/SPD enumeration) as soon as the pipeline runs.
 if (!testHost)
@@ -896,6 +904,8 @@ if (!testHost)
     Nexus.Service.Lifecycle.BootTimer.Mark("after PanelOverlayHostLauncher.CleanupOrphans");
     Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.CleanupOrphans();
     Nexus.Service.Lifecycle.BootTimer.Mark("after OpenRgbProcessManager.CleanupOrphans");
+    // An uninstall that kept the data leaves its release marker behind; it must never reach a later stop.
+    Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.Discard();
 
     // Lock the SDK-app roots so a non-admin user can't plant a widget the
     // service serves (prod / LocalSystem only; no-op for an interactive dev run).
@@ -1127,7 +1137,7 @@ static void FastServiceShutdown(WebApplication app)
                         ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
                         : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
                     var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
-                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline).ConfigureAwait(false);
+                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: deadline is not null && Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
                 }
             }
             catch { }
@@ -1316,12 +1326,12 @@ static void OpenInAppMode(string url)
             };
             psi.ArgumentList.Add($"--app={url}");
             psi.ArgumentList.Add($"--user-data-dir={dataDir}");
-            System.Diagnostics.Process.Start(psi);
+            Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             return;
         }
 
         // Fallback: open in default browser
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = url,
             UseShellExecute = true,

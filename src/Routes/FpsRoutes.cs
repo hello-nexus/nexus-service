@@ -7,6 +7,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Activity;
 using Nexus.Service.Monitoring.History;
 using Nexus.Service.Persistence;
+using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Routes;
 
@@ -23,7 +24,7 @@ public static class FpsRoutes
     private const int MaxSessionsLimit = 200;
     private const int DefaultSessionsOverviewLimit = 200;
     private const int MinSessionsOverviewLimit = 1;
-    private const int MaxSessionsOverviewLimit = 500;
+    private const int MaxSessionsOverviewLimit = 5000;
 
     public static void MapFpsEndpoints(this WebApplication app)
     {
@@ -40,10 +41,11 @@ public static class FpsRoutes
             return new TrackingStatus { Enabled = body.Enabled };
         });
 
-        app.MapDelete("/api/fps/all", (BinaryFpsSessionStore store, IMetricsHistoryStore history) =>
+        app.MapDelete("/api/fps/all", (BinaryFpsSessionStore store, IMetricsHistoryStore history, GameReportStore reports) =>
         {
             var deleted = store.DeleteAll();
             history.BlankFpsSeries();
+            reports.DeleteAll();
             return new DeleteResponse { Deleted = deleted };
         });
 
@@ -55,6 +57,30 @@ public static class FpsRoutes
             }
             return Results.Ok(new DeleteResponse { Deleted = store.DeleteRange(f, t) });
         });
+
+        app.MapGet("/api/fps/reports/enabled", (IConfigStore config) =>
+            new TrackingStatus { Enabled = config.Load().Fps?.SessionReportsEnabled ?? true });
+
+        app.MapPost("/api/fps/reports/enabled", (SetTrackingBody body, IConfigStore config) =>
+        {
+            config.Update(s =>
+            {
+                s.Fps ??= new FpsSettings();
+                s.Fps.SessionReportsEnabled = body.Enabled;
+            });
+            return new TrackingStatus { Enabled = body.Enabled };
+        });
+
+        app.MapGet("/api/fps/reports", (GameReportStore reports) =>
+            Results.Json(new GameReportList { Reports = reports.List() }, AppJsonContext.Default.GameReportList));
+
+        app.MapGet("/api/fps/reports/{id}", (string id, GameReportStore reports) =>
+            reports.Get(id) is { } report
+                ? Results.Json(report, AppJsonContext.Default.GameReport)
+                : Results.NotFound(ApiResponse.Fail("report not found")));
+
+        app.MapDelete("/api/fps/reports/{id}", (string id, GameReportStore reports) =>
+            reports.Delete(id) ? Results.Ok(ApiResponse.Ok()) : Results.NotFound(ApiResponse.Fail("report not found")));
 
         app.MapGet("/api/fps/games", (BinaryFpsSessionStore store) =>
         {
@@ -80,8 +106,7 @@ public static class FpsRoutes
         }).AllowPanel();
 
         // Backs the monitoring page's fps overlay: which game was being
-        // played across a time range, cheap over a 7-day window since
-        // QuerySessionsByTimeRange scans only the overlapping month segments.
+        // played across a time range; QuerySessionsByTimeRange scans only the overlapping month segments.
         app.MapGet("/api/fps/sessions", (long? from, long? to, int? limit, BinaryFpsSessionStore store, IServiceProvider sp) =>
         {
             if (from is null || to is null || to < from)

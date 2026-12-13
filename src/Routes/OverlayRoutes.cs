@@ -35,7 +35,8 @@ public static class OverlayRoutes
                 Y70CompatibilityRendering = s.Y70.CompatibilityRendering,
                 Y70KeepCursorOff = s.Y70.KeepCursorOff,
                 PanelScreenOff = y70.IsScreenOff,
-                Streams = streams.GetAssignments().Assignments,
+                // An overlay outside the console session gets nothing to host, so it stands down instead of starting and being refused.
+                Streams = Nexus.Service.Panel.OverlayPeer.MayOwnStream(ctx, out _) ? streams.GetAssignments().Assignments : new List<StreamAssignmentDto>(),
                 Identify = identify.Current(),
                 PerfOverlay = PerfOverlayRoutes.State(s.PerfOverlay, perfEditing.Active, perfFeed.SensorTypeFor(s.PerfOverlay)),
             };

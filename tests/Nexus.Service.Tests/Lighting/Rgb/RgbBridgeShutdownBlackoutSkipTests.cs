@@ -217,6 +217,9 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         await ActivateAsync();
         var coordinator = new SleepBlackoutCoordinator(
             _engine, new TestableConfigStore(Path.Combine(_tempDir, "coordinator-settings.json")), _bridge);
+        // Each push check advances the clock past the DRAM's I2C default cap period.
+        long clock = 1_000_000;
+        _bridge.ClockMs = () => clock += 40;
 
         PaintAndPush(100);
         Assert.Contains(GpuAddress, _controller.PushedAddresses);

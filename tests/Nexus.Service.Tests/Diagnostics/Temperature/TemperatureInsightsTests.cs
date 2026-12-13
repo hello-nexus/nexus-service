@@ -204,6 +204,12 @@ public class TemperatureInsightsTests
     [InlineData(168, 30)]
     [InlineData(169, 60)]
     [InlineData(336, 60)]
+    [InlineData(337, 120)]
+    [InlineData(720, 120)]
+    [InlineData(721, 360)]
+    [InlineData(2160, 360)]
+    [InlineData(2161, 1440)]
+    [InlineData(8760, 1440)]
     public void TierWidthMinutesFor_MapsWindowToExpectedWidth(int windowHours, int expectedWidthMinutes)
     {
         Assert.Equal(expectedWidthMinutes, TemperatureInsights.TierWidthMinutesFor(windowHours));

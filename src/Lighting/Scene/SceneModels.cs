@@ -20,6 +20,9 @@ public sealed class LightingSceneDoc
 
     /// <summary>Catalog case id the imported model was built from.</summary>
     public string? CaseId { get; set; }
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards whose scene bindings were remapped once after the phantom JAF zone was removed.</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
 }
 
 public sealed class SceneObject

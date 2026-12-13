@@ -370,7 +370,10 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
         _config?.Read(s =>
         {
             foreach (var ex in s.Devices.OpenRgbDetectorExclusions.Values)
-                names.Add(ex.DetectorName);
+            {
+                if (!ex.PerDevice)
+                    names.Add(ex.DetectorName);
+            }
         });
         return LiquidctlOwnership.BuildPolicy(true, names);
     }

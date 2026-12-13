@@ -872,21 +872,25 @@ public sealed class ThermalGuardController
         return plan;
     }
 
-    // NVIDIA only: other vendors self-protect, and the NVML index is read off the device id.
-    private static double? GpuLimit(string deviceId)
+    // NVIDIA only: other vendors self-protect.
+    private double? GpuLimit(string deviceId) =>
+        GpuSlowdownIndex(deviceId, id => _sensors?.GetNvidiaAdapterIndex(id)) is { } index ? GpuSlowdownThreshold.Get(deviceId, index) : null;
+
+    // LHM ids ask the sensor provider for the GPU's live NVAPI index, which a rescan can move off the
+    // id's own number; the threshold read assumes NVML enumerates in the same order. Linux "nvidia:N"
+    // ids carry the NVML index itself.
+    internal static int? GpuSlowdownIndex(string deviceId, Func<string, int?> nvidiaAdapterIndex)
     {
-        var nvidia = deviceId.StartsWith("/gpu-nvidia/", StringComparison.Ordinal)
-            || deviceId.StartsWith("nvidia:", StringComparison.Ordinal);
-        if (!nvidia)
+        if (deviceId.StartsWith("/gpu-nvidia/", StringComparison.Ordinal))
+        {
+            return nvidiaAdapterIndex(deviceId);
+        }
+        if (!deviceId.StartsWith("nvidia:", StringComparison.Ordinal))
         {
             return null;
         }
         var digits = new string(deviceId.Reverse().TakeWhile(char.IsDigit).Reverse().ToArray());
-        if (digits.Length == 0 || !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
-        {
-            return null;
-        }
-        return GpuSlowdownThreshold.Get(index);
+        return digits.Length > 0 && int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var index) ? index : null;
     }
 
     /// <summary>

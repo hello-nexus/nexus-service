@@ -37,6 +37,6 @@ internal static class LogsFolder
             psi.Arguments = $"\"{dir}\"";
 #endif
         }
-        Process.Start(psi);
+        Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
     }
 }

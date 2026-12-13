@@ -1309,6 +1309,10 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     // Abort was offered in InitializeUninstall; a cancel cannot take effect here.
+    // Tell the running service this stop is the last one: it then has OpenRGB hand every device back to hardware mode.
+    // Install and update stops write nothing, so they never ask for it.
+    ForceDirectories(ExpandConstant('{commonappdata}\Nexus'));
+    SaveStringToFile(ExpandConstant('{commonappdata}\Nexus\release-on-stop'), '1', False);
     StopServiceIfRunning(not UninstallSilent());
     // Aside-renames are not in the uninstall log, so without this they survive
     // and leave {app} behind as a non-empty directory.

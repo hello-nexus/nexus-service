@@ -29455,10 +29455,10 @@
       "PerfOverlaySettingsPatch": {
         "type": "object",
         "properties": {
-          "enabled": {
+          "mode": {
             "type": [
               "null",
-              "boolean"
+              "string"
             ]
           },
           "displayId": {

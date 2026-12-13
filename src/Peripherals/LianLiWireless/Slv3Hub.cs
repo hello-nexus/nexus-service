@@ -720,6 +720,8 @@ public sealed partial class Slv3Hub : IDisposable
             for (var k = 0; k < seconds && k < Buckets; k++)
             {
                 var s = now - k;
+                // Clock is uptime: seconds before boot are negative and would index out of range.
+                if (s < 0) break;
                 var i = (int)(s % Buckets);
                 if (_second[i] == s) total += _count[i];
             }
@@ -757,18 +759,20 @@ public sealed partial class Slv3Hub : IDisposable
     // (up to MaxSlot, plus non-fan devices), so the poll requests
     // ceil(count/RecordsPerPage) pages. Clamp so a corrupt count can't trigger
     // a runaway read.
-    private const int MaxDeviceListPages = 3;
+    internal const int MaxDeviceListPages = 3;
     private int _lastRecordCount;
 
     public Slv3Hub(
         ISlv3Discovery discovery,
         Func<Slv3PortInfo, ISlv3Transport> transportFactory,
         Func<long>? nowMs = null,
-        Nexus.Service.Lighting.LcdLockState? lockState = null)
+        Nexus.Service.Lighting.LcdLockState? lockState = null,
+        Func<string, string?>? holderLookup = null)
     {
         _discovery = discovery;
         _transportFactory = transportFactory;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
+        _holderLookup = holderLookup;
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
@@ -778,6 +782,10 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     internal Slv3LinkDiag Diag { get; } = new();
+    private readonly Func<string, string?>? _holderLookup;
+    private string? _loggedHolder;
+    private long _holderCheckedMs;
+    private const long HolderRecheckMs = 30_000;
     private Slv3ReceptionHealth Reception { get; } = new();
 
     /// <summary>Reception counters since the previous call, on the hub clock the polls were stamped with.</summary>
@@ -924,13 +932,29 @@ public sealed partial class Slv3Hub : IDisposable
             }
             catch (Exception ex)
             {
-                State.LinkStatus = ex is Slv3OpenException { IsInUseByAnotherApp: true }
-                    ? Slv3LinkStatus.Busy
-                    : Slv3LinkStatus.OpenFailed;
+                var busy = ex is Slv3OpenException { IsInUseByAnotherApp: true };
+                var now = _nowMs();
+                // The lookup lists every process under the hub lock, so a busy spell re-checks it only on an interval.
+                if (busy && (State.LinkStatus != Slv3LinkStatus.Busy || now - _holderCheckedMs >= HolderRecheckMs))
+                {
+                    _holderCheckedMs = now;
+                    var holderId = _holderLookup?.Invoke("lianli-wireless");
+                    State.BusyHolder = holderId is null ? null : Nexus.Service.Conflicts.ConflictWatcher.FindById(holderId)?.DisplayName ?? holderId;
+                }
+                State.LinkStatus = busy ? Slv3LinkStatus.Busy : Slv3LinkStatus.OpenFailed;
                 ServiceLog.Error($"[lianli-wireless] open failed: {ex.GetType().Name}: {ex.Message}");
+                if (!string.Equals(_loggedHolder, State.BusyHolder, StringComparison.Ordinal))
+                {
+                    _loggedHolder = State.BusyHolder;
+                    if (_loggedHolder is not null)
+                    {
+                        ServiceLog.Info($"[lianli-wireless] open denied while {_loggedHolder} is running; it is the likely holder");
+                    }
+                }
                 DisconnectLocked();
                 return false;
             }
+            _loggedHolder = null;
 
             if (!MasterInitLocked(out var anyWritten))
             {
@@ -2889,14 +2913,16 @@ public sealed partial class Slv3Hub : IDisposable
         var startedAt = Stopwatch.GetTimestamp();
         if (!_rx.RfSend(Slv3Protocol.BuildGetDev(pageCount)))
         {
-            Diag.OnReply(_nowMs(), default, ElapsedMs(startedAt), Slv3ReplyKind.SendFail, 0);
+            Diag.OnReply(_nowMs(), default, Math.Max(0, ElapsedMs(startedAt) - (int)_rx.LastSendDrainMs), Slv3ReplyKind.SendFail, 0);
             // A failed write counts toward the same streak as an unreadable reply.
             return HandleGetDevFailureLocked();
         }
+        // Draining stale packets before the write is not part of the poll's reply latency.
+        var drainMs = (int)_rx.LastSendDrainMs;
         var reply = _rx.RfRead(Slv3Protocol.PageLength * pageCount);
         var replyRecords = Slv3Protocol.RecordCount(reply);
         var replyKind = ClassifyReply(reply, replyRecords);
-        Diag.OnReply(_nowMs(), reply, ElapsedMs(startedAt), replyKind, replyRecords);
+        Diag.OnReply(_nowMs(), reply, Math.Max(0, ElapsedMs(startedAt) - drainMs), replyKind, replyRecords);
         Reception.OnReply(_nowMs(), replyKind);
         // A missing/invalid GetDev echo with a healthy handle is a wedged RX
         // MCU (streak -> 0x15 reset); a valid reply listing zero devices is an

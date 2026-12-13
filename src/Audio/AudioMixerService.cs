@@ -19,6 +19,7 @@ public sealed class AudioMixerService : IDisposable
     private readonly IAudioDeviceProvider _devices;
     private readonly IConfigStore _store;
     private readonly MultiplexHub _hub;
+    private readonly Action<string> _log;
     private readonly object _lock = new();
     /// <summary>Strip ids seen in the last snapshot. A sticky level is applied on
     /// the absent-to-present edge only, so re-applying never fights a user (or
@@ -32,12 +33,24 @@ public sealed class AudioMixerService : IDisposable
         IAudioDeviceProvider devices,
         IConfigStore store,
         MultiplexHub hub)
+        : this(sessions, volume, devices, store, hub, ServiceLog.Info)
+    {
+    }
+
+    internal AudioMixerService(
+        IAudioSessionProvider sessions,
+        IVolumeProvider volume,
+        IAudioDeviceProvider devices,
+        IConfigStore store,
+        MultiplexHub hub,
+        Action<string> log)
     {
         _sessions = sessions;
         _volume = volume;
         _devices = devices;
         _store = store;
         _hub = hub;
+        _log = log;
         _sessions.SessionsChanged += OnSessionsChanged;
     }
 
@@ -55,19 +68,45 @@ public sealed class AudioMixerService : IDisposable
         };
     }
 
-    public void SetVolume(string id, double volume, bool commit)
+    public void SetVolume(string id, double volume, bool commit, string source, bool log = true)
     {
         if (id.Length == 0) return;
         var clamped = Math.Clamp(volume, 0, 1);
         _sessions.SetVolume(id, clamped);
-        if (commit) RememberLevel(id, level => level.Volume = clamped);
+        if (commit)
+        {
+            RememberLevel(id, level => level.Volume = clamped);
+            if (log) LogLevelSaved(id, clamped, source);
+        }
     }
 
-    public void SetMuted(string id, bool muted)
+    internal void LogLevelSaved(string id, double volume, string source)
+    {
+        if (IsSystemSounds(id)) return;
+        var clamped = Math.Clamp(volume, 0, 1);
+        _log($"[audio-mixer] level saved {SanitizeLogToken(id)} volume {clamped:0.00} source={source}");
+    }
+
+    public void SetMuted(string id, bool muted, string source)
     {
         if (id.Length == 0) return;
         _sessions.SetMuted(id, muted);
+        if (IsSystemSounds(id)) return;
         RememberLevel(id, level => level.Muted = muted);
+        _log($"[audio-mixer] mute saved {SanitizeLogToken(id)} muted={(muted ? "true" : "false")} source={source}");
+    }
+
+    private static bool IsSystemSounds(string id) =>
+        string.Equals(id, AudioMixerIds.SystemSounds, StringComparison.OrdinalIgnoreCase);
+
+    private static string SanitizeLogToken(string value)
+    {
+        foreach (var c in value)
+        {
+            if (char.IsControl(c))
+                return new string(Array.FindAll(value.ToCharArray(), ch => !char.IsControl(ch)));
+        }
+        return value;
     }
 
     public void SetSticky(bool enabled)
@@ -226,13 +265,14 @@ public sealed class AudioMixerService : IDisposable
         }
 
         // Mute above is a one-shot explicit action; restore never reads Levels.Muted.
+        var saved = new List<(string Id, double Volume)>(preset.Apps.Count);
         lock (_lock)
         {
             _store.Update(s =>
             {
                 foreach (var app in preset.Apps)
                 {
-                    if (app.Id.Length == 0) continue;
+                    if (app.Id.Length == 0 || IsSystemSounds(app.Id)) continue;
                     var volume = Math.Clamp(app.Volume, 0, 1);
                     if (s.AudioMixer.Levels.TryGetValue(app.Id, out var existing))
                     {
@@ -243,8 +283,13 @@ public sealed class AudioMixerService : IDisposable
                     {
                         s.AudioMixer.Levels[app.Id] = new AudioMixerLevelDto { Name = app.Name, Volume = volume };
                     }
+                    saved.Add((app.Id, volume));
                 }
             });
+        }
+        foreach (var (appId, volume) in saved)
+        {
+            _log($"[audio-mixer] preset applied {SanitizeLogToken(preset.Name)} ({SanitizeLogToken(preset.Id)}): {SanitizeLogToken(appId)} volume {volume:0.00} source=preset");
         }
         // Bump rather than a plain broadcast: applying can move the endpoints,
         // and the revision is what tells every open mixer to re-read them
@@ -385,6 +430,7 @@ public sealed class AudioMixerService : IDisposable
 
     private void RememberLevel(string id, Action<AudioMixerLevelDto> mutate)
     {
+        if (IsSystemSounds(id)) return;
         var name = "";
         foreach (var s in _sessions.GetSessions())
         {
@@ -435,6 +481,7 @@ public sealed class AudioMixerService : IDisposable
                 // Add() is the edge test: false means we already saw this strip.
                 if (!_present.Add(s.Id)) continue;
                 if (!settings.StickyLevels) continue;
+                if (IsSystemSounds(s.Id)) continue;
                 if (!settings.Levels.TryGetValue(s.Id, out var level)) continue;
                 (pending ??= new List<(string, AudioMixerLevelDto)>()).Add((s.Id, level));
             }

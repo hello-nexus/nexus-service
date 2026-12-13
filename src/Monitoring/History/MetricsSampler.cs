@@ -52,6 +52,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
 
     private int _tickCount;
     private DateTime _lastPruneUtc = DateTime.MinValue;
+    private int _lastRetentionDays = int.MaxValue;
     private DateTime _lastWarnUtc = DateTime.MinValue;
     private DateTime _lastSinkWarnUtc = DateTime.MinValue;
     // Tracks the Monitoring flag's previous tick so the disabled edge flushes
@@ -298,9 +299,11 @@ public sealed class MetricsSampler : IHostedService, IDisposable
     private void Flush(DateTime nowUtc)
     {
         var pending = _buffer.PendingSnapshot();
-        var isHourly = nowUtc - _lastPruneUtc >= PruneInterval;
+        var retentionDays = MetricsHistory.RetentionDays;
+        // A lowered retention prunes at this flush instead of waiting for the hourly pass.
+        var isHourly = nowUtc - _lastPruneUtc >= PruneInterval || retentionDays < _lastRetentionDays;
         long? pruneCutoffSec = isHourly
-            ? new DateTimeOffset(nowUtc).ToUnixTimeSeconds() - MetricsHistory.RetentionDays * 86_400L
+            ? new DateTimeOffset(nowUtc).ToUnixTimeSeconds() - retentionDays * 86_400L
             : null;
 
         if (pending.Count > 0)
@@ -312,6 +315,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
                 if (isHourly)
                 {
                     _lastPruneUtc = nowUtc;
+                    _lastRetentionDays = retentionDays;
                 }
             }
             catch (Exception ex)

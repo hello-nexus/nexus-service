@@ -24,11 +24,11 @@ public static class LibraryProfileView
         CloudLibraryOwnership.IsHidden(store) ? new Dictionary<string, string>() : locked();
 
     /// <summary>Switches profile; false means the library is pending a decision.</summary>
-    public static bool TrySwitch(ProfileManager profiles, IConfigStore store, string profileId)
+    public static bool TrySwitch(ProfileManager profiles, IConfigStore store, string profileId, string source)
     {
         try
         {
-            profiles.SwitchProfile(profileId);
+            profiles.SwitchProfile(profileId, source);
         }
         catch (LibraryDecisionPendingException)
         {

@@ -293,6 +293,11 @@
          is plugged into it, so the picker is the only way to say, and it has to
          work on a machine that has never reached the network. Generated and
          committed; read once by BuiltInMappingsCatalog. -->
+    <!-- User-facing strings the service renders itself (tray menu, balloons, toasts,
+         alert sentences), one table per nexus-web locale. Read by ServiceText. -->
+    <EmbeddedResource Include="data\service-text.json">
+      <LogicalName>service-text.json</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="data\builtin-led-mappings.json">
       <LogicalName>builtin-led-mappings.json</LogicalName>
     </EmbeddedResource>
@@ -1028,6 +1033,7 @@
     <Compile Remove="src/Platform/Linux/HyprlandIpc.cs" />
     <Compile Remove="src/Platform/Linux/LinuxPerformanceProvider.cs" />
     <Compile Remove="src/Platform/Linux/LinuxResumeListener.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxShutdownInhibitor.cs" />
     <Compile Remove="src/Platform/Linux/LinuxSession.cs" />
     <Compile Remove="src/Platform/Linux/LinuxStreamRenderHost.cs" />
     <Compile Remove="src/Platform/Linux/Render/CdpPipeClient.cs" />

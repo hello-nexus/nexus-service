@@ -76,7 +76,7 @@ public sealed class ApplyProfileTool : IMcpTool
 
         try
         {
-            _profiles.SwitchProfile(entry.Id);
+            _profiles.SwitchProfile(entry.Id, "mcp");
         }
         catch (LibraryDecisionPendingException)
         {

@@ -224,6 +224,7 @@ public sealed class ScreenTimeDefaults
 public sealed class FpsDefaults
 {
     public bool TrackingEnabled { get; set; } = true;
+    public bool SessionReportsEnabled { get; set; } = true;
 }
 
 public sealed class CnvsDefaults

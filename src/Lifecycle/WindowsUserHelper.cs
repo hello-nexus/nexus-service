@@ -58,7 +58,8 @@ internal static class WindowsUserHelper
     private static volatile ProfileSnapshot s_profiles = new(Array.Empty<(string, string)>(), "");
 
     // Latest perfoverlay.state push: the tray item's checkmark.
-    private static volatile bool s_perfOverlayEnabled;
+    private static volatile string s_perfOverlayMode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff;
+    private static volatile string? s_language;
 
     public static int Run(string[] args)
     {
@@ -237,6 +238,7 @@ internal static class WindowsUserHelper
         // Runs in the user session, so this set lands on the clipboard the
         // user actually pastes from (the service's Session-0 one is invisible).
         new ClipboardHandler(new Platform.Clipboard.WindowsClipboardProvider().SetText).Register(handlerRegistry);
+        new SoundpadHandler().Register(handlerRegistry);
         new LockLightingHandler(lockInput.SetArmed).Register(handlerRegistry);
         // Idle dim: the input poll arms with the threshold; the display power-state
         // notification rides the tray window, which already pumps messages.
@@ -362,9 +364,12 @@ internal static class WindowsUserHelper
             s_profiles = new ProfileSnapshot(items, payload.ActiveId, payload.LockedTo.Keys.ToList());
         }).Register(handlerRegistry);
 
-        new PerfOverlayStateHandler(enabled => s_perfOverlayEnabled = enabled).Register(handlerRegistry);
+        new PerfOverlayStateHandler(mode => s_perfOverlayMode = mode).Register(handlerRegistry);
+        // The helper has no settings store: the service pushes the saved UI language on connect and on change.
+        new UiLanguageHandler(language => s_language = language).Register(handlerRegistry);
+        Nexus.Service.Localization.ServiceText.UseLanguageSource(() => s_language);
         Platform.Windows.TrayIcon.ConfigurePerfOverlay(
-            isEnabled: () => s_perfOverlayEnabled,
+            isEnabled: () => Nexus.Service.PerfOverlay.PerfOverlayRules.IsActive(s_perfOverlayMode),
             onToggle: () =>
             {
                 try

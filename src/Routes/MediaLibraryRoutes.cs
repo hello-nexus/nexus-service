@@ -326,7 +326,7 @@ public static class MediaLibraryRoutes
                     psi.Arguments = $"\"{dir}\"";
 #endif
                 }
-                System.Diagnostics.Process.Start(psi);
+                Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
                 return Results.Ok(new MediaPlayResponse());
             }
             catch (Exception ex)

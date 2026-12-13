@@ -59,7 +59,7 @@ public sealed class MonitoringSettings
         return copy;
     }
 
-    /// <summary>Takes the machine-level fields (tray and status icon toggles, SMART polling, live drive activity) from <paramref name="machine"/>; the rest is per-profile view state.</summary>
+    /// <summary>Takes the machine-level fields (tray and status icon toggles, SMART polling, live drive activity, history retention) from <paramref name="machine"/>; the rest is per-profile view state.</summary>
     internal MonitoringSettings WithMachineFieldsFrom(MonitoringSettings machine)
     {
         ShowMacStatusBarIcon = machine.ShowMacStatusBarIcon;
@@ -68,6 +68,7 @@ public sealed class MonitoringSettings
         SmartPollDefaultSeconds = machine.SmartPollDefaultSeconds;
         SmartPollPerDrive = machine.SmartPollPerDrive;
         LiveDriveActivity = machine.LiveDriveActivity;
+        HistoryRetentionDays = machine.HistoryRetentionDays;
         return this;
     }
 
@@ -89,6 +90,8 @@ public sealed class MonitoringSettings
     public bool SmartPollPerDrive { get; set; }
     /// <summary>True (default): drive throughput and free space refresh every hardware walk, which touches every drive. False: drives are touched only when a SMART read is due per the SmartPoll settings, so an idle drive can sleep.</summary>
     public bool LiveDriveActivity { get; set; } = true;
+    /// <summary>Days of monitoring history kept (one of MetricsHistory.RetentionChoicesDays). Lowering it deletes older history at the next flush.</summary>
+    public int HistoryRetentionDays { get; set; } = Nexus.Service.Monitoring.History.MetricsHistory.DefaultRetentionDays;
 
     public const int DefaultSmartPollSeconds = 30;
 }
@@ -233,7 +236,7 @@ public sealed class Preferences
     public DiagnosticsSettings Diagnostics { get; set; } = new();
     public int StartupDelaySeconds { get; set; }
     public bool DisableGpuMonitoring { get; set; }
-    public bool ReadRamTemperatures { get; set; } = true;
+    public bool ReadRamTemperatures { get; set; }
     public bool PowerMonitorsEnabled { get; set; } = true;
     public bool AmdGpuLighting { get; set; }
     /// <summary>Read-only: true on Linux, where <see cref="AmdGpuLighting"/> has an effect. Ignored on write.</summary>
@@ -451,6 +454,7 @@ public sealed class MonitoringSettingsPatch
     public int? SmartPollDefaultSeconds { get; set; }
     public bool? SmartPollPerDrive { get; set; }
     public bool? LiveDriveActivity { get; set; }
+    public int? HistoryRetentionDays { get; set; }
 }
 
 public sealed class UpdatePrefs

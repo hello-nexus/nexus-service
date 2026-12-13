@@ -150,8 +150,8 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// NOT profile-scoped: workstation-level.</summary>
     public bool DisableGpuMonitoring { get; set; }
 
-    /// <summary>False stops LHM from reading DIMM SPD temperatures, independent of the memory device's Nexus Control toggle. Applies live. NOT profile-scoped: workstation-level.</summary>
-    public bool ReadRamTemperatures { get; set; } = true;
+    /// <summary>False stops LHM from reading DIMM SPD temperatures, independent of the memory device's Nexus Control toggle. Defaults off on new installs (migrated to true for pre-existing settings files that lack the key). Applies live. NOT profile-scoped: workstation-level.</summary>
+    public bool ReadRamTemperatures { get; set; }
 
     /// <summary>False stops LHM from opening matching STM32 serial ports to probe for a WireView Pro II. Applies live. NOT profile-scoped: workstation-level.</summary>
     public bool PowerMonitorsEnabled { get; set; } = true;
@@ -425,8 +425,11 @@ public sealed class FpsSettings : System.Text.Json.Serialization.IJsonOnDeserial
 
     void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "holdBackgroundNetwork");
 
-    /// <summary>When false, capture stops entirely: no fps history series, no game sessions, no upload. Reads of existing history continue to work.</summary>
+    /// <summary>When false, fps history sessions stop being recorded and uploaded; reads of existing history continue to work. Game reports have their own switch, <see cref="SessionReportsEnabled"/>.</summary>
     public bool TrackingEnabled { get; set; } = InstallDefaults.Fps.TrackingEnabled;
+
+    /// <summary>Records one report per game run (launch to exit) with the hardware readings of that run; independent of TrackingEnabled.</summary>
+    public bool SessionReportsEnabled { get; set; } = InstallDefaults.Fps.SessionReportsEnabled;
 }
 
 /// <summary>
@@ -527,7 +530,11 @@ public sealed class AudioMixerSettings : System.Text.Json.Serialization.IJsonOnD
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+        Levels?.Remove(Nexus.Service.Models.Activity.AudioMixerIds.SystemSounds);
+    }
 
     /// <summary>Re-apply a remembered level when that app next opens a session.
     /// On by default: Windows resets app levels on relaunch and reboot, which is
@@ -1031,6 +1038,9 @@ public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDes
     /// login screen comes up lit.
     /// </summary>
     public bool LockBlackout { get; set; } = InstallDefaults.Lighting.LockBlackout;
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards whose saved lighting zone keys were remapped once after the phantom JAF zone was removed. Travels with profiles so an older profile remaps once on load.</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
 }
 
 /// <summary>
@@ -2133,6 +2143,12 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>Devices OpenRGB cannot auto-detect and only finds through a user registration in its own config; written into the daemon's OpenRGB.json at launch.</summary>
     public OpenRgbManualDevices OpenRgbManualDevices { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards already settled for the JAF-removal migration (stops per-refresh scanning on new-layout installs too).</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards that actually upgraded from the old layout, used so older saved profiles without a trailing zone key still remap once on load.</summary>
+    public List<string> Msi761JafRemovedRemapped { get; set; } = new();
 }
 
 /// <summary>
@@ -2195,6 +2211,10 @@ public sealed class OpenRgbDetectorExclusion
     public uint Type { get; set; }
     /// <summary>Zones at exclusion time, so a split motherboard keeps one card per header while undetected. Null on snapshots taken without them, which render as one card.</summary>
     public List<OpenRgbExcludedZone>? Zones { get; set; }
+    /// <summary>Detector of a device released alone (by location, name and serial) while other devices of its detector stay in control; <see cref="DetectorName"/> is then empty, so no version disables the detector for it.</summary>
+    public string ReleasedFromDetector { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PerDevice => ReleasedFromDetector.Length > 0;
 }
 
 /// <summary>One zone of a detector-excluded device's snapshot.</summary>
@@ -2782,6 +2802,9 @@ public sealed class TlLightingSettings
 
     /// <summary>The fans play the motherboard ARGB header through the controller's sync cable instead of the saved look.</summary>
     public bool ArgbSync { get; set; }
+
+    /// <summary>The motherboard header feeding the sync cable, sized to carry the longest fan chain; null until picked.</summary>
+    public string? ArgbSyncSource { get; set; }
 }
 
 public sealed class StrimerLightingSettings
@@ -3000,6 +3023,21 @@ public sealed class RyujinDisplaySettings
 
     /// <summary>Override of the slot the select plays; unset plays the slot Nexus uploads to. The upload slot is not affected.</summary>
     public int? StoredSlot { get; set; }
+
+    /// <summary>USB product id of the cooler the picked file was encoded for; 0 for a pick made before this was recorded, which was always for the Extreme.</summary>
+    public int MediaPid { get; set; }
+
+    /// <summary>Byte size of the file Nexus last stored in the White Edition's slot; 0 when it has stored none.</summary>
+    public long StoredBytes { get; set; }
+
+    /// <summary>Product id of the cooler <see cref="StoredBytes"/> was stored on.</summary>
+    public int StoredPid { get; set; }
+
+    /// <summary>The slot <see cref="StoredBytes"/> was stored in.</summary>
+    public int StoredFileSlot { get; set; }
+
+    /// <summary>Product id of the White Edition on which Nexus switched the screen to its stored GIF and has not put the built-in animation back; 0 when none.</summary>
+    public int ImageModePid { get; set; }
 }
 
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>

@@ -158,6 +158,7 @@ public class LightingDevicesCatalogTests
     [InlineData("Tryx", "Panorama", "0x391A", "0x1011")]
     [InlineData("Aftershock", "Glacier Matrix 360", "0x38C1", "0x0026")]
     [InlineData("ZMatrices", "MAX E87", "0x38C1", "0x0032")]
+    [InlineData("ZMatrices", "Arc", "0x3402", "0x0C08")]
     [InlineData("DeepCool", "Mystique", "0x3633", "0x0009")]
     [InlineData("Corsair", "Galleon 100 SD Keyboard", "0x1B1C", "0x2B0C")]
     [InlineData("Corsair", "Galleon 100 SD Dials", "0x1B1C", "0x2B18")]

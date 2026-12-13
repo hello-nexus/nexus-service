@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -114,7 +115,12 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     public event Action? DetectionProgress;
     public event Action<int, uint, uint>? WriteRejected;
 
-    public async Task<bool> TryConnectAsync(CancellationToken ct = default)
+    public Task<bool> TryConnectAsync(CancellationToken ct = default) => ConnectAsync(announce: true, ct);
+
+    // A connect during a stop is not news to the bridge: no list change, so no refresh is scheduled while the daemon exits.
+    public Task<bool> ReconnectForExitAsync(CancellationToken ct = default) => ConnectAsync(announce: false, ct);
+
+    private async Task<bool> ConnectAsync(bool announce, CancellationToken ct)
     {
         if (_disposed)
         {
@@ -200,7 +206,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
             _requestLock.Release();
         }
 
-        Raise(() => DeviceListChanged?.Invoke());
+        if (announce)
+        {
+            Raise(() => DeviceListChanged?.Invoke());
+        }
         return true;
     }
 
@@ -216,9 +225,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     /// little-endian uint32 of milliseconds, taken from <paramref name="drainBudget"/> right before the packet is
     /// written, after every wait for the send lock and the request lock. A daemon without the request (an older
     /// build) is waited on the old way instead: until every frame written has been ACKed, bounded by <paramref name="ct"/>,
-    /// so the kill that follows does not cut a transaction. Never throws.
+    /// so the kill that follows does not cut a transaction. <paramref name="release"/> asks the daemon to hand every
+    /// device back to hardware mode before it exits. Never throws.
     /// </summary>
-    public async Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default)
+    public async Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default, bool release = false)
     {
         var session = Volatile.Read(ref _session);
         if (session is null || session.Closed || !session.Ready)
@@ -250,8 +260,13 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                     return GracefulExitRequest.Exiting;
                 }
                 session.ExitRequested = true;
-                var body = new byte[4];
+                // The flags word is present only when a release is asked for, so every other stop sends the drain-only body.
+                var body = new byte[release ? 8 : 4];
                 BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)Math.Clamp(drainBudget().TotalMilliseconds, 0, uint.MaxValue));
+                if (release)
+                {
+                    BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), OpenRgbProtocol.GracefulExitFlagRelease);
+                }
                 var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusGracefulExit, 0,
                     body, null, replyOnly: false, ct, onWritten: () => sent = true).ConfigureAwait(false);
                 if (status == OpenRgbProtocol.StatusUnsupported)
@@ -323,13 +338,31 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         await WaitRequestLockAsync(ct).ConfigureAwait(false);
         try
         {
+            var generation = ConnectionGeneration;
             var addresses = await ReadAddressesLockedAsync(session, ct).ConfigureAwait(false);
             var devices = new List<RgbDevice>(addresses.Count);
             var dataBody = OpenRgbProtocol.BuildRequestControllerDataBody(OpenRgbProtocol.CurrentProtocolVersion);
             for (var i = 0; i < addresses.Count; i++)
             {
-                var (body, _) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RequestControllerData, (uint)addresses[i],
-                    dataBody, OpenRgbProtocol.PacketId.RequestControllerData, replyOnly: false, ct).ConfigureAwait(false);
+                byte[]? body;
+                try
+                {
+                    (body, _) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RequestControllerData, (uint)addresses[i],
+                        dataBody, OpenRgbProtocol.PacketId.RequestControllerData, replyOnly: false, ct, dropOnTimeout: false).ConfigureAwait(false);
+                }
+                catch (ControllerReplyTimeoutException)
+                {
+                    // The daemon answers each controller from its own queue, so one stuck behind a slow device write leaves the rest readable.
+                    // Its last description keeps it, and every later device's slot, in place for this refresh.
+                    var kept = generation == _lastDevicesGeneration && _lastDevices.TryGetValue(addresses[i], out var last) ? last : null;
+                    ServiceLog.Warn($"[openrgb] controller id={addresses[i]} did not answer within {IoTimeout.TotalSeconds:F0}s; {(kept is null ? "skipped" : "kept its last description")} this refresh");
+                    if (kept is not null)
+                    {
+                        kept.Index = i;
+                        devices.Add(kept);
+                    }
+                    continue;
+                }
                 if (body is null)
                 {
                     // Removed between the count and this request.
@@ -346,6 +379,8 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                     ServiceLog.Warn($"[openrgb] failed to parse controller id={addresses[i]} ({body.Length}B): {ex.GetType().Name}: {ex.Message}");
                 }
             }
+            _lastDevices = devices.ToDictionary(d => d.Address);
+            _lastDevicesGeneration = generation;
             return devices;
         }
         finally
@@ -573,6 +608,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     }
 
     private int _connectionGeneration;
+    // Last GetDevicesAsync result by daemon address, for the connection it was read on; guarded by _requestLock.
+    private Dictionary<int, RgbDevice> _lastDevices = new();
+    private int _lastDevicesGeneration = -1;
 
     public int ConnectionGeneration => Volatile.Read(ref _connectionGeneration);
 
@@ -665,9 +703,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         return body is null ? Array.Empty<int>() : OpenRgbProtocol.ParseControllerAddresses(body, OpenRgbProtocol.CurrentProtocolVersion);
     }
 
-    /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection.</summary>
+    /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection unless <paramref name="dropOnTimeout"/> is false.</summary>
     private async Task<(byte[]? body, uint status)> RequestLockedAsync(Session session, OpenRgbProtocol.PacketId request, uint address,
-        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null)
+        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null, bool dropOnTimeout = true)
     {
         if (session.ExitRequested && request != OpenRgbProtocol.PacketId.NexusGracefulExit)
         {
@@ -685,6 +723,11 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
             }
             catch (TimeoutException)
             {
+                if (!dropOnTimeout)
+                {
+                    // A late reply or ACK for this address finds no matching Pending and is discarded by Dispatch.
+                    throw new ControllerReplyTimeoutException();
+                }
                 CloseSession(session);
                 throw new IOException($"OpenRGB read timed out after {IoTimeout.TotalSeconds:F0}s");
             }
@@ -884,6 +927,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                 // Server name, progress, profile/log broadcasts: nothing to act on.
                 return;
         }
+    }
+
+    private sealed class ControllerReplyTimeoutException : IOException
+    {
     }
 
     private static bool IsFrame(OpenRgbProtocol.PacketId id)

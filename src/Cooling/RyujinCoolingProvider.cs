@@ -15,7 +15,7 @@ namespace Nexus.Service.Cooling;
 public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvider
 {
     public const string DeviceId = RyujinCoolingProtocol.HandlerId;
-    public const string DeviceName = "ASUS ROG Ryujin III Extreme";
+    private string DeviceName => "ASUS " + RyujinCoolingProtocol.ModelName(_hub.ProductId);
 
     private const string PumpChannelId = RyujinCoolingProtocol.ChannelPrefix + ":pump";
     private const string FanChannelId = RyujinCoolingProtocol.ChannelPrefix + ":fan";
@@ -187,6 +187,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
     /// </summary>
     public void HandBackForShutdown(TimeSpan budget)
     {
+        _hub.RequestStop();
         bool pump;
         bool fan;
         lock (_ctrlLock)

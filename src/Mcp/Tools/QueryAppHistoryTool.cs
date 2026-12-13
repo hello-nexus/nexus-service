@@ -15,7 +15,7 @@ public sealed class QueryAppHistoryTool : IMcpTool
 {
     internal const int DefaultMaxPoints = 200;
     internal const int MaxAllowedPoints = 2000;
-    private const int MaxAllowedMinutes = MetricsHistory.RetentionDays * 24 * 60;
+    private static int MaxAllowedMinutes => MetricsHistory.RetentionDays * 24 * 60;
 
     private readonly IAppUsageHistoryStore _apps;
 

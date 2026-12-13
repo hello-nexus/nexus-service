@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Nexus.Service.Defaults;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform.Displays;
 
 namespace Nexus.Service.Panel;
 
@@ -66,12 +68,51 @@ public static class PanelLayoutDefaults
         && Math.Min(width, height) > 0
         && Math.Max(width, height) >= 3 * Math.Min(width, height);
 
+    private static JsonElement Json(string raw)
+    {
+        using var doc = JsonDocument.Parse(raw);
+        return doc.RootElement.Clone();
+    }
+
+    private static PanelWidgetDto Widget(string type, string size, int col, int row, Dictionary<string, JsonElement>? config = null) =>
+        new() { Id = Guid.NewGuid().ToString(), Type = type, Size = size, Col = col, Row = row, Config = config };
+
+    /// <summary>Portrait starter stack of the Horizon panel on its grid; keep in step with the web's family default widgets.</summary>
+    private static PanelLayoutDto HorizonSeed(string surface) => new()
+    {
+        LayoutSchemaVersion = 2,
+        Surface = surface,
+        Pages = new List<PanelPageDto>
+        {
+            new()
+            {
+                Id = Guid.NewGuid().ToString(),
+                Widgets = new List<PanelWidgetDto>
+                {
+                    Widget("clock", "4x4", 0, 0, new() { ["design"] = Json("\"digital\""), ["layout"] = Json("\"stacked\""), ["showDate"] = Json("true") }),
+                    Widget("calendar", "4x2", 0, 4),
+                    Widget("monitoring", "2x2", 0, 6, new()
+                    {
+                        ["slotCount"] = Json("1"), ["slot0_device"] = Json("\"quick\""),
+                        ["slot0_sensor"] = Json("\"summary/cpu-usage\""), ["slot0_design"] = Json("\"sparkline\""),
+                    }),
+                    Widget("weather", "2x2", 2, 6),
+                    Widget("media", "4x4", 0, 8),
+                    Widget("deck", "4x1", 0, 15),
+                },
+            },
+        },
+    };
+
     /// <summary>
-    /// The strip seed for a streamed strip panel's record, else null. Display-bound monitors
+    /// The starter layout a record gets in place of its surface default: the Horizon
+    /// portrait stack, else the strip seed for a streamed strip panel. Display-bound monitors
     /// (a Xeneon Edge) keep the desktop seed.
     /// </summary>
     public static PanelLayoutDto? StripSeedFor(PanelDeviceRecord record) =>
-        string.IsNullOrEmpty(record.DisplayId)
+        record.Capabilities is { Family: KnownPanelDisplays.HorizonFamily, Surface: { } horizonSurface }
+            ? HorizonSeed(horizonSurface)
+        : string.IsNullOrEmpty(record.DisplayId)
         && record.Capabilities is { } caps
         && IsStrip(caps.Surface, caps.CssWidth ?? 0, caps.CssHeight ?? 0)
             ? ForStrip(caps.Surface!)
