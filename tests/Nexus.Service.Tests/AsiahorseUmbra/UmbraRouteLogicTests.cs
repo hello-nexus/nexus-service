@@ -329,15 +329,38 @@ public class UmbraRouteLogicTests
     }
 
     [Theory]
-    [InlineData(true, UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2")]
-    [InlineData(true, UmbraProtocol.ProductIdV1, "Asiahorse Umbra V1")]
-    [InlineData(false, UmbraProtocol.ProductIdV1, "")]
-    [InlineData(true, 0, "")]
-    public void State_reports_the_connected_model_name_or_empty_when_disconnected(bool connected, int productId, string expectedModel)
+    [InlineData(true, UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2", true)]
+    [InlineData(true, UmbraProtocol.ProductIdV1, "Asiahorse Umbra V1", false)]
+    [InlineData(false, UmbraProtocol.ProductIdV1, "", false)]
+    [InlineData(true, 0, "", false)]
+    public void State_reports_the_connected_model_name_and_cooling_support(bool connected, int productId, string expectedModel, bool expectedCooling)
     {
         var snap = Snapshot().With(productId: productId);
         var state = AsiahorseUmbraRouteLogic.BuildState(connected, snap, new NexusSettings(), 0);
 
         Assert.Equal(expectedModel, state.Model);
+        Assert.Equal(expectedCooling, state.SupportsCooling);
+    }
+
+    [Fact]
+    public void Fan_request_is_refused_cleanly_on_v1_and_validated_on_v2()
+    {
+        using var v1 = new UmbraHub();
+        v1.Attach(new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1));
+        Assert.True(v1.Connect());
+
+        var v1Error = AsiahorseUmbraRouteLogic.ValidateFanRequest(v1, new UmbraFanRequest { SyncMb = true });
+        Assert.NotNull(v1Error);
+        Assert.Equal(409, v1Error!.Value.Status);
+        Assert.Contains("not supported", v1Error.Value.Message);
+
+        using var v2 = new UmbraHub();
+        v2.Attach(new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV2));
+        Assert.True(v2.Connect());
+
+        var missingBody = AsiahorseUmbraRouteLogic.ValidateFanRequest(v2, new UmbraFanRequest());
+        Assert.NotNull(missingBody);
+        Assert.Equal(400, missingBody!.Value.Status);
+        Assert.Null(AsiahorseUmbraRouteLogic.ValidateFanRequest(v2, new UmbraFanRequest { SyncMb = false }));
     }
 }

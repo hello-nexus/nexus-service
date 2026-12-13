@@ -48,11 +48,11 @@ public static partial class DevicesRoutes
             {
                 return unavailable;
             }
-            if (body.SyncMb is null)
+            if (AsiahorseUmbraRouteLogic.ValidateFanRequest(hub, body) is { } fanError)
             {
-                return UmbraError("syncMb is required", StatusCodes.Status400BadRequest);
+                return UmbraError(fanError.Message, fanError.Status);
             }
-            var sync = body.SyncMb.Value;
+            var sync = body.SyncMb!.Value;
             store.Update(s => s.Devices.AsiahorseUmbra.FanSyncMb = sync);
             if (!cooling.ApplyFanSync())
             {
@@ -165,6 +165,19 @@ public static partial class DevicesRoutes
 
 internal static class AsiahorseUmbraRouteLogic
 {
+    public static (int Status, string Message)? ValidateFanRequest(UmbraHub hub, UmbraFanRequest body)
+    {
+        if (!hub.SupportsCooling)
+        {
+            return (StatusCodes.Status409Conflict, "fan control is not supported on this Asiahorse Umbra model");
+        }
+        if (body.SyncMb is null)
+        {
+            return (StatusCodes.Status400BadRequest, "syncMb is required");
+        }
+        return null;
+    }
+
     public static string? ValidateLighting(UmbraLightingRequest body)
     {
         if (body.Source is not null && !UmbraLightingPlan.IsSource(body.Source))
@@ -432,6 +445,7 @@ internal static class AsiahorseUmbraRouteLogic
         {
             IsConnected = connected,
             Model = connected && snap.ProductId != 0 ? UmbraProtocol.ModelNameFor(snap.ProductId) : "",
+            SupportsCooling = connected && UmbraProtocol.SupportsCooling(snap.ProductId),
             DeviceId = snap.DeviceId,
             Firmware = snap.Firmware,
             Lighting = new UmbraLightingDto
@@ -521,6 +535,7 @@ public sealed class UmbraStateResponse
 {
     public bool IsConnected { get; set; }
     public string Model { get; set; } = "";
+    public bool SupportsCooling { get; set; }
     public string DeviceId { get; set; } = "";
     public string Firmware { get; set; } = "";
     public UmbraLightingDto Lighting { get; set; } = new();

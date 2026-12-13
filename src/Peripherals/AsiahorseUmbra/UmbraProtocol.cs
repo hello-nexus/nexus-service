@@ -13,7 +13,7 @@ internal static class UmbraProtocol
     public const int ProductIdV1 = 0xFE05;
     public static readonly int[] ProductIds = { ProductIdV2, ProductIdV1 };
     public const int FrameLength = 64;
-    // V2 (FE04) reports model code 5 in its 00 info reply; FE05 model code is unverified on hardware.
+    // V2 reports ModelCode in its 00 info reply; FE05 is unverified on hardware.
     public const int ModelCode = 5;
     public const int PortCount = 10;
     public const int MaxLedCount = 120;

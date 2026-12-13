@@ -32,17 +32,20 @@ public sealed class UmbraConnectionWorker : BackgroundService
     private readonly HardwarePresence _presence;
     private readonly IConfigStore _store;
     private readonly FeatureGates _gates;
+    private readonly Action<string> _infoLog;
     // Set once a pillar was on during this connection, so HandBack only releases what Nexus may have touched.
     private bool _lightingTouched;
     private bool _coolingTouched;
     // True while the fan mode and duty are under Nexus: set by the connect-time apply, cleared on a Cooling switch-off.
     private bool _coolingApplied;
+    private string? _lastOpenFailure;
     // Released on a control change for this handler so a release stops the stream at once, not on the next poll.
     private readonly SemaphoreSlim _gateChanged = new(0);
 
-    public UmbraConnectionWorker(IHidEnumerator hid, UmbraHub hub, AsiahorseUmbraLightingDeviceProvider lighting, AsiahorseUmbraCoolingProvider cooling, DeviceControlGate gate, HardwarePresence presence, IConfigStore store, FeatureGates? gates = null)
+    public UmbraConnectionWorker(IHidEnumerator hid, UmbraHub hub, AsiahorseUmbraLightingDeviceProvider lighting, AsiahorseUmbraCoolingProvider cooling, DeviceControlGate gate, HardwarePresence presence, IConfigStore store, FeatureGates? gates = null, Action<string>? infoLog = null)
     {
         _gates = gates ?? FeatureGates.AllEnabled;
+        _infoLog = infoLog ?? ServiceLog.Info;
         _hid = hid;
         _hub = hub;
         _lighting = lighting;
@@ -71,14 +74,14 @@ public sealed class UmbraConnectionWorker : BackgroundService
                     continue;
                 }
 
-                var device = FindAndOpen();
-                if (device is null)
+                var opened = FindAndOpen();
+                if (opened is null)
                 {
                     await WaitAsync(RetryMs(), stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
-                _hub.Attach(device);
+                _hub.Attach(opened.Value.Device, opened.Value.ProductId);
                 var started = false;
                 var reachable = true;
                 try
@@ -282,15 +285,18 @@ public sealed class UmbraConnectionWorker : BackgroundService
         return false;
     }
 
-    private IHidDevice? FindAndOpen()
+    private (IHidDevice Device, int ProductId)? FindAndOpen()
     {
         HidDeviceInfo? best = null;
+        List<string>? skipped = null;
         foreach (var pid in UmbraProtocol.ProductIds)
         {
             foreach (var info in _hid.Find(UmbraProtocol.VendorId, pid))
             {
                 if (info.OutputReportByteLength < UmbraProtocol.FrameLength || info.InputReportByteLength <= 0)
                 {
+                    skipped ??= new List<string>();
+                    skipped.Add($"pid=0x{info.ProductId:X4} in={info.InputReportByteLength} out={info.OutputReportByteLength}");
                     continue;
                 }
                 if (best is null || info.InputReportByteLength > best.InputReportByteLength)
@@ -299,7 +305,31 @@ public sealed class UmbraConnectionWorker : BackgroundService
                 }
             }
         }
+        if (best is null)
+        {
+            var detail = skipped is not null ? string.Join(", ", skipped) : "candidates=none";
+            LogOpenFailure("find-hid", detail);
+            return null;
+        }
         // forInput=true for overlapped I/O so Read honors its timeout on Windows.
-        return best is null ? null : _hid.Open(best.Path, forInput: true);
+        var device = _hid.Open(best.Path, forInput: true);
+        if (device is null)
+        {
+            LogOpenFailure("open-hid", $"pid=0x{best.ProductId:X4} in={best.InputReportByteLength} out={best.OutputReportByteLength}");
+            return null;
+        }
+        _lastOpenFailure = null;
+        return (device, best.ProductId);
+    }
+
+    private void LogOpenFailure(string step, string detail)
+    {
+        var msg = $"[asiahorse-umbra] connect failed step={step} {detail}";
+        if (_lastOpenFailure == msg)
+        {
+            return;
+        }
+        _lastOpenFailure = msg;
+        _infoLog(msg);
     }
 }

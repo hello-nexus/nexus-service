@@ -368,6 +368,61 @@ public class UmbraHubTests
     }
 
     [Fact]
+    public void Fe05_garbage_reply_logs_connect_failure_once_not_on_every_retry()
+    {
+        var logs = new System.Collections.Generic.List<string>();
+        using var hub = new UmbraHub(logs.Add);
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            hub.Attach(new GarbageDevice(), UmbraProtocol.ProductIdV1);
+            Assert.False(hub.Connect());
+            hub.Detach();
+        }
+
+        var line = Assert.Single(logs);
+        Assert.Contains("step=info-request", line);
+        Assert.Contains("pid=0xFE05", line);
+        Assert.Contains("DEADBEEF", line);
+    }
+
+    [Fact]
+    public void Attach_prefers_explicit_product_id_when_device_reports_zero()
+    {
+        var fake = new UmbraDeviceFake(productId: 0);
+        using var hub = new UmbraHub();
+        hub.Attach(fake, UmbraProtocol.ProductIdV1);
+
+        Assert.True(hub.Connect());
+        Assert.Equal(UmbraProtocol.ProductIdV1, hub.ProductId);
+        Assert.Equal("Asiahorse Umbra V1", hub.ModelName);
+    }
+
+    private sealed class GarbageDevice : Nexus.Service.Peripherals.Hid.IHidDevice
+    {
+        private static readonly byte[] Payload = { 0xDE, 0xAD, 0xBE, 0xEF };
+        private int _reads;
+        public int VendorId => UmbraProtocol.VendorId;
+        public int ProductId => 0;
+        public string Path => "garbage";
+        public string? Serial => null;
+        public int UsagePage => 0xFF00;
+        public int Usage => 0x01;
+        public bool SetFeature(ReadOnlySpan<byte> report) => false;
+        public bool GetFeature(Span<byte> buffer) => false;
+        public bool GetInputReport(Span<byte> buffer) => false;
+        public bool Write(ReadOnlySpan<byte> report) => true;
+        public bool SetOutputReport(ReadOnlySpan<byte> report) => false;
+        public int Read(Span<byte> buffer, int timeoutMs)
+        {
+            if (_reads++ > 0) return 0;
+            Payload.CopyTo(buffer);
+            return Payload.Length;
+        }
+        public void Dispose() { }
+    }
+
+    [Fact]
     public async Task RestartAsync_fails_without_a_connection()
     {
         using var hub = new UmbraHub();

@@ -29,16 +29,23 @@ public sealed class UmbraHub : IDisposable
     }
 
     private readonly object _lock = new();
+    private readonly Action<string> _infoLog;
     private IHidDevice? _device;
     private bool _disposed;
     private TaskCompletionSource<bool>? _reconnect;
     private int _rejectedModel = -1;
+    private string? _lastConnectFailure;
 
     private volatile bool _isConnected;
     private volatile bool _isRestarting;
     private volatile int _productId;
     private volatile UmbraSnapshot _snapshot = UmbraSnapshot.Empty;
     private long _connectEpoch;
+
+    public UmbraHub(Action<string>? infoLog = null)
+    {
+        _infoLog = infoLog ?? ServiceLog.Info;
+    }
 
     public bool IsConnected => _isConnected;
 
@@ -56,13 +63,13 @@ public sealed class UmbraHub : IDisposable
 
     public UmbraSnapshot Snapshot => _snapshot;
 
-    public void Attach(IHidDevice device)
+    public void Attach(IHidDevice device, int? productId = null)
     {
         lock (_lock)
         {
             _device?.Dispose();
             _device = device;
-            _productId = device.ProductId;
+            _productId = productId is > 0 ? productId.Value : device.ProductId;
         }
     }
 
@@ -75,13 +82,16 @@ public sealed class UmbraHub : IDisposable
             {
                 return false;
             }
-            if (Request(UmbraProtocol.EncodeInfoRequest(), UmbraProtocol.CmdInfo, ConnectReadTimeoutMs, out var infoReply) != ReplyStatus.Ok)
+            var infoStatus = Request(UmbraProtocol.EncodeInfoRequest(), UmbraProtocol.CmdInfo, ConnectReadTimeoutMs, out var infoReply, out var infoRaw);
+            if (infoStatus != ReplyStatus.Ok)
             {
+                LogConnectFailure("info-request", $"status={infoStatus} raw={Convert.ToHexString(infoRaw)}");
                 return false;
             }
             var info = UmbraProtocol.DecodeInfo(infoReply);
             if (info is null)
             {
+                LogConnectFailure("info-decode", $"raw={Convert.ToHexString(infoReply)}");
                 return false;
             }
             if (_productId == UmbraProtocol.ProductIdV2 && info.ModelCode != UmbraProtocol.ModelCode)
@@ -93,16 +103,20 @@ public sealed class UmbraHub : IDisposable
                 }
                 return false;
             }
-            if (Request(UmbraProtocol.EncodePortConfigRequest(), UmbraProtocol.CmdReadPorts, ConnectReadTimeoutMs, out var portReply) != ReplyStatus.Ok)
+            var portStatus = Request(UmbraProtocol.EncodePortConfigRequest(), UmbraProtocol.CmdReadPorts, ConnectReadTimeoutMs, out var portReply, out var portRaw);
+            if (portStatus != ReplyStatus.Ok)
             {
+                LogConnectFailure("port-request", $"status={portStatus} raw={Convert.ToHexString(portRaw)}");
                 return false;
             }
             var config = UmbraProtocol.DecodePortConfig(portReply, ignoreOutOfRangeLedCounts: _productId == UmbraProtocol.ProductIdV1);
             if (config is null)
             {
+                LogConnectFailure("port-decode", $"raw={Convert.ToHexString(portReply)}");
                 return false;
             }
             _rejectedModel = -1;
+            _lastConnectFailure = null;
             _snapshot = new UmbraSnapshot(info.DeviceId, info.Firmware, info.BootMemory, info.SelfCheck, config.Ports, config.BrightnessCap, -1, _productId);
             _isConnected = true;
             _isRestarting = false;
@@ -110,9 +124,20 @@ public sealed class UmbraHub : IDisposable
             var waiter = _reconnect;
             _reconnect = null;
             waiter?.TrySetResult(true);
-            ServiceLog.Info($"[asiahorse-umbra] connected pid=0x{_productId:X4} model={info.ModelCode} id={info.DeviceId} fw={info.Firmware} info={Convert.ToHexString(infoReply)} ports={Convert.ToHexString(portReply)}");
+            _infoLog($"[asiahorse-umbra] connected pid=0x{_productId:X4} model={info.ModelCode} id={info.DeviceId} fw={info.Firmware} info={Convert.ToHexString(infoReply)} ports={Convert.ToHexString(portReply)}");
             return true;
         }
+    }
+
+    private void LogConnectFailure(string step, string detail)
+    {
+        var msg = $"[asiahorse-umbra] connect failed step={step} pid=0x{_productId:X4} {detail}";
+        if (_lastConnectFailure == msg)
+        {
+            return;
+        }
+        _lastConnectFailure = msg;
+        _infoLog(msg);
     }
 
     // False only when the device appears gone; a read timeout is not a disconnect.
@@ -369,9 +394,13 @@ public sealed class UmbraHub : IDisposable
         }
     }
 
-    private ReplyStatus Request(byte[] frame, byte cmd, int timeoutMs, out byte[] reply)
+    private ReplyStatus Request(byte[] frame, byte cmd, int timeoutMs, out byte[] reply) =>
+        Request(frame, cmd, timeoutMs, out reply, out _);
+
+    private ReplyStatus Request(byte[] frame, byte cmd, int timeoutMs, out byte[] reply, out byte[] lastRaw)
     {
         reply = Array.Empty<byte>();
+        lastRaw = Array.Empty<byte>();
         if (!_device!.Write(UmbraProtocol.ToReport(frame)))
         {
             return ReplyStatus.Gone;
@@ -388,6 +417,7 @@ public sealed class UmbraHub : IDisposable
             {
                 return ReplyStatus.Timeout;
             }
+            lastRaw = buf.AsSpan(0, n).ToArray();
             var normalized = UmbraProtocol.Normalize(buf.AsSpan(0, n));
             if (UmbraProtocol.IsReplyTo(normalized, cmd))
             {
