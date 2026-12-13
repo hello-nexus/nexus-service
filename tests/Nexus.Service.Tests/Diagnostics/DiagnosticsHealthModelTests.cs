@@ -302,7 +302,15 @@ public class DiagnosticsHealthModelTests
     [Fact]
     public void Cooling_BlockedAmdFan_ProducesWatchComponent_WithBreadcrumb_AndNeverReportsOkOverall()
     {
-        var guard = new Nexus.Service.Cooling.AdlxCrashGuardInfo("this-boot", 1, "1.5.0.124#9007201353795546", "b1", "set:SetFanTuningStates");
+        var guard = new Nexus.Service.Cooling.AdlxCrashGuardInfo(
+            "this-boot",
+            1,
+            "1.5.0.124#9007201353795546",
+            "b1",
+            "set:SetFanTuningStates",
+            LhmGpuPollInFlight: false,
+            LastOperationUtc: T0.AddSeconds(-6),
+            LastOperationAgeMs: 6_000);
         var cooling = new CoolingStallSnapshot(true, new List<CoolingStallDevice>
         {
             new("/gpu-amd/5/control/0", "GPU Fan", "fan", 781, 15, CoolingStallStatuses.Blocked, T0, Nexus.Service.Models.Cooling.FanControlBlocks.AmdDriverUnavailable),
@@ -317,7 +325,11 @@ public class DiagnosticsHealthModelTests
         Assert.Equal("cooling.fanControlUnavailable", reason.Code);
         Assert.DoesNotContain("ADLX", reason.Summary, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("lastOp=set:SetFanTuningStates", reason.Detail);
+        Assert.Contains("gpuPollInFlight=false", reason.Detail);
+        Assert.Contains("lastOpAge=6s", reason.Detail);
         Assert.Equal("set:SetFanTuningStates", reason.Params?["lastOp"]);
+        Assert.Equal("false", reason.Params?["gpuPollInFlight"]);
+        Assert.Equal("6s", reason.Params?["lastOpAge"]);
         Assert.Equal(HealthStatuses.Watch, result.Overall);
     }
 

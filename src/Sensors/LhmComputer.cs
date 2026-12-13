@@ -751,6 +751,24 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                         hw.Update();
                     }
                 }
+                else if (hw.HardwareType == HardwareType.GpuAmd)
+                {
+                    // Serialize LHM's ADL2 polling against ADLX fan calls in the same process.
+                    var waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                    lock (Nexus.Service.Cooling.AdlxGpuFans.Sync)
+                    {
+                        Nexus.Service.Cooling.AdlxSync.RecordWait(isLhm: true, waitStart);
+                        Nexus.Service.Cooling.AdlxBreadcrumb.SetLhmGpuPollInFlight(true);
+                        try
+                        {
+                            hw.Update();
+                        }
+                        finally
+                        {
+                            Nexus.Service.Cooling.AdlxBreadcrumb.SetLhmGpuPollInFlight(false);
+                        }
+                    }
+                }
                 else
                 {
                     hw.Update();

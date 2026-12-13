@@ -449,6 +449,17 @@ public sealed class DiagnosticsHealthModel
                         detailParts.Add($"lastOp={guard.LastOperation}");
                         blockParams["lastOp"] = guard.LastOperation;
                     }
+                    if (guard.LhmGpuPollInFlight is bool gpuPollInFlight)
+                    {
+                        detailParts.Add($"gpuPollInFlight={(gpuPollInFlight ? "true" : "false")}");
+                        blockParams["gpuPollInFlight"] = gpuPollInFlight ? "true" : "false";
+                    }
+                    if (guard.LastOperationAgeMs is long lastOpAgeMs)
+                    {
+                        var ageText = Nexus.Service.Cooling.AdlxBreadcrumb.FormatAge(lastOpAgeMs);
+                        detailParts.Add($"lastOpAge={ageText}");
+                        blockParams["lastOpAge"] = ageText;
+                    }
                     if (!string.IsNullOrEmpty(guard.DriverKey))
                     {
                         detailParts.Add($"driverKey={guard.DriverKey}");
