@@ -57,7 +57,6 @@ public class ConflictPillarFilterTests
     [InlineData("lian-li-l-connect", "lianli")]
     [InlineData("lian-li-l-connect", "lianli-wireless")]
     [InlineData("nzxt-cam", "nzxt-kraken")]
-    [InlineData("asiahorse-umbra", "asiahorse-umbra")]
     public void ASecondaryPillarWithHandlers_CompetesOnlyWhileOneOfThemIsInUse(string id, string handler)
     {
         Assert.True(ConflictAppCatalog.Competes(App(id), true, false));
@@ -66,12 +65,31 @@ public class ConflictPillarFilterTests
         Assert.False(ConflictAppCatalog.Competes(App(id), false, false, null, h => true));
     }
 
-    [Fact]
-    public void NzxtKrakenLighting_CompetesWithCoolingOnlyWhileTheKrakenIsInUse()
+    [Theory]
+    [InlineData("asiahorse-umbra", "asiahorse-umbra")]
+    [InlineData("nzxt-kraken", "nzxt-kraken")]
+    [InlineData("tryx-kanali", "tryx")]
+    [InlineData("zmatrices", "zmatrices-lcd")]
+    [InlineData("zmatrices", "zmatrices-max-e87")]
+    [InlineData("deepcool", "deepcool-mystique")]
+    [InlineData("elgato-stream-deck", "streamdeck")]
+    public void DedicatedDeviceApps_CompeteOnlyWhileAHandlerIsInUse(string id, string handler)
     {
-        Assert.True(ConflictAppCatalog.Competes(App("nzxt-kraken"), false, true));
-        Assert.False(ConflictAppCatalog.Competes(App("nzxt-kraken"), true, false, null, h => false));
-        Assert.True(ConflictAppCatalog.Competes(App("nzxt-kraken"), true, false, null, h => h == "nzxt-kraken"));
+        var def = App(id);
+        Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true));
+        Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, null, _ => false));
+        Assert.True(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, null, h => h == handler));
+    }
+
+    [Fact]
+    public void NzxtKraken_CompetesOnCoolingOrLightingOnlyWhileInUse()
+    {
+        var def = App("nzxt-kraken");
+        Assert.False(ConflictAppCatalog.Competes(def, false, true));
+        Assert.False(ConflictAppCatalog.Competes(def, false, true, null, _ => false));
+        Assert.True(ConflictAppCatalog.Competes(def, false, true, null, h => h == "nzxt-kraken"));
+        Assert.False(ConflictAppCatalog.Competes(def, true, false, null, _ => false));
+        Assert.True(ConflictAppCatalog.Competes(def, true, false, null, h => h == "nzxt-kraken"));
     }
 
     [Fact]
