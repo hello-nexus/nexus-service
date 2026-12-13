@@ -3469,6 +3469,17 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetConflictsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetUpdateStatusTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetMemoryInfoTool>();
+        services.AddSingleton(sp =>
+        {
+            var monitor = sp.GetRequiredService<Nexus.Service.Activity.ProcessMonitor>();
+            return new Nexus.Service.Lighting.AppTargetResolver(
+                sp.GetService<Nexus.Service.Games.GameCatalog>(),
+                () => monitor.GetProcesses().Select(p => p.Name).ToList(),
+                monitor.ResolveExecutablePath);
+        });
+        services.AddSingleton<Nexus.Service.Lighting.AppLightingPresetService>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetAppPaletteTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.CreateAppLightingPresetTool>();
 
         // History and action tools
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetIncidentsTool>();

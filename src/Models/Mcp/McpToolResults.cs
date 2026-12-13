@@ -115,6 +115,48 @@ public sealed class McpSetBrightnessResult
     public int Percent { get; set; }
 }
 
+/// <summary>One dominant icon color. Hue, saturation and value are on the 0 to 1 color wheel scale.</summary>
+public sealed class McpPaletteColor
+{
+    public string Hex { get; set; } = "";
+    public float Hue { get; set; }
+    public float Saturation { get; set; }
+    public float Value { get; set; }
+    /// <summary>Share of the icon's opaque pixels the color covers, 0 to 1.</summary>
+    public float Share { get; set; }
+}
+
+/// <summary>A ready-to-use look for create_app_lighting_preset: an effect and its parameters.</summary>
+public sealed class McpPaletteLook
+{
+    public string Name { get; set; } = "";
+    public string Effect { get; set; } = "";
+    public Dictionary<string, float> Params { get; set; } = new();
+}
+
+/// <summary>Payload for the get_app_palette MCP tool.</summary>
+public sealed class McpAppPaletteResult
+{
+    public string App { get; set; } = "";
+    public string ProcessName { get; set; } = "";
+    public List<McpPaletteColor> Colors { get; set; } = new();
+    public List<McpPaletteLook> Looks { get; set; } = new();
+}
+
+/// <summary>Payload for the create_app_lighting_preset MCP tool.</summary>
+public sealed class McpCreateAppLightingPresetResult
+{
+    public string PresetId { get; set; } = "";
+    public string Preset { get; set; } = "";
+    public string App { get; set; } = "";
+    public string ProcessName { get; set; } = "";
+    public string Effect { get; set; } = "";
+    /// <summary>The preset active before, reactivated so the global look is unchanged.</summary>
+    public string? PreviousPreset { get; set; }
+    /// <summary>True when the current look was saved as a Default preset first, since none was active.</summary>
+    public bool SavedDefault { get; set; }
+}
+
 /// <summary>Payload for the stop_lighting MCP tool.</summary>
 public sealed class McpStopLightingResult
 {

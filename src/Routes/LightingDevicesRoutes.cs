@@ -563,64 +563,17 @@ public static partial class DevicesRoutes
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
             }
-            bool capped = false;
-            bool fresh = false;
-            Nexus.Service.Persistence.LayoutPreset? created = null;
-            store.Update(s =>
-            {
-                if (s.Lighting.LayoutPresets.Count >= 10)
-                {
-                    capped = true;
-                    return;
-                }
-                // With no preset active, fresh would discard the only copy of the live look.
-                fresh = body.Fresh && s.Lighting.LayoutPresets.Exists(p => p.Id == s.Lighting.ActiveLayoutPresetId);
-                var id = Guid.NewGuid().ToString("n");
-                created = new Nexus.Service.Persistence.LayoutPreset
-                {
-                    Id = id,
-                    Name = body.Name,
-                    Layouts = DeepCopyLayouts(s.Lighting.DeviceLayouts),
-                    Look = Nexus.Service.Lighting.LightingPresetLooks.Capture(
-                        fresh ? new Nexus.Service.Persistence.LightingSettings() : s.Lighting),
-                    SceneView = CopySceneView(s.Lighting.SceneView),
-                };
-                CaptureDeviceSlices(s, created);
-                if (fresh)
-                {
-                    // Unsaved pins and prefs live only in the settings, so the outgoing preset takes them before the reset.
-                    CaptureDeviceSlices(s, s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId)!);
-                    // A fresh LightingSettings has no template bundles, which captures slot -1 and would keep the user's selected slot.
-                    created.Look!.AnimateSlot = 0;
-                    created.Look.StaticSlot = 0;
-                    created.DevicePins = new();
-                    // Color order is a wiring correction, so it survives the reset.
-                    created.DevicePrefs = new();
-                    foreach (var kv in s.Devices.LightingDevicePrefs)
-                    {
-                        if (kv.Value?.ColorOrder is { } order)
-                        {
-                            created.DevicePrefs[kv.Key] = new Nexus.Service.Persistence.LightingDevicePreference { ColorOrder = order };
-                        }
-                    }
-                }
-                s.Lighting.LayoutPresets.Add(created);
-                // Fresh keeps the old active id until ActivateLayoutPreset sets it with the look, so no live mirror lands in between.
-                if (!fresh)
-                {
-                    s.Lighting.ActiveLayoutPresetId = id;
-                }
-            });
-            if (capped)
+            var created = CreateLayoutPreset(store, body.Name, body.Fresh, out var fresh);
+            if (created is null)
             {
                 return Results.Json(
-                    ApiResponse.Fail("Layout preset cap of 10 reached"),
+                    ApiResponse.Fail($"Layout preset cap of {MaxLayoutPresets} reached"),
                     Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse,
                     statusCode: 400);
             }
             if (fresh)
             {
-                if (!ActivateLayoutPreset(created!.Id, store, hub, lightingProvider, lighting, bridge, smart, engine))
+                if (!ActivateLayoutPreset(created.Id, store, hub, lightingProvider, lighting, bridge, smart, engine))
                 {
                     return Results.Json(
                         ApiResponse.Fail("Layout preset not found"),
@@ -629,7 +582,7 @@ public static partial class DevicesRoutes
                 }
             }
             return Results.Json(
-                new CreateLayoutPresetResponse { Preset = ToDto(created!), ActiveId = created!.Id },
+                new CreateLayoutPresetResponse { Preset = ToDto(created), ActiveId = created.Id },
                 Nexus.Service.Serialization.AppJsonContext.Default.CreateLayoutPresetResponse);
         });
 
@@ -689,41 +642,7 @@ public static partial class DevicesRoutes
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Activity.IShortcutsProvider shortcuts) =>
         {
-            // Resolution is a helper round trip on Windows; run it before
-            // taking the store's update lock.
-            // Previously resolved names, to fall back on. Resolution can fail
-            // transiently (a helper RPC timeout) and the Windows provider caches
-            // an empty result, so a re-save must not downgrade a good name.
-            var known = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var preset in SnapshotPresets(store.Load()))
-            {
-                if (preset.Apps is null) continue;
-                foreach (var b in preset.Apps)
-                {
-                    if (b.ProcessName.Length > 0) known[b.Id] = b.ProcessName;
-                }
-            }
-
-            var resolved = new List<Nexus.Service.Persistence.PresetAppBinding>();
-            foreach (var app in body.Apps)
-            {
-                if (string.IsNullOrWhiteSpace(app.Id)
-                    || resolved.Exists(r => string.Equals(r.Id, app.Id, StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-                var processName = ResolveBindingProcessName(app.Id, shortcuts);
-                if (processName.Length == 0 && known.TryGetValue(app.Id, out var previous))
-                {
-                    processName = previous;
-                }
-                resolved.Add(new Nexus.Service.Persistence.PresetAppBinding
-                {
-                    Id = app.Id,
-                    Name = app.Name,
-                    ProcessName = processName,
-                });
-            }
+            var resolved = ResolveBindings(store, shortcuts, body.Apps);
 
             var existing = SnapshotPresets(store.Load());
             if (existing.Find(p => p.Id == id) is null)
@@ -734,49 +653,21 @@ public static partial class DevicesRoutes
                     statusCode: 404);
             }
 
-            // An app triggers exactly one preset, so a request that would take
-            // one off another preset is refused rather than silently moved -
-            // the client turns this into a message naming the owning preset.
-            // Matched on the resolved process name as well as the id: the same
-            // app can be picked off the running list (proc:<name>) or the
-            // installed list (a shortcut id).
-            foreach (var other in existing)
+            if (FindAppConflict(existing, id, resolved) is { } conflict)
             {
-                if (other.Id == id || other.Apps is null)
-                {
-                    continue;
-                }
-                foreach (var taken in other.Apps)
-                {
-                    var clash = resolved.Find(r =>
-                        string.Equals(r.Id, taken.Id, StringComparison.OrdinalIgnoreCase)
-                        || (r.ProcessName.Length > 0
-                            && string.Equals(r.ProcessName, taken.ProcessName, StringComparison.Ordinal)));
-                    if (clash is not null)
+                return Results.Json(
+                    new PresetAppConflictResponse
                     {
-                        return Results.Json(
-                            new PresetAppConflictResponse
-                            {
-                                Error = true,
-                                Msg = "app_already_bound",
-                                AppName = clash.Name,
-                                PresetName = other.Name,
-                            },
-                            Nexus.Service.Serialization.AppJsonContext.Default.PresetAppConflictResponse,
-                            statusCode: 409);
-                    }
-                }
+                        Error = true,
+                        Msg = "app_already_bound",
+                        AppName = conflict.App.Name,
+                        PresetName = conflict.Owner.Name,
+                    },
+                    Nexus.Service.Serialization.AppJsonContext.Default.PresetAppConflictResponse,
+                    statusCode: 409);
             }
 
-            store.Update(s =>
-            {
-                var preset = s.Lighting.LayoutPresets.Find(p => p.Id == id);
-                if (preset is null)
-                {
-                    return;
-                }
-                preset.Apps = resolved;
-            });
+            SetPresetApps(store, id, resolved);
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse);
         });
 

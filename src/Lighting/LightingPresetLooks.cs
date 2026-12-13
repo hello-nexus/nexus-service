@@ -41,6 +41,48 @@ public static class LightingPresetLooks
         };
     }
 
+    /// <summary>The live look with one effect swapped in, built without starting it: what the live selection
+    /// would hold after <paramref name="start"/> ran. A preset made from it never touches the live look or the
+    /// user's saved state for that effect.</summary>
+    public static LightingPresetLook ForStart(LightingSettings lighting, Nexus.Service.Models.Lighting.AnimateHeadlessStart start)
+    {
+        var look = Capture(lighting);
+        var key = start.Effect ?? "";
+        var state = new AnimateEffectState
+        {
+            Speed = start.Speed,
+            Intensity = start.Intensity > 0 ? start.Intensity : 1f,
+            Hue = start.Hue,
+            Colorize = start.Colorize,
+            Saturation = start.Saturation,
+            Contrast = start.Contrast,
+            Params = new Dictionary<string, float>(),
+            Sensors = SensorBinding.CopyMap(start.Sensors),
+        };
+        foreach (var p in start.Params)
+        {
+            state.Params[p.Name] = p.Value;
+        }
+        var templates = lighting.Animate?.Templates;
+        if (StaticEffectCatalog.Contains(key))
+        {
+            // Static looks hold still, so the saved speed does not apply.
+            state.Speed = 0;
+            look.Sync = "static";
+            look.StaticEffect = key;
+            look.StaticColor = null;
+            look.StaticState = state;
+            look.StaticSlot = SelectedSlot(templates, key);
+            return look;
+        }
+        look.Sync = key;
+        look.AnimateEffect = key;
+        look.AnimateSimple = start.Simple;
+        look.AnimateState = state;
+        look.AnimateSlot = SelectedSlot(templates, key);
+        return look;
+    }
+
     /// <summary>Mirror the live selection into the active preset. No-op when no
     /// preset is selected or the id no longer resolves.</summary>
     public static void CaptureIntoActive(NexusSettings settings)

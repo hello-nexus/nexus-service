@@ -423,6 +423,25 @@ public sealed class GameCatalog : IGameInstallLocator
         return false;
     }
 
+    /// <summary>The identity a game key resolved from, for callers that need its display name.</summary>
+    public bool TryGetIdentity(string gameKey, out GameIdentity identity)
+    {
+        IReadOnlyList<(string DirKey, GameIdentity Game)> snapshot;
+        lock (_lock) { snapshot = _resolveIndex; }
+
+        foreach (var (_, game) in snapshot)
+        {
+            if (string.Equals(game.GameKey, gameKey, StringComparison.Ordinal))
+            {
+                identity = game;
+                return true;
+            }
+        }
+
+        identity = null!;
+        return false;
+    }
+
     public void RefreshNow()
     {
         var candidates = InstalledGameCollectors.CollectAll(_logger);

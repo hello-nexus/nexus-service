@@ -232,7 +232,7 @@ public sealed class GameArtResolver : IGameArtResolver
         && (exe == folder || folder.StartsWith(exe, StringComparison.Ordinal) || exe.StartsWith(folder, StringComparison.Ordinal));
 
     /// <summary>Executables at or above the shallowest depth that has any, so a top-level binary is never outranked by one buried in a subfolder.</summary>
-    private static List<string> FindExecutables(string root, int maxDepth)
+    internal static List<string> FindExecutables(string root, int maxDepth)
     {
         var level = new List<string> { root };
         for (var depth = 0; depth <= maxDepth && level.Count > 0; depth++)

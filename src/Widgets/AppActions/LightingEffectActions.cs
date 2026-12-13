@@ -111,30 +111,7 @@ public static class LightingEffectActions
                 return Task.FromResult<JsonElement?>(PinEffect(services, store, targets, key, values));
             }
 
-            var l = services.GetRequiredService<ILightingProvider>();
-            // The effect's saved look, then the caller's values over it, so an app that sets only
-            // the hue keeps the user's own tuning for everything else.
-            var start = AnimateTemplateDefaults.SavedStart(store.Load().Lighting, key);
-            foreach (var (name, value) in values)
-            {
-                if (BaseFields.ContainsKey(name))
-                {
-                    switch (name)
-                    {
-                        case "speed": start.Speed = (int)MathF.Round(value * 50f); break;
-                        case "hue": start.Hue = value; break;
-                        case "colorize": start.Colorize = value; break;
-                        case "saturation": start.Saturation = value; break;
-                        default: start.Contrast = value; break;
-                    }
-                    continue;
-                }
-                var glsl = "u_" + name;
-                start.Params.RemoveAll(p => p.Name == glsl);
-                start.Params.Add(new ShaderParam { Name = glsl, Value = value });
-            }
-            start.Persist = true;
-            l.StartAnimate(start);
+            StartGlobalEffect(store, services.GetRequiredService<ILightingProvider>(), key, values);
             BroadcastLighting(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: key));
         }, AppActionTier.Phone);
@@ -232,6 +209,41 @@ public static class LightingEffectActions
         return LightingDeviceActions.ApplyPin(services, targets, pin, key);
     }
 
+    /// <summary>Starts the effect across every synced device: its saved look, then the caller's values over it,
+    /// so an app that sets only the hue keeps the user's own tuning for everything else.</summary>
+    internal static void StartGlobalEffect(IConfigStore store, ILightingProvider l, string key, List<KeyValuePair<string, float>> values)
+    {
+        var start = BuildGlobalStart(store.Load().Lighting, key, values);
+        start.Persist = true;
+        l.StartAnimate(start);
+    }
+
+    /// <summary>The effect's saved look with the caller's values over it, ready to start.</summary>
+    internal static Nexus.Service.Models.Lighting.AnimateHeadlessStart BuildGlobalStart(
+        LightingSettings lighting, string key, List<KeyValuePair<string, float>> values)
+    {
+        var start = AnimateTemplateDefaults.SavedStart(lighting, key);
+        foreach (var (name, value) in values)
+        {
+            if (BaseFields.ContainsKey(name))
+            {
+                switch (name)
+                {
+                    case "speed": start.Speed = (int)MathF.Round(value * 50f); break;
+                    case "hue": start.Hue = value; break;
+                    case "colorize": start.Colorize = value; break;
+                    case "saturation": start.Saturation = value; break;
+                    default: start.Contrast = value; break;
+                }
+                continue;
+            }
+            var glsl = "u_" + name;
+            start.Params.RemoveAll(p => p.Name == glsl);
+            start.Params.Add(new ShaderParam { Name = glsl, Value = value });
+        }
+        return start;
+    }
+
     /// <summary>Built-in effect keys are lowercase; a custom key matches exactly as stored. Same
     /// resolution the Deck rgbEffect action applies, plus the retired-key aliases.</summary>
     internal static string NormalizeKey(string raw)
@@ -297,7 +309,7 @@ public static class LightingEffectActions
 
     /// <summary>The caller's <c>params</c> object as app-side name to value, clamped into the effect's
     /// declared range. A name the effect does not declare, or a value that is not a finite number, is a problem.</summary>
-    private static List<KeyValuePair<string, float>> ReadValues(
+    internal static List<KeyValuePair<string, float>> ReadValues(
         Dictionary<string, JsonElement>? args, IReadOnlyDictionary<string, ShaderParamSpec> specs, string key, out string? problem)
     {
         problem = null;

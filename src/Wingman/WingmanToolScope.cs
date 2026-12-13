@@ -16,9 +16,9 @@ public static class WingmanToolScope
         "get_system_overview", "get_sensors", "get_cooling_state", "get_lighting_state", "list_profiles",
         "get_system_specs", "list_device_settings", "get_health", "get_storage_health", "get_gpu_health", "get_conflicts", "get_update_status",
         "get_incidents", "get_temperature_history", "get_history_summary", "query_sensor_history", "query_events",
-        "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time", "get_scan_findings",
+        "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time", "get_scan_findings", "get_app_palette",
         // Writes
-        "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario",
+        "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_app_lighting_preset",
         "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "nexus_action",
         // Widget authoring: advertised only while the active provider supports authoring
         "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget", "render_widget",
@@ -63,6 +63,8 @@ public static class WingmanToolScope
         ["set_brightness"] = "Sets the master brightness cap for every synced RGB device, in percent. For one device (keyboard, mouse, monitor) use set_device_setting.",
         ["list_device_settings"] = "Settings Nexus itself can change on each connected device (keyboard brightness and effect, per-device brightness, monitor brightness): id, field, range or options, current value. Call before set_device_setting. Not held in a vendor app.",
         ["set_device_setting"] = "Sets one device setting by device id and field from list_device_settings, e.g. keyboard brightness 20. Value is a number, true/false or a listed option.",
+        ["get_app_palette"] = "Dominant colors of a game's or app's icon (game: gameKey from get_game_sessions, or process: exact name from get_top_apps) plus 2 to 3 gradient looks to pass to create_app_lighting_preset.",
+        ["create_app_lighting_preset"] = "Lighting that turns on while one game or app has focus and reverts after; the current look is untouched. app: gameKey or process name, effect and params from a get_app_palette look. Errors if the app already has a preset or the limit is reached.",
         ["stop_lighting"] = "Stops every lighting effect and turns the LEDs off.",
         ["apply_lighting_scenario"] = "Starts a shipped animated effect on every synced RGB device. For one flat color use set_static_color.",
         ["get_widget_authoring_guide"] = "Runtime contract, components, hooks, manifest fields, capability rules and examples for writing a widget. Call before create_widget. Pass section for the extra parts the core lists (shapes, icons, actions).",

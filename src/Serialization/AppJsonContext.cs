@@ -1727,6 +1727,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(McpDeviceSettingsListResult))]
 [JsonSerializable(typeof(McpSetDeviceSettingResult))]
 [JsonSerializable(typeof(McpStopLightingResult))]
+[JsonSerializable(typeof(McpAppPaletteResult))]
+[JsonSerializable(typeof(McpCreateAppLightingPresetResult))]
 [JsonSerializable(typeof(McpProfileListResult))]
 [JsonSerializable(typeof(McpProfileSummary))]
 [JsonSerializable(typeof(List<McpProfileSummary>))]
