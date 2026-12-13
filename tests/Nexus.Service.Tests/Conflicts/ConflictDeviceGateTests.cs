@@ -155,7 +155,7 @@ public class ConflictDeviceGateTests
     [Fact]
     public void UmbraV2ArrivingMidSession_UnderDefaultSettings_DoesNotEndOutsideAnExistingEndWindow()
     {
-        // Default settings: AutoKillConflictsAtStartup = true, EndConflictsOnLaunch = false.
+        // Default settings: startup shutdown on, end-on-launch off.
         var store = OnboardedStore(endOnLaunch: false);
         var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
 

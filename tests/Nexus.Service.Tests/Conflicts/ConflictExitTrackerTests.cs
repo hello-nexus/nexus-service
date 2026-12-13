@@ -232,7 +232,7 @@ public class ConflictExitRecoveryTickTests
         var recovery = new ConflictExitRecovery(detector, () => true, () => restarts++);
 
         recovery.Tick(0);
-        // Hub unplugged or Nexus Control turned off: gone from GetConflicts, still running in GetAllRunning.
+        // Hub unplugged: gone from GetConflicts, still running in GetAllRunning.
         detector.Conflicts = Array.Empty<DetectedConflict>();
         recovery.Tick(1_000);
         recovery.Tick(1_000 + Debounce * 2);
