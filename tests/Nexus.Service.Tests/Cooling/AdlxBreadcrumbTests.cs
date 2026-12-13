@@ -5,6 +5,7 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Cooling;
 
+[Collection("AdlxGuardStaticState")]
 public sealed class AdlxBreadcrumbTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"adlx-crumb-test-{Guid.NewGuid():N}");
@@ -107,5 +108,47 @@ public sealed class AdlxBreadcrumbTests : IDisposable
         Assert.Equal("12s", AdlxBreadcrumb.FormatAge(12_300));
         Assert.Equal("2m05s", AdlxBreadcrumb.FormatAge(125_000));
         Assert.Equal("1h03m", AdlxBreadcrumb.FormatAge(3_780_000));
+    }
+
+    [Fact]
+    public void Stale_inactive_breadcrumb_does_not_overwrite_crash_op()
+    {
+        const string key = "1.5.0.124#9007201353795546";
+        AdlxInitGuard.Configure(_dir, key, "b1");
+        using (AdlxInitGuard.Scope("SetDuty"))
+        {
+            AdlxBreadcrumb.WriteOp("set:SetFanTuningStates");
+        }
+        // Scope exited cleanly so MMF Active == 0; now simulate a crash in a later unmapped Arm call.
+        AdlxInitGuard.Arm(_dir, key, "b1", "Create");
+        AdlxInitGuard.ResetScopes();
+
+        Assert.Equal(AdlxInitGuard.Latch.ThisBoot, AdlxInitGuard.Latched(_dir, key, "b1"));
+        var diag = AdlxInitGuard.CurrentDiagnostics();
+        Assert.NotNull(diag);
+        Assert.Equal("Create", diag.LastOperation);
+        Assert.Null(diag.LhmGpuPollInFlight);
+        Assert.Null(diag.LastOperationUtc);
+    }
+
+    [Fact]
+    public void Active_breadcrumb_from_different_boot_does_not_overwrite_crash_op()
+    {
+        const string key = "1.5.0.124#9007201353795546";
+        // Leave an active breadcrumb from an earlier boot b0.
+        AdlxBreadcrumb.Configure(_dir, "b0");
+        AdlxBreadcrumb.EnterScope("SetDuty");
+        AdlxBreadcrumb.WriteOp("set:SetFanTuningStates");
+        AdlxBreadcrumb.Reset();
+
+        // Now boot b1 crashes inside Create without re-mapping the breadcrumb.
+        AdlxInitGuard.Arm(_dir, key, "b1", "Create");
+
+        Assert.Equal(AdlxInitGuard.Latch.ThisBoot, AdlxInitGuard.Latched(_dir, key, "b1"));
+        var diag = AdlxInitGuard.CurrentDiagnostics();
+        Assert.NotNull(diag);
+        Assert.Equal("Create", diag.LastOperation);
+        Assert.Null(diag.LhmGpuPollInFlight);
+        Assert.Null(diag.LastOperationUtc);
     }
 }

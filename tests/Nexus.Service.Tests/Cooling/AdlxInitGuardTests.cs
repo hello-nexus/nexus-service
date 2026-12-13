@@ -5,6 +5,7 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Cooling;
 
+[Collection("AdlxGuardStaticState")]
 public sealed class AdlxInitGuardTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"adlx-guard-test-{Guid.NewGuid():N}");

@@ -108,7 +108,12 @@ internal static class AdlxInitGuard
 
     private static State? EnrichFromBreadcrumb(State? dead, AdlxBreadcrumbSnapshot? crumb)
     {
-        if (dead is not { } d || crumb is not { } c)
+        if (dead is not { } d || crumb is not { } c || !c.Active)
+        {
+            return dead;
+        }
+        var expectedBootHash = AdlxBreadcrumb.ComputeBootHash(d.Boot);
+        if (c.BootHash != 0 && expectedBootHash != 0 && c.BootHash != expectedBootHash)
         {
             return dead;
         }
@@ -303,7 +308,7 @@ internal static class AdlxInitGuard
         _scopeKey = key ?? "";
         _scopeBoot = boot;
         _enabled = true;
-        AdlxBreadcrumb.Configure(dir);
+        AdlxBreadcrumb.Configure(dir, boot);
     }
 
     /// <summary>Records the ADLX operation currently in flight inside an active <see cref="Scope"/>. Caller holds <c>AdlxGpuFans.Sync</c>.</summary>

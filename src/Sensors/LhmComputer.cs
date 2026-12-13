@@ -203,7 +203,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 {
                     // A mutex abandoned by an earlier OpenRGB child would otherwise be adopted by this process for good.
                     SmbusMutexReclaimer.Reclaim("before sensor open");
-                    _computer.Open();
+                    // Serialize ADL2_Main_Control_Create against ADLX initialization.
+                    lock (Nexus.Service.Cooling.AdlxGpuFans.Sync)
+                    {
+                        _computer.Open();
+                    }
                     _opened = true;
                     LogMissingAmdTemperatureSensors();
                     SuperIoDeadChipWatch.Shared.Arm("startup");
@@ -952,9 +956,27 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             ServiceLog.Warn("[lhm] power monitor update still running at shutdown; skipping Computer.Close so shutdown completes");
         }
         // Close can block on the driver a wedged walk is stuck in, and a service that never stops stays down.
-        else if (!LhmWalkWatch.TryRunWhenIdle(_updateLock, CloseWalkWait, _computer.Close))
+        else if (!LhmWalkWatch.TryRunWhenIdle(_updateLock, CloseWalkWait, CloseUnderAdlxGate))
         {
             ServiceLog.Warn("[resume] LHM walk still running at shutdown; skipping Computer.Close so shutdown completes");
+        }
+    }
+
+    // Serialize ADL2_Main_Control_Destroy inside Computer.Close against ADLX calls; bounded wait matches the wedged-walk guard.
+    private void CloseUnderAdlxGate()
+    {
+        if (!Monitor.TryEnter(Nexus.Service.Cooling.AdlxGpuFans.Sync, CloseWalkWait))
+        {
+            ServiceLog.Warn("[lhm] ADLX call still running at shutdown; skipping Computer.Close so shutdown completes");
+            return;
+        }
+        try
+        {
+            _computer.Close();
+        }
+        finally
+        {
+            Monitor.Exit(Nexus.Service.Cooling.AdlxGpuFans.Sync);
         }
     }
 }

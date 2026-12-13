@@ -12,14 +12,15 @@ internal readonly record struct AdlxBreadcrumbSnapshot(
     string Operation,
     bool LhmGpuPollInFlight,
     long TimestampUtcMs,
-    bool Active);
+    bool Active,
+    ulong BootHash = 0);
 
 /// <summary>
-/// Per-call ADLX crash breadcrumb backed by a 256-byte memory-mapped file.
+/// Per-call ADLX crash breadcrumb backed by a memory-mapped file.
 /// Writes are plain memory stores into the mapped page (no per-call file I/O syscalls) so
-/// an uncatchable native abort (0xC0000409) leaves the exact sub-operation, LHM GPU poll state,
+/// an uncatchable native abort leaves the exact sub-operation, LHM GPU poll state,
 /// and UTC timestamp in the OS page cache for the next startup.
-/// Only static operation names, a boolean flag, and a UTC millisecond timestamp are ever stored
+/// Only static operation names, a boolean flag, a boot hash, and a UTC timestamp are stored
 /// (no tokens, user names, paths, or personal data).
 /// </summary>
 internal static unsafe class AdlxBreadcrumb
@@ -38,33 +39,42 @@ internal static unsafe class AdlxBreadcrumb
     private const int OpLengthOffset = 24;
     private const int OpOffset = 28;
     private const int MaxOpBytes = 128;
+    private const int BootHashOffset = 160; // 8-byte aligned for ARM64 Volatile.Write<ulong>
 
     private static readonly object MapLock = new();
     private static string? _mappedDir;
+    private static ulong _mappedBootHash;
     private static MemoryMappedFile? _mmf;
     private static MemoryMappedViewAccessor? _view;
     private static byte* _ptr;
     private static int _lhmInFlight;
 
     /// <summary>Maps <see cref="FileName"/> under <paramref name="dir"/> for subsequent zero-syscall writes.</summary>
-    internal static void Configure(string dir)
+    internal static void Configure(string dir, string? boot = null)
     {
         if (string.IsNullOrWhiteSpace(dir))
         {
             return;
         }
+        var bootHash = ComputeBootHash(boot);
         lock (MapLock)
         {
             if (string.Equals(_mappedDir, dir, StringComparison.Ordinal) && _ptr is not null)
             {
+                if (_mappedBootHash != bootHash)
+                {
+                    _mappedBootHash = bootHash;
+                    Volatile.Write(ref *(ulong*)(_ptr + BootHashOffset), bootHash);
+                }
                 return;
             }
             DisposeLocked();
+            FileStream? stream = null;
             try
             {
                 Directory.CreateDirectory(dir);
                 var path = Path.Combine(dir, FileName);
-                var stream = new FileStream(
+                stream = new FileStream(
                     path,
                     FileMode.OpenOrCreate,
                     FileAccess.ReadWrite,
@@ -80,11 +90,13 @@ internal static unsafe class AdlxBreadcrumb
                     access: MemoryMappedFileAccess.ReadWrite,
                     inheritability: HandleInheritability.None,
                     leaveOpen: false);
+                stream = null; // owned by _mmf now
                 _view = _mmf.CreateViewAccessor(0, FileSize, MemoryMappedFileAccess.ReadWrite);
                 byte* raw = null;
                 _view.SafeMemoryMappedViewHandle.AcquirePointer(ref raw);
                 _ptr = raw + _view.PointerOffset;
                 _mappedDir = dir;
+                _mappedBootHash = bootHash;
 
                 // Initialize header and clear stale Active flag from any earlier run.
                 new Span<byte>(_ptr, FileSize).Clear();
@@ -92,9 +104,11 @@ internal static unsafe class AdlxBreadcrumb
                 Volatile.Write(ref *(uint*)(_ptr + VersionOffset), Version);
                 Volatile.Write(ref *(int*)(_ptr + LhmInFlightOffset), Volatile.Read(ref _lhmInFlight));
                 Volatile.Write(ref *(int*)(_ptr + ActiveOffset), 0);
+                Volatile.Write(ref *(ulong*)(_ptr + BootHashOffset), bootHash);
             }
             catch (Exception)
             {
+                stream?.Dispose();
                 DisposeLocked();
             }
         }
@@ -222,7 +236,27 @@ internal static unsafe class AdlxBreadcrumb
             return null;
         }
         var op = opLen > 0 ? Encoding.UTF8.GetString(data.Slice(OpOffset, opLen)) : "";
-        return new AdlxBreadcrumbSnapshot(op, lhmInFlight, timestampUtcMs, active);
+        var bootHash = data.Length >= BootHashOffset + 8
+            ? BitConverter.ToUInt64(data.Slice(BootHashOffset, 8))
+            : 0UL;
+        return new AdlxBreadcrumbSnapshot(op, lhmInFlight, timestampUtcMs, active, bootHash);
+    }
+
+    internal static ulong ComputeBootHash(string? boot)
+    {
+        if (string.IsNullOrEmpty(boot))
+        {
+            return 0;
+        }
+        const ulong offsetBasis = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        var hash = offsetBasis;
+        foreach (var ch in boot)
+        {
+            hash ^= ch;
+            hash *= prime;
+        }
+        return hash == 0 ? 1UL : hash;
     }
 
     internal static string FormatAge(long ageMs)
@@ -300,5 +334,6 @@ internal static unsafe class AdlxBreadcrumb
         _mmf?.Dispose();
         _mmf = null;
         _mappedDir = null;
+        _mappedBootHash = 0;
     }
 }

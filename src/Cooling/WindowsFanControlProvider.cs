@@ -252,15 +252,28 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         // The last discovery, not a new one: discovery waits on the LHM update lock, and the
         // watchdog calls this while that update may be the thing that is stuck.
         var mappings = Volatile.Read(ref _channels) ?? EnsureDiscovered();
-        // Board and NVIDIA fans first, and a bounded wait for ADLX: the watchdog must not hang behind a stuck driver call.
-        foreach (var m in mappings.OrderBy(m => m.AmdFan is not null))
+        // Board and NVIDIA fans first, and a bounded wait for ADLX/ADL: the watchdog must not hang behind a stuck driver call.
+        foreach (var m in mappings.OrderBy(m => m.IsAmdGpu || m.AmdFan is not null))
         {
             try
             {
                 if (m.IsGpu && m.DeviceId is { } card) _amdRecovery.ClearDuty(card);
                 if (m.AmdFan is not { } amd)
                 {
-                    if (m.AmdBlocked is null) m.ControlSensor.Control.SetDefault();
+                    if (m.AmdBlocked is null)
+                    {
+                        if (m.IsAmdGpu)
+                        {
+                            if (!TryRunAmdOverdrive(AmdWaitFor(releaseDeadlineTick), () => m.ControlSensor.Control.SetDefault()))
+                            {
+                                ServiceLog.Warn($"[fan-control] {m.Id}: ADLX busy, Overdrive5 release skipped");
+                            }
+                        }
+                        else
+                        {
+                            m.ControlSensor.Control.SetDefault();
+                        }
+                    }
                 }
                 else if (!amd.TryRelease(AmdWaitFor(releaseDeadlineTick)))
                 {
@@ -450,15 +463,81 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
             if (remember && mapping.DeviceId is { } card) _amdRecovery.NoteDuty(card, (int)MathF.Round(duty));
             return false;
         }
-        mapping.ControlSensor.Control.SetSoftware(duty);
+        if (mapping.IsAmdGpu)
+        {
+            RunAmdOverdrive(() => mapping.ControlSensor.Control.SetSoftware(duty));
+        }
+        else
+        {
+            mapping.ControlSensor.Control.SetSoftware(duty);
+        }
         return true;
     }
 
     private void WriteDefault(ChannelMapping mapping)
     {
         if (mapping.IsGpu && mapping.DeviceId is { } card) _amdRecovery.ClearDuty(card);
-        if (mapping.AmdFan is { } amd) amd.Release();
-        else if (mapping.AmdBlocked is null) mapping.ControlSensor.Control.SetDefault();
+        if (mapping.AmdFan is { } amd)
+        {
+            amd.Release();
+        }
+        else if (mapping.AmdBlocked is null)
+        {
+            if (mapping.IsAmdGpu)
+            {
+                RunAmdOverdrive(() => mapping.ControlSensor.Control.SetDefault());
+            }
+            else
+            {
+                mapping.ControlSensor.Control.SetDefault();
+            }
+        }
+    }
+
+    // Overdrive5 SetSoftware/SetDefault go through LHM's ADL2 context; serialize against ADLX under AdlxGpuFans.Sync.
+    private static void RunAmdOverdrive(Action action)
+    {
+        var waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (AdlxGpuFans.Sync)
+        {
+            AdlxSync.RecordWait(isLhm: true, waitStart);
+            AdlxBreadcrumb.SetLhmGpuPollInFlight(true);
+            try
+            {
+                action();
+            }
+            finally
+            {
+                AdlxBreadcrumb.SetLhmGpuPollInFlight(false);
+            }
+        }
+    }
+
+    private static bool TryRunAmdOverdrive(TimeSpan wait, Action action)
+    {
+        var waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (!Monitor.TryEnter(AdlxGpuFans.Sync, wait))
+        {
+            return false;
+        }
+        try
+        {
+            AdlxSync.RecordWait(isLhm: true, waitStart);
+            AdlxBreadcrumb.SetLhmGpuPollInFlight(true);
+            try
+            {
+                action();
+            }
+            finally
+            {
+                AdlxBreadcrumb.SetLhmGpuPollInFlight(false);
+            }
+            return true;
+        }
+        finally
+        {
+            Monitor.Exit(AdlxGpuFans.Sync);
+        }
     }
 
     private static (ControlMode Mode, float Value) ReadControlState(ChannelMapping mapping)
@@ -724,6 +803,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
                 FanSensor = fan,
                 ControlSensor = control,
                 IsGpu = isGpu,
+                IsAmdGpu = hw.HardwareType == HardwareType.GpuAmd,
                 // A card's fans group under the card, the way the Linux NVML
                 // provider reports them; board headers carry no device.
                 DeviceId = isGpu ? hw.Identifier.ToString() : null,
@@ -809,6 +889,9 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
 
         /// <summary>Enumerated from a GPU hardware node, not matched on the name.</summary>
         public required bool IsGpu { get; init; }
+
+        /// <summary>True when backed by an LHM AMD GPU node (Overdrive5 ADL2 control when <see cref="AmdFan"/> is null).</summary>
+        public bool IsAmdGpu { get; init; }
 
         /// <summary>The GPU this channel sits on; null for a motherboard header.</summary>
         public string? DeviceId { get; init; }

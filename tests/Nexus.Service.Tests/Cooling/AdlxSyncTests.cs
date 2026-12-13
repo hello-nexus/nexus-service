@@ -34,6 +34,20 @@ public sealed class AdlxSyncTests
     }
 
     [Fact]
+    public void LockWaitWindow_suppresses_report_when_no_adlx_calls_occurred()
+    {
+        var window = new AdlxSync.LockWaitWindow(reportIntervalMs: 300_000);
+
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.Null(window.Record(isLhm: true, waitUs: 5, nowMs: 1_000 + i * 1_000));
+        }
+
+        // Window elapses with lhm > 0 but adlx == 0 -> stays silent (e.g. Ryzen iGPU + NVIDIA box).
+        Assert.Null(window.Record(isLhm: true, waitUs: 5, nowMs: 301_001));
+    }
+
+    [Fact]
     public async Task Shared_gate_serializes_concurrent_lhm_and_adlx_with_zero_overlap_and_bounded_wait()
     {
         var gate = new object();

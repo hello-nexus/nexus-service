@@ -10,12 +10,7 @@ namespace Nexus.Service.Cooling;
 /// </summary>
 internal sealed class AdlxFanWritePolicy
 {
-    /// <summary>
-    /// Interval between read-only drift checks while steady-state SetDuty writes are skipped.
-    /// 45 s replaces up to ~2,610 COM calls (45 ticks x 58 calls) with a single 22-23 call readback
-    /// (>99% reduction, zero driver writes unless drift is detected) while catching any external
-    /// reset within 45 s even on a fixed manual duty.
-    /// </summary>
+    /// <summary>Interval between read-only drift checks while steady-state SetDuty writes are skipped.</summary>
     internal const long DriftCheckIntervalMs = 45_000;
 
     internal enum SteadyAction { Write, Skip, DriftCheck }

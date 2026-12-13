@@ -155,4 +155,23 @@ public sealed class AdlxFanWritePolicyTests
         policy.RecordCurveFailed();
         Assert.Equal(AdlxFanWritePolicy.SteadyAction.Write, policy.DecideSetDuty(50, wantZeroRpm: false, zeroRpmSupported: true, blocked: false, nowMs: 2_000));
     }
+
+    [Fact]
+    public void Release_invalidation_forces_next_SetDuty_within_drift_window_to_reassert_curve_and_zero_rpm()
+    {
+        var policy = new AdlxFanWritePolicy(driftCheckIntervalMs: 45_000);
+        policy.OnTakeOver(initialZeroRpm: true);
+        policy.RecordZeroRpmWritten(false);
+        policy.RecordWriteSucceeded("set", snappedSpeed: 60, pointCount: PointCount, nowMs: 1_000);
+
+        // Steady-state would skip at t=2_000.
+        Assert.Equal(AdlxFanWritePolicy.SteadyAction.Skip, policy.DecideSetDuty(60, wantZeroRpm: false, zeroRpmSupported: true, blocked: false, nowMs: 2_000));
+
+        // Simulate Release restoring the saved curve and then failing WriteZeroRpm: Release invalidates policy up front.
+        policy.Invalidate();
+
+        // A SetDuty at the same speed within 45 s must NOT skip and must re-write Zero RPM as well.
+        Assert.Equal(AdlxFanWritePolicy.SteadyAction.Write, policy.DecideSetDuty(60, wantZeroRpm: false, zeroRpmSupported: true, blocked: false, nowMs: 3_000));
+        Assert.True(policy.ShouldWriteZeroRpm(wantZeroRpm: false, zeroRpmSupported: true));
+    }
 }

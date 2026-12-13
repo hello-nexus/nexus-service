@@ -428,19 +428,12 @@ internal sealed unsafe class AdlxGpuFan
                     }
                 }
                 var writeResult = WriteCurve("set", null, snappedSpeed, markSubOps: false, out var pointCount);
-                if (writeResult == Write.Ok)
+                if (writeResult == Write.Ok && zeroOk)
                 {
-                    if (zeroOk)
-                    {
-                        _writePolicy.RecordWriteSucceeded("set", snappedSpeed, pointCount, now);
-                    }
-                    else
-                    {
-                        _writePolicy.RecordCurveFailed();
-                    }
-                    return zeroOk;
+                    _writePolicy.RecordWriteSucceeded("set", snappedSpeed, pointCount, now);
+                    return true;
                 }
-                _writePolicy.RecordCurveFailed();
+                _writePolicy.Invalidate();
                 return false;
             }
         }
@@ -506,6 +499,8 @@ internal sealed unsafe class AdlxGpuFan
                 if (!_takenOver || _retired) return true;
                 // Released from here on, whatever the driver does: a calibration lease must not re-take the old duty.
                 _duty = null;
+                // Invalidate before touching the driver so any partial failure (e.g. curve restored, Zero RPM failed) forces the next SetDuty to re-assert.
+                _writePolicy.Invalidate();
                 var zeroRpm = _savedZeroRpm;
                 var result = WriteCurve("restore", _saved, 0, markSubOps: true, out _);
                 // A driver update can change the point count or ranges, so the snapshot never fits again.

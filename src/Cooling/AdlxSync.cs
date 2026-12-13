@@ -118,7 +118,7 @@ internal static class AdlxSync
             }
 
             var summary = Flush(nowMs);
-            return FormatSummary(summary, _reportIntervalMs);
+            return summary.AdlxCount == 0 ? null : FormatSummary(summary, _reportIntervalMs);
         }
 
         internal Summary Flush(long nowMs)
