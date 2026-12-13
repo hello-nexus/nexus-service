@@ -86,6 +86,7 @@ public static class PanelPresets
         to.WidgetOpacity = from.WidgetOpacity;
         to.WidgetLabels = from.WidgetLabels;
         to.WidgetPadding = from.WidgetPadding;
+        to.FitToSpace = from.FitToSpace;
         to.TextColorMode = from.TextColorMode;
         to.TextColor = from.TextColor;
         to.Font = from.Font;

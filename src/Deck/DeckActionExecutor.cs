@@ -594,8 +594,8 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return;
             case "perfOverlayToggle":
-                _store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
-                // An open Settings page refetches on prefs, so its switch follows a hotkey press.
+                _store.Update(s => s.PerfOverlay = Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(s.PerfOverlay));
+                // An open Settings page refetches on prefs, so its selector follows a hotkey press.
                 PanelTopics.BroadcastPrefs(_hub);
                 return;
             case "perfOverlayNextPreset":

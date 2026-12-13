@@ -530,7 +530,11 @@ public sealed class AudioMixerSettings : System.Text.Json.Serialization.IJsonOnD
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+        Levels?.Remove(Nexus.Service.Models.Activity.AudioMixerIds.SystemSounds);
+    }
 
     /// <summary>Re-apply a remembered level when that app next opens a session.
     /// On by default: Windows resets app levels on relaunch and reboot, which is
@@ -1034,6 +1038,9 @@ public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDes
     /// login screen comes up lit.
     /// </summary>
     public bool LockBlackout { get; set; } = InstallDefaults.Lighting.LockBlackout;
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards whose saved lighting zone keys were remapped once after the phantom JAF zone was removed. Travels with profiles so an older profile remaps once on load.</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
 }
 
 /// <summary>
@@ -2133,6 +2140,12 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>Devices OpenRGB cannot auto-detect and only finds through a user registration in its own config; written into the daemon's OpenRGB.json at launch.</summary>
     public OpenRgbManualDevices OpenRgbManualDevices { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards already settled for the JAF-removal migration (stops per-refresh scanning on new-layout installs too).</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards that actually upgraded from the old layout, used so older saved profiles without a trailing zone key still remap once on load.</summary>
+    public List<string> Msi761JafRemovedRemapped { get; set; } = new();
 }
 
 /// <summary>

@@ -3053,14 +3053,16 @@ public static class NexusServiceCollectionExtensions
             },
             () => sp.GetRequiredService<Nexus.Service.Panel.DisplayIdentifyService>().IsActive,
             settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings),
-            sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>()));
+            sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>(),
+            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayEditing>()));
         services.AddSingleton<Nexus.Service.PerfOverlay.PerfOverlayEditing>();
         services.AddSingleton(sp => new Nexus.Service.PerfOverlay.PerfOverlayFeed(
             sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
             sp.GetRequiredService<Nexus.Service.Fps.IFpsProvider>(),
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             sp.GetService<Nexus.Service.Activity.IFocusDetailsProvider>(),
-            sp.GetService<Nexus.Service.Games.GameCatalog>()));
+            sp.GetService<Nexus.Service.Games.GameCatalog>(),
+            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayEditing>()));
         services.AddSingleton<Nexus.Service.Panel.PanelPhonePairingService>();
 
         // Registered on every OS so GET /sentry can answer supported:false where

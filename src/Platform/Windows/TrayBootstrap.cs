@@ -159,12 +159,12 @@ internal static class TrayBootstrap
                 catch (KeyNotFoundException) { /* stale id; ignore */ }
             });
 
-        // Same switch the Ctrl+Alt+F10 hotkey flips; an open Settings page refetches on prefs.
+        // Same toggle the Ctrl+Alt+F10 hotkey fires; an open Settings page refetches on prefs.
         TrayIcon.ConfigurePerfOverlay(
-            isEnabled: () => store.Load().PerfOverlay.Enabled,
+            isEnabled: () => Nexus.Service.PerfOverlay.PerfOverlayRules.IsActive(store.Load().PerfOverlay),
             onToggle: () =>
             {
-                store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
+                store.Update(s => s.PerfOverlay = Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(s.PerfOverlay));
                 PanelTopics.BroadcastPrefs(hub);
             });
 
@@ -524,7 +524,7 @@ internal static class TrayBootstrap
         var perfOverlaySending = false;
         var perfOverlayAgain = false;
         var perfOverlayForce = false;
-        bool? lastPerfOverlay = null;
+        string? lastPerfOverlay = null;
         void PushPerfOverlay(bool force)
         {
             lock (perfOverlayGate)
@@ -541,11 +541,12 @@ internal static class TrayBootstrap
             {
                 while (true)
                 {
-                    bool value, send;
+                    string value;
+                    bool send;
                     lock (perfOverlayGate)
                     {
                         perfOverlayAgain = false;
-                        value = trayStore.Load().PerfOverlay.Enabled;
+                        value = Nexus.Service.PerfOverlay.PerfOverlayRules.NormalizedMode(trayStore.Load().PerfOverlay.Mode);
                         send = perfOverlayForce || lastPerfOverlay != value;
                         perfOverlayForce = false;
                         if (send) lastPerfOverlay = value;
@@ -595,7 +596,7 @@ internal static class TrayBootstrap
             if (env.Type != PerfOverlayCommands.ToggleType) return;
             try
             {
-                trayStore.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
+                trayStore.Update(s => s.PerfOverlay = Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(s.PerfOverlay));
                 PanelTopics.BroadcastPrefs(hub);
             }
             catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] toggle failed: {ex.Message}"); }
