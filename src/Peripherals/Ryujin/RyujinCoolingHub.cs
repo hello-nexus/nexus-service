@@ -371,13 +371,13 @@ public sealed class RyujinCoolingHub : IDisposable
             // Any write that changes the pump from what the cooler held counts, a fallback included.
             _pumpMoved |= oldPump != pump;
         }
-        if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
-        {
-            Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pump}% fan={fan}% ({reason})");
-        }
         if (oldPump != pump || oldFan != fan)
         {
             Info($"[asus-ryujin-cooling] duty pump {Show(oldPump)} -> {pump}, fan {Show(oldFan)} -> {fan} ({reason})");
+        }
+        else if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
+        {
+            Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pump}% fan={fan}% ({reason})");
         }
         return true;
     }

@@ -187,12 +187,15 @@ public class Ryujin2CoolingTests
             Assert.Equal(29.8f, temp.Value, 2);
 
             fake.Writes.Clear();
+            var infoLines = new List<string>();
             var debugLines = new List<string>();
+            hub.Info = infoLines.Add;
             hub.Debug = debugLines.Add;
             provider.SetFanSpeed("asus-ryujin-lcd:pump", 70);
             Assert.True(hub.Flush());
             Assert.Equal(new byte[] { 0xEC, 0x1A, 0x00, 70, 40 }, Assert.Single(fake.Writes)[0..5]);
-            Assert.Single(debugLines, l => l.Contains("ryujin2 duty write") && l.Contains("pump=70%") && l.Contains("fan=40%"));
+            Assert.Single(infoLines, l => l.Contains("duty pump 60 -> 70") && l.Contains("fan 40 -> 40"));
+            Assert.Empty(debugLines);
 
             fake.Writes.Clear();
             provider.SetFanSpeed("asus-ryujin-lcd:fan", 55);
