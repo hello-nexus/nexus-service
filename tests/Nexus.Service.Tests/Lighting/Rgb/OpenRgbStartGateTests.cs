@@ -1,0 +1,86 @@
+using System.Diagnostics;
+using Nexus.Service.Lighting.Rgb;
+
+namespace Nexus.Service.Tests.Lighting.Rgb;
+
+public class OpenRgbStartGateTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "nexus-start-gate-" + Guid.NewGuid().ToString("N"));
+    private readonly List<Process> _spawned = new();
+
+    public OpenRgbStartGateTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        foreach (var p in _spawned)
+        {
+            try { if (!p.HasExited) { p.Kill(entireProcessTree: true); } } catch { }
+            p.Dispose();
+        }
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    private Process SpawnDummyChild()
+    {
+        var psi = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 >nul") { UseShellExecute = false, CreateNoWindow = true }
+            : new ProcessStartInfo("/bin/sleep", "30") { UseShellExecute = false, CreateNoWindow = true };
+        var proc = Process.Start(psi)!;
+        _spawned.Add(proc);
+        return proc;
+    }
+
+    [Fact]
+    public async Task Overlapping_Start_calls_serialize_and_second_does_not_sweep_or_respawn()
+    {
+        var fakeExe = Path.Combine(_dir, "openrgb-headless");
+        File.WriteAllText(fakeExe, "");
+
+        using var manager = new OpenRgbProcessManager(fakeExe);
+        using var inReclaim = new ManualResetEventSlim();
+        using var releaseReclaim = new ManualResetEventSlim();
+
+        var cleanupCalls = 0;
+        var reclaimCalls = 0;
+        var spawnCalls = 0;
+
+        manager.CleanupOrphansForTest = () => Interlocked.Increment(ref cleanupCalls);
+        manager.ReclaimBeforeSpawnForTest = () =>
+        {
+            Interlocked.Increment(ref reclaimCalls);
+            inReclaim.Set();
+            Assert.True(releaseReclaim.Wait(TimeSpan.FromSeconds(5)));
+        };
+        manager.SpawnForTest = () =>
+        {
+            Interlocked.Increment(ref spawnCalls);
+            return SpawnDummyChild();
+        };
+
+        var first = Task.Run(() => manager.Start());
+        Assert.True(inReclaim.Wait(TimeSpan.FromSeconds(5)));
+
+        // _lock must remain free while reclaim runs so Stop/Dispose/IsRunning do not stall.
+        Assert.False(manager.IsRunning);
+
+        var secondStarted = new ManualResetEventSlim();
+        var second = Task.Run(() =>
+        {
+            secondStarted.Set();
+            manager.Start();
+        });
+        Assert.True(secondStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        // While the first Start holds _startGate in reclaim, the second must not sweep orphans.
+        Assert.NotSame(second, await Task.WhenAny(second, Task.Delay(50)));
+        Assert.Equal(1, Volatile.Read(ref cleanupCalls));
+
+        releaseReclaim.Set();
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, Volatile.Read(ref cleanupCalls));
+        Assert.Equal(1, Volatile.Read(ref reclaimCalls));
+        Assert.Equal(1, Volatile.Read(ref spawnCalls));
+        Assert.True(manager.IsRunning);
+    }
+}

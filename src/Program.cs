@@ -1120,7 +1120,10 @@ static void FastServiceShutdown(WebApplication app)
         }),
         fanRelease,
         lightsOff,
-        // Shutdown SMBus order: lightsOff -> fanRelease -> rgb.StopDaemonAsync (reserving SpdResetReserve) -> ResetSpdPages (fences further LHM walks).
+        // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
+        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it
+        // must let land, and the fan hand-back, which it would refuse. ResetSpdPages runs strictly
+        // after the daemon exits (reserving SpdResetReserve) and fences further LHM walks.
         Task.Run(() =>
         {
             var cap = osShutdown

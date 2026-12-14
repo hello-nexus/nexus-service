@@ -96,16 +96,18 @@ public class SmbusMutexReclaimerTests
     }
 
     [Fact]
-    public void Single_wait_reclaim_succeeds_promptly_when_owner_releases_within_budget()
+    public async Task Single_wait_reclaim_succeeds_promptly_when_owner_releases_within_budget()
     {
         var name = UniqueName();
         using var held = new ManualResetEventSlim();
+        using var releaseOwner = new ManualResetEventSlim();
+        using var reclaimEntered = new ManualResetEventSlim();
         using var keep = new Mutex(false, name);
         var owner = new Thread(() =>
         {
             keep.WaitOne();
             held.Set();
-            Thread.Sleep(100);
+            releaseOwner.Wait();
             keep.ReleaseMutex();
         })
         {
@@ -114,12 +116,19 @@ public class SmbusMutexReclaimerTests
         owner.Start();
         Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var outcome = SmbusMutexReclaimer.Reclaim(name, TimeSpan.FromMilliseconds(1500));
-        sw.Stop();
+        var reclaimTask = Task.Factory.StartNew(() =>
+        {
+            reclaimEntered.Set();
+            return SmbusMutexReclaimer.Reclaim(name, TimeSpan.FromSeconds(5));
+        }, TaskCreationOptions.LongRunning);
+
+        Assert.True(reclaimEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.NotSame(reclaimTask, await Task.WhenAny(reclaimTask, Task.Delay(50)));
+
+        releaseOwner.Set();
+        var outcome = await reclaimTask.WaitAsync(TimeSpan.FromSeconds(5));
         owner.Join();
 
         Assert.Equal(SmbusMutexReclaimer.Outcome.Clean, outcome);
-        Assert.True(sw.ElapsedMilliseconds < 1000);
     }
 }

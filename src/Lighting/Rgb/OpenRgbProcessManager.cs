@@ -37,6 +37,10 @@ public sealed class OpenRgbProcessManager : IDisposable
     private static int _daemonBuildLogged;
 
     private readonly object _lock = new();
+    private readonly object _startGate = new();
+    internal Action? CleanupOrphansForTest { get; set; }
+    internal Action? ReclaimBeforeSpawnForTest { get; set; }
+    internal Func<Process?>? SpawnForTest { get; set; }
     private readonly string _exePath;
     private readonly Nexus.Service.Persistence.IConfigStore? _store;
     private readonly Nexus.Service.Devices.DeviceControlGate? _gate;
@@ -671,28 +675,44 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
 
-        if (_disposed || IsRunning)
+        lock (_startGate)
         {
-            return;
-        }
-
-        // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
-        CleanupOrphans();
-        SmbusMutexReclaimer.ReclaimWithBackoff("before OpenRGB spawn");
-
-        lock (_lock)
-        {
-            if (_disposed)
+            if (_disposed || IsRunning)
             {
                 return;
             }
 
-            if (_proc is { HasExited: false })
-            {
-                return;
-            }
+            // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
+            // _startGate serializes overlapping Start() calls so a second caller cannot sweep a daemon the first just spawned.
+            (CleanupOrphansForTest ?? CleanupOrphans)();
+            // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
+            (ReclaimBeforeSpawnForTest ?? (() => SmbusMutexReclaimer.ReclaimWithBackoff("before OpenRGB spawn")))();
 
-            CleanupProcessLocked();
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (_proc is { HasExited: false })
+                {
+                    return;
+                }
+
+                CleanupProcessLocked();
+
+                if (SpawnForTest is not null)
+                {
+                    var testProc = SpawnForTest();
+                    if (testProc is not null)
+                    {
+                        _proc = testProc;
+                        _startedUtc = DateTime.UtcNow;
+                        Volatile.Write(ref _startedTicks, _startedUtc.Ticks);
+                    }
+                    return;
+                }
 
             // Use a service-owned config directory so we don't collide with any
             // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
@@ -790,6 +810,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             catch (Exception ex)
             {
                 ServiceLog.Error($"[openrgb-proc] failed to launch {_exePath}: {ex.Message}");
+            }
             }
         }
     }
