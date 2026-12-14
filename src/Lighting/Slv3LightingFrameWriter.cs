@@ -407,10 +407,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal const int WindowIntervalTicks = 53;
     private const int WindowPeriodMs = 450;
     private int PendingTimeoutMs => 3 * WindowPeriodMs * Frames / WindowFrames;
-    // Share of the TX budget a round of uploads, late passes included, may average or peak at; the rest absorbs a recovery resend and control frames.
+    // Share of the TX budget a round of uploads, late passes included, may average; the rest absorbs a recovery resend and control frames.
     internal const double WindowAirShare = 0.8;
-    // Tick and render jitter added to the budget window when spacing turns so adjacent bursts stay in separate seconds.
-    internal const double BurstJitterMs = 100;
+    // Share of the TX budget the worst-case 1-second burst may reach, leaving room for live frames and resends.
+    internal const double WindowPeakShare = 0.9;
     // Compressed bytes per LED per frame of a neonrain window, for a chain that has not uploaded yet.
     internal const double EstimatedBytesPerLedFrame = 1.72;
     // A chain's size estimate falls this much per upload after a larger window, so one large window does not settle the plan.
@@ -789,7 +789,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         Array.Sort(costs);
         Array.Reverse(costs);
         var turnMs = cycleMs / bytesPerFrame.Count;
-        var uploadsInSecond = (int)Math.Floor(Slv3TxBudget.WindowMs / turnMs) + 1;
+        var uploadsInSecond = (int)Math.Ceiling(Slv3TxBudget.WindowMs / turnMs - 1e-9);
         return MaxBurst(costs, sum, uploadsInSecond);
     }
 
@@ -809,13 +809,14 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         var shortPlan = WindowPlanFor(bytesPerFrame, WindowFrames, latePasses: true);
         if (shortPlan.Stretch <= 1) return shortPlan;
         var longPlan = WindowPlanFor(bytesPerFrame, LongWindowFrames, latePasses: true);
-        var peakBudget = Slv3TxBudget.PayloadsPerSecond * WindowAirShare;
-        // Keep short windows when doubling the frame count would push a single upload burst over the peak budget.
+        var peakBudget = Slv3TxBudget.PayloadsPerSecond * WindowPeakShare;
+        // Keep short windows when doubling the frame count would push a single upload burst over the peak budget and the short plan still fits without extra stretch.
         if (PlanPeakAir(bytesPerFrame, longPlan.Frames, longPlan.CycleMs, longPlan.LatePasses) > peakBudget
-            && PlanPeakAir(bytesPerFrame, shortPlan.Frames, shortPlan.CycleMs, shortPlan.LatePasses) <= peakBudget)
+            && PlanPeakAir(bytesPerFrame, shortPlan.Frames, shortPlan.CycleMs, shortPlan.LatePasses) <= peakBudget
+            && shortPlan.Stretch <= longPlan.Stretch
+            && shortPlan.CycleMs <= WindowCycleMs * shortPlan.Stretch)
         {
-            var shortWithMargin = WindowPlanFor(bytesPerFrame, WindowFrames, latePasses: true, requireMargin: true);
-            if (KeepsMargin(shortWithMargin)) return shortWithMargin;
+            return shortPlan;
         }
         return KeepsMargin(longPlan) ? longPlan : WindowPlanFor(bytesPerFrame, LongWindowFrames, latePasses: false);
     }
@@ -823,10 +824,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private static bool KeepsMargin((int Stretch, double CycleMs, int Frames, bool LatePasses) plan) =>
         WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, PlanUploadMs) >= MinPlanMarginMs;
 
-    private static (int Stretch, double CycleMs, int Frames, bool LatePasses) WindowPlanFor(IReadOnlyList<double> bytesPerFrame, int frames, bool latePasses, bool requireMargin = false)
+    private static (int Stretch, double CycleMs, int Frames, bool LatePasses) WindowPlanFor(IReadOnlyList<double> bytesPerFrame, int frames, bool latePasses)
     {
         var scale = frames / (double)WindowFrames;
-        var peakBudget = Slv3TxBudget.PayloadsPerSecond * WindowAirShare;
+        var avgBudget = Slv3TxBudget.PayloadsPerSecond * WindowAirShare;
+        var peakBudget = Slv3TxBudget.PayloadsPerSecond * WindowPeakShare;
         var costs = new int[bytesPerFrame.Count];
         var payloads = 0;
         for (var i = 0; i < bytesPerFrame.Count; i++)
@@ -834,7 +836,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             costs[i] = Slv3Hub.WindowAirCost(ClampedCompressedBytes(bytesPerFrame[i], frames), latePasses);
             payloads += costs[i];
         }
-        var airMs = payloads * 1000 / peakBudget;
+        var airMs = payloads * 1000 / avgBudget;
         var burstCycleMs = 0.0;
         if (costs.Length > 0)
         {
@@ -842,11 +844,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             Array.Reverse(costs);
             var maxUploads = 1;
             while (MaxBurst(costs, payloads, maxUploads + 1) <= peakBudget) maxUploads++;
-            burstCycleMs = costs.Length * (Slv3TxBudget.WindowMs + BurstJitterMs) / maxUploads;
+            burstCycleMs = costs.Length * (double)Slv3TxBudget.WindowMs / maxUploads;
         }
         var cycleMs = Math.Max(Math.Max(WindowPeriodMs, Math.Max(airMs, burstCycleMs)), MinRenderPeriodMs * bytesPerFrame.Count);
         var stretch = Math.Clamp((int)Math.Ceiling(cycleMs / (WindowCycleMs * scale)), 1, MaxWindowStretch);
-        while ((frames > WindowFrames || (requireMargin && stretch > 1)) && stretch < MaxWindowStretch && WindowMarginMs(stretch, frames, cycleMs, PlanUploadMs) < MinPlanMarginMs)
+        while (frames > WindowFrames && stretch < MaxWindowStretch && WindowMarginMs(stretch, frames, cycleMs, PlanUploadMs) < MinPlanMarginMs)
         {
             stretch++;
         }

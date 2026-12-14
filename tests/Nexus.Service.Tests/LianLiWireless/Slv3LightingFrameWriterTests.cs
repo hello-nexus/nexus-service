@@ -704,10 +704,10 @@ public class Slv3LightingFrameWriterTests
     {
         var bytesPerFrame = new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) };
         var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
-        Assert.Equal((3, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
-        Assert.Equal(3850, plan.CycleMs, 1);
+        Assert.Equal((2, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
+        Assert.Equal(7000.0 / 3, plan.CycleMs, 1);
         var peak = Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses);
-        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare, $"peak air {peak}/s");
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowPeakShare, $"peak air {peak}/s");
     }
 
     [Fact]
@@ -720,29 +720,32 @@ public class Slv3LightingFrameWriterTests
 
         var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
         Assert.Equal((2, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
-        // Priced for the clamped 30-frame window (132 payloads, 1100 ms burst spacing), not the 12288-byte cap (232 payloads, 1611 ms).
-        Assert.Equal(1100, plan.CycleMs, 1);
+        // Priced for the clamped 30-frame window (132 payloads, 1000 ms burst spacing), not the 12288-byte cap (232 payloads, 1611 ms).
+        Assert.Equal(1000, plan.CycleMs, 1);
         Assert.Equal(132, Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses));
     }
 
-    [Fact]
-    public void WindowPlan_keeps_predicted_peak_under_cap_with_margin_for_one_and_seven_chains()
+    public static TheoryData<string, double[], int, int> PeakAndStretchSetups() => new()
     {
-        var peakBudget = Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare;
-        var cases = new[]
-        {
-            Estimated(132),
-            new[] { Measured(21, 30) },
-            new[] { Measured(22, 30) },
-            new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) },
-        };
-        foreach (var bytesPerFrame in cases)
-        {
-            var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
-            var peak = Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses);
-            Assert.True(peak <= peakBudget, $"peak {peak} exceeded {peakBudget} for {bytesPerFrame.Length} chain(s)");
-            Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
-        }
+        { "Y70 Measured(21,30)", new[] { Measured(21, 30) }, 2, 30 },
+        { "Y70 Measured(22,30)", new[] { Measured(22, 30) }, 2, 30 },
+        { "Y70 Est(132)", Estimated(132), 2, 60 },
+        { "Customer 7ch GIF", new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) }, 2, 60 },
+        { "3ch Est(78x3)", Estimated(78, 78, 78), 3, 60 },
+        { "3ch Est(26x3)", Estimated(26, 26, 26), 1, 30 },
+    };
+
+    [Theory]
+    [MemberData(nameof(PeakAndStretchSetups))]
+    public void WindowPlan_keeps_stretch_peak_and_average_within_limits(string name, double[] bytesPerFrame, int maxStretch, int expectedFrames)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        var peak = Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses);
+        var avg = PlanAirPerSecond(bytesPerFrame, plan);
+        Assert.True(plan.Stretch <= maxStretch, $"{name}: stretch {plan.Stretch} > {maxStretch}");
+        Assert.Equal(expectedFrames, plan.Frames);
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowPeakShare, $"{name}: peak {peak} > 162");
+        Assert.True(avg <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare + 0.01, $"{name}: avg {avg:F1} > 144");
     }
 
     [Theory]
@@ -1503,18 +1506,48 @@ public class Slv3LightingFrameWriterTests
     [Fact]
     public void The_busy_defer_deadline_leaves_a_render_wait_an_upload_a_turn_and_the_plan_margin()
     {
-        // The seven-chain Media plan's turn, the render lead and the assumed upload.
-        var plan = Slv3LightingFrameWriter.WindowPlan(new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) });
-        var turn = plan.CycleMs / 7;
+        // The 8-chain plan's turn, the render lead and the assumed upload.
+        var plan = Slv3LightingFrameWriter.WindowPlan(Estimated(100, 100, 100, 100, 100, 100, 100, 98));
+        var turn = plan.CycleMs / 8;
         var deadline = Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 150, turn);
         Assert.Equal(turn + 100 + 200 + turn + 1000, deadline, 6);
         // A slower observed upload raises it.
         Assert.Equal(deadline + 300, Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 500, turn), 6);
-        // A freshly landed window has more time left than the deadline, so a deferral has room and still leaves a retry.
-        var turnWindowRemainingMs = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) + plan.CycleMs;
+        // A turn arrives with more window left than the deadline, so a deferral has room and still leaves a retry.
+        var turnWindowRemainingMs = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) + 400;
         Assert.True(turnWindowRemainingMs > deadline);
         // A released chain keeps a full retry: the deadline is at least what one retry takes.
         Assert.True(deadline >= turn + 100 + 200 + turn);
+    }
+
+    [Fact]
+    public void Seven_chain_plan_holds_continuation_uploads_and_keeps_chain_covered_during_a_busy_spell()
+    {
+        var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
+        var (hub, net, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => now);
+        for (var i = 0; i < 8; i++)
+        {
+            var utc = 1_000_000.0 + i * 250;
+            writer._clock.Add((utc, 5_000 + 1.6002 * utc));
+        }
+        var plan = Slv3LightingFrameWriter.WindowPlan(new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) });
+        var turn = plan.CycleMs / 7;
+        var deadline = Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 150, turn);
+        var margin = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200);
+        Assert.True(margin >= 1000);
+        // At stretch=2 cycleMs=2333, a turn arrives below the defer deadline, so busy survival relies on HoldUploadForBusy + ChainCovered.
+        Assert.True(margin + 400 < deadline);
+
+        SpellOn(hub, net, ref now);
+        var mac = Convert.ToHexString(FanMac);
+        var st = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 0 };
+        Assert.True(writer.HoldUploadForBusy(mac, st));
+        Assert.True(writer.ChainCovered(st, 1_001_000));
     }
 
     [Fact]
