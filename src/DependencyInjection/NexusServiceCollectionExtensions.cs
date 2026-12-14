@@ -46,6 +46,8 @@ public static class NexusServiceCollectionExtensions
 #endif
         services.AddSingleton<IConfigStore, JsonConfigStore>();
         services.AddSingleton<TokenService>();
+        services.AddSingleton<ILoopbackPeerResolver, OsLoopbackPeerResolver>();
+        services.AddSingleton<DesktopCallerAuthority>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureGates>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureReconciler>();
 

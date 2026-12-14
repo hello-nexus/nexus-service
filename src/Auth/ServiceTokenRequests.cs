@@ -1,26 +1,36 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Nexus.Service.Auth;
 
 /// <summary>
 /// Desktop-token check for mutating endpoints that panel surfaces must not
-/// reach (Bearer header or ?token=, validated against the /pair token). Same
-/// loopback + local-Host contract as the middleware's desktop lane: the token
-/// is never honored from another machine, a relayed request (null remote), or
-/// a DNS-rebound browser page.
+/// reach (Bearer header or ?token=, validated against the OS-verified desktop
+/// caller authority). Same loopback + local-Host contract as the middleware's
+/// desktop lane: the token is never honored from another machine, a relayed
+/// request (null remote), a DNS-rebound browser page, or a Q-series panel token.
 /// </summary>
 public static class ServiceTokenRequests
 {
     public static bool HasServiceToken(HttpContext ctx, TokenService tokens)
     {
+        if (ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var isDesktop) && isDesktop is true)
+            return true;
+
         if (!AuthRequestPolicy.IsLoopbackRemote(ctx) || !AuthRequestPolicy.IsLocalHostHeader(ctx))
             return false;
 
-        var authHeader = ctx.Request.Headers.Authorization.ToString();
-        if (!string.IsNullOrEmpty(authHeader) && authHeader.StartsWith("Bearer ", System.StringComparison.OrdinalIgnoreCase))
-            return tokens.Validate(authHeader.Substring("Bearer ".Length).Trim());
+        var requestToken = AuthRequestPolicy.ExtractBearerOrQueryToken(ctx);
+        if (string.IsNullOrEmpty(requestToken))
+            return false;
 
-        var queryToken = ctx.Request.Query["token"].ToString();
-        return tokens.Validate(queryToken);
+        var authority = ctx.RequestServices?.GetService<DesktopCallerAuthority>();
+        if (authority is not null)
+        {
+            return authority.TryAuthenticate(ctx, requestToken, out _, out var scope)
+                && scope == DesktopTokenScope.Desktop;
+        }
+
+        return tokens.Validate(requestToken);
     }
 }

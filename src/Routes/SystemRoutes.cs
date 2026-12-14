@@ -247,20 +247,20 @@ public static class SystemRoutes
         // POST /panel/deck/dispatch instead (PanelDeckRoutes), which executes
         // the stored action server-side and never takes keys or text from the
         // panel request.
-        app.MapPost("/system/input/keys", (SendKeysBody body, Nexus.Service.Actions.SystemActions actions) =>
-            actions.SendKeysAsync(body));
+        app.MapPost("/system/input/keys", (SendKeysBody body, HttpContext ctx, Nexus.Service.Actions.SystemActions actions) =>
+            actions.SendKeysAsync(body, PathAuthMiddleware.GetDesktopCaller(ctx)));
 
-        app.MapPost("/system/input/text", (SendTextBody body, Nexus.Service.Actions.SystemActions actions) =>
-            actions.SendTextAsync(body.Text ?? ""));
+        app.MapPost("/system/input/text", (SendTextBody body, HttpContext ctx, Nexus.Service.Actions.SystemActions actions) =>
+            actions.SendTextAsync(body.Text ?? "", PathAuthMiddleware.GetDesktopCaller(ctx)));
 
         // ── Open URL / file / folder / OS settings / task manager (deck launch actions) ──
-        app.MapPost("/system/open-settings", (Nexus.Service.Actions.SystemActions actions) =>
-            actions.OpenSettingsAsync()).AllowPanel();
+        app.MapPost("/system/open-settings", (HttpContext ctx, Nexus.Service.Actions.SystemActions actions) =>
+            actions.OpenSettingsAsync(PathAuthMiddleware.GetDesktopCaller(ctx))).AllowPanel();
 
-        app.MapPost("/system/open-url", async (OpenUrlRequest body, Nexus.Service.Actions.SystemActions actions,
+        app.MapPost("/system/open-url", async (OpenUrlRequest body, HttpContext ctx, Nexus.Service.Actions.SystemActions actions,
             Nexus.Service.Widgets.AppRegistry apps, Nexus.Service.Telemetry.ITelemetry telemetry) =>
         {
-            var result = await actions.OpenUrlAsync(body.Url ?? "");
+            var result = await actions.OpenUrlAsync(body.Url ?? "", PathAuthMiddleware.GetDesktopCaller(ctx));
             // A failed open still counts: the host falls back to window.open.
             if (!string.IsNullOrEmpty(body.AppId)) Nexus.Service.Telemetry.AppLinkTelemetry.Capture(telemetry, apps, body.AppId, body.Url);
             return result;
@@ -272,14 +272,14 @@ public static class SystemRoutes
         // paired panel's deck "open file / folder" keys go through POST
         // /panel/deck/dispatch, which opens the path saved in the layout
         // rather than one named by the panel request.
-        app.MapPost("/system/open-path", (OpenPathBody body, Nexus.Service.Actions.SystemActions actions) =>
-            actions.OpenPathAsync(body.Path ?? ""));
+        app.MapPost("/system/open-path", (OpenPathBody body, HttpContext ctx, Nexus.Service.Actions.SystemActions actions) =>
+            actions.OpenPathAsync(body.Path ?? "", PathAuthMiddleware.GetDesktopCaller(ctx)));
 
         // Hands an http, https or steam URI to the user's session. Desktop-only
         // (no AllowPanel, denied on the relay): /system/open-url is panel-reachable
         // and stays http/https.
-        app.MapPost("/system/launch-uri", (OpenUrlRequest body, Nexus.Service.Actions.SystemActions actions) =>
-            actions.LaunchUriAsync(body.Url ?? ""));
+        app.MapPost("/system/launch-uri", (OpenUrlRequest body, HttpContext ctx, Nexus.Service.Actions.SystemActions actions) =>
+            actions.LaunchUriAsync(body.Url ?? "", PathAuthMiddleware.GetDesktopCaller(ctx)));
 
         // Native OS file/folder picker for the deck action Browse button
         // (openFile/openFolder ActionFields). Desktop-tier only - no
@@ -289,13 +289,13 @@ public static class SystemRoutes
         app.MapPost("/system/pick-path", async (PickPathBody body, IFileDialogPicker picker, HttpContext ctx) =>
         {
             var mode = body.Folder ? FileDialogPickMode.Folder : FileDialogPickMode.AnyFileSingle;
-            var result = await picker.PickAsync(mode, ctx.RequestAborted);
+            var result = await picker.PickAsync(mode, ctx.RequestAborted, PathAuthMiddleware.GetDesktopCaller(ctx));
             var path = result.Cancelled || result.Error || result.Paths.Count == 0 ? null : result.Paths[0];
             return Results.Ok(new PickPathResponse { Path = path });
         });
 
-        app.MapPost("/system/open-task-manager", (Nexus.Service.Actions.SystemActions actions) =>
-            actions.OpenTaskManager() ? ApiResponse.Ok() : ApiResponse.Fail("failed to open task manager")).AllowPanel();
+        app.MapPost("/system/open-task-manager", (HttpContext ctx, Nexus.Service.Actions.SystemActions actions) =>
+            actions.OpenTaskManager(PathAuthMiddleware.GetDesktopCaller(ctx)) ? ApiResponse.Ok() : ApiResponse.Fail("failed to open task manager")).AllowPanel();
 
         // Host-side OS capture UI for the deck Screenshot / Screen Record keys
         // on a widget; a physical deck runs the same call from its own handler.

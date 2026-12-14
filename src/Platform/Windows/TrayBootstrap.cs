@@ -677,9 +677,14 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] {ex.Message}"); }
         };
 
-        helperRegistry.InboundEnvelope += (_, env) =>
+        helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "service.requestStop") return;
+            if (!conn.IsAdmin)
+            {
+                Console.Error.WriteLine($"[helper-sync] requestStop refused for non-admin session={conn.SessionId} sid={conn.UserSid}");
+                return;
+            }
             try { app.Lifetime.StopApplication(); }
             catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] requestStop failed: {ex.Message}"); }
         };

@@ -43,9 +43,9 @@ public static class SystemCommands
     public const string ThemeChangedType = "system.themeChanged";
     public const string FocusWindowElevatedType = "system.focusWindowElevated";
 
-    public static Task OpenSettingsAsync(HelperRegistry registry, CancellationToken ct = default)
+    public static Task OpenSettingsAsync(HelperRegistry registry, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
-        var conn = registry.GetAny();
+        var conn = ResolveTarget(registry, caller);
         if (conn is null)
         {
             return Task.CompletedTask;
@@ -58,9 +58,9 @@ public static class SystemCommands
             ct: ct);
     }
 
-    public static Task OpenUrlAsync(HelperRegistry registry, string url, CancellationToken ct = default)
+    public static Task OpenUrlAsync(HelperRegistry registry, string url, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
-        var conn = registry.GetAny();
+        var conn = ResolveTarget(registry, caller);
         if (conn is null)
         {
             return Task.CompletedTask;
@@ -73,9 +73,9 @@ public static class SystemCommands
             ct: ct);
     }
 
-    public static Task OpenFileAsync(HelperRegistry registry, string path, CancellationToken ct = default)
+    public static Task OpenFileAsync(HelperRegistry registry, string path, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
-        var conn = registry.GetAny();
+        var conn = ResolveTarget(registry, caller);
         if (conn is null)
         {
             return Task.CompletedTask;
@@ -86,6 +86,21 @@ public static class SystemCommands
             payload: new OpenFilePayload { Path = path },
             payloadType: AppJsonContext.Default.OpenFilePayload,
             ct: ct);
+    }
+
+    /// <summary>
+    /// Resolves the helper connection for a user-context command. When an HTTP desktop
+    /// caller identity is present, binds strictly to that caller's own verified user/session
+    /// helper (never another user's session); hardware/panel callers without a desktop
+    /// identity continue targeting the routed console helper.
+    /// </summary>
+    internal static HelperConnection? ResolveTarget(HelperRegistry registry, Nexus.Service.Auth.LoopbackPeerInfo? caller, bool preferConsole = false)
+    {
+        if (caller is not null && !string.IsNullOrEmpty(caller.UserId))
+        {
+            return registry.GetForUser(caller.UserId, caller.SessionId > 0 ? caller.SessionId : null);
+        }
+        return preferConsole ? registry.GetForConsoleOrAny() : registry.GetAny();
     }
 }
 

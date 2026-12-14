@@ -35,6 +35,13 @@ internal static class PathAuthMiddleware
     /// <summary>Set to true only for a request authenticated by the loopback desktop token; absent for relayed and panel or phone sessions.</summary>
     public const string DesktopCallerItem = "DesktopCaller";
 
+    /// <summary>HttpContext.Items key carrying the OS-verified <see cref="LoopbackPeerInfo"/> for a desktop caller.</summary>
+    public const string DesktopCallerIdentityItem = "DesktopCallerIdentity";
+
+    /// <summary>Returns the OS-verified desktop caller identity attached by auth middleware, or null.</summary>
+    public static LoopbackPeerInfo? GetDesktopCaller(HttpContext ctx)
+        => ctx.Items.TryGetValue(DesktopCallerIdentityItem, out var raw) ? raw as LoopbackPeerInfo : null;
+
     private static readonly HashSet<string> AlwaysPublicPaths =
         new(StringComparer.OrdinalIgnoreCase)
         {
@@ -230,18 +237,47 @@ internal static class PathAuthMiddleware
 
             var tokens = ctx.RequestServices.GetRequiredService<TokenService>();
             var requestToken = AuthRequestPolicy.ExtractBearerOrQueryToken(ctx);
-            // The desktop token is a loopback-only credential: it is minted only
-            // over loopback (/pair) and the desktop app always reaches the service
-            // over 127.0.0.1. Honor it only from loopback so a leaked token can't
-            // drive the PC from another machine, and only under a local Host
-            // header: a browser page whose DNS name was rebound to 127.0.0.1 is a
-            // loopback remote too, and the Host header is the one thing it cannot
-            // fake. Off-LAN access is the relay + phone-session path (handled
-            // above), which never presents this token.
-            if (AuthRequestPolicy.IsLoopbackRemote(ctx)
+            var authority = ctx.RequestServices.GetService<DesktopCallerAuthority>();
+            var requiresAdmin = ctx.GetEndpoint()?.Metadata.GetMetadata<RequireAdminAccess>() is not null;
+
+            if (authority is not null)
+            {
+                if (authority.TryAuthenticate(ctx, requestToken, out var desktopCaller, out var scope)
+                    && desktopCaller is not null)
+                {
+                    if (scope == DesktopTokenScope.PanelOnly)
+                    {
+                        if (requiresAdmin || !AuthRequestPolicy.IsPanelSessionAllowed(ctx))
+                        {
+                            await AuthErrorResponse.WriteAsync(ctx, 403, "Forbidden", "This action requires the desktop app.");
+                            return;
+                        }
+                        await next(ctx);
+                        return;
+                    }
+
+                    if (requiresAdmin && !desktopCaller.IsAdmin)
+                    {
+                        await AuthErrorResponse.WriteAsync(ctx, 403, "AdminRequired", "This action requires an administrator.");
+                        return;
+                    }
+
+                    ctx.Items[DesktopCallerItem] = true;
+                    ctx.Items[DesktopCallerIdentityItem] = desktopCaller;
+                    await next(ctx);
+                    return;
+                }
+            }
+            else if (AuthRequestPolicy.IsLoopbackRemote(ctx)
                 && AuthRequestPolicy.IsLocalHostHeader(ctx)
                 && tokens.Validate(requestToken))
             {
+                // Minimal test hosts that omit DesktopCallerAuthority from DI.
+                if (requiresAdmin)
+                {
+                    await AuthErrorResponse.WriteAsync(ctx, 403, "AdminRequired", "This action requires an administrator.");
+                    return;
+                }
                 ctx.Items[DesktopCallerItem] = true;
                 await next(ctx);
                 return;

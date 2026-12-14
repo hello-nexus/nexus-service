@@ -89,6 +89,12 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             // below leaves those untouched.
             services.AddSingleton<IStartupFilter, LoopbackRemoteDefaultStartupFilter>();
 
+            // TestServer has no real TCP socket (RemotePort/LocalPort are 0), so
+            // supply a deterministic loopback peer resolver for in-memory tests.
+            // Tests that exercise specific caller identities override ILoopbackPeerResolver.
+            services.RemoveAll<Nexus.Service.Auth.ILoopbackPeerResolver>();
+            services.AddSingleton<Nexus.Service.Auth.ILoopbackPeerResolver, TestServerLoopbackPeerResolver>();
+
             // The request pipeline under test does not depend on any hosted
             // service being started, and they touch hardware/network and add
             // timing nondeterminism - so strip them all.
@@ -170,5 +176,28 @@ public class NexusAppFactory : WebApplicationFactory<Program>
                 });
                 next(app);
             };
+    }
+
+    private sealed class TestServerLoopbackPeerResolver : Nexus.Service.Auth.ILoopbackPeerResolver
+    {
+        private static readonly Nexus.Service.Auth.LoopbackPeerInfo DefaultPeer = new(
+            Pid: Environment.ProcessId,
+            UserId: OperatingSystem.IsWindows() ? "S-1-5-18" : "0",
+            SessionId: OperatingSystem.IsWindows() ? 0 : -1,
+            IsAdmin: true,
+            IsServiceUser: true,
+            ExecutablePath: Environment.ProcessPath);
+
+        public bool TryResolve(Microsoft.AspNetCore.Http.HttpContext ctx, out Nexus.Service.Auth.LoopbackPeerInfo? peer)
+        {
+            var remote = ctx.Connection.RemoteIpAddress;
+            if (remote is not null && IPAddress.IsLoopback(remote))
+            {
+                peer = DefaultPeer;
+                return true;
+            }
+            peer = null;
+            return false;
+        }
     }
 }
