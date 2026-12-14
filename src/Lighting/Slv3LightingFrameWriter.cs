@@ -407,8 +407,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal const int WindowIntervalTicks = 53;
     private const int WindowPeriodMs = 450;
     private int PendingTimeoutMs => 3 * WindowPeriodMs * Frames / WindowFrames;
-    // Share of the TX budget a round of uploads, late passes included, may average; the rest absorbs a recovery resend and uploads that bunch inside one second.
+    // Share of the TX budget a round of uploads, late passes included, may average or peak at; the rest absorbs a recovery resend and control frames.
     internal const double WindowAirShare = 0.8;
+    // Tick and render jitter added to the budget window when spacing turns so adjacent bursts stay in separate seconds.
+    internal const double BurstJitterMs = 100;
     // Compressed bytes per LED per frame of a neonrain window, for a chain that has not uploaded yet.
     internal const double EstimatedBytesPerLedFrame = 1.72;
     // A chain's size estimate falls this much per upload after a larger window, so one large window does not settle the plan.
@@ -761,32 +763,90 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         return b > MinTicksPerMs && b < MaxTicksPerMs;
     }
 
-    /// <summary>Frame stretch and ms per round of uploads, so the round stays under its share of the TX budget and inside one window.</summary>
+    /// <summary>Compressed bytes of a chain's window after the divisor ladder clamps it to the firmware cap.</summary>
+    internal static double ClampedCompressedBytes(double bytesPerFrame, int frames)
+    {
+        var maxDivisor = MaxDivisorFor(frames);
+        for (var d = 1; d <= maxDivisor; d++)
+        {
+            var size = bytesPerFrame * (frames / d);
+            if (size <= TinyUz.MaxCompressedLength) return size;
+        }
+        return TinyUz.MaxCompressedLength;
+    }
+
+    /// <summary>Worst-case TX budget payloads in one sliding second under round-robin spacing.</summary>
+    internal static int PlanPeakAir(IReadOnlyList<double> bytesPerFrame, int frames, double cycleMs, bool latePasses)
+    {
+        if (bytesPerFrame.Count == 0) return 0;
+        var costs = new int[bytesPerFrame.Count];
+        var sum = 0;
+        for (var i = 0; i < bytesPerFrame.Count; i++)
+        {
+            costs[i] = Slv3Hub.WindowAirCost(ClampedCompressedBytes(bytesPerFrame[i], frames), latePasses);
+            sum += costs[i];
+        }
+        Array.Sort(costs);
+        Array.Reverse(costs);
+        var turnMs = cycleMs / bytesPerFrame.Count;
+        var uploadsInSecond = (int)Math.Floor(Slv3TxBudget.WindowMs / turnMs) + 1;
+        return MaxBurst(costs, sum, uploadsInSecond);
+    }
+
+    private static int MaxBurst(int[] costsDescending, int sum, int uploads)
+    {
+        var n = costsDescending.Length;
+        var total = (uploads / n) * sum;
+        var rem = uploads % n;
+        for (var i = 0; i < rem; i++) total += costsDescending[i];
+        return total;
+    }
+
+    /// <summary>Frame stretch and ms per round of uploads, so the round stays under its share of the TX budget in both average and per-second peak, and inside one window.</summary>
     /// <param name="bytesPerFrame">Each planned chain's compressed bytes per uploaded frame.</param>
     internal static (int Stretch, double CycleMs, int Frames, bool LatePasses) WindowPlan(IReadOnlyList<double> bytesPerFrame)
     {
-        var plan = WindowPlanFor(bytesPerFrame, WindowFrames, latePasses: true);
-        if (plan.Stretch <= 1) return plan;
-        // A plan that stretches (any chain count; a lone chain does from its window size where one round outlasts a short window) rolls longer windows so uploads stay rare.
-        plan = WindowPlanFor(bytesPerFrame, LongWindowFrames, latePasses: true);
-        // A round that cannot keep its margin even at the longest frame interval leaves the late passes to whatever air the first passes leave.
-        return KeepsMargin(plan) ? plan : WindowPlanFor(bytesPerFrame, LongWindowFrames, latePasses: false);
+        var shortPlan = WindowPlanFor(bytesPerFrame, WindowFrames, latePasses: true);
+        if (shortPlan.Stretch <= 1) return shortPlan;
+        var longPlan = WindowPlanFor(bytesPerFrame, LongWindowFrames, latePasses: true);
+        var peakBudget = Slv3TxBudget.PayloadsPerSecond * WindowAirShare;
+        // Keep short windows when doubling the frame count would push a single upload burst over the peak budget.
+        if (PlanPeakAir(bytesPerFrame, longPlan.Frames, longPlan.CycleMs, longPlan.LatePasses) > peakBudget
+            && PlanPeakAir(bytesPerFrame, shortPlan.Frames, shortPlan.CycleMs, shortPlan.LatePasses) <= peakBudget)
+        {
+            var shortWithMargin = WindowPlanFor(bytesPerFrame, WindowFrames, latePasses: true, requireMargin: true);
+            if (KeepsMargin(shortWithMargin)) return shortWithMargin;
+        }
+        return KeepsMargin(longPlan) ? longPlan : WindowPlanFor(bytesPerFrame, LongWindowFrames, latePasses: false);
     }
 
     private static bool KeepsMargin((int Stretch, double CycleMs, int Frames, bool LatePasses) plan) =>
         WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, PlanUploadMs) >= MinPlanMarginMs;
 
-    // A window over the firmware cap uploads fewer frames at the cap, so a chain never costs more than a capped window.
-    private static (int Stretch, double CycleMs, int Frames, bool LatePasses) WindowPlanFor(IReadOnlyList<double> bytesPerFrame, int frames, bool latePasses)
+    private static (int Stretch, double CycleMs, int Frames, bool LatePasses) WindowPlanFor(IReadOnlyList<double> bytesPerFrame, int frames, bool latePasses, bool requireMargin = false)
     {
         var scale = frames / (double)WindowFrames;
+        var peakBudget = Slv3TxBudget.PayloadsPerSecond * WindowAirShare;
+        var costs = new int[bytesPerFrame.Count];
         var payloads = 0;
-        foreach (var bytes in bytesPerFrame) payloads += Slv3Hub.WindowAirCost(Math.Min(bytes * frames, TinyUz.MaxCompressedLength), latePasses);
-        var airMs = payloads * 1000 / (Slv3TxBudget.PayloadsPerSecond * WindowAirShare);
-        var cycleMs = Math.Max(Math.Max(WindowPeriodMs, airMs), MinRenderPeriodMs * bytesPerFrame.Count);
+        for (var i = 0; i < bytesPerFrame.Count; i++)
+        {
+            costs[i] = Slv3Hub.WindowAirCost(ClampedCompressedBytes(bytesPerFrame[i], frames), latePasses);
+            payloads += costs[i];
+        }
+        var airMs = payloads * 1000 / peakBudget;
+        var burstCycleMs = 0.0;
+        if (costs.Length > 0)
+        {
+            Array.Sort(costs);
+            Array.Reverse(costs);
+            var maxUploads = 1;
+            while (MaxBurst(costs, payloads, maxUploads + 1) <= peakBudget) maxUploads++;
+            burstCycleMs = costs.Length * (Slv3TxBudget.WindowMs + BurstJitterMs) / maxUploads;
+        }
+        var cycleMs = Math.Max(Math.Max(WindowPeriodMs, Math.Max(airMs, burstCycleMs)), MinRenderPeriodMs * bytesPerFrame.Count);
         var stretch = Math.Clamp((int)Math.Ceiling(cycleMs / (WindowCycleMs * scale)), 1, MaxWindowStretch);
-        // A long window must keep playing a while after its replacement lands, or one slow upload lets it run out.
-        while (frames > WindowFrames && stretch < MaxWindowStretch && WindowMarginMs(stretch, frames, cycleMs, PlanUploadMs) < MinPlanMarginMs)
+        while ((frames > WindowFrames || (requireMargin && stretch > 1)) && stretch < MaxWindowStretch && WindowMarginMs(stretch, frames, cycleMs, PlanUploadMs) < MinPlanMarginMs)
         {
             stretch++;
         }
@@ -814,19 +874,25 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         if (_planChains == 0) return;
         var plan = WindowPlan(_planBytesPerFrame);
         var (stretch, cycleMs, frames, latePasses) = plan;
-        _windowRequestPeriodMs = cycleMs / _planChains;
-        _hub.WindowLatePassesPlanned = latePasses;
         // Ordered by stretch, then length: a lower plan must hold before it applies.
         var level = stretch * 1000 + frames;
         var current = _windowStretch * 1000 + _planFrames;
         if (level >= current) _stretchDownSinceMs = 0;
-        if (level == current) return;
+        if (level == current)
+        {
+            _windowRequestPeriodMs = cycleMs / _planChains;
+            _planCycleMs = cycleMs;
+            _hub.WindowLatePassesPlanned = latePasses;
+            return;
+        }
         if (level < current)
         {
             if (_stretchDownSinceMs == 0) _stretchDownSinceMs = nowMs;
             if (nowMs - _stretchDownSinceMs < StretchDownHoldMs) return;
             _stretchDownSinceMs = 0;
         }
+        _windowRequestPeriodMs = cycleMs / _planChains;
+        _hub.WindowLatePassesPlanned = latePasses;
         if (plan.Frames == LongWindowFrames && !KeepsMargin(plan))
         {
             ServiceLog.Warn($"[lianli-wireless] plan does not fit: {_planChains} chains need a {cycleMs:F0} ms round at the longest frame interval, windows may run out before replacement");

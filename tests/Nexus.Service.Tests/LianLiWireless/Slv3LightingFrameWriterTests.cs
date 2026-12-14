@@ -643,7 +643,7 @@ public class Slv3LightingFrameWriterTests
     private static double Measured(int dataPackets, int frames) => dataPackets * Slv3RgbFrame.DataPacketChunk / (double)frames;
 
     private static double PlanAirPerSecond(IReadOnlyList<double> bytesPerFrame, (int Stretch, double CycleMs, int Frames, bool LatePasses) plan) =>
-        bytesPerFrame.Sum(b => Slv3Hub.WindowAirCost(Math.Min(b * plan.Frames, TinyUz.MaxCompressedLength), plan.LatePasses)) / (plan.CycleMs / 1000);
+        bytesPerFrame.Sum(b => Slv3Hub.WindowAirCost(Slv3LightingFrameWriter.ClampedCompressedBytes(b, plan.Frames), plan.LatePasses)) / (plan.CycleMs / 1000);
 
     public static TheoryData<double[]> Setups() => new()
     {
@@ -654,7 +654,8 @@ public class Slv3LightingFrameWriterTests
         Estimated(116, 132, 78, 78, 78, 26, 88),
         Estimated(100, 100, 100, 100, 100, 100, 100, 98),
         Estimated(174, 174, 174, 174, 174, 174, 174),
-        // The Y70 Strimer chain on a Media GIF: 33 to 43 packet windows at 30 frames.
+        // The Y70 Strimer chain on a Media GIF: 21 to 42 packet windows at 30 frames.
+        new[] { Measured(21, 30) },
         new[] { Measured(32, 30) },
         new[] { Measured(42, 30) },
         // weebba_'s seven chains on one GIF, typical data packets of 60-frame windows.
@@ -703,8 +704,45 @@ public class Slv3LightingFrameWriterTests
     {
         var bytesPerFrame = new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) };
         var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((3, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
+        Assert.Equal(3850, plan.CycleMs, 1);
+        var peak = Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses);
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare, $"peak air {peak}/s");
+    }
+
+    [Fact]
+    public void WindowPlan_prices_132_led_chain_for_clamped_window_from_the_start()
+    {
+        var bytesPerFrame = Estimated(132);
+        Assert.True(bytesPerFrame[0] * Slv3LightingFrameWriter.LongWindowFrames > TinyUz.MaxCompressedLength);
+        var clamped = Slv3LightingFrameWriter.ClampedCompressedBytes(bytesPerFrame[0], Slv3LightingFrameWriter.LongWindowFrames);
+        Assert.Equal(bytesPerFrame[0] * (Slv3LightingFrameWriter.LongWindowFrames / 2), clamped, 6);
+
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
         Assert.Equal((2, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
-        Assert.InRange(plan.CycleMs, 1900, 2000);
+        // Priced for the clamped 30-frame window (132 payloads, 1100 ms burst spacing), not the 12288-byte cap (232 payloads, 1611 ms).
+        Assert.Equal(1100, plan.CycleMs, 1);
+        Assert.Equal(132, Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses));
+    }
+
+    [Fact]
+    public void WindowPlan_keeps_predicted_peak_under_cap_with_margin_for_one_and_seven_chains()
+    {
+        var peakBudget = Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare;
+        var cases = new[]
+        {
+            Estimated(132),
+            new[] { Measured(21, 30) },
+            new[] { Measured(22, 30) },
+            new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) },
+        };
+        foreach (var bytesPerFrame in cases)
+        {
+            var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+            var peak = Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses);
+            Assert.True(peak <= peakBudget, $"peak {peak} exceeded {peakBudget} for {bytesPerFrame.Length} chain(s)");
+            Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
+        }
     }
 
     [Theory]
@@ -720,7 +758,7 @@ public class Slv3LightingFrameWriterTests
     [Fact]
     public void WindowPlan_leaves_late_passes_to_spare_air_when_the_round_cannot_keep_its_margin_at_the_longest_interval()
     {
-        var bytesPerFrame = Estimated(174, 174, 174, 174, 174, 174, 174);
+        var bytesPerFrame = Estimated(116, 116, 116, 116, 116, 116, 116);
         var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
         Assert.Equal((60, false), (plan.Frames, plan.LatePasses));
         Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
@@ -1472,8 +1510,8 @@ public class Slv3LightingFrameWriterTests
         Assert.Equal(turn + 100 + 200 + turn + 1000, deadline, 6);
         // A slower observed upload raises it.
         Assert.Equal(deadline + 300, Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 500, turn), 6);
-        // A turn arrives with more window left than the deadline, so a deferral has room and still leaves a retry.
-        var turnWindowRemainingMs = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) + 400;
+        // A freshly landed window has more time left than the deadline, so a deferral has room and still leaves a retry.
+        var turnWindowRemainingMs = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) + plan.CycleMs;
         Assert.True(turnWindowRemainingMs > deadline);
         // A released chain keeps a full retry: the deadline is at least what one retry takes.
         Assert.True(deadline >= turn + 100 + 200 + turn);
