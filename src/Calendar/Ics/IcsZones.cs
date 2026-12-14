@@ -38,9 +38,39 @@ internal sealed class TimeZoneInfoZone : IIcsZone
 internal sealed class VTimeZoneZone : IIcsZone
 {
     private readonly IcsZoneDef _def;
+    private readonly List<(DateTime OnsetLocal, int OffsetTo, int OffsetFrom)> _staticTransitions;
+    private readonly List<int> _untilYears;
     private readonly Dictionary<int, List<(DateTime OnsetLocal, int OffsetTo, int OffsetFrom)>> _byYear = new();
 
-    public VTimeZoneZone(IcsZoneDef def) => _def = def;
+    public VTimeZoneZone(IcsZoneDef def)
+    {
+        _def = def;
+        _staticTransitions = new List<(DateTime, int, int)>();
+        var untilYears = new HashSet<int>();
+        foreach (var o in def.Observances)
+        {
+            var start = new DateTime(Math.Clamp(o.StartTicks, 0, DateTime.MaxValue.Ticks), DateTimeKind.Unspecified);
+            _staticTransitions.Add((start, o.OffsetToSeconds, o.OffsetFromSeconds));
+            foreach (var r in o.RdateTicks)
+            {
+                var rd = new DateTime(Math.Clamp(r, 0, DateTime.MaxValue.Ticks), DateTimeKind.Unspecified);
+                _staticTransitions.Add((rd, o.OffsetToSeconds, o.OffsetFromSeconds));
+            }
+            if (o.Rrule is not null)
+            {
+                var rule = RecurrenceRule.Parse(o.Rrule);
+                if (rule.Supported && TryUntil(rule.Until, o.OffsetFromSeconds) is { } until)
+                {
+                    untilYears.Add(until.Year);
+                }
+            }
+        }
+        _staticTransitions.Sort((a, b) => a.OnsetLocal.CompareTo(b.OnsetLocal));
+        _untilYears = untilYears.ToList();
+    }
+
+    public static bool IsSupported(IcsZoneDef def) =>
+        def.Observances.Count > 0 && def.Observances.All(o => o.Rrule is null || RecurrenceRule.Parse(o.Rrule).Supported);
 
     public long LocalToUtcMs(DateTime local)
     {
@@ -91,21 +121,47 @@ internal sealed class VTimeZoneZone : IIcsZone
         {
             return offsetFrom;
         }
-        return OffsetForLocal(local);
+        return found ? offsetTo : _def.Observances.OrderBy(o => o.StartTicks).First().OffsetFromSeconds;
     }
 
     private (DateTime Onset, int OffsetTo, int OffsetFrom, bool Found) LatestTransition(DateTime local)
     {
+        // Transitions are in the wall time of the offset they leave, so the latest one at or before
+        // the wall time decides the offset. Check static DTSTART/RDATE transitions across all years,
+        // RRULE transitions in neighbouring years (for Dec/Jan boundaries), and any RRULE UNTIL year
+        // so a rule that ended in a prior year still governs later years.
         var best = default((DateTime OnsetLocal, int OffsetTo, int OffsetFrom));
         var found = false;
+        void Consider((DateTime OnsetLocal, int OffsetTo, int OffsetFrom) t)
+        {
+            if (t.OnsetLocal <= local && (!found || t.OnsetLocal > best.OnsetLocal))
+            {
+                best = t;
+                found = true;
+            }
+        }
+        foreach (var t in _staticTransitions)
+        {
+            if (t.OnsetLocal > local)
+            {
+                break;
+            }
+            Consider(t);
+        }
         for (var y = local.Year - 1; y <= local.Year; y++)
         {
             foreach (var t in Transitions(y))
             {
-                if (t.OnsetLocal <= local && (!found || t.OnsetLocal > best.OnsetLocal))
+                Consider(t);
+            }
+        }
+        foreach (var uy in _untilYears)
+        {
+            if (uy < local.Year - 1)
+            {
+                foreach (var t in Transitions(uy))
                 {
-                    best = t;
-                    found = true;
+                    Consider(t);
                 }
             }
         }
@@ -114,24 +170,10 @@ internal sealed class VTimeZoneZone : IIcsZone
 
     private int OffsetForLocal(DateTime local)
     {
-        // Transitions are in the wall time of the offset they leave, so the latest one at or before
-        // the wall time decides the offset. Search the neighbouring years for a Dec/Jan boundary.
-        var best = default((DateTime OnsetLocal, int OffsetTo, int OffsetFrom));
-        var found = false;
-        for (var y = local.Year - 1; y <= local.Year; y++)
-        {
-            foreach (var t in Transitions(y))
-            {
-                if (t.OnsetLocal <= local && (!found || t.OnsetLocal > best.OnsetLocal))
-                {
-                    best = t;
-                    found = true;
-                }
-            }
-        }
+        var (_, offsetTo, _, found) = LatestTransition(local);
         if (found)
         {
-            return best.OffsetTo;
+            return offsetTo;
         }
         var first = _def.Observances.OrderBy(o => o.StartTicks).First();
         return first.OffsetFromSeconds;
@@ -152,24 +194,12 @@ internal sealed class VTimeZoneZone : IIcsZone
         foreach (var o in _def.Observances)
         {
             var start = new DateTime(Math.Clamp(o.StartTicks, 0, DateTime.MaxValue.Ticks), DateTimeKind.Unspecified);
-            if (start >= from && start <= to)
-            {
-                list.Add((start, o.OffsetToSeconds, o.OffsetFromSeconds));
-            }
-            foreach (var r in o.RdateTicks)
-            {
-                var rd = new DateTime(Math.Clamp(r, 0, DateTime.MaxValue.Ticks), DateTimeKind.Unspecified);
-                if (rd >= from && rd <= to)
-                {
-                    list.Add((rd, o.OffsetToSeconds, o.OffsetFromSeconds));
-                }
-            }
             if (o.Rrule is not null && start <= to)
             {
                 var rule = RecurrenceRule.Parse(o.Rrule);
                 if (rule.Supported)
                 {
-                    DateTime? until = TryUntil(rule.Until);
+                    DateTime? until = TryUntil(rule.Until, o.OffsetFromSeconds);
                     foreach (var onset in RecurrenceExpander.Expand(start, rule, until, from, to))
                     {
                         list.Add((onset, o.OffsetToSeconds, o.OffsetFromSeconds));
@@ -185,11 +215,12 @@ internal sealed class VTimeZoneZone : IIcsZone
         return list;
     }
 
-    private static DateTime? TryUntil(string? until)
+    private static DateTime? TryUntil(string? until, int offsetFromSeconds)
     {
-        if (until is not null && IcsParser.TryDateTime(until, out var ticks, out _, out _))
+        if (until is not null && IcsParser.TryDateTime(until, out var ticks, out var utc, out _))
         {
-            return new DateTime(ticks, DateTimeKind.Unspecified);
+            var dt = new DateTime(ticks, DateTimeKind.Unspecified);
+            return utc ? dt.AddSeconds(offsetFromSeconds) : dt;
         }
         return null;
     }
@@ -207,20 +238,26 @@ internal sealed class FixedUtcZone : IIcsZone
 }
 
 /// <summary>
-/// Looks a TZID up in this order: the host's own database, the Windows/IANA name
-/// map, the feed's VTIMEZONE, then the PC's local zone. The map step exists
-/// because invariant globalization drops the ICU id conversion on both sides.
+/// Looks a TZID up in this order: the feed's own VTIMEZONE (authoritative for
+/// the feed, so provider tzdata updates apply even when the host OS or name
+/// map lags behind), the host's own database, the Windows/IANA name map, then
+/// the PC's local zone. The map step exists because invariant globalization
+/// drops the ICU id conversion on both sides.
 /// </summary>
 internal sealed class IcsZoneResolver
 {
     private readonly IReadOnlyList<IcsZoneDef> _defs;
     private readonly string? _defaultTz;
+    private readonly Func<string, TimeZoneInfo?> _findSystemZone;
+    private readonly TimeZoneInfo _localZone;
     private readonly Dictionary<string, IIcsZone> _cache = new(StringComparer.Ordinal);
 
-    public IcsZoneResolver(IcsFeed feed)
+    public IcsZoneResolver(IcsFeed feed, Func<string, TimeZoneInfo?>? findSystemZone = null, TimeZoneInfo? localZone = null)
     {
         _defs = feed.Zones;
         _defaultTz = feed.DefaultTz;
+        _findSystemZone = findSystemZone ?? TryNative;
+        _localZone = localZone ?? TimeZoneInfo.Local;
     }
 
     /// <summary>Distinct TZIDs that fell through to the local zone.</summary>
@@ -237,30 +274,30 @@ internal sealed class IcsZoneResolver
         {
             return cached;
         }
-        var zone = key.Length == 0 ? new TimeZoneInfoZone(TimeZoneInfo.Local) : Lookup(key);
+        var zone = key.Length == 0 ? new TimeZoneInfoZone(_localZone) : Lookup(key);
         _cache[key] = zone;
         return zone;
     }
 
     private IIcsZone Lookup(string tzid)
     {
-        if (TryNative(tzid) is { } direct)
+        var def = _defs.FirstOrDefault(d => string.Equals(d.Tzid, tzid, StringComparison.OrdinalIgnoreCase));
+        if (def is not null && VTimeZoneZone.IsSupported(def))
+        {
+            return new VTimeZoneZone(def);
+        }
+        if (_findSystemZone(tzid) is { } direct)
         {
             return new TimeZoneInfoZone(direct);
         }
-        var mapped = WindowsZoneMap.ToIanaCandidates(tzid).Select(TryNative).FirstOrDefault(z => z is not null)
-            ?? (WindowsZoneMap.ToWindows(tzid) is { } win ? TryNative(win) : null);
+        var mapped = WindowsZoneMap.ToIanaCandidates(tzid).Select(_findSystemZone).FirstOrDefault(z => z is not null)
+            ?? (WindowsZoneMap.ToWindows(tzid) is { } win ? _findSystemZone(win) : null);
         if (mapped is not null)
         {
             return new TimeZoneInfoZone(mapped);
         }
-        var def = _defs.FirstOrDefault(d => string.Equals(d.Tzid, tzid, StringComparison.OrdinalIgnoreCase));
-        if (def is not null)
-        {
-            return new VTimeZoneZone(def);
-        }
         Fallbacks++;
-        return new TimeZoneInfoZone(TimeZoneInfo.Local);
+        return new TimeZoneInfoZone(_localZone);
     }
 
     private static TimeZoneInfo? TryNative(string id)
