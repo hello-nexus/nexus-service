@@ -1186,10 +1186,10 @@ public sealed class RgbBridge : IDisposable
             ResetWatchdogLocked();
             // A second resume before the daemon relisted must not forget the devices the first one knew.
             known = Math.Max(_devices.Count, Volatile.Read(ref _expectedDevices));
+            Volatile.Write(ref _devicesAtResume, known);
+            Volatile.Write(ref _selfRestartEpisodeReason, "system-resume");
+            Interlocked.Exchange(ref _resumeTicks, NowTicks());
         }
-        Volatile.Write(ref _devicesAtResume, known);
-        Volatile.Write(ref _selfRestartEpisodeReason, "system-resume");
-        Interlocked.Exchange(ref _resumeTicks, NowTicks());
         BounceSubprocess("system-resume");
     }
 
@@ -1221,28 +1221,33 @@ public sealed class RgbBridge : IDisposable
         {
             return;
         }
-        int prevExpected;
+        bool shouldArm;
         lock (_lock)
         {
             if (_devices.Count > 0)
             {
                 return;
             }
-            prevExpected = Volatile.Read(ref _expectedDevices);
+            var prevExpected = Volatile.Read(ref _expectedDevices);
             if (expected > prevExpected)
             {
                 Volatile.Write(ref _expectedDevices, expected);
             }
+            var now = NowTicks();
+            var episode = Interlocked.Read(ref _resumeTicks);
+            var episodeRefused = episode != 0 && Interlocked.Read(ref _selfRestartRefusedResume) == episode;
+            var refreshedEpisode = episode == 0
+                || now - episode > SelfRestartWindow.Ticks
+                || (reason == "conflict-exit" && episodeRefused);
+            if (refreshedEpisode)
+            {
+                Volatile.Write(ref _devicesAtResume, expected);
+                Volatile.Write(ref _selfRestartEpisodeReason, reason);
+                Interlocked.Exchange(ref _resumeTicks, now);
+            }
+            shouldArm = prevExpected == 0 || refreshedEpisode;
         }
-        var now = NowTicks();
-        var episode = Interlocked.Read(ref _resumeTicks);
-        if (episode == 0 || now - episode > SelfRestartWindow.Ticks)
-        {
-            Volatile.Write(ref _devicesAtResume, expected);
-            Volatile.Write(ref _selfRestartEpisodeReason, reason);
-            Interlocked.Exchange(ref _resumeTicks, now);
-        }
-        if (prevExpected == 0)
+        if (shouldArm)
         {
             Volatile.Write(ref _settleWaitsForConnect, 0);
             ArmSettleCheck(SettleStallTimeout, fresh: true);

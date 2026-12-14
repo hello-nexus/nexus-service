@@ -686,6 +686,12 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             if (onWalk)
             {
                 _walkWatch.SetItem(item);
+                // Re-check after SetItem so a concurrent PauseSpd + WaitUntilOutsideSmbusItem cannot miss this DIMM read.
+                if (isDimm && _walkWatch.SpdQuiesced)
+                {
+                    _walkWatch.SetItem(null);
+                    return;
+                }
             }
             var itemStart = System.Diagnostics.Stopwatch.GetTimestamp();
             try

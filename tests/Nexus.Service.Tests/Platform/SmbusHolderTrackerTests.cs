@@ -94,4 +94,26 @@ public class SmbusHolderTrackerTests
         tracker.ObserveNonHeld();
         Assert.True(tracker.TryDescribeHeldOnChange(out _));
     }
+
+    [Fact]
+    public void Overlapping_scopes_record_most_recently_released_user_as_last()
+    {
+        var now = 1_000L;
+        var tracker = new SmbusHolderTracker(() => Volatile.Read(ref now));
+
+        using (tracker.Enter("lhm-open"))
+        {
+            now = 1_100;
+            using (tracker.Enter("smbus-probe"))
+            {
+                now = 1_150;
+            }
+            now = 1_300;
+        }
+        now = 1_500;
+
+        var detail = tracker.DescribeCurrent();
+        Assert.Contains("last=lhm-open", detail);
+        Assert.Contains("200ms ago", detail);
+    }
 }
