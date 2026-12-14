@@ -344,4 +344,54 @@ public class UmbraProtocolTests
         Assert.Equal(new[] { "asiahorse-umbra:port:1", "asiahorse-umbra:port:2" }, System.Linq.Enumerable.Select(cards, c => c.Id));
         Assert.Equal(1, UmbraProtocol.StreamPacketCount(hub.Snapshot.TotalLeds()));
     }
+
+    [Fact]
+    public void Fe05_captured_info_and_port_config_replies_decode()
+    {
+        var infoReply = Padded("52 42 0E 00 00 00 00 00 05 CD AB D7 84 2D BD D1 ED 02 04 0A 00 00 00 01 FF 32");
+        var info = UmbraProtocol.DecodeInfo(infoReply);
+
+        Assert.NotNull(info);
+        Assert.Equal(5, info!.ModelCode);
+        Assert.Equal("CDABD7842DBDD1ED", info.DeviceId);
+        Assert.Equal("2.4.10", info.Firmware);
+        Assert.False(info.BootMemory);
+        Assert.True(info.SelfCheck);
+
+        var portReply = Padded(
+            "52 42 39 00 01 FF " +
+            "0C 00 01 00 00 0C 00 01 01 00 0C 00 01 02 00 0E 00 01 03 00 34 00 01 04 01 " +
+            "16 00 01 05 00 16 00 01 06 00 0E 00 01 07 00 0E 00 01 08 00 0E 00 01 09 00 01 3B FD");
+        var config = UmbraProtocol.DecodePortConfig(portReply, ignoreOutOfRangeLedCounts: true);
+
+        Assert.NotNull(config);
+        Assert.Equal(new[] { 12, 12, 12, 14, 52, 22, 22, 14, 14, 14 }, System.Linq.Enumerable.Select(config!.Ports, p => p.LedCount));
+        Assert.Equal(1, config.Ports[4].Type);
+        Assert.Equal(315, config.BrightnessCap);
+    }
+
+    [Theory]
+    [InlineData(20, "52 42 07 00 FB 14 AA")]  // Manual: Silent
+    [InlineData(60, "52 42 07 00 FB 3C D2")]  // Manual: Low
+    [InlineData(80, "52 42 07 00 FB 50 E6")]  // Manual: High
+    [InlineData(100, "52 42 07 00 FB 64 FA")] // Manual: Full
+    [InlineData(24, "52 42 07 00 FB 18 AE")]  // Auto Speed
+    [InlineData(25, "52 42 07 00 FB 19 AF")]  // Auto Speed CPU
+    [InlineData(29, "52 42 07 00 FB 1D B3")]  // Auto Speed CPU
+    [InlineData(68, "52 42 07 00 FB 44 DA")]  // Curve point move
+    [InlineData(74, "52 42 07 00 FB 4A E0")]  // Curve point move
+    [InlineData(77, "52 42 07 00 FB 4D E3")]  // Curve point move
+    public void Fe05_captured_fan_duty_frames_match_wire_encoding(int percent, string capturedHex)
+    {
+        Assert.Equal(Padded(capturedHex), UmbraProtocol.EncodeFanDuty(percent));
+    }
+
+    [Fact]
+    public void SupportsCooling_is_true_for_both_v1_and_v2_and_false_for_unknown_pids()
+    {
+        Assert.True(UmbraProtocol.SupportsCooling(UmbraProtocol.ProductIdV2));
+        Assert.True(UmbraProtocol.SupportsCooling(UmbraProtocol.ProductIdV1));
+        Assert.False(UmbraProtocol.SupportsCooling(0));
+        Assert.False(UmbraProtocol.SupportsCooling(0x1234));
+    }
 }

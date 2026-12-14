@@ -184,6 +184,19 @@ public class LightingDevicesCatalogTests
     }
 
     [Theory]
+    [InlineData("Umbra V1", "0xFE05")]
+    [InlineData("Umbra V2", "0xFE04")]
+    public void Catalog_ListsBothAsiahorseUmbraModelsAsFanControllers(string model, string pid)
+    {
+        var device = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.Source == "nexus" && d.Vendor == "Asiahorse" && d.VendorId == "0x1A86" && d.ProductId == pid);
+
+        Assert.Equal(model, device.Model);
+        Assert.Equal("fan", device.Category);
+    }
+
+    [Theory]
     [InlineData("SteelSeries Apex Pro TKL 2023 Wired", "0x1628", true)]
     [InlineData("SteelSeries Apex Pro TKL Gen 3 Wired", "0x1642", true)]
     [InlineData("SteelSeries Apex Pro TKL 2023 Wireless", "0x1630", false)]
