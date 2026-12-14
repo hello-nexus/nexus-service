@@ -912,11 +912,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             result = reply;
             if (_clock() >= deadline) break;
         }
-        if (check)
-        {
-            if (!gotAny) RecordTimedOutReplyLocked(slot, cmd);
-            CountReply(slot, label, gotAny, result, log);
-        }
+        if (!gotAny) RecordTimedOutReplyLocked(slot, cmd);
+        if (check) CountReply(slot, label, gotAny, result, log);
         return result;
     }
 

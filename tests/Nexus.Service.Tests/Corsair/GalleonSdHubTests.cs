@@ -1253,15 +1253,15 @@ public class GalleonSdHubTests
     {
         _clock = 30_000_000_000;
         var hid = new ScriptedHid();
-        var logs = new List<string>();
-        using var hub = NewHub(hid, logs);
-        hub.Reconcile(true);
         hid.Device.OnWrite = w =>
         {
             if (w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
                 return ModeReply(GalleonSdProtocol.ModeHardware);
             return Reply(w[3]);
         };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
         hub.WriteFrame(FrameWith(1));
         Assert.False(hub.IsAnotherAppActive);
         hid.Device.Writes.Clear();
@@ -1393,9 +1393,6 @@ public class GalleonSdHubTests
     {
         _clock = 33_000_000_000;
         var hid = new ScriptedHid();
-        var logs = new List<string>();
-        using var hub = NewHub(hid, logs);
-        hub.Reconcile(true);
         var injectPair = false;
         hid.Device.OnWrite = w =>
         {
@@ -1407,6 +1404,9 @@ public class GalleonSdHubTests
             }
             return Reply(w[3]);
         };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
         hub.WriteFrame(FrameWith(1));
         Assert.False(hub.IsAnotherAppActive);
 
@@ -1648,9 +1648,6 @@ public class GalleonSdHubTests
     {
         _clock = 41_000_000_000;
         var hid = new ScriptedHid();
-        var logs = new List<string>();
-        using var hub = NewHub(hid, logs);
-        hub.Reconcile(true);
         var dropStopReply = false;
         hid.Device.OnWrite = w =>
         {
@@ -1662,6 +1659,9 @@ public class GalleonSdHubTests
             }
             return Host00Reply(w[3]);
         };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
 
         hub.WriteFrame(FrameWith(1));
         dropStopReply = true;
@@ -1675,5 +1675,55 @@ public class GalleonSdHubTests
 
         Assert.True(hub.IsAnotherAppActive);
         Assert.Single(logs, l => l.StartsWith("[galleon-sd] another app detected (unsolicited) raw="));
+    }
+
+    [Fact]
+    public void Unchecked_exchange_timeout_followed_by_late_reply_between_frames_does_not_trigger()
+    {
+        _clock = 42_000_000_000;
+        var hid = new ScriptedHid();
+        var dropModeReadback = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropModeReadback && w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
+            {
+                dropModeReadback = false;
+                return null;
+            }
+            return Host00Reply(w[3]);
+        };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+
+        // Stream frame 1, then trigger another-app episode so the quiet-time mode readback (check: false) runs.
+        hub.WriteFrame(FrameWith(1));
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+        Assert.True(hub.IsAnotherAppActive);
+
+        // After quiet, the unchecked mode readback (CmdGet) times out with noReply; Nexus resumes streaming.
+        dropModeReadback = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+        Assert.False(hub.IsAnotherAppActive);
+        logs.Clear();
+
+        // The late CmdGet reply from the timed-out unchecked readback arrives between frames within LateReplyWindowMs.
+        hid.Device.Replies.Enqueue(ModeReply(GalleonSdProtocol.ModeSoftware));
+        _clock += System.Diagnostics.Stopwatch.Frequency / 2;
+        var blocksBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+        Assert.True(hub.WriteFrame(FrameWith(4)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(blocksBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+
+        // Roll stats window to verify late=1 and unsolicited=0.
+        _clock += System.Diagnostics.Stopwatch.Frequency * 31;
+        Assert.True(hub.WriteFrame(FrameWith(5)));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("unsolicited=0 status06=0 late=1"));
     }
 }
