@@ -170,13 +170,34 @@ if ((OperatingSystem.IsMacOS() || OperatingSystem.IsLinux()) && !testHost && IsN
     while (IsNexusServing(servicePort));
 }
 
+// Repair or initialize the Windows data root ACL (%ProgramData%\Nexus) before
+// ServiceLog or any store creates files under it. Idempotent and non-fatal:
+// errors are buffered and logged once ServiceLog opens, never aborting startup.
+List<string>? startupAclWarnings = null;
+if (OperatingSystem.IsWindows()
+    && !testHost
+    && (Nexus.Service.Platform.WindowsDirectorySecurity.IsLocalSystem()
+        || Nexus.Service.Platform.ProcessElevation.GetCurrent().IsElevated))
+{
+    Nexus.Service.Platform.WindowsDirectorySecurity.RepairPrivateDataRoot(
+        Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+        msg => (startupAclWarnings ??= new List<string>()).Add(msg));
+}
+
 // Capture stdout / stderr to a rotating nexus-service.log file before anything else
 // writes to the console. Doesn't change Console behaviour - just tees output.
 // Skipped under the test host: the tee is process-global and outlives the
 // fixture, so every later Console write in the suite pays a locked, flushed
 // file write.
 if (!testHost)
+{
     Nexus.Service.Platform.ServiceLog.Initialize();
+    if (startupAclWarnings is not null)
+    {
+        foreach (var warn in startupAclWarnings)
+            Nexus.Service.Platform.ServiceLog.Warn(warn);
+    }
+}
 Nexus.Service.Lifecycle.BootTimer.Mark("after ServiceLog.Initialize");
 
 // Single-instance guard - if another nexus-service is already running,
@@ -335,36 +356,11 @@ var phoneTunnelPorts = new Nexus.Service.Panel.PhoneTunnelPorts(
 // Set content root to the exe's directory so wwwroot/ is found
 // regardless of which directory the user double-clicks from.
 var exeDir = AppContext.BaseDirectory;
-// Dev override: if `<CommonAppData>/Nexus/wwwroot-dev/index.html` exists,
-// serve from there instead of the installed wwwroot. Lets us replace the
-// SPA bundle on a running install without elevating into Program Files
-// (which on the Q60 bench rig triggers a USB perturbation that degrades
-// the device's WebView GPU state). The override is a sibling of the
-// installer payload, not a merge - it fully shadows the bundled wwwroot
-// when present, so the dev push must contain a full SPA build.
-static string ResolveWebRoot(string exeDir)
-{
-    var defaultRoot = Path.Combine(exeDir, "wwwroot");
-    if (!OperatingSystem.IsWindows()) return defaultRoot;
-    try
-    {
-        var commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-        if (string.IsNullOrEmpty(commonAppData)) return defaultRoot;
-        var dev = Path.Combine(commonAppData, "Nexus", "wwwroot-dev");
-        if (File.Exists(Path.Combine(dev, "index.html")))
-        {
-            Console.Error.WriteLine($"[nexus-service] wwwroot dev override active: {dev}");
-            return dev;
-        }
-    }
-    catch { /* fall through to default */ }
-    return defaultRoot;
-}
 var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
 {
     Args = args,
     ContentRootPath = exeDir,
-    WebRootPath = ResolveWebRoot(exeDir),
+    WebRootPath = Nexus.Service.Security.WebRootResolver.Resolve(exeDir),
 });
 Nexus.Service.Lifecycle.BootTimer.Mark("after WebApplication.CreateSlimBuilder");
 #if LINUX

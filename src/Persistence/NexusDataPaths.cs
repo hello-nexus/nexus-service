@@ -73,6 +73,23 @@ internal static class NexusDataPaths
     /// </summary>
     internal static void CreateRestricted(string path)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            if (!Platform.WindowsDirectorySecurity.IsLocalSystem()
+                && !Platform.ProcessElevation.GetCurrent().IsElevated)
+            {
+                return;
+            }
+            try
+            {
+                Platform.WindowsDirectorySecurity.ProtectPrivateFile(path);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+            }
+            return;
+        }
         if (SystemDaemonRoot is null || !OperatingSystem.IsLinux())
             return;
         try
@@ -93,10 +110,28 @@ internal static class NexusDataPaths
     /// Owner-only a directory under the system-daemon root, for trees that hold
     /// personal history rather than something the user browses: db/ carries
     /// screen time, app usage and AI history, which sat inside a private home
-    /// before the daemon moved to a shared root. No-op off the daemon path.
+    /// before the daemon moved to a shared root. On Windows, applies a protected
+    /// SYSTEM + Administrators-only ACL. No-op on per-user macOS/Linux paths.
     /// </summary>
     internal static void CreateRestrictedDirectory(string path)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            if (!Platform.WindowsDirectorySecurity.IsLocalSystem()
+                && !Platform.ProcessElevation.GetCurrent().IsElevated)
+            {
+                return;
+            }
+            try
+            {
+                Platform.WindowsDirectorySecurity.ProtectPrivateDirectory(path, resetOwner: true);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+            }
+            return;
+        }
         if (SystemDaemonRoot is null || !OperatingSystem.IsLinux())
             return;
         try

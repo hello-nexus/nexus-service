@@ -246,6 +246,22 @@ internal static class WindowsServiceInstaller
             // SYSTEM's hive (S-1-5-18), never the user's. The helper writes it
             // in user context instead - see WindowsStartupProvider.SyncHelperAutostart.
 
+            // 7b. Lock %ProgramData%\Nexus (SYSTEM + Administrators full, no Users
+            // read/write) so fresh installs and upgrades from older versions do not
+            // expose settings.json or the local HTTPS private key to non-admin users.
+            // Idempotent and non-fatal: log any ACL error and continue.
+            try
+            {
+                Log("securing Nexus data directory ACL");
+                Platform.WindowsDirectorySecurity.RepairPrivateDataRoot(
+                    NexusDataPaths.NexusRoot(),
+                    msg => Log($"WARN {msg}"));
+            }
+            catch (Exception ex)
+            {
+                Log($"WARN data directory ACL repair failed (continuing): {ex.Message}");
+            }
+
             // 8. Start the service.
             Log("starting NexusService");
             RunSc("start", ServiceName);

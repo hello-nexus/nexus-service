@@ -948,11 +948,11 @@ public static class TrayIcon
             }
 
             var url = $"http://localhost:{port}{path}";
-            // Isolated profile dir under ProgramData so Authenticated Users can
-            // read/write it without a roaming-profile redirect. Mirrors the
-            // panel-kiosk launcher's location convention.
+            // Isolated profile dir in the user's LocalAppData so the interactive
+            // Edge --app fallback stays writable when %ProgramData%\Nexus is locked
+            // to SYSTEM + Administrators. Matches nexus-overlay's UserDataPaths.
             var userDataDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Nexus", "DashboardEdge");
             try { System.IO.Directory.CreateDirectory(userDataDir); } catch { /* best-effort */ }
 

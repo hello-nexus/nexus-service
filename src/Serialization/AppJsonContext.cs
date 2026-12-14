@@ -1075,6 +1075,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperShutdownPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperResyncPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OverlayPrefsChangedPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.DashboardReopenPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ServiceRequestStopPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.LockInputWatchPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.LockInputSeenPayload))]

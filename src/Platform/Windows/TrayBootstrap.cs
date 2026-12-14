@@ -612,6 +612,13 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
+            var updateState = app.Services.GetService<Nexus.Service.Update.UpdateService>()?.Status.State;
+            if (!string.Equals(updateState, "installing", StringComparison.Ordinal)
+                && Nexus.Service.Lifecycle.DashboardReopenFlag.TryConsume(out var reopenRoute))
+            {
+                try { LifecycleCommands.ReopenDashboardAsync(conn, reopenRoute).ObserveFaults(); }
+                catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] dashboard reopen push failed: {ex.Message}"); }
+            }
         };
 
         pm.OnProfileSwitched += () =>

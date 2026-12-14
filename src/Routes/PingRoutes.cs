@@ -11,6 +11,23 @@ public static class PingRoutes
             ? Results.Content(gate.IsFlashing ? "{\"active\":true}" : "{\"active\":false}", "application/json")
             : Results.NotFound();
 
+    internal static IResult PendingUpdate(HttpContext ctx, IServiceProvider sp)
+    {
+        if (!Nexus.Service.Auth.AuthRequestPolicy.IsLoopbackRemote(ctx) || !Nexus.Service.Auth.AuthRequestPolicy.IsLocalHostHeader(ctx))
+            return Results.NotFound();
+
+        var status = sp.GetService<Nexus.Service.Update.UpdateService>()?.Status;
+        if (status is not null
+            && string.Equals(status.State, "installing", StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(status.LatestVersion))
+        {
+            var encoded = System.Text.Json.JsonEncodedText.Encode(status.LatestVersion);
+            return Results.Content($"{{\"active\":true,\"version\":\"{encoded}\"}}", "application/json");
+        }
+
+        return Results.Content("{\"active\":false}", "application/json");
+    }
+
     public static void MapPingEndpoints(this WebApplication app)
     {
         var platform = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "macos"
@@ -32,6 +49,10 @@ public static class PingRoutes
         // Read by the installer before it stops the service: it carries no token, so
         // this is loopback-only and exposes a single boolean.
         app.MapGet("/service/flash-active", FlashActive);
+
+        // Read by WindowsLauncher after starting a stopped service so it can show
+        // the updater splash without reading protected %ProgramData%\Nexus files.
+        app.MapGet("/service/pending-update", PendingUpdate);
 
         // Bare-bones health and config endpoints for the HYTE OEM Q-series
         // launcher (`com.companyname.thiccapp`). Its RN bootstrap polls
