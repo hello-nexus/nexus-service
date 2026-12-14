@@ -34,11 +34,12 @@ public sealed class HelperConnection : IAsyncDisposable
     public int Pid { get; }
     public string UserSid { get; }
     public bool IsAdmin { get; }
+    public bool IsVerifiedOwnBinary { get; }
     public string Version { get; }
     public string DownloadsDir { get; }
     public DateTimeOffset ConnectedAt { get; } = DateTimeOffset.UtcNow;
 
-    private HelperConnection(NamedPipeServerStream pipe, HelperRegistry registry, HelperHello hello, string userSid, bool isAdmin)
+    private HelperConnection(NamedPipeServerStream pipe, HelperRegistry registry, HelperHello hello, string userSid, bool isAdmin, bool isVerifiedOwnBinary)
     {
         _pipe = pipe;
         _registry = registry;
@@ -46,6 +47,7 @@ public sealed class HelperConnection : IAsyncDisposable
         Pid = hello.Pid;
         UserSid = userSid;
         IsAdmin = isAdmin;
+        IsVerifiedOwnBinary = isVerifiedOwnBinary;
         Version = hello.Version;
         DownloadsDir = hello.DownloadsDir;
     }
@@ -94,7 +96,14 @@ public sealed class HelperConnection : IAsyncDisposable
                 return;
             }
 
-            conn = new HelperConnection(pipe, registry, hello, clientIdentity.UserId, clientIdentity.IsAdmin);
+            var isOwnBinary = Nexus.Service.Auth.DesktopCallerAuthority.IsInstalledNexusBinary(clientIdentity.ExecutablePath);
+            if (!isOwnBinary)
+            {
+                Console.Error.WriteLine($"[helper-pipe] unverified client binary '{clientIdentity.ExecutablePath}'; closing");
+                return;
+            }
+
+            conn = new HelperConnection(pipe, registry, hello, clientIdentity.UserId, clientIdentity.IsAdmin, isOwnBinary);
             registry.Register(conn);
             Console.WriteLine($"[helper-pipe] connected session={hello.SessionId} pid={hello.Pid} sid={clientIdentity.UserId} admin={clientIdentity.IsAdmin} version={hello.Version}");
             await conn.ReadLoopAsync().ConfigureAwait(false);

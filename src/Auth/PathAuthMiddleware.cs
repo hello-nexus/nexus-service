@@ -242,7 +242,7 @@ internal static class PathAuthMiddleware
 
             if (authority is not null)
             {
-                if (authority.TryAuthenticate(ctx, requestToken, out var desktopCaller, out var scope)
+                if (authority.TryAuthenticate(ctx, requestToken, out var desktopCaller, out var scope, out var canControlMachine)
                     && desktopCaller is not null)
                 {
                     if (scope == DesktopTokenScope.PanelOnly)
@@ -256,9 +256,9 @@ internal static class PathAuthMiddleware
                         return;
                     }
 
-                    if (requiresAdmin && !desktopCaller.IsAdmin)
+                    if (requiresAdmin && !canControlMachine)
                     {
-                        await AuthErrorResponse.WriteAsync(ctx, 403, "AdminRequired", "This action requires an administrator.");
+                        await AuthErrorResponse.WriteAsync(ctx, 403, "Forbidden", "This action requires the interactive console user's desktop app.");
                         return;
                     }
 

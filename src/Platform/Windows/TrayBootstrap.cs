@@ -680,9 +680,11 @@ internal static class TrayBootstrap
         helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "service.requestStop") return;
-            if (!conn.IsAdmin)
+            var activeConsole = Nexus.Service.Helper.HelperRegistry.ActiveConsoleSessionId();
+            var isConsoleSession = activeConsole > 0 && conn.SessionId == activeConsole;
+            if (!conn.IsVerifiedOwnBinary || (!isConsoleSession && !conn.IsAdmin))
             {
-                Console.Error.WriteLine($"[helper-sync] requestStop refused for non-admin session={conn.SessionId} sid={conn.UserSid}");
+                Console.Error.WriteLine($"[helper-sync] requestStop refused for session={conn.SessionId} console={activeConsole} sid={conn.UserSid} own={conn.IsVerifiedOwnBinary} admin={conn.IsAdmin}");
                 return;
             }
             try { app.Lifetime.StopApplication(); }

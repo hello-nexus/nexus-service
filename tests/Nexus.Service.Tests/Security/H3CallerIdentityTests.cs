@@ -141,31 +141,47 @@ public sealed class H3CallerIdentityTests
             ActiveConsoleSessionOverride = () => 1,
             HasVerifiedHelperOverride = (sid, session) => sid == "S-1-5-21-1001" && session == 1,
             IsUserInteractiveOverride = () => false,
+            IsOwnBinaryOverride = p => p is not null && p.StartsWith(@"C:\Program Files\Nexus\", StringComparison.OrdinalIgnoreCase),
         };
 
         // 1. Non-interactive Session 0 process belonging to User B -> refused.
-        resolver.NextPeer = new LoopbackPeerInfo(200, "S-1-5-21-1002", SessionId: 0, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Windows\System32\curl.exe");
+        resolver.NextPeer = new LoopbackPeerInfo(200, "S-1-5-21-1002", SessionId: 0, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
 
         // 2. User B in Session 2 (not active console, no verified helper) -> refused.
-        resolver.NextPeer = new LoopbackPeerInfo(201, "S-1-5-21-1002", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Windows\System32\curl.exe");
+        resolver.NextPeer = new LoopbackPeerInfo(201, "S-1-5-21-1002", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
 
-        // 3. User A in Session 1 (verified helper + active console) -> paired.
+        // 3. Unverified process (curl.exe, python.exe, temp-dir spoofed msedge.exe) even on console Session 1 -> refused!
+        resolver.NextPeer = new LoopbackPeerInfo(202, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Windows\System32\curl.exe");
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+        resolver.NextPeer = new LoopbackPeerInfo(203, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Users\Alice\AppData\Local\Temp\msedge.exe");
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+
+        // 4. User A (UAC-filtered admin) in Session 1 via nexus-overlay.exe -> paired with machine control.
         resolver.NextPeer = new LoopbackPeerInfo(100, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Program Files\Nexus\overlay\nexus-overlay.exe");
         Assert.True(authority.TryPair(MakeLoopbackContext(), out var tokenA, out _));
         Assert.False(string.IsNullOrEmpty(tokenA));
+        Assert.True(authority.TryAuthenticate(MakeLoopbackContext(), tokenA, out var callerAdmin, out var scopeAdmin, out var canControlAdmin));
+        Assert.Equal("S-1-5-21-1001", callerAdmin!.UserId);
+        Assert.Equal(DesktopTokenScope.Desktop, scopeAdmin);
+        Assert.True(canControlAdmin);
 
-        // 4. User B tries to replay User A's token -> rejected!
-        resolver.NextPeer = new LoopbackPeerInfo(202, "S-1-5-21-1002", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Windows\System32\curl.exe");
+        // 5. Standard (non-admin) interactive console user in Session 1 via msedgewebview2.exe -> paired WITH machine control!
+        resolver.NextPeer = new LoopbackPeerInfo(105, "S-1-5-21-1005", SessionId: 1, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
+        Assert.True(authority.TryPair(MakeLoopbackContext(), out var tokenStd, out _));
+        Assert.True(authority.TryAuthenticate(MakeLoopbackContext(), tokenStd, out var callerStd, out var scopeStd, out var canControlStd));
+        Assert.Equal("S-1-5-21-1005", callerStd!.UserId);
+        Assert.Equal(DesktopTokenScope.Desktop, scopeStd);
+        Assert.True(canControlStd);
+
+        // 6. User B tries to replay User A's token -> rejected!
+        resolver.NextPeer = new LoopbackPeerInfo(204, "S-1-5-21-1002", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
         Assert.False(authority.TryAuthenticate(MakeLoopbackContext(), tokenA, out _, out _));
 
-        // 5. User A presents User A's token -> accepted with User A's SID and admin flag.
-        resolver.NextPeer = new LoopbackPeerInfo(101, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Program Files\Nexus\overlay\nexus-overlay.exe");
-        Assert.True(authority.TryAuthenticate(MakeLoopbackContext(), tokenA, out var caller, out var scope));
-        Assert.Equal("S-1-5-21-1001", caller!.UserId);
-        Assert.Equal(DesktopTokenScope.Desktop, scope);
-        Assert.True(caller.IsAdmin);
+        // 7. Same console user running curl.exe tries to replay User A's token -> rejected!
+        resolver.NextPeer = new LoopbackPeerInfo(205, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Windows\System32\curl.exe");
+        Assert.False(authority.TryAuthenticate(MakeLoopbackContext(), tokenA, out _, out _));
     }
 
     [Fact]
@@ -175,17 +191,24 @@ public sealed class H3CallerIdentityTests
         var tokens = factory.Services.GetRequiredService<TokenService>();
         var resolver = new StubPeerResolver();
 
-        // macOS: different local user (IsServiceUser == false) is refused.
+        // macOS: different local user (IsServiceUser == false) or unverified tool (curl) is refused.
         var macAuth = new DesktopCallerAuthority(tokens, resolver, factory.Services)
         {
             IsWindowsOverride = () => false,
             IsMacOsOverride = () => true,
             IsLinuxOverride = () => false,
+            IsOwnBinaryOverride = p => p == "/Applications/Nexus.app/Contents/MacOS/Nexus",
         };
-        resolver.NextPeer = new LoopbackPeerInfo(300, "502", -1, IsAdmin: false, IsServiceUser: false, ExecutablePath: "/usr/bin/curl");
+        resolver.NextPeer = new LoopbackPeerInfo(300, "502", -1, IsAdmin: false, IsServiceUser: false, ExecutablePath: "/Applications/Safari.app/Contents/MacOS/Safari");
+        Assert.False(macAuth.TryPair(MakeLoopbackContext(), out _, out _));
+
+        resolver.NextPeer = new LoopbackPeerInfo(302, "501", -1, IsAdmin: true, IsServiceUser: true, ExecutablePath: "/usr/bin/curl");
         Assert.False(macAuth.TryPair(MakeLoopbackContext(), out _, out _));
 
         resolver.NextPeer = new LoopbackPeerInfo(301, "501", -1, IsAdmin: true, IsServiceUser: true, ExecutablePath: "/Applications/Nexus.app/Contents/MacOS/Nexus");
+        Assert.True(macAuth.TryPair(MakeLoopbackContext(), out _, out _));
+
+        resolver.NextPeer = new LoopbackPeerInfo(303, "501", -1, IsAdmin: false, IsServiceUser: true, ExecutablePath: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking");
         Assert.True(macAuth.TryPair(MakeLoopbackContext(), out _, out _));
 
         // Linux root daemon with NO adopted session: non-root user is refused.
@@ -256,17 +279,20 @@ public sealed class H3CallerIdentityTests
     [InlineData("/update/switch-channel")]
     [InlineData("/pawnio/fix")]
     [InlineData("/start")]
-    public async Task MachineLevelRoutes_RejectNonAdminInteractiveUserWith403(string route)
+    public async Task MachineLevelRoutes_RejectOtherLocalAccountWith403(string route)
     {
+        // User B in secondary Session 2 (not the active console Session 1), non-admin,
+        // with their own helper connected: can pair for their own session, MUST get 403
+        // on machine-level control routes.
         var resolver = new StubPeerResolver
         {
             NextPeer = new LoopbackPeerInfo(
-                Environment.ProcessId,
-                OperatingSystem.IsWindows() ? "S-1-5-21-9999" : "501",
-                OperatingSystem.IsWindows() ? 1 : -1,
+                9001,
+                "S-1-5-21-9999",
+                SessionId: 2,
                 IsAdmin: false,
-                IsServiceUser: true,
-                ExecutablePath: Environment.ProcessPath),
+                IsServiceUser: false,
+                ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe"),
         };
 
         using var factory = new NexusAppFactory();
@@ -280,8 +306,12 @@ public sealed class H3CallerIdentityTests
                 resolver,
                 sp)
             {
+                IsWindowsOverride = () => true,
+                IsMacOsOverride = () => false,
+                IsLinuxOverride = () => false,
                 ActiveConsoleSessionOverride = () => 1,
-                IsUserInteractiveOverride = () => true,
+                HasVerifiedHelperOverride = (sid, session) => sid == "S-1-5-21-9999" && session == 2,
+                IsUserInteractiveOverride = () => false,
             });
         }));
 
@@ -299,8 +329,66 @@ public sealed class H3CallerIdentityTests
 
         var res = await client.SendAsync(req);
         Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
-        var body = await res.Content.ReadAsStringAsync();
-        Assert.Contains("AdminRequired", body);
+    }
+
+    [Theory]
+    [InlineData(true)]  // UAC-filtered admin on console session
+    [InlineData(false)] // Standard non-admin user on console session
+    public async Task MachineLevelRoutes_AllowConsoleUserThroughVerifiedDesktopApp(bool isUacAdmin)
+    {
+        var startup = new RecordingStartupProvider();
+        var resolver = new StubPeerResolver
+        {
+            NextPeer = new LoopbackPeerInfo(
+                9002,
+                isUacAdmin ? "S-1-5-21-1001" : "S-1-5-21-1005",
+                SessionId: 1,
+                IsAdmin: isUacAdmin,
+                IsServiceUser: false,
+                ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe"),
+        };
+
+        using var factory = new NexusAppFactory();
+        using var custom = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+        {
+            s.RemoveAll<IStartupProvider>();
+            s.AddSingleton<IStartupProvider>(startup);
+            s.RemoveAll<ILoopbackPeerResolver>();
+            s.AddSingleton<ILoopbackPeerResolver>(resolver);
+            s.RemoveAll<DesktopCallerAuthority>();
+            s.AddSingleton(sp => new DesktopCallerAuthority(
+                sp.GetRequiredService<TokenService>(),
+                resolver,
+                sp)
+            {
+                IsWindowsOverride = () => true,
+                IsMacOsOverride = () => false,
+                IsLinuxOverride = () => false,
+                ActiveConsoleSessionOverride = () => 1,
+                HasVerifiedHelperOverride = (_, _) => true,
+                IsUserInteractiveOverride = () => false,
+            });
+        }));
+
+        using var client = custom.CreateClient();
+        var pairRes = await client.GetAsync("/pair");
+        Assert.Equal(HttpStatusCode.OK, pairRes.StatusCode);
+        using var pairDoc = JsonDocument.Parse(await pairRes.Content.ReadAsStringAsync());
+        var token = pairDoc.RootElement.GetProperty("token").GetString()!;
+
+        // Verify /start, /update/start, and /update/switch-channel pass the auth gate (never 401/403).
+        foreach (var route in new[] { "/start", "/update/start", "/update/switch-channel" })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, route)
+            {
+                Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json"),
+            };
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            var res = await client.SendAsync(req);
+            Assert.NotEqual(HttpStatusCode.Unauthorized, res.StatusCode);
+            Assert.NotEqual(HttpStatusCode.Forbidden, res.StatusCode);
+        }
     }
 
     [Fact]
