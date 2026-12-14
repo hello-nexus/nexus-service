@@ -131,6 +131,8 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
 
     public int Version => Volatile.Read(ref _version);
 
+    internal GalleonSdHub? KeyboardHub => _keyboard;
+
     public bool Reconcile(bool allowed)
     {
         lock (_io)
