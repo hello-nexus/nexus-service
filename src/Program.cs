@@ -182,6 +182,14 @@ if (OperatingSystem.IsWindows()
     Nexus.Service.Platform.WindowsDirectorySecurity.RepairPrivateDataRoot(
         Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
         msg => (startupAclWarnings ??= new List<string>()).Add(msg));
+#if WINDOWS
+    // Upgrade existing installs whose firewall rule still opens the Public
+    // profile. Reads the registry directly; spawns zero netsh processes when
+    // already restricted to private,domain.
+    Nexus.Service.Lifecycle.WindowsServiceInstaller.RepairFirewallRuleIfNeeded(
+        Environment.ProcessPath,
+        msg => (startupAclWarnings ??= new List<string>()).Add(msg));
+#endif
 }
 
 // Capture stdout / stderr to a rotating nexus-service.log file before anything else
@@ -648,6 +656,21 @@ app.Use(async (ctx, next) =>
     if (!phoneTunnelPorts.Reclassify(ctx))
     {
         ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    await next(ctx);
+});
+
+// Host header allowlist (DNS-rebinding defense). Skips in-process relay
+// dispatches (no socket Host header); allows localhost, IP literals (including
+// LAN IPs and Android PanelLoopbackProxy's 127.0.0.1:9400), MachineName, and
+// single-label mDNS *.local hostnames.
+app.Use(async (ctx, next) =>
+{
+    if (!Nexus.Service.Auth.PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _)
+        && !Nexus.Service.Auth.AuthRequestPolicy.IsAllowedHostHeader(ctx))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
         return;
     }
     await next(ctx);

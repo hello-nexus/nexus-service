@@ -43,10 +43,11 @@ internal static class WindowsServiceInstaller
     public const string ServiceDescription = "Nexus hardware monitoring and control";
     public const string InstallDirName = "Nexus";
     public const string BinaryName = "Nexus.exe";
-    public const string FirewallRuleName = "NexusService";
+    public const string FirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.RuleName;
     public const string UninstallRegKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Nexus";
     public const int DefaultPort = 9400;
     public const int DefaultHttpsPort = 9443;
+    internal const string FirewallProfiles = Nexus.Service.Security.FirewallRulePolicy.AllowedProfiles;
     public const int DefaultMcpPort = AiIntegrationSettings.DefaultPort;
 
     /// <summary>
@@ -199,12 +200,13 @@ internal static class WindowsServiceInstaller
                 Log("PawnIO skipped: driver is x64 only and this OS is ARM64");
             }
 
-            // 5. Firewall rule for LAN access (phone pairing on any network).
-            // Opens the plain-HTTP port (browser fallback), the HTTPS port the
-            // iOS app uses, and the MCP port (reachable only when the user opts
-            // into remote MCP connections). `public` is included because
-            // home Wi-Fi often auto-classifies as Public on Windows, and
-            // pairing is still protected by SPKI pinning + pair tokens.
+            // 5. Firewall rule for private/domain LAN access.
+            // Opens the HTTPS port (SPKI-pinned iOS/Android apps), the plain-HTTP
+            // port (LAN browser web remote fallback, which cannot trust the
+            // self-signed cert), and the MCP port (loopback-only unless the user
+            // explicitly opts into remote MCP). The Public profile is excluded so
+            // untrusted networks (coffee shops, hotels, airports) cannot reach the
+            // local service; off-LAN access uses the E2E-encrypted cloud relay.
             // Rule name has no spaces and the program path has no embedded
             // quotes - netsh is even pickier than sc.exe about ArgumentList
             // tokenization.
@@ -224,7 +226,7 @@ internal static class WindowsServiceInstaller
                 $"program={installedExe}",
                 "protocol=TCP",
                 $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
-                "profile=private,domain,public");
+                $"profile={FirewallProfiles}");
 
             // 6. Add/Remove Programs registration is owned by Inno Setup
             // (the {AppId}_is1 key). We used to write our own HKLM\...\Nexus
@@ -941,6 +943,59 @@ internal static class WindowsServiceInstaller
     /// pipe-delimited rule string carrying a Name= field.
     /// A false negative only costs a duplicate allow rule, never connectivity.
     /// </summary>
+    /// <summary>
+    /// Upgrades an existing install's firewall rule in place when it still
+    /// includes the Public profile, replacing it with <see cref="FirewallProfiles"/>
+    /// (<c>private,domain</c>). Reads the registry store directly so normal boots
+    /// where the rule is already restricted spawn zero <c>netsh.exe</c> processes.
+    /// </summary>
+    public static bool RepairFirewallRuleIfNeeded(string? exePath = null, Action<string>? log = null)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        var needsRepair = false;
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(FirewallRulesKey);
+            if (key is null) return false;
+            foreach (var name in key.GetValueNames())
+            {
+                if (key.GetValue(name) is string rule &&
+                    Nexus.Service.Security.FirewallRulePolicy.NeedsProfileRepair(rule))
+                {
+                    needsRepair = true;
+                    break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"WARN could not read firewall rule store: {ex.Message}");
+            return false;
+        }
+
+        if (!needsRepair)
+            return false;
+
+        var program = string.IsNullOrWhiteSpace(exePath) ? Environment.ProcessPath : exePath;
+        if (string.IsNullOrWhiteSpace(program))
+            return false;
+
+        log?.Invoke("repairing firewall rule to drop Public profile");
+        RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={FirewallRuleName}");
+        var added = RunNetsh("advfirewall", "firewall", "add", "rule",
+            $"name={FirewallRuleName}",
+            "dir=in", "action=allow",
+            $"program={program}",
+            "protocol=TCP",
+            $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
+            $"profile={FirewallProfiles}");
+        if (!added)
+            log?.Invoke("WARN failed to re-add firewall rule without Public profile");
+        return added;
+    }
+
     private static bool FirewallRuleExists()
     {
         try

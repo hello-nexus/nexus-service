@@ -93,7 +93,18 @@ internal static class PathAuthMiddleware
     internal static bool IsPublicEndpoint(HttpContext ctx, string path)
     {
         if (AlwaysPublicPaths.Contains(path)) return true;
-        if (ctx.Request.Method == "GET" && PublicGetPaths.Contains(path)) return true;
+        if (ctx.Request.Method == "GET" && PublicGetPaths.Contains(path))
+        {
+            // Wi-Fi broadcast discovery status is only needed by the local
+            // desktop UI (loopback) and native mobile apps over pinned HTTPS.
+            if (path.Equals("/panel/phone/pair-broadcast", StringComparison.OrdinalIgnoreCase)
+                && !AuthRequestPolicy.IsLoopbackRemote(ctx)
+                && !ctx.Request.IsHttps)
+            {
+                return false;
+            }
+            return true;
+        }
         if (ctx.Request.Method == "POST" && PublicPostPaths.Contains(path)) return true;
         // Module-worker code sessions carry a per-spawn 24-byte token in the
         // URL that the route handler validates. Bypassing here lets the
@@ -123,7 +134,7 @@ internal static class PathAuthMiddleware
     /// populate, and the sentinel is unreachable outside the relay assembly, so
     /// this can never be satisfied by an external request.
     /// </summary>
-    private static bool IsTrustedRelayDispatch(HttpContext ctx, out string sessionId)
+    internal static bool IsTrustedRelayDispatch(HttpContext ctx, out string sessionId)
     {
         sessionId = string.Empty;
         if (!ctx.Items.TryGetValue(RelayHttpDispatcher.TrustedRelayDispatchKey, out var marker)
@@ -160,6 +171,20 @@ internal static class PathAuthMiddleware
 
             var path = ctx.Request.Path.Value ?? string.Empty;
 
+            // Localhost-only routes (service control: stop, startup-mode,
+            // Q-series OEM /ready + /hardware/profile) get 404 from any
+            // non-loopback caller before public-path or token checks, so the
+            // route's existence is never leaked to LAN scanners.
+            if (ctx.GetEndpoint()?.Metadata.GetMetadata<LocalhostOnlyAccess>() is not null)
+            {
+                var remote = ctx.Connection.RemoteIpAddress;
+                if (remote is null || !IPAddress.IsLoopback(remote))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+            }
+
             if (IsPublicEndpoint(ctx, path))
             {
                 await next(ctx);
@@ -183,19 +208,6 @@ internal static class PathAuthMiddleware
                 }
                 await next(ctx);
                 return;
-            }
-
-            // Localhost-only routes (service control: stop, startup-mode) get
-            // 404 from any non-loopback caller before token validation, so the
-            // route's existence is never leaked to LAN scanners.
-            if (ctx.GetEndpoint()?.Metadata.GetMetadata<LocalhostOnlyAccess>() is not null)
-            {
-                var remote = ctx.Connection.RemoteIpAddress;
-                if (remote is null || !IPAddress.IsLoopback(remote))
-                {
-                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-                    return;
-                }
             }
 
             if (IsReadMethod(ctx.Request.Method) && IsStaticAsset(path))
@@ -228,6 +240,12 @@ internal static class PathAuthMiddleware
                 if (!AuthRequestPolicy.IsPanelSessionAllowed(ctx))
                 {
                     await AuthErrorResponse.WriteAsync(ctx, 403, "Forbidden", "This action requires the desktop app.");
+                    return;
+                }
+                if (ctx.GetEndpoint()?.Metadata.GetMetadata<RequirePhonePermission>() is { } relayPerm
+                    && !panelPairing.HasSessionPermission(relaySessionId, relayPerm.Permission))
+                {
+                    await AuthErrorResponse.WriteAsync(ctx, 403, "PermissionDenied", "This device does not have permission for this action.");
                     return;
                 }
                 ctx.Items["PhoneSessionId"] = relaySessionId;
@@ -312,6 +330,12 @@ internal static class PathAuthMiddleware
             if (!AuthRequestPolicy.IsPanelSessionAllowed(ctx))
             {
                 await AuthErrorResponse.WriteAsync(ctx, 403, "Forbidden", "This action requires the desktop app.");
+                return;
+            }
+            if (ctx.GetEndpoint()?.Metadata.GetMetadata<RequirePhonePermission>() is { } phonePerm
+                && !panelPairing.HasSessionPermission(sessionId, phonePerm.Permission))
+            {
+                await AuthErrorResponse.WriteAsync(ctx, 403, "PermissionDenied", "This device does not have permission for this action.");
                 return;
             }
 

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Nexus.Service.Auth;
 using Nexus.Service.Models;
 using Nexus.Service.Panel;
 
@@ -56,15 +57,24 @@ public static class PingRoutes
 
         // Bare-bones health and config endpoints for the HYTE OEM Q-series
         // launcher (`com.companyname.thiccapp`). Its RN bootstrap polls
-        // `/ready` and `/hardware/profile` on `ports.backend`; if either
-        // returns non-2xx the launcher flips its WebView back to the idle
+        // `/ready` and `/hardware/profile` over USB adb reverse (loopback); if
+        // either returns non-2xx the launcher flips its WebView back to the idle
         // face. By serving stubs here on the nexus service we let the OEM's
         // WebView stay open and load our panel at `/panel/{deviceId}`.
+        // Loopback-only: never reachable from the LAN.
         // Raw-JSON literals because the .NET 10 AOT JsonSerializer rejects
         // anonymous types at runtime - we'd otherwise hit 500s here.
-        app.MapGet("/ready", () => Results.Content("{\"ready\":true}", "application/json"));
-        app.MapGet("/hardware/profile", () => Results.Content(
-            "{\"offlineView\":\"default\",\"disableDisplayWithoutSata\":false,\"intervalDuration\":0,\"mediaFiles\":[],\"text\":\"\",\"preview\":false}",
-            "application/json"));
+        app.MapGet("/ready", (HttpContext ctx) =>
+            Nexus.Service.Auth.AuthRequestPolicy.IsLoopbackRemote(ctx)
+                ? Results.Content("{\"ready\":true}", "application/json")
+                : Results.NotFound())
+            .LocalhostOnly();
+        app.MapGet("/hardware/profile", (HttpContext ctx) =>
+            Nexus.Service.Auth.AuthRequestPolicy.IsLoopbackRemote(ctx)
+                ? Results.Content(
+                    "{\"offlineView\":\"default\",\"disableDisplayWithoutSata\":false,\"intervalDuration\":0,\"mediaFiles\":[],\"text\":\"\",\"preview\":false}",
+                    "application/json")
+                : Results.NotFound())
+            .LocalhostOnly();
     }
 }

@@ -72,6 +72,23 @@ public sealed class PanelPhoneSessionNameBody
     public string Name { get; set; } = "";
 }
 
+public sealed class PanelPhoneSessionPermissionsBody
+{
+    public bool? AllowPower { get; set; }
+    public bool? AllowScreenCapture { get; set; }
+}
+
+public sealed class PanelPhonePairArmBody
+{
+    public int? TtlSeconds { get; set; }
+}
+
+public sealed class PanelPhonePairArmResponse
+{
+    public bool Armed { get; set; }
+    public long ExpiresAt { get; set; }
+}
+
 public sealed class PanelHostNameBody
 {
     /// <summary>Empty / whitespace clears the override and falls back to Environment.MachineName on the next read.</summary>
@@ -110,6 +127,8 @@ public sealed class PanelPhoneSessionDto
     /// is authorized but not currently connected.
     /// </summary>
     public string? ConnectedVia { get; set; }
+    public bool AllowPower { get; set; }
+    public bool AllowScreenCapture { get; set; }
 }
 
 public sealed class PanelStatusResponse

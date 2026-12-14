@@ -300,15 +300,28 @@ public static class SystemRoutes
         // Host-side OS capture UI for the deck Screenshot / Screen Record keys
         // on a widget; a physical deck runs the same call from its own handler.
         app.MapPost("/system/screen-capture", async (bool? record, Nexus.Service.Actions.SystemActions actions) =>
-            await actions.OpenScreenCaptureAsync(record == true)).AllowPanel();
+            await actions.OpenScreenCaptureAsync(record == true))
+            .AllowPanel()
+            .RequirePhonePermission(PhoneSessionPermission.ScreenCapture);
 
         // ── Power / session. All five are panel-reachable: the deck widget's
-        // power keys run on a paired panel session. ──
-        app.MapPost("/system/power/lock", (Nexus.Service.Actions.SystemActions actions) => actions.Lock() ? ApiResponse.Ok() : ApiResponse.Fail("lock failed")).AllowPanel();
-        app.MapPost("/system/power/sleep", (Nexus.Service.Actions.SystemActions actions) => actions.Sleep() ? ApiResponse.Ok() : ApiResponse.Fail("sleep failed")).AllowPanel();
-        app.MapPost("/system/power/shutdown", (Nexus.Service.Actions.SystemActions actions) => actions.Shutdown() ? ApiResponse.Ok() : ApiResponse.Fail("shutdown failed")).AllowPanel();
-        app.MapPost("/system/power/restart", (Nexus.Service.Actions.SystemActions actions) => actions.Restart() ? ApiResponse.Ok() : ApiResponse.Fail("restart failed")).AllowPanel();
-        app.MapPost("/system/power/logout", (Nexus.Service.Actions.SystemActions actions) => actions.Logout() ? ApiResponse.Ok() : ApiResponse.Fail("logout failed")).AllowPanel();
+        // power keys run on a paired panel session (new phone sessions must be
+        // explicitly granted Power permission per device on the PC). ──
+        app.MapPost("/system/power/lock", (Nexus.Service.Actions.SystemActions actions) => actions.Lock() ? ApiResponse.Ok() : ApiResponse.Fail("lock failed"))
+            .AllowPanel()
+            .RequirePhonePermission(PhoneSessionPermission.Power);
+        app.MapPost("/system/power/sleep", (Nexus.Service.Actions.SystemActions actions) => actions.Sleep() ? ApiResponse.Ok() : ApiResponse.Fail("sleep failed"))
+            .AllowPanel()
+            .RequirePhonePermission(PhoneSessionPermission.Power);
+        app.MapPost("/system/power/shutdown", (Nexus.Service.Actions.SystemActions actions) => actions.Shutdown() ? ApiResponse.Ok() : ApiResponse.Fail("shutdown failed"))
+            .AllowPanel()
+            .RequirePhonePermission(PhoneSessionPermission.Power);
+        app.MapPost("/system/power/restart", (Nexus.Service.Actions.SystemActions actions) => actions.Restart() ? ApiResponse.Ok() : ApiResponse.Fail("restart failed"))
+            .AllowPanel()
+            .RequirePhonePermission(PhoneSessionPermission.Power);
+        app.MapPost("/system/power/logout", (Nexus.Service.Actions.SystemActions actions) => actions.Logout() ? ApiResponse.Ok() : ApiResponse.Fail("logout failed"))
+            .AllowPanel()
+            .RequirePhonePermission(PhoneSessionPermission.Power);
 
         // ── Audio device enumeration + default switching ──
         app.MapGet("/system/audio/devices", (Nexus.Service.Audio.AudioMixerService mixer) => mixer.ListDevices()).AllowPanel();

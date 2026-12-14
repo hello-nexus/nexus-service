@@ -101,6 +101,48 @@ public static class AuthRequestPolicy
         return IPAddress.TryParse(literal, out _);
     }
 
+    /// <summary>
+    /// Host header allowlist for every HTTP/HTTPS request (DNS-rebinding defense).
+    /// Accepts <c>localhost</c>, this machine's name, any IPv4/IPv6 literal
+    /// (covering loopback, LAN IPs, and Android's <c>PanelLoopbackProxy</c>
+    /// forwarding <c>Host: 127.0.0.1:9400</c> over TLS to <c>:9443</c>), and
+    /// single-label mDNS <c>*.local</c> hostnames (RFC 6762 link-local only).
+    /// Rejects internet DNS domains that could be rebound to loopback or LAN.
+    /// </summary>
+    public static bool IsAllowedHostHeader(HttpContext ctx)
+    {
+        if (IsLocalHostHeader(ctx))
+            return true;
+
+        var host = ctx.Request.Host;
+        if (!host.HasValue)
+            return false;
+
+        var name = host.Host;
+        if (name.Length == 0)
+            return false;
+
+        // Single-label mDNS name: "<label>.local" (optional trailing dot).
+        var trimmed = name.EndsWith('.') ? name[..^1] : name;
+        if (!trimmed.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var label = trimmed[..^".local".Length];
+        if (label.Length is 0 or > 63 || label[0] == '-' || label[^1] == '-')
+            return false;
+
+        foreach (var ch in label)
+        {
+            var ok = (ch >= 'a' && ch <= 'z')
+                || (ch >= 'A' && ch <= 'Z')
+                || (ch >= '0' && ch <= '9')
+                || ch == '-';
+            if (!ok)
+                return false;
+        }
+        return true;
+    }
+
     public static bool IsSpaShellFallbackAllowed(HttpContext ctx)
     {
         if (!IsGet(ctx.Request.Method))

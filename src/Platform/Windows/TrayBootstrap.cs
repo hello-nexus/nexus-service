@@ -183,7 +183,7 @@ internal static class TrayBootstrap
         var pairing = app.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.PairRequestNeedsAttention += notice =>
         {
-            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowPairBalloon(notice.DeviceLabel)); }
+            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowPairBalloon(notice.FormatDisplayLabel())); }
             catch { /* best-effort */ }
         };
         pairing.PairRequestResolved += () =>
@@ -254,7 +254,7 @@ internal static class TrayBootstrap
         var pairing = app.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.PairRequestNeedsAttention += notice =>
         {
-            try { TrayCommands.PairNoticeAsync(helperRegistry, true, notice.DeviceLabel).ObserveFaults(); }
+            try { TrayCommands.PairNoticeAsync(helperRegistry, true, notice.FormatDisplayLabel()).ObserveFaults(); }
             catch (Exception ex) { Console.Error.WriteLine($"[pair-notify] show failed: {ex.Message}"); }
         };
         pairing.PairRequestResolved += () =>

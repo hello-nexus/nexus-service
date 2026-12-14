@@ -3560,6 +3560,22 @@ public sealed class PanelPhoneSessionToken
     public bool ClaimedOverHttps { get; set; } = true;
 
     /// <summary>
+    /// Per-device permission for power actions (lock/sleep/shutdown/restart/logout).
+    /// Newly paired sessions start <c>false</c>; <c>null</c> means a legacy session
+    /// persisted before this field existed and is treated as allowed so upgrades
+    /// require no re-pairing or user action.
+    /// </summary>
+    public bool? AllowPower { get; set; }
+
+    /// <summary>
+    /// Per-device permission for OS screen capture / screen record triggers.
+    /// Newly paired sessions start <c>false</c>; <c>null</c> means a legacy session
+    /// persisted before this field existed and is treated as allowed so upgrades
+    /// require no re-pairing or user action.
+    /// </summary>
+    public bool? AllowScreenCapture { get; set; }
+
+    /// <summary>
     /// Base64 (standard, padded) of the relay root key for this session,
     /// derived at claim time from the transient plaintext session token via
     /// HKDF (<c>nexus-relay-root-v1</c>). The token itself is never stored

@@ -123,6 +123,16 @@ public static class PanelRoutes
                 : Results.NotFound(ApiResponse.Fail("session not found"));
         });
 
+        app.MapPost("/panel/phone/sessions/{id}/permissions", (string id, PanelPhoneSessionPermissionsBody body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            return pairing.SetSessionPermissions(id, body.AllowPower, body.AllowScreenCapture)
+                ? Results.Ok(ApiResponse.Ok("updated"))
+                : Results.NotFound(ApiResponse.Fail("session not found"));
+        });
+
         app.MapDelete("/panel/phone/sessions/{id}", async (string id, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
@@ -202,17 +212,41 @@ public static class PanelRoutes
                 AppJsonContext.Default.PairBroadcastStateResponse);
         });
 
-        // iOS Wi-Fi discovery → tap → initiate. Same SAS-comparison handshake as
-        // /pair-code/submit but with no 6-digit code - phone discovered us over
-        // Bonjour, user's Allow click on the desktop is the OOB authentication.
-        // Public (auth-bypassed in PathAuthMiddleware) and rate-limited inside
-        // the service (per-IP lockout shared with the code flow).
+        // Explicit pairing arm/disarm endpoints for the desktop UI. Opening QR
+        // or manual code pairing already arms Wi-Fi pairing automatically; these
+        // allow explicit arming or immediate disarm on modal close.
+        app.MapPost("/panel/phone/pair-arm", (PanelPhonePairArmBody? body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            var state = pairing.ArmWifiPairing(body?.TtlSeconds);
+            return Results.Json(state, AppJsonContext.Default.PanelPhonePairArmResponse);
+        });
+
+        app.MapDelete("/panel/phone/pair-arm", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            pairing.DisarmWifiPairing();
+            return Results.Json(new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
+        });
+
+        // iOS/Android Wi-Fi discovery → tap → initiate. Requires pairing to be
+        // actively armed on the PC so LAN hosts cannot raise unsolicited prompts.
         app.MapPost("/panel/phone/pair-wifi/initiate", (HttpContext ctx, PairWifiInitiateRequest body, PanelPhonePairingService pairing) =>
         {
             var result = pairing.InitiatePairWifi(body?.DeviceName ?? "", ctx);
-            return result.Accepted
-                ? Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse)
-                : Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: result.Error == "rate-limited" ? 429 : 400);
+            if (result.Accepted)
+                return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse);
+            var statusCode = result.Error switch
+            {
+                "rate-limited" => 429,
+                "pairing-not-armed" => 403,
+                _ => 400,
+            };
+            return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: statusCode);
         });
 
         // Manual pair-code flow. /start + /host-decision require the desktop
