@@ -38,6 +38,7 @@ internal sealed class TimeZoneInfoZone : IIcsZone
 internal sealed class VTimeZoneZone : IIcsZone
 {
     private readonly IcsZoneDef _def;
+    private readonly int _initialOffset;
     private readonly List<(DateTime OnsetLocal, int OffsetTo, int OffsetFrom)> _staticTransitions;
     private readonly List<int> _untilYears;
     private readonly Dictionary<int, List<(DateTime OnsetLocal, int OffsetTo, int OffsetFrom)>> _byYear = new();
@@ -45,8 +46,10 @@ internal sealed class VTimeZoneZone : IIcsZone
     public VTimeZoneZone(IcsZoneDef def)
     {
         _def = def;
+        _initialOffset = def.Observances.OrderBy(o => o.StartTicks).First().OffsetFromSeconds;
         _staticTransitions = new List<(DateTime, int, int)>();
         var untilYears = new HashSet<int>();
+        var maxDate = new DateTime(9998, 12, 31, 23, 59, 59);
         foreach (var o in def.Observances)
         {
             var start = new DateTime(Math.Clamp(o.StartTicks, 0, DateTime.MaxValue.Ticks), DateTimeKind.Unspecified);
@@ -59,9 +62,20 @@ internal sealed class VTimeZoneZone : IIcsZone
             if (o.Rrule is not null)
             {
                 var rule = RecurrenceRule.Parse(o.Rrule);
-                if (rule.Supported && TryUntil(rule.Until, o.OffsetFromSeconds) is { } until)
+                if (rule.Supported)
                 {
-                    untilYears.Add(until.Year);
+                    var until = TryUntil(rule.Until, o.OffsetFromSeconds);
+                    if (rule.Count is not null)
+                    {
+                        foreach (var onset in RecurrenceExpander.Expand(start, rule, until, start, until ?? maxDate))
+                        {
+                            _staticTransitions.Add((onset, o.OffsetToSeconds, o.OffsetFromSeconds));
+                        }
+                    }
+                    else if (until is { } u)
+                    {
+                        untilYears.Add(u.Year);
+                    }
                 }
             }
         }
@@ -70,7 +84,7 @@ internal sealed class VTimeZoneZone : IIcsZone
     }
 
     public static bool IsSupported(IcsZoneDef def) =>
-        def.Observances.Count > 0 && def.Observances.All(o => o.Rrule is null || RecurrenceRule.Parse(o.Rrule).Supported);
+        def.Observances.Count > 0 && def.Observances.All(o => !o.OffsetsMissing && (o.Rrule is null || RecurrenceRule.Parse(o.Rrule).Supported));
 
     public long LocalToUtcMs(DateTime local)
     {
@@ -121,15 +135,15 @@ internal sealed class VTimeZoneZone : IIcsZone
         {
             return offsetFrom;
         }
-        return found ? offsetTo : _def.Observances.OrderBy(o => o.StartTicks).First().OffsetFromSeconds;
+        return found ? offsetTo : _initialOffset;
     }
 
     private (DateTime Onset, int OffsetTo, int OffsetFrom, bool Found) LatestTransition(DateTime local)
     {
         // Transitions are in the wall time of the offset they leave, so the latest one at or before
-        // the wall time decides the offset. Check static DTSTART/RDATE transitions across all years,
-        // RRULE transitions in neighbouring years (for Dec/Jan boundaries), and any RRULE UNTIL year
-        // so a rule that ended in a prior year still governs later years.
+        // the wall time decides the offset. Check precomputed static/COUNT transitions by binary search,
+        // open-ended RRULE transitions in neighbouring years, and any RRULE UNTIL year so a rule that
+        // ended in a prior year still governs later years.
         var best = default((DateTime OnsetLocal, int OffsetTo, int OffsetFrom));
         var found = false;
         void Consider((DateTime OnsetLocal, int OffsetTo, int OffsetFrom) t)
@@ -140,13 +154,10 @@ internal sealed class VTimeZoneZone : IIcsZone
                 found = true;
             }
         }
-        foreach (var t in _staticTransitions)
+        var staticIdx = LastStaticAtOrBefore(local);
+        if (staticIdx >= 0)
         {
-            if (t.OnsetLocal > local)
-            {
-                break;
-            }
-            Consider(t);
+            Consider(_staticTransitions[staticIdx]);
         }
         for (var y = local.Year - 1; y <= local.Year; y++)
         {
@@ -168,15 +179,29 @@ internal sealed class VTimeZoneZone : IIcsZone
         return (best.OnsetLocal, best.OffsetTo, best.OffsetFrom, found);
     }
 
+    private int LastStaticAtOrBefore(DateTime local)
+    {
+        int lo = 0, hi = _staticTransitions.Count - 1, ans = -1;
+        while (lo <= hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (_staticTransitions[mid].OnsetLocal <= local)
+            {
+                ans = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return ans;
+    }
+
     private int OffsetForLocal(DateTime local)
     {
         var (_, offsetTo, _, found) = LatestTransition(local);
-        if (found)
-        {
-            return offsetTo;
-        }
-        var first = _def.Observances.OrderBy(o => o.StartTicks).First();
-        return first.OffsetFromSeconds;
+        return found ? offsetTo : _initialOffset;
     }
 
     private List<(DateTime OnsetLocal, int OffsetTo, int OffsetFrom)> Transitions(int year)
@@ -197,7 +222,7 @@ internal sealed class VTimeZoneZone : IIcsZone
             if (o.Rrule is not null && start <= to)
             {
                 var rule = RecurrenceRule.Parse(o.Rrule);
-                if (rule.Supported)
+                if (rule.Supported && rule.Count is null)
                 {
                     DateTime? until = TryUntil(rule.Until, o.OffsetFromSeconds);
                     foreach (var onset in RecurrenceExpander.Expand(start, rule, until, from, to))
@@ -291,6 +316,7 @@ internal sealed class IcsZoneResolver
             return new TimeZoneInfoZone(direct);
         }
         var mapped = WindowsZoneMap.ToIanaCandidates(tzid).Select(_findSystemZone).FirstOrDefault(z => z is not null)
+            ?? (WindowsZoneMap.LegacyWindowsFallback(tzid) is { } legacy ? _findSystemZone(legacy) : null)
             ?? WindowsZoneMap.ToWindowsCandidates(tzid).Select(_findSystemZone).FirstOrDefault(z => z is not null);
         if (mapped is not null)
         {

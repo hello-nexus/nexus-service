@@ -194,6 +194,10 @@ internal static class WindowsZoneMap
     public static IReadOnlyList<string> ToWindowsCandidates(string ianaId) =>
         Tables.Value.IanaToWindows.TryGetValue(ianaId, out var v) ? v : [];
 
+    /// <summary>Pre-split Windows zone id for a newer Windows zone id, or null.</summary>
+    public static string? LegacyWindowsFallback(string windowsId) =>
+        WindowsFallbacks.TryGetValue(windowsId, out var fallback) ? fallback : null;
+
     internal static IEnumerable<string> WindowsIds => Tables.Value.WindowsToIana.Keys;
 
     private static (Dictionary<string, string[]>, Dictionary<string, string[]>) Build()

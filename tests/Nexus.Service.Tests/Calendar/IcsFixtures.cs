@@ -89,7 +89,7 @@ internal static class IcsFixtures
         "BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n" +
         "END:VTIMEZONE";
 
-    /// <summary>Google Calendar style feed for British Columbia after BC adopted permanent UTC-7 (tzdata 2026b).</summary>
+    /// <summary>Google Calendar style feed for British Columbia after it moved to permanent daylight time.</summary>
     public const string GoogleVancouver =
         "BEGIN:VCALENDAR\r\n" +
         "PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n" +
