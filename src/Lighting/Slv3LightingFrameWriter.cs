@@ -411,6 +411,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal const double WindowAirShare = 0.8;
     // Share of the TX budget the worst-case 1-second burst may reach, leaving room for live frames and resends.
     internal const double WindowPeakShare = 0.9;
+    // Observed writer tick jitter bound (tickMax in wa3c log) and first-pass USB write spread before late passes are booked (PlanUploadMs less two 60 ms late-pass gaps).
+    private const int ObservedTickJitterMs = 220;
+    private const int WindowPassSpreadMs = 80;
+    internal const int UploadTimingSlackMs = TickPeriodMs + ObservedTickJitterMs + WindowPassSpreadMs;
     // Compressed bytes per LED per frame of a neonrain window, for a chain that has not uploaded yet.
     internal const double EstimatedBytesPerLedFrame = 1.72;
     // A chain's size estimate falls this much per upload after a larger window, so one large window does not settle the plan.
@@ -789,7 +793,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         Array.Sort(costs);
         Array.Reverse(costs);
         var turnMs = cycleMs / bytesPerFrame.Count;
-        var uploadsInSecond = (int)Math.Ceiling(Slv3TxBudget.WindowMs / turnMs - 1e-9);
+        var uploadsInSecond = (int)Math.Floor((Slv3TxBudget.WindowMs + UploadTimingSlackMs) / turnMs) + 1;
         return MaxBurst(costs, sum, uploadsInSecond);
     }
 
@@ -844,7 +848,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             Array.Reverse(costs);
             var maxUploads = 1;
             while (MaxBurst(costs, payloads, maxUploads + 1) <= peakBudget) maxUploads++;
-            burstCycleMs = costs.Length * (double)Slv3TxBudget.WindowMs / maxUploads;
+            // +1 ms clears Slv3TxBudget's inclusive <= WindowMs window so the oldest upload ages out before the (maxUploads+1)th starts.
+            burstCycleMs = costs.Length * (double)(Slv3TxBudget.WindowMs + UploadTimingSlackMs + 1) / maxUploads;
         }
         var cycleMs = Math.Max(Math.Max(WindowPeriodMs, Math.Max(airMs, burstCycleMs)), MinRenderPeriodMs * bytesPerFrame.Count);
         var stretch = Math.Clamp((int)Math.Ceiling(cycleMs / (WindowCycleMs * scale)), 1, MaxWindowStretch);
