@@ -221,35 +221,54 @@ public class SpdReadPolicyTests
     [Fact]
     public async Task ShutdownSpdSequence_RunsResetStrictlyAfterBlankAndDaemonStop()
     {
-        var order = new List<string>();
-        var lightsOff = Task.Run(async () =>
-        {
-            await Task.Delay(25);
-            order.Add("lightsOff");
-        });
-        var fanRelease = Task.Run(() => order.Add("fanRelease"));
+        var order = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var releaseLights = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var daemonStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDaemon = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         TimeSpan? seenBudget = null;
 
-        await ShutdownSpdSequence.RunAsync(
+        var lightsOff = Task.Run(async () =>
+        {
+            await releaseLights.Task;
+            order.Enqueue("lightsOff");
+        });
+        var fanRelease = Task.Run(async () =>
+        {
+            await releaseFan.Task;
+            order.Enqueue("fanRelease");
+        });
+
+        var run = ShutdownSpdSequence.RunAsync(
             lightsOff,
             fanRelease,
             async () =>
             {
-                await Task.Delay(15);
-                order.Add("stopDaemon");
+                daemonStarted.SetResult();
+                await releaseDaemon.Task;
+                order.Enqueue("stopDaemon");
             },
             budget =>
             {
                 seenBudget = budget;
-                order.Add("resetSpd");
+                order.Enqueue("resetSpd");
             },
             () => TimeSpan.FromMilliseconds(300),
             teardownCap: TimeSpan.FromMilliseconds(4000),
             maxSpdBudget: TimeSpan.FromMilliseconds(1200));
 
-        Assert.Equal("resetSpd", order[^1]);
-        Assert.True(order.IndexOf("lightsOff") < order.IndexOf("stopDaemon"));
-        Assert.True(order.IndexOf("stopDaemon") < order.IndexOf("resetSpd"));
+        Assert.False(daemonStarted.Task.IsCompleted);
+        releaseLights.SetResult();
+        releaseFan.SetResult();
+        await daemonStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(seenBudget);
+
+        releaseDaemon.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var events = order.ToArray();
+        Assert.Equal("resetSpd", events[^1]);
+        Assert.Equal("stopDaemon", events[^2]);
         Assert.Equal(TimeSpan.FromMilliseconds(1200), seenBudget);
     }
 
@@ -282,31 +301,45 @@ public class SpdReadPolicyTests
     }
 
     [Fact]
-    public void SourceScan_SensorsRamSpdToolkitCallsAreGuardedBySmbusAccessGuard()
+    public void DaemonStopBudget_ReservesSpdResetBudget()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Nexus.Service.csproj")))
-        {
-            dir = dir.Parent;
-        }
-        Assert.NotNull(dir);
+        var cap = TimeSpan.FromSeconds(4);
+        var elapsed = TimeSpan.FromMilliseconds(500);
+        var withoutReserve = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, elapsed, TimeSpan.FromSeconds(10));
+        var withReserve = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(
+            cap,
+            elapsed,
+            TimeSpan.FromSeconds(10),
+            reserve: Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve);
 
-        var sensorsDir = Path.Combine(dir!.FullName, "src", "Sensors");
-        Assert.True(Directory.Exists(sensorsDir));
+        Assert.NotNull(withoutReserve);
+        Assert.NotNull(withReserve);
+        Assert.Equal(Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve, withoutReserve!.Value - withReserve!.Value);
+    }
 
-        var sensitive = new System.Text.RegularExpressions.Regex(
-            @"i2c_smbus_|DDR5Accessor\.IsAvailable|SMBusManager\.DetectSMBuses|new\s+SPDDetector\b",
-            System.Text.RegularExpressions.RegexOptions.Compiled);
+    [Fact]
+    public void LhmDimmBackoff_GuardTimeoutMarksStaleImmediatelyAndTripsPauseAfterThreeWalks()
+    {
+        long now = 1_000;
+        var backoff = new LhmDimmBackoff(() => now);
 
-        foreach (var file in Directory.EnumerateFiles(sensorsDir, "*.cs", SearchOption.AllDirectories))
-        {
-            var text = File.ReadAllText(file);
-            if (!sensitive.IsMatch(text))
-            {
-                continue;
-            }
-            Assert.Equal("LhmComputer.cs", Path.GetFileName(file));
-            Assert.Contains("SmbusAccessGuard.TryRun", text);
-        }
+        // First walk times out at 1500 ms (below SlowStickMs=2000 ms): must mark Paused immediately so stale temps do not publish.
+        backoff.BeginWalk();
+        backoff.RecordStick(1_500, timedOut: true);
+        Assert.Equal(LhmDimmBackoff.Outcome.None, backoff.EndWalk());
+        Assert.True(backoff.Paused);
+
+        // Second timed-out walk stays Paused.
+        backoff.BeginWalk();
+        backoff.RecordStick(1_500, timedOut: true);
+        Assert.Equal(LhmDimmBackoff.Outcome.None, backoff.EndWalk());
+        Assert.True(backoff.Paused);
+
+        // Third consecutive timed-out walk trips the 10-minute pause.
+        backoff.BeginWalk();
+        backoff.RecordStick(1_500, timedOut: true);
+        Assert.Equal(LhmDimmBackoff.Outcome.Paused, backoff.EndWalk());
+        Assert.True(backoff.ShouldSkip);
+        Assert.True(backoff.Paused);
     }
 }

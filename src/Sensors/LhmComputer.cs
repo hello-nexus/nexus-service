@@ -712,7 +712,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 }
                 if (isDimm)
                 {
-                    _dimmBackoff.RecordStick(ms);
+                    var timedOut = hw is LibreHardwareMonitor.Hardware.Memory.ISpdDimmStatus spdStatus && spdStatus.LastReadTimedOut;
+                    _dimmBackoff.RecordStick(ms, timedOut);
                 }
             }
         }

@@ -1120,9 +1120,7 @@ static void FastServiceShutdown(WebApplication app)
         }),
         fanRelease,
         lightsOff,
-        // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
-        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land, and the fan hand-back, which it would refuse.
-        // SPD page-0 reset runs strictly after OpenRGB blanking and daemon exit finish so no daemon write interleaves with it.
+        // Shutdown SMBus order: lightsOff -> fanRelease -> rgb.StopDaemonAsync (reserving SpdResetReserve) -> ResetSpdPages (fences further LHM walks).
         Task.Run(() =>
         {
             var cap = osShutdown
@@ -1137,7 +1135,11 @@ static void FastServiceShutdown(WebApplication app)
                     var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
                     if (rgb is not null)
                     {
-                        var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
+                        var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(
+                            cap,
+                            sw.Elapsed,
+                            Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline,
+                            reserve: Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve);
                         await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: deadline is not null && Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
                     }
                 },
