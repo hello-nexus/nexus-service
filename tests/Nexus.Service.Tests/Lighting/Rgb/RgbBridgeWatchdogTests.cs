@@ -1336,4 +1336,31 @@ public class RgbBridgeWatchdogTests : IDisposable
         Assert.Contains("6 expected devices (conflict-exit)", _selfRestarts[0]);
         Assert.False(_bridge.MaybeSelfRestart("repeat"));
     }
+
+    [Fact]
+    public async Task Conflict_exit_refreshes_self_restart_episode_after_cold_boot_refusal()
+    {
+        UseFakeClock();
+        _controller.Devices = Array.Empty<RgbDevice>();
+        _bridge.ExpectedFromDetectorMap = () => 4;
+        WireSelfRestart("free");
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1, TimeSpan.FromSeconds(10)));
+
+        // First cold-boot settle check finds mutex free and refuses self-restart for the cold-boot episode.
+        Advance(TimeSpan.FromSeconds(30));
+        await _bridge.EvaluateSettleStallAsync();
+        Assert.True(await WaitUntilAsync(() => !_bridge.SelfRestartDeciding, TimeSpan.FromSeconds(5)));
+        Assert.Empty(_selfRestarts);
+
+        // Later a conflict exits and leaves the mutex held: conflict-exit must start a fresh episode and allow self-restart.
+        Advance(TimeSpan.FromSeconds(5));
+        _bridge.SmbusMutexWait = _ => "held";
+        _bridge.RecoverAfterConflictExit();
+
+        Advance(TimeSpan.FromSeconds(30));
+        await _bridge.EvaluateSettleStallAsync();
+        Assert.True(await WaitUntilAsync(() => _selfRestarts.Count == 1, TimeSpan.FromSeconds(5)));
+        Assert.Contains("4 expected devices (conflict-exit)", _selfRestarts[0]);
+    }
 }

@@ -97,10 +97,7 @@ internal sealed class SmbusHolderTracker
                 }
                 var entry = _active[i];
                 _active.RemoveAt(i);
-                if (_last is { } last && last.User == entry.User && last.ThreadId == entry.ThreadId && last.AcquiredAtMs == entry.AcquiredAtMs)
-                {
-                    _last = last with { ReleasedAtMs = now };
-                }
+                _last = new LastEntry(entry.User, entry.ThreadId, entry.ThreadName, entry.AcquiredAtMs, ReleasedAtMs: now);
                 break;
             }
         }
