@@ -57,7 +57,7 @@ public sealed class HostFaultTrackerTests
                 await host.WaitForShutdownAsync(timeout.Token);
             }
         }
-        catch (Exception) when (typeof(TService) != typeof(IdleService))
+        catch (Exception) when (!timeout.IsCancellationRequested && typeof(TService) != typeof(IdleService))
         {
             // Since .NET 11, Host.StopAsync rethrows an unhandled BackgroundService exception.
         }
