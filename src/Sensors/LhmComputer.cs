@@ -116,6 +116,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     private volatile bool _spdActive;
     private volatile bool _settingSeen;
     private volatile bool _opened;
+    private volatile bool _shuttingDown;
     private volatile bool _disposed;
     private readonly bool _testHost = Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1";
     private readonly Dictionary<string, bool?> _rotational = new(StringComparer.Ordinal);
@@ -200,7 +201,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 if (!_testHost)
                 {
                     // A mutex abandoned by an earlier OpenRGB child would otherwise be adopted by this process for good.
-                    SmbusMutexReclaimer.Reclaim("before sensor open");
+                    SmbusMutexReclaimer.ReclaimWithBackoff("before sensor open");
                     _computer.Open();
                     _opened = true;
                     SuperIoDeadChipWatch.Shared.Arm("startup");
@@ -322,7 +323,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             lock (_updateLock)
             {
                 decision = SpdReadPolicy.Decide(_gate.IsEnabled(SmbusDramHandler.HandlerId), _config.Load().ReadRamTemperatures, _spdActive);
-                if (_disposed || !decision.Changed)
+                if (_shuttingDown || _disposed || !decision.Changed)
                 {
                     return;
                 }
@@ -371,6 +372,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <inheritdoc />
     public int ResetSpdPages(TimeSpan budget)
     {
+        // Fence off further LHM sensor walks so nothing touches the SMBus after the shutdown reset.
+        _shuttingDown = true;
         if (!_spdActive)
         {
             return 0;
@@ -410,7 +413,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var buses = SMBusManager.RegisteredSMBuses.Select(b => (ISpdBus)new ToolkitSpdBus(b)).ToArray();
-        return SpdPageReset.Run(buses, addresses, expired);
+        return LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.TryRun(
+            () => SpdPageReset.Run(buses, addresses, expired),
+            out var resetCount)
+            ? resetCount
+            : 0;
     }
 
     private static void CollectDimmAddresses(IEnumerable<IHardware> hardware, List<byte> addresses)
@@ -477,7 +484,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// </summary>
     private bool UpdateCore(SensorRefresh refresh, TimeSpan? walkWait)
     {
-        if (!_openTask.IsCompletedSuccessfully) return false;
+        if (_shuttingDown || _disposed || !_openTask.IsCompletedSuccessfully) return false;
 
         var floorMs = refresh == SensorRefresh.Fast ? FastFloorMs : NormalFloorMs;
         if (refresh != SensorRefresh.Force && Environment.TickCount64 - Interlocked.Read(ref _lastUpdateTicks) < floorMs)
@@ -498,9 +505,9 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         try
         {
             held = LhmWalkWatch.Acquire(_updateLock, refresh == SensorRefresh.Normal || _walkWatch.IsStale, walkWait);
-            if (!held)
+            if (!held || _shuttingDown || _disposed)
             {
-                return refresh == SensorRefresh.Normal;
+                return refresh == SensorRefresh.Normal && !_shuttingDown && !_disposed;
             }
 
             var now = Environment.TickCount64;

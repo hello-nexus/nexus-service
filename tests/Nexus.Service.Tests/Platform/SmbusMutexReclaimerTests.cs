@@ -72,4 +72,63 @@ public class SmbusMutexReclaimerTests
         release.Set();
         owner.Join();
     }
+
+    [Fact]
+    public void Backoff_retries_held_mutex_and_succeeds_when_owner_releases()
+    {
+        var probes = 0;
+        var sleeps = new List<TimeSpan>();
+        var fakeElapsed = TimeSpan.Zero;
+        var outcome = SmbusMutexReclaimer.ReclaimWithBackoff(
+            () => ++probes < 3 ? SmbusMutexReclaimer.Outcome.HeldByOther : SmbusMutexReclaimer.Outcome.Clean,
+            d => { sleeps.Add(d); fakeElapsed += d; },
+            () => fakeElapsed,
+            TimeSpan.FromMilliseconds(1500));
+
+        Assert.Equal(SmbusMutexReclaimer.Outcome.Clean, outcome);
+        Assert.Equal(3, probes);
+        Assert.Equal(new[] { TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200) }, sleeps);
+    }
+
+    [Fact]
+    public void Backoff_bounds_total_wait_and_skips_retry_when_budget_is_zero()
+    {
+        var shutdownSleeps = 0;
+        var shutdownOutcome = SmbusMutexReclaimer.ReclaimWithBackoff(
+            () => SmbusMutexReclaimer.Outcome.HeldByOther,
+            _ => shutdownSleeps++,
+            () => TimeSpan.Zero,
+            TimeSpan.Zero);
+        Assert.Equal(SmbusMutexReclaimer.Outcome.HeldByOther, shutdownOutcome);
+        Assert.Equal(0, shutdownSleeps);
+
+        var sleeps = new List<TimeSpan>();
+        var fakeElapsed = TimeSpan.Zero;
+        var cappedOutcome = SmbusMutexReclaimer.ReclaimWithBackoff(
+            () => { fakeElapsed += TimeSpan.FromMilliseconds(120); return SmbusMutexReclaimer.Outcome.HeldByOther; },
+            d => { sleeps.Add(d); fakeElapsed += d; },
+            () => fakeElapsed,
+            TimeSpan.FromMilliseconds(350));
+
+        Assert.Equal(SmbusMutexReclaimer.Outcome.HeldByOther, cappedOutcome);
+        Assert.True(sleeps.Count > 0);
+        Assert.True(sleeps.Sum(s => s.TotalMilliseconds) <= 350);
+    }
+
+    [Fact]
+    public void Backoff_stops_immediately_when_cancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var sleeps = 0;
+        var outcome = SmbusMutexReclaimer.ReclaimWithBackoff(
+            () => SmbusMutexReclaimer.Outcome.HeldByOther,
+            _ => sleeps++,
+            () => TimeSpan.Zero,
+            TimeSpan.FromSeconds(5),
+            cts.Token);
+
+        Assert.Equal(SmbusMutexReclaimer.Outcome.HeldByOther, outcome);
+        Assert.Equal(0, sleeps);
+    }
 }
