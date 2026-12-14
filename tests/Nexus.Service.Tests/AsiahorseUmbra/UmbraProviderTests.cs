@@ -324,4 +324,51 @@ public class UmbraProviderTests
 
         Assert.Empty(_fake.Writes);
     }
+
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2", true)]
+    [InlineData(UmbraProtocol.ProductIdV1, "Asiahorse Umbra V1", false)]
+    public void Handler_lighting_and_cooling_show_the_connected_model_name_and_device_key(int productId, string expectedModelName, bool expectsCooling)
+    {
+        var hub = new UmbraHub();
+        var handler = new Nexus.Service.Devices.Handlers.AsiahorseUmbraHandler(hub);
+        Assert.Equal("Asiahorse Umbra", handler.Name);
+        Assert.Contains(new Nexus.Service.Devices.UsbId(UmbraProtocol.VendorId, productId), handler.Identifiers);
+        Assert.True(handler.IsConnected(new[]
+        {
+            new Nexus.Service.Devices.UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = productId },
+        }));
+
+        var fake = new UmbraDeviceFake(productId: productId);
+        fake.Ports[0][0] = 8;
+        hub.Attach(fake);
+        Assert.True(hub.Connect());
+        using (hub)
+        {
+            Assert.Equal(expectedModelName, handler.Name);
+
+            var lighting = new AsiahorseUmbraLightingDeviceProvider(hub, _store);
+            var card = Assert.Single(lighting.GetAll().Devices);
+            Assert.Equal($"{expectedModelName} Port 1", card.Name);
+            Assert.Equal(
+                Nexus.Service.Lighting.Mappings.DeviceKeyComputer.ForFirstParty(UmbraProtocol.VendorId, productId, "port1"),
+                card.DeviceKey);
+
+            var cooling = new AsiahorseUmbraCoolingProvider(hub, _store);
+            if (expectsCooling)
+            {
+                Assert.Equal(expectedModelName, Assert.Single(cooling.GetFanChannels()).DeviceName);
+                Assert.Equal(expectedModelName, Assert.Single(cooling.GetAll()).Name);
+            }
+            else
+            {
+                fake.Writes.Clear();
+                Assert.Empty(cooling.GetFanChannels());
+                Assert.Empty(cooling.GetAll());
+                Assert.False(cooling.ApplyFanSync());
+                cooling.OnConnected();
+                Assert.Empty(fake.Writes);
+            }
+        }
+    }
 }
