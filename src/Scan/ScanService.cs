@@ -29,6 +29,8 @@ public sealed partial class ScanService
     private readonly object _gate = new();
 
     private int _firstScanAttempts;
+    private bool _notEntitled;
+    private Dictionary<string, string> _explainIssues = new(StringComparer.Ordinal);
     private Task? _run;
     private CancellationTokenSource? _cts;
     private string? _scanId;
@@ -166,11 +168,12 @@ public sealed partial class ScanService
 
     public ScanFindingsResponse Findings()
     {
+        var explain = ExplainView();
         return _store.Read(file =>
         {
             var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
             var now = _now();
-            var items = file.Items.Select(i => Project(i, marks, file.BaselineUtcMs, now)).ToList();
+            var items = file.Items.Select(i => Project(i, marks, file.BaselineUtcMs, now, explain)).ToList();
             items.Sort((a, b) =>
             {
                 var byFlag = b.Flagged.CompareTo(a.Flagged);
@@ -207,12 +210,16 @@ public sealed partial class ScanService
         return true;
     });
 
-    private ScanItem? ProjectOne(string key) => _store.Read(file =>
+    private ScanItem? ProjectOne(string key)
     {
-        var stored = file.Items.FirstOrDefault(i => i.Key == key);
-        var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
-        return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now());
-    });
+        var explain = ExplainView();
+        return _store.Read(file =>
+        {
+            var stored = file.Items.FirstOrDefault(i => i.Key == key);
+            var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
+            return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now(), explain);
+        });
+    }
 
     /// <summary>User, machine and profile names seen at the last scan, for scrubbing text that leaves the findings.</summary>
     public IReadOnlyList<string> PrivateTokens()
@@ -467,9 +474,32 @@ public sealed partial class ScanService
         Environment.GetFolderPath(Environment.SpecialFolder.Windows),
     }.Where(r => r.Length > 0).ToList();
 
-    private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now)
+    /// <summary>What the last explain attempt learned: whether this account gets explanations at all, and why single items did not get one.</summary>
+    private sealed record ExplainContext(bool NotEntitled, IReadOnlyDictionary<string, string> Issues);
+
+    private ExplainContext ExplainView()
+    {
+        lock (_gate)
+        {
+            return new ExplainContext(_ai is null || _notEntitled, _explainIssues);
+        }
+    }
+
+    private static void ApplyExplainState(ScanItem item, ExplainContext explain)
+    {
+        (item.ExplainState, item.ExplainReason) = item.Ai is not null ? (ScanExplainStates.Explained, null)
+            : item.Status != "present" ? (ScanExplainStates.Unavailable, ScanExplainReasons.Gone)
+            : item.LocalClass is { } local ? (ScanExplainStates.Local, local)
+            : explain.NotEntitled ? (ScanExplainStates.Unavailable, ScanExplainReasons.NotEntitled)
+            : explain.Issues.TryGetValue(item.Key, out var issue)
+                ? (issue == ScanExplainReasons.Unsendable ? ScanExplainStates.Unavailable : ScanExplainStates.Pending, issue)
+                : (ScanExplainStates.Pending, ScanExplainReasons.Queued);
+    }
+
+    private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now, ExplainContext explain)
     {
         var item = stored.Copy();
+        ApplyExplainState(item, explain);
         if (marks.TryGetValue(item.Key, out var mark))
         {
             item.Mark = new ScanMark { Mark = mark.Mark, Note = mark.Note, MarkedUtcMs = mark.MarkedUtcMs };
@@ -555,8 +585,13 @@ public sealed partial class ScanService
     /// <summary>True when the account is entitled and every request that was sent succeeded.</summary>
     private async Task<bool> ExplainAsync(ScanInventory inventory, ScanTimings timings, CancellationToken ct)
     {
-        if (_ai is null || !await _ai.IsActiveAsync(ct).ConfigureAwait(false))
+        if (_ai is null)
         {
+            return false;
+        }
+        if (!await _ai.IsActiveAsync(ct).ConfigureAwait(false))
+        {
+            SetEntitlement(notEntitled: true, new Dictionary<string, string>(StringComparer.Ordinal));
             return false;
         }
         var tokens = new List<string> { inventory.UserName, inventory.MachineName };
@@ -564,35 +599,101 @@ public sealed partial class ScanService
         {
             tokens.Add(ScanPaths.FileName(inventory.UserProfile));
         }
-        var batch = _store.Read(f => ScanPrivacy.Build(f.Items.Where(ScanMerge.NeedsExplanation).Take(MaxExplainPerScan), tokens));
-        for (var offset = 0; offset < batch.Items.Count; offset += ExplainBatchSize)
+        var (batch, eligible) = _store.Read(f =>
         {
-            ct.ThrowIfCancellationRequested();
-            var chunk = batch.Items.Skip(offset).Take(ExplainBatchSize).ToList();
-            var requestStart = Stopwatch.GetTimestamp();
-            var outcome = await _ai.ExplainAsync(chunk, ct).ConfigureAwait(false);
-            timings.Add("explain", Stopwatch.GetTimestamp() - requestStart);
-            timings.Count("sent", chunk.Count);
-            if (outcome.Status != ScanExplainStatus.Ok || outcome.Response is null)
-            {
-                timings.Count("explainFailed", 1);
-                return false;
-            }
-            timings.Count("answered", outcome.Response.Results.Count);
-            timings.Count("pending", outcome.Response.Pending.Count);
-            var mapped = new List<ScanExplainResult>();
-            foreach (var result in outcome.Response.Results)
-            {
-                if (batch.KeyMap.TryGetValue(result.Key, out var itemKey))
-                {
-                    result.Key = itemKey;
-                    mapped.Add(result);
-                }
-            }
-            var now = _now();
-            _store.Update(f => ScanMerge.ApplyAi(f, mapped, now));
+            var waiting = f.Items.Where(ScanMerge.NeedsExplanation).Take(MaxExplainPerScan).ToList();
+            return (ScanPrivacy.Build(waiting, tokens), waiting.Select(i => i.Key).ToList());
+        });
+        var issues = new Dictionary<string, string>(StringComparer.Ordinal);
+        var sendable = batch.KeyMap.Values.ToHashSet(StringComparer.Ordinal);
+        foreach (var key in eligible.Where(k => !sendable.Contains(k)))
+        {
+            issues[key] = ScanExplainReasons.Unsendable;
         }
-        return true;
+        SetEntitlement(notEntitled: false, issues);
+        try
+        {
+            for (var offset = 0; offset < batch.Items.Count; offset += ExplainBatchSize)
+            {
+                ct.ThrowIfCancellationRequested();
+                var chunk = batch.Items.Skip(offset).Take(ExplainBatchSize).ToList();
+                var requestStart = Stopwatch.GetTimestamp();
+                var outcome = await _ai.ExplainAsync(chunk, ct).ConfigureAwait(false);
+                timings.Add("explain", Stopwatch.GetTimestamp() - requestStart);
+                timings.Count("sent", chunk.Count);
+                if (outcome.Status == ScanExplainStatus.Unavailable)
+                {
+                    issues.Clear();
+                    SetEntitlement(notEntitled: true, issues);
+                    return false;
+                }
+                if (outcome.Status != ScanExplainStatus.Ok || outcome.Response is null)
+                {
+                    timings.Count("explainFailed", 1);
+                    foreach (var item in batch.Items.Skip(offset))
+                    {
+                        NoteIssue(issues, batch, item, ScanExplainReasons.Failed);
+                    }
+                    return false;
+                }
+                timings.Count("answered", outcome.Response.Results.Count);
+                timings.Count("pending", outcome.Response.Pending.Count);
+                var mapped = new List<ScanExplainResult>();
+                foreach (var result in outcome.Response.Results)
+                {
+                    if (batch.KeyMap.TryGetValue(result.Key, out var itemKey))
+                    {
+                        result.Key = itemKey;
+                        mapped.Add(result);
+                    }
+                }
+                var now = _now();
+                _store.Update(f => ScanMerge.ApplyAi(f, mapped, now));
+                var answered = mapped.Where(ScanMerge.IsValid).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+                var invalid = mapped.Where(r => !ScanMerge.IsValid(r)).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+                foreach (var item in chunk)
+                {
+                    var itemKey = batch.KeyMap[RequestKey(item)];
+                    if (!answered.Contains(itemKey))
+                    {
+                        issues[itemKey] = invalid.Contains(itemKey) ? ScanExplainReasons.Rejected : ScanExplainReasons.Deferred;
+                    }
+                }
+                PublishIssues(issues);
+            }
+            return true;
+        }
+        finally
+        {
+            PublishIssues(issues);
+        }
+    }
+
+    private static string RequestKey(ScanExplainItem item) => ScanKey.ForRequest(item.Kind, item.Name, item.Publisher, item.Signer, item.Exe);
+
+    private static void NoteIssue(Dictionary<string, string> issues, ScanExplainBatch batch, ScanExplainItem item, string reason)
+    {
+        if (batch.KeyMap.TryGetValue(RequestKey(item), out var itemKey))
+        {
+            issues[itemKey] = reason;
+        }
+    }
+
+    private void SetEntitlement(bool notEntitled, Dictionary<string, string> issues)
+    {
+        lock (_gate)
+        {
+            _notEntitled = notEntitled;
+            _explainIssues = new Dictionary<string, string>(issues, StringComparer.Ordinal);
+        }
+    }
+
+    private void PublishIssues(Dictionary<string, string> issues)
+    {
+        lock (_gate)
+        {
+            _explainIssues = new Dictionary<string, string>(issues, StringComparer.Ordinal);
+        }
     }
 
     internal static HashSet<string> NamesOf(ScanGroup group)

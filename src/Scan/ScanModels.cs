@@ -64,6 +64,41 @@ public static class ScanCodes
     public const string Unexpected = "unexpected";
 }
 
+/// <summary>Where an item stands with its explanation, so the web can tell "still being looked up" from "will not be looked up".</summary>
+public static class ScanExplainStates
+{
+    /// <summary>The item has an AI answer.</summary>
+    public const string Explained = "explained";
+    /// <summary>No answer yet and one will be asked for again by itself; ExplainReason says whether it is just queued or the last try did not return it.</summary>
+    public const string Pending = "pending";
+    /// <summary>Never sent by design: Nexus's own items and the user's own scripts and tasks.</summary>
+    public const string Local = "local";
+    /// <summary>No lookup will happen: the account or build gets no explanations, the item has nothing to send, or it is gone.</summary>
+    public const string Unavailable = "unavailable";
+}
+
+public static class ScanExplainReasons
+{
+    /// <summary>pending: waiting for the next scan or check; nothing has gone wrong.</summary>
+    public const string Queued = "queued";
+    /// <summary>pending: the last request failed or timed out.</summary>
+    public const string Failed = "failed";
+    /// <summary>pending: the service answered but held this item back (a daily limit, another scan in flight, nothing usable from the model).</summary>
+    public const string Deferred = "deferred";
+    /// <summary>pending: the answer for this item was invalid and was dropped.</summary>
+    public const string Rejected = "rejected";
+    /// <summary>local: Nexus's own item.</summary>
+    public const string Nexus = "nexus";
+    /// <summary>local: a script or task the user wrote.</summary>
+    public const string Yours = "yours";
+    /// <summary>unavailable: no Wingman Pro on this account, or an unofficial build.</summary>
+    public const string NotEntitled = "not-entitled";
+    /// <summary>unavailable: nothing is left to send once private text is removed.</summary>
+    public const string Unsendable = "unsendable";
+    /// <summary>unavailable: the item is no longer on the PC.</summary>
+    public const string Gone = "gone";
+}
+
 public static class ScanSignStates
 {
     public const string Signed = "signed";
@@ -150,6 +185,10 @@ public sealed class ScanItem
     /// <summary>The kind the explain request carries and the key rule follows.</summary>
     public string PrimaryKind { get; set; } = ScanKinds.Process;
     public ScanAi? Ai { get; set; }
+    /// <summary>explained, pending, local or unavailable; set on every read, never stored.</summary>
+    public string ExplainState { get; set; } = ScanExplainStates.Pending;
+    /// <summary>Why, for pending, local and unavailable; null when explained.</summary>
+    public string? ExplainReason { get; set; }
     public ScanMark? Mark { get; set; }
     public bool Flagged { get; set; }
 
