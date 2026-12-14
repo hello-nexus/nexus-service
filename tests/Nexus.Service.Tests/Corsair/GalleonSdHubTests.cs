@@ -1559,4 +1559,121 @@ public class GalleonSdHubTests
         Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
         Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("foreign=0 unsolicited=0 status06=0"));
     }
+
+    [Fact]
+    public void Timeout_followed_by_late_reply_drained_between_frames_does_not_trigger()
+    {
+        _clock = 39_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var dropStopReply = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropStopReply && w[3] == GalleonSdProtocol.CmdStopTx)
+            {
+                dropStopReply = false;
+                return null;
+            }
+            return Host00Reply(w[3]);
+        };
+
+        // Frame 1 establishes baseline; frame 2 times out on stop tx.
+        hub.WriteFrame(FrameWith(1));
+        dropStopReply = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        // The timed-out stop tx reply arrives late and is drained between frames within LateReplyWindowMs.
+        hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdStopTx));
+        _clock += System.Diagnostics.Stopwatch.Frequency / 2;
+        var blocksBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(blocksBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+
+        // Roll stats window to verify late=1 and unsolicited=0.
+        _clock += System.Diagnostics.Stopwatch.Frequency * 31;
+        Assert.True(hub.WriteFrame(FrameWith(4)));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("unsolicited=0 status06=0 late=1"));
+    }
+
+    [Fact]
+    public void Timeout_followed_by_late_reply_arriving_in_next_exchange_does_not_trigger()
+    {
+        _clock = 40_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var dropBlockFirst = false;
+        var deliverLateBlockFirstOnStop = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropBlockFirst && w[3] == GalleonSdProtocol.CmdBlockFirst)
+            {
+                dropBlockFirst = false;
+                deliverLateBlockFirstOnStop = true;
+                return null;
+            }
+            if (deliverLateBlockFirstOnStop && w[3] == GalleonSdProtocol.CmdStopTx)
+            {
+                deliverLateBlockFirstOnStop = false;
+                hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdBlockFirst));
+                return Host00Reply(GalleonSdProtocol.CmdStopTx);
+            }
+            return Host00Reply(w[3]);
+        };
+
+        hub.WriteFrame(FrameWith(1));
+        dropBlockFirst = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+
+        _clock += System.Diagnostics.Stopwatch.Frequency * 31;
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("unsolicited=0 status06=0 late=1"));
+    }
+
+    [Fact]
+    public void Timeout_followed_by_different_command_reply_still_triggers()
+    {
+        _clock = 41_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var dropStopReply = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropStopReply && w[3] == GalleonSdProtocol.CmdStopTx)
+            {
+                dropStopReply = false;
+                return null;
+            }
+            return Host00Reply(w[3]);
+        };
+
+        hub.WriteFrame(FrameWith(1));
+        dropStopReply = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        // A host-00 reply for a different command (CmdGet, not the timed-out CmdStopTx) still triggers.
+        hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency / 2;
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+
+        Assert.True(hub.IsAnotherAppActive);
+        Assert.Single(logs, l => l.StartsWith("[galleon-sd] another app detected (unsolicited) raw="));
+    }
 }

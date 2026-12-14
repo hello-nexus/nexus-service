@@ -86,6 +86,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public int WindowForeign { get; set; }
         public int WindowUnsolicited { get; set; }
         public int WindowStatus06 { get; set; }
+        public int WindowLate { get; set; }
+        public List<(byte Cmd, long Stamp)> TimedOutReplies { get; } = new(4);
         public int RepliesEver { get; set; }
         public int ErrorLogs { get; set; }
     }
@@ -103,6 +105,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     internal const double ForeignQuietMs = 5_000;
     internal const double Status06WindowMs = 3_000;
     internal const int Status06TriggerCount = 2;
+    internal const double LateReplyWindowMs = 2_000;
+    private const int MaxTimedOutReplies = 8;
     private const double ProbeBudgetMs = 1200;
     private const int OpenReplyMs = 300;
     private const int MinProbeWaitMs = 20;
@@ -876,6 +880,15 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                 if (_clock() >= deadline) break;
                 continue;
             }
+            if (GalleonSdProtocol.TryReadVendorReply(span, out var earlyCmd)
+                && earlyCmd != cmd
+                && earlyCmd != expectedContinuationCmd
+                && TryConsumeLateReplyLocked(slot, earlyCmd))
+            {
+                if (log) ServiceLog.Info($"[galleon-sd] IN  {label} (late {earlyCmd:X2}, dropped): {Hex(span)}");
+                if (_clock() >= deadline) break;
+                continue;
+            }
             gotAny = true;
             slot.RepliesEver++;
             slot.LastReplyHex = Hex(span);
@@ -899,7 +912,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             result = reply;
             if (_clock() >= deadline) break;
         }
-        if (check) CountReply(slot, label, gotAny, result, log);
+        if (check)
+        {
+            if (!gotAny) RecordTimedOutReplyLocked(slot, cmd);
+            CountReply(slot, label, gotAny, result, log);
+        }
         return result;
     }
 
@@ -965,6 +982,39 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         }
     }
 
+    private void RecordTimedOutReplyLocked(Slot slot, byte cmd)
+    {
+        var now = _clock();
+        PruneTimedOutRepliesLocked(slot, now);
+        if (slot.TimedOutReplies.Count >= MaxTimedOutReplies)
+        {
+            slot.TimedOutReplies.RemoveAt(0);
+        }
+        slot.TimedOutReplies.Add((cmd, now));
+    }
+
+    private bool TryConsumeLateReplyLocked(Slot slot, byte replyCmd)
+    {
+        if (slot.TimedOutReplies.Count == 0) return false;
+        PruneTimedOutRepliesLocked(slot, _clock());
+        for (var i = 0; i < slot.TimedOutReplies.Count; i++)
+        {
+            if (slot.TimedOutReplies[i].Cmd != replyCmd) continue;
+            slot.TimedOutReplies.RemoveAt(i);
+            slot.WindowLate++;
+            return true;
+        }
+        return false;
+    }
+
+    private static void PruneTimedOutRepliesLocked(Slot slot, long now)
+    {
+        while (slot.TimedOutReplies.Count > 0 && StampsToMs(now - slot.TimedOutReplies[0].Stamp) > LateReplyWindowMs)
+        {
+            slot.TimedOutReplies.RemoveAt(0);
+        }
+    }
+
     private void DrainInput(Slot slot, string? logLabel = null, bool detectUnsolicited = false)
     {
         var buf = new byte[InputBufferBytes];
@@ -973,9 +1023,17 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             var n = slot.Device.Read(buf, 0);
             if (n <= 0) break;
             var span = buf.AsSpan(0, n);
-            if (!NoteForeign(slot, span) && detectUnsolicited && GalleonSdProtocol.TryReadVendorReply(span, out _))
+            if (!NoteForeign(slot, span) && GalleonSdProtocol.TryReadVendorReply(span, out var replyCmd))
             {
-                NoteUnsolicited(slot, span, "unsolicited");
+                if (TryConsumeLateReplyLocked(slot, replyCmd))
+                {
+                    if (logLabel is not null) ServiceLog.Info($"[galleon-sd] IN  {logLabel} (late {replyCmd:X2}, dropped): {Hex(span)}");
+                    continue;
+                }
+                if (detectUnsolicited)
+                {
+                    NoteUnsolicited(slot, span, "unsolicited");
+                }
             }
             if (logLabel is not null) ServiceLog.Info($"[galleon-sd] IN  {logLabel} (stale, dropped): {Hex(span)}");
         }
@@ -1003,7 +1061,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         if (slot.WindowStartStamp == 0) slot.WindowStartStamp = now;
         var windowMs = StampsToMs(now - slot.WindowStartStamp);
         if (windowMs < StatsWindowSec * 1000) return;
-        EmitInfo($"[galleon-sd] stream stats: frames={slot.WindowFrames} skipped={slot.WindowSkipped} replyOk={slot.WindowOk} replyErr={slot.WindowErr} noReply={slot.WindowSilent} foreign={slot.WindowForeign} unsolicited={slot.WindowUnsolicited} status06={slot.WindowStatus06} handle={slot.Handle} window={windowMs / 1000:F0}s");
+        EmitInfo($"[galleon-sd] stream stats: frames={slot.WindowFrames} skipped={slot.WindowSkipped} replyOk={slot.WindowOk} replyErr={slot.WindowErr} noReply={slot.WindowSilent} foreign={slot.WindowForeign} unsolicited={slot.WindowUnsolicited} status06={slot.WindowStatus06} late={slot.WindowLate} handle={slot.Handle} window={windowMs / 1000:F0}s");
         slot.WindowStartStamp = now;
         slot.WindowFrames = 0;
         slot.WindowSkipped = 0;
@@ -1013,6 +1071,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         slot.WindowForeign = 0;
         slot.WindowUnsolicited = 0;
         slot.WindowStatus06 = 0;
+        slot.WindowLate = 0;
     }
 
     // Another app (Web Hub) can switch the board out of software mode while every write here still succeeds.

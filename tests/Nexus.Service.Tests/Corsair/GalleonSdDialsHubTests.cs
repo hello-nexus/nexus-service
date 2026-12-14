@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.DependencyInjection;
 using Nexus.Service.Peripherals.Corsair.Galleon;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Xunit;
@@ -750,5 +752,22 @@ public class GalleonSdDialsHubTests
         Assert.Equal(1, hid.Device.CtrlGets);
         Assert.Single(logs, l => l == "[galleon-sd-dials] first control read ok=True raw=06 FF");
         Assert.Single(logs, l => l == "[galleon-sd-dials] control read unsupported (unexpected reply raw=06 FF)");
+    }
+
+    [Fact]
+    public void Di_wiring_injects_the_GalleonSdHub_singleton_into_GalleonSdDialsHub()
+    {
+        var services = new ServiceCollection();
+        services.AddNexusCore().AddNexusSensors().AddNexusCooling().AddNexusBenchmarks().AddNexusLighting().AddNexusDevices()
+            .AddNexusPeripherals().AddNexusActivity().AddNexusNetwork().AddNexusLifecycle().AddNexusWeather()
+            .AddNexusPanel(servicePort: 9400).AddNexusLinuxDBus().AddNexusHelper();
+        services.AddLogging();
+        services.AddHttpClient();
+        using var sp = services.BuildServiceProvider();
+
+        var keyboard = sp.GetRequiredService<GalleonSdHub>();
+        var dials = sp.GetRequiredService<GalleonSdDialsHub>();
+
+        Assert.Same(keyboard, dials.KeyboardHub);
     }
 }
