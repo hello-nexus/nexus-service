@@ -112,6 +112,7 @@ public static class DashboardPresets
             Id = preset.Id,
             Name = preset.Name,
             Layout = PanelPresets.CloneLayout(layout),
+            ExtensionData = UnknownFields.Clone(preset.ExtensionData),
         };
     }
 
@@ -130,6 +131,7 @@ public static class DashboardPresets
             Id = NewId(),
             Name = uniqueName,
             Layout = PanelPresets.CloneLayout(imported.Layout),
+            ExtensionData = UnknownFields.Clone(imported.ExtensionData),
         };
         panel.DashboardPresets.Add(created);
         panel.DashboardLayout = PanelPresets.CloneLayout(created.Layout);
