@@ -3041,6 +3041,9 @@ public sealed class RyujinDisplaySettings
 
     /// <summary>Hardware-monitor theme (0..2) for S750 coolers that support the EC 52 layout command.</summary>
     public int HwMonitorTheme { get; set; }
+
+    /// <summary>Screen mode explicitly chosen for Ryujin II; null leaves the cooler's screen untouched at connect.</summary>
+    public string? Ryujin2ScreenMode { get; set; }
 }
 
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>

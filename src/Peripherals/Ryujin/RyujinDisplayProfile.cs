@@ -18,8 +18,7 @@ internal sealed record RyujinDisplayProfile(
     bool HasHardwareMonitor,
     bool HasDisplay = true,
     bool IsS750 = false,
-    bool PadLastChunk = false,
-    bool HasBrightness = true)
+    bool PadLastChunk = false)
 {
     public static readonly RyujinDisplayProfile Extreme = new(
         "extreme", RyujinMediaAvi.Width, RyujinMediaAvi.Height, "avi", RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, HasHardwareMonitor: true);
@@ -28,7 +27,7 @@ internal sealed record RyujinDisplayProfile(
         "white", RyujinWhiteProtocol.Width, RyujinWhiteProtocol.Height, "gif", RyujinWhiteProtocol.BulkWritePipe, RyujinWhiteProtocol.BulkReadPipe, HasHardwareMonitor: false, IsS750: true);
 
     public static readonly RyujinDisplayProfile Ryujin2 = new(
-        "ryujin2", RyujinWhiteProtocol.Width, RyujinWhiteProtocol.Height, "gif", RyujinWhiteProtocol.BulkWritePipe, RyujinWhiteProtocol.BulkReadPipe, HasHardwareMonitor: true, HasDisplay: true, IsS750: true, PadLastChunk: true, HasBrightness: false);
+        "ryujin2", RyujinWhiteProtocol.Width, RyujinWhiteProtocol.Height, "gif", RyujinWhiteProtocol.BulkWritePipe, RyujinWhiteProtocol.BulkReadPipe, HasHardwareMonitor: true, HasDisplay: true, IsS750: true, PadLastChunk: true);
 
     public bool IsWhite => ReferenceEquals(this, White);
 

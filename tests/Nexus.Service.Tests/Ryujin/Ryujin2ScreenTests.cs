@@ -1,12 +1,18 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Cooling;
+using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
+using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Ryujin;
 using Nexus.Service.Persistence;
 using Nexus.Service.Routes;
+using Nexus.Service.Tests.Integration;
 using Xunit;
 
 namespace Nexus.Service.Tests.Ryujin;
@@ -38,7 +44,6 @@ public class Ryujin2ScreenTests
         Assert.True(ryujin2.HasDisplay);
         Assert.True(ryujin2.HasHardwareMonitor);
         Assert.True(ryujin2.PadLastChunk);
-        Assert.False(ryujin2.HasBrightness);
         Assert.Equal(320, ryujin2.Width);
         Assert.Equal(240, ryujin2.Height);
         Assert.Equal("gif", ryujin2.Container);
@@ -49,50 +54,48 @@ public class Ryujin2ScreenTests
         Assert.True(white.IsWhite);
         Assert.False(white.PadLastChunk);
         Assert.False(white.HasHardwareMonitor);
-        Assert.True(white.HasBrightness);
 
         Assert.False(extreme.IsS750);
         Assert.True(extreme.IsExtreme);
         Assert.False(extreme.PadLastChunk);
         Assert.True(extreme.HasHardwareMonitor);
-        Assert.True(extreme.HasBrightness);
     }
 
     [Fact]
     public void Rotation_encode_toggles_ec5c_byte5_and_preserves_other_bytes()
     {
-        // Matches capture #0795 -> #0800 (01 -> 00) and #0825 -> #0826 (00 -> 01).
-        var status180 = StatusReport(0x01);
-        Assert.Equal(180, RyujinWhiteProtocol.RotationDegrees(status180));
+        // Matches capture #0795 -> #0800 (0x01 default -> 0x00 flipped) and #0825 -> #0826 (0x00 flipped -> 0x01 default).
+        var statusDefault = StatusReport(0x01);
+        Assert.Equal(0, RyujinWhiteProtocol.RotationDegrees(statusDefault));
 
-        var to0 = RyujinWhiteProtocol.EncodeDisplayStatusWrite(status180, brightnessPercent: null, rotationDegrees: 0);
-        Assert.Equal(new byte[] { 0xEC, 0x5C, 0x01, 0x00, 0x64, 0x00, 0x00, 0x64, 0x14 }, to0[..9]);
-        Assert.All(to0[9..], b => Assert.Equal(0, b));
+        var toFlipped = RyujinWhiteProtocol.EncodeDisplayStatusWrite(statusDefault, brightnessPercent: null, rotationDegrees: 180);
+        Assert.Equal(new byte[] { 0xEC, 0x5C, 0x01, 0x00, 0x64, 0x00, 0x00, 0x64, 0x14 }, toFlipped[..9]);
+        Assert.All(toFlipped[9..], b => Assert.Equal(0, b));
 
-        var status0 = StatusReport(0x00);
-        Assert.Equal(0, RyujinWhiteProtocol.RotationDegrees(status0));
+        var statusFlipped = StatusReport(0x00);
+        Assert.Equal(180, RyujinWhiteProtocol.RotationDegrees(statusFlipped));
 
-        var to180 = RyujinWhiteProtocol.EncodeDisplayStatusWrite(status0, brightnessPercent: null, rotationDegrees: 180);
-        Assert.Equal(new byte[] { 0xEC, 0x5C, 0x01, 0x00, 0x64, 0x01, 0x00, 0x64, 0x14 }, to180[..9]);
-        Assert.All(to180[9..], b => Assert.Equal(0, b));
+        var toDefault = RyujinWhiteProtocol.EncodeDisplayStatusWrite(statusFlipped, brightnessPercent: null, rotationDegrees: 0);
+        Assert.Equal(new byte[] { 0xEC, 0x5C, 0x01, 0x00, 0x64, 0x01, 0x00, 0x64, 0x14 }, toDefault[..9]);
+        Assert.All(toDefault[9..], b => Assert.Equal(0, b));
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            RyujinWhiteProtocol.EncodeDisplayStatusWrite(status0, brightnessPercent: null, rotationDegrees: 90));
+            RyujinWhiteProtocol.EncodeDisplayStatusWrite(statusFlipped, brightnessPercent: null, rotationDegrees: 90));
     }
 
     [Fact]
     public void SetRotation_writes_ec5c_and_verifies_readback()
     {
         var link = new ScriptedUploadLink();
-        link.EnqueueRead(StatusReport(0x01)); // initial EC DC
+        link.EnqueueRead(StatusReport(0x01)); // initial EC DC (default)
         link.EnqueueRead(new byte[] { 0xEC, 0x5C, 0x00 }); // ack EC 5C 00
-        link.EnqueueRead(StatusReport(0x00)); // verify EC DC
+        link.EnqueueRead(StatusReport(0x00)); // verify EC DC (flipped)
 
         var display = new RyujinWhiteDisplay(link, _ => { }, _ => { });
-        var result = display.SetRotation(0, out int? actual);
+        var result = display.SetRotation(180, out int? actual);
 
         Assert.Equal(RyujinWhiteWrite.Ok, result);
-        Assert.Equal(0, actual);
+        Assert.Equal(180, actual);
         Assert.Equal(3, link.Reports.Count);
         Assert.Equal(0xDC, link.Reports[0][1]);
         Assert.Equal(new byte[] { 0xEC, 0x5C, 0x01, 0x00, 0x64, 0x00, 0x00, 0x64, 0x14 }, link.Reports[1][..9]);
@@ -156,8 +159,8 @@ public class Ryujin2ScreenTests
         Assert.Equal("38.0℃", RyujinWhiteProtocol.FormatTemperature(38.0, new UnitsSettings { MonitoringTempUnit = "c", NumberFormat = "dot" }));
         Assert.Equal("38,0℃", RyujinWhiteProtocol.FormatTemperature(38.0, new UnitsSettings { MonitoringTempUnit = "c", NumberFormat = "comma" }));
         Assert.Equal("38℃", RyujinWhiteProtocol.FormatTemperature(38.4, new UnitsSettings { MonitoringTempUnit = "c", NumberFormat = "dot", MonitoringWholeNumbers = true }));
-        Assert.Equal("100.4℉", RyujinWhiteProtocol.FormatTemperature(38.0, new UnitsSettings { MonitoringTempUnit = "f", NumberFormat = "dot" }));
-        Assert.Equal("100℉", RyujinWhiteProtocol.FormatTemperature(38.0, new UnitsSettings { MonitoringTempUnit = "f", NumberFormat = "dot", MonitoringWholeNumbers = true }));
+        Assert.Equal("100.4F", RyujinWhiteProtocol.FormatTemperature(38.0, new UnitsSettings { MonitoringTempUnit = "f", NumberFormat = "dot" }));
+        Assert.Equal("100F", RyujinWhiteProtocol.FormatTemperature(38.0, new UnitsSettings { MonitoringTempUnit = "f", NumberFormat = "dot", MonitoringWholeNumbers = true }));
     }
 
     [Fact]
@@ -251,6 +254,15 @@ public class Ryujin2ScreenTests
             Assert.Equal(
                 RyujinCoolingProtocol.EncodeSetControllerDuty(ShutdownHandBack.SafeFanDuty)[..5],
                 Assert.Single(fake.Writes)[..5]);
+
+            // ReleaseForDisconnect clears _radWritten so a subsequent shutdown hand-back does not write radiator duty
+            fake.Writes.Clear();
+            provider.SetFanSpeed("asus-ryujin-lcd:radiator-fans", 40);
+            Assert.True(hub.Flush());
+            fake.Writes.Clear();
+            provider.ReleaseForDisconnect();
+            provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+            Assert.Empty(fake.Writes);
         }
         finally
         {
@@ -377,6 +389,185 @@ public class Ryujin2ScreenTests
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Theme = 0 }, RyujinDisplayProfile.Extreme));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 180 }, RyujinDisplayProfile.Extreme));
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90, SensorCount = 2 }, RyujinDisplayProfile.Extreme));
+    }
+
+    [Fact]
+    public async Task Worker_failed_hw_monitor_refresh_pauses_without_tight_loop()
+    {
+        var fake = new WorkerRyujin2Fake();
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.RyujinDisplay.Ryujin2ScreenMode = RyujinCoolingWorker.ModeMonitor);
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            new Ryujin2HidEnumerator(fake), hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new SinglePidUsb(0x1988)), store, new StubSensorProvider())
+        {
+            HwMonitorRefreshIntervalMs = 40,
+            WhiteReplyTimeoutMs = 40,
+        };
+        gate.SetEnabled("asus-ryujin-extreme", true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            // Wait for initial commit (EC 51 21).
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.Any(w => w[1] == 0x51 && w[2] == 0x21), 5000));
+
+            // Make subsequent EC 53 writes fail (no reply -> timeout).
+            fake.FailHwMonitor = true;
+            int ec52Before = fake.Writes.Count(w => w[1] == 0x52);
+            int ec53Before = fake.Writes.Count(w => w[1] == 0x53);
+
+            // Wait for the one failing refresh attempt.
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.Count(w => w[1] == 0x53) > ec53Before, 5000));
+            int cyclesAtFail = worker.Cycles;
+            int ec53AfterFail = fake.Writes.Count(w => w[1] == 0x53);
+
+            // Sleep 200ms (5x refresh interval): must NOT tight-loop or retry EC 53.
+            await Task.Delay(200);
+            Assert.Equal(ec53AfterFail, fake.Writes.Count(w => w[1] == 0x53));
+            Assert.Equal(ec52Before, fake.Writes.Count(w => w[1] == 0x52));
+            Assert.True(worker.Cycles - cyclesAtFail <= 2, $"Expected no tight loop, saw {worker.Cycles - cyclesAtFail} cycles");
+
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task Worker_leaving_hw_monitor_stops_refresh_even_when_switch_fails()
+    {
+        var fake = new WorkerRyujin2Fake();
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.RyujinDisplay.Ryujin2ScreenMode = RyujinCoolingWorker.ModeMonitor);
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            new Ryujin2HidEnumerator(fake), hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new SinglePidUsb(0x1988)), store, new StubSensorProvider())
+        {
+            HwMonitorRefreshIntervalMs = 40,
+            WhiteReplyTimeoutMs = 40,
+        };
+        gate.SetEnabled("asus-ryujin-extreme", true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.Any(w => w[1] == 0x51 && w[2] == 0x21), 5000));
+
+            // Fail PlayDefault (EC 5D), then leave monitor mode.
+            fake.FailPlayDefault = true;
+            store.Update(s => s.Devices.RyujinDisplay.Ryujin2ScreenMode = RyujinCoolingWorker.ModeDefault);
+            hub.Wake.Release();
+
+            // Wait for the failed EC 5D attempt.
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.Any(w => w[1] == 0x5D), 5000));
+            int ec53AfterLeave = fake.Writes.Count(w => w[1] == 0x53);
+
+            // Sleep 200ms (5x refresh interval): refresh must stay stopped despite failed switch.
+            await Task.Delay(200);
+            Assert.Equal(ec53AfterLeave, fake.Writes.Count(w => w[1] == 0x53));
+
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    private sealed class WorkerRyujin2Fake : IHidDevice
+    {
+        private readonly ConcurrentQueue<byte[]> _replies = new();
+        public ConcurrentQueue<byte[]> Writes { get; } = new();
+        public volatile bool FailHwMonitor;
+        public volatile bool FailPlayDefault;
+
+        public int VendorId => RyujinCoolingProtocol.VendorId;
+        public int ProductId => RyujinCoolingProtocol.ProductIdRyujin2;
+        public string Path => @"\\?\hid#vid_0b05&pid_1988&mi_01#fake";
+        public string? Serial => "RYUJIN2-WORKER";
+        public int UsagePage => RyujinCoolingProtocol.Ryujin2UsagePage;
+        public int Usage => RyujinCoolingProtocol.Ryujin2Usage;
+        public int LastWriteError => 0;
+
+        public bool Write(ReadOnlySpan<byte> data)
+        {
+            var copy = data.ToArray();
+            Writes.Enqueue(copy);
+            if (copy.Length < 2) return true;
+            byte cmd = copy[1];
+            if (FailHwMonitor && cmd is 0x53 or 0x52) return true; // drop reply
+            if (FailPlayDefault && cmd == 0x5D) return true; // drop reply
+            byte[]? reply = cmd switch
+            {
+                0xDC => StatusReport(0x01),
+                0xD0 => MakeModeReply(),
+                0x82 => MakeFwReply(),
+                0x99 => MakeStatusReply(),
+                0x9A => MakeDutyReply(),
+                0xA0 => new byte[65] { 0xEC, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+                0xA1 => new byte[65] { 0xEC, 0x21, 0, 0, 0x4F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+                0x53 => new byte[] { 0xEC, 0x53, 0x00 },
+                0x52 => new byte[] { 0xEC, 0x52, 0x00 },
+                0x51 => new byte[] { 0xEC, 0x51, 0x00 },
+                0x5D => new byte[] { 0xEC, 0x5D, 0x00 },
+                _ => null,
+            };
+            if (reply is not null) _replies.Enqueue(reply);
+            return true;
+        }
+
+        public int Read(Span<byte> buffer, int timeoutMs)
+        {
+            if (timeoutMs == 0 || !_replies.TryDequeue(out var next)) return 0;
+            next.CopyTo(buffer);
+            return next.Length;
+        }
+
+        public bool SetFeature(ReadOnlySpan<byte> data) => true;
+        public bool GetFeature(Span<byte> buffer) => false;
+        public bool GetInputReport(Span<byte> buffer) => false;
+        public bool SetOutputReport(ReadOnlySpan<byte> data) => true;
+        public void Dispose() { }
+
+        private static byte[] MakeModeReply() { var r = new byte[65]; r[0] = 0xEC; r[1] = 0x50; r[3] = 0x01; r[4] = 0x30; r[5] = 0x14; return r; }
+        private static byte[] MakeFwReply() { var r = new byte[65]; r[0] = 0xEC; r[1] = 0x02; Encoding.ASCII.GetBytes("AURJ1-S750-0104").CopyTo(r, 3); return r; }
+        private static byte[] MakeStatusReply() { var r = new byte[65]; r[0] = 0xEC; r[1] = 0x19; r[3] = 30; r[4] = 5; r[5] = 0x60; r[6] = 0x09; r[7] = 0xB0; r[8] = 0x04; return r; }
+        private static byte[] MakeDutyReply() { var r = new byte[65]; r[0] = 0xEC; r[1] = 0x1A; r[4] = 50; r[5] = 30; return r; }
+    }
+
+    private sealed class SinglePidUsb : IUsbEnumerator
+    {
+        private readonly int _pid;
+        public SinglePidUsb(int pid) => _pid = pid;
+        public List<UsbDeviceEntry> Enumerate() => new() { new() { VendorId = 0x0B05, ProductId = _pid } };
+    }
+
+    private sealed class Ryujin2HidEnumerator : IHidEnumerator
+    {
+        private readonly IHidDevice _device;
+        public Ryujin2HidEnumerator(IHidDevice device) => _device = device;
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => productId != 0x1988 ? Array.Empty<HidDeviceInfo>() : new[]
+        {
+            new HidDeviceInfo
+            {
+                VendorId = vendorId,
+                ProductId = productId,
+                Path = @"\\?\hid#vid_0b05&pid_1988&mi_01#fake",
+                UsagePage = RyujinCoolingProtocol.Ryujin2UsagePage,
+                Usage = RyujinCoolingProtocol.Ryujin2Usage,
+                InputReportByteLength = 65,
+                OutputReportByteLength = 65,
+            },
+        };
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(0x0B05, 0x1988);
+        public IHidDevice? Open(string path, bool forInput = false) => _device;
     }
 
     private static byte[] DiskInfoReply(uint totalKb, uint freeKb)

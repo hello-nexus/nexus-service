@@ -57,7 +57,7 @@ internal static class RyujinWhiteProtocol
     private const int HwValueOffset = 39;
 
     private const string DegreeCelsius = "℃";
-    private const string DegreeFahrenheit = "℉";
+    private const string DegreeFahrenheit = "F";
     private const string RpmGlyph = "↌";
 
     public const byte EventDisk = 0x12;
@@ -84,9 +84,8 @@ internal static class RyujinWhiteProtocol
 
     /// <summary>
     /// The write for a status just read: every byte is carried over, the write marker is set, and only the
-    /// brightness changes. The vendor app writes the backlight and brightness bytes with the same value and
-    /// nothing shows which one the screen follows, so both are set. Zero is never written: that is a dark screen
-    /// the vendor app then refuses to repair.
+    /// requested fields (brightness and/or rotation on byte 5: 0x01 default, 0x00 flipped) change.
+    /// Zero brightness is never written: that is a dark screen the vendor app then refuses to repair.
     /// </summary>
     public static byte[] EncodeDisplayStatusWrite(ReadOnlySpan<byte> status, int? brightnessPercent, int? rotationDegrees = null)
     {
@@ -108,14 +107,15 @@ internal static class RyujinWhiteProtocol
             {
                 throw new ArgumentOutOfRangeException(nameof(rotationDegrees), degrees, "rotation is 0 or 180");
             }
-            report[RotationOffset] = (byte)(degrees == 180 ? 0x01 : 0x00);
+            report[RotationOffset] = (byte)(degrees == 180 ? 0x00 : 0x01);
         }
         return report;
     }
 
     public static int Brightness(ReadOnlySpan<byte> status) => status[BrightnessOffset];
 
-    public static int RotationDegrees(ReadOnlySpan<byte> status) => status[RotationOffset] != 0 ? 180 : 0;
+    /// <summary>EC 5C byte 5 orientation: 0x01 is the default orientation (0), 0x00 is flipped (180).</summary>
+    public static int RotationDegrees(ReadOnlySpan<byte> status) => status[RotationOffset] == 0x00 ? 180 : 0;
 
     public static int NormalizeHwMonitorTheme(int theme) => theme is >= HwMonitorThemeMin and <= HwMonitorThemeMax ? theme : HwMonitorThemeMin;
 

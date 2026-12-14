@@ -204,6 +204,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
         {
             pumpWritten = _pumpWritten || _hub.PumpMoved;
             _pumpWritten = false;
+            _radWritten = false;
             _pumpSw = false;
             _fanSw = false;
             _radSw = false;

@@ -72,6 +72,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     internal Func<DateTime> Now { get; set; } = () => DateTime.Now;
 
+    internal int HwMonitorRefreshIntervalMs { get; set; } = RyujinWhiteProtocol.HwMonitorRefreshMs;
+
+    internal int WhiteReplyTimeoutMs { get; set; } = 3000;
+
     public RyujinCoolingWorker(
         IHidEnumerator hid, RyujinCoolingHub hub, RyujinCoolingProvider cooling, DeviceControlGate gate, HardwarePresence presence,
         IConfigStore store, ISensorProvider sensors, IBulkUsbPipeFactory? bulk = null)
@@ -252,7 +256,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
             }
             long wakeAt = nextCycle;
-            if (profile.IsRyujin2 && _appliedMode == ModeMonitor && _nextHwMonitorAtMs > 0 && _nextHwMonitorAtMs < wakeAt)
+            if (profile.IsRyujin2 && _appliedMode == ModeMonitor && !_hwMonitorRefreshPaused && _nextHwMonitorAtMs > 0 && _nextHwMonitorAtMs < wakeAt)
             {
                 wakeAt = _nextHwMonitorAtMs;
             }
@@ -282,8 +286,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     // Targets that failed this session; each is tried again only for a different target or a new session.
     private string _failedPlay = "";
+    private string _failedHwConfig = "";
     private bool _brightnessPending;
     private bool _rotationPending;
+    private bool _hwMonitorRefreshPaused;
     private int _appliedTheme;
     private long _nextHwMonitorAtMs;
 
@@ -301,14 +307,17 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         _appliedMode = ModeDefault;
         _failedPlay = "";
+        _failedHwConfig = "";
         _brightnessPending = false;
         _rotationPending = false;
+        _hwMonitorRefreshPaused = false;
         _appliedTheme = RyujinWhiteProtocol.NormalizeHwMonitorTheme(stored.HwMonitorTheme);
         _nextHwMonitorAtMs = 0;
         var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn)
         {
             ModelName = RyujinCoolingProtocol.ModelName(_hub.ProductId),
             PadLastChunk = profile.PadLastChunk,
+            ReplyTimeoutMs = WhiteReplyTimeoutMs,
         };
         var status = white.ReadStatus();
         if (status is null)
@@ -345,8 +354,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
     }
 
     /// <summary>True when a picked file is wanted on screen and was prepared for the attached cooler.</summary>
-    private bool ImageWanted(RyujinDisplaySettings wanted) =>
-        wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0 && RyujinDisplayProfile.MediaPid(wanted) == _hub.ProductId;
+    private bool ImageWanted(RyujinDisplaySettings wanted, RyujinDisplayProfile? profile = null)
+    {
+        string? mode = profile?.IsRyujin2 == true ? wanted.Ryujin2ScreenMode : wanted.ScreenMode;
+        return mode == ModeImage && wanted.MediaSha.Length > 0 && RyujinDisplayProfile.MediaPid(wanted) == _hub.ProductId;
+    }
 
     /// <summary>A just-uploaded file is played at once; otherwise only when the screen is not on it and this target has not failed this session.</summary>
     internal static bool ShouldPlayStored(bool uploaded, string appliedMode, string failedPlay, string target) =>
@@ -358,7 +370,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     /// <summary>
     /// S750 family: plays the stored GIF when the user picked one for this cooler, enters hardware monitor on
-    /// Ryujin II when selected, and puts the built-in animation back when requested. Returns true when an upload ran.
+    /// Ryujin II when explicitly selected, and puts the built-in animation back when requested. An unset mode
+    /// on Ryujin II leaves the cooler's screen untouched at connect. Returns true when an upload ran.
     /// </summary>
     private bool ApplyWhiteScreenMode(RyujinDisplaySettings wanted, RyujinDisplayProfile profile, CancellationToken ct)
     {
@@ -367,7 +380,21 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             return false;
         }
-        if (ImageWanted(wanted))
+        string? wantedMode = profile.IsRyujin2 ? wanted.Ryujin2ScreenMode : wanted.ScreenMode;
+        if (profile.IsRyujin2 && wantedMode != ModeMonitor)
+        {
+            _nextHwMonitorAtMs = 0;
+            _hwMonitorRefreshPaused = true;
+            if (_appliedMode == ModeMonitor)
+            {
+                _appliedMode = "";
+            }
+        }
+        if (profile.IsRyujin2 && wantedMode is null)
+        {
+            return false;
+        }
+        if (ImageWanted(wanted, profile))
         {
             bool uploaded = false;
             bool uploadRan = false;
@@ -407,7 +434,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             return uploadRan;
         }
-        if (profile.IsRyujin2 && wanted.ScreenMode == ModeMonitor)
+        if (profile.IsRyujin2 && wantedMode == ModeMonitor)
         {
             if (_appliedMode != ModeMonitor && _failedPlay != ModeMonitor)
             {
@@ -415,16 +442,20 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 {
                     _appliedMode = ModeMonitor;
                     _failedPlay = "";
+                    _failedHwConfig = "";
+                    _hwMonitorRefreshPaused = false;
                     _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
                 }
                 else
                 {
                     _failedPlay = ModeMonitor;
+                    _hwMonitorRefreshPaused = true;
+                    _nextHwMonitorAtMs = 0;
                 }
             }
             return false;
         }
-        bool returnToDefault = wanted.ScreenMode != ModeImage
+        bool returnToDefault = wantedMode != ModeImage
             && (wanted.ImageModePid == _hub.ProductId || (profile.IsRyujin2 && _appliedMode != ModeDefault))
             && _failedPlay != ModeDefault;
         if (returnToDefault)
@@ -464,7 +495,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         _appliedSlots = slots;
         _appliedTheme = theme;
-        _nextHwMonitorAtMs = Environment.TickCount64 + RyujinWhiteProtocol.HwMonitorRefreshMs;
+        _nextHwMonitorAtMs = Environment.TickCount64 + HwMonitorRefreshIntervalMs;
         return true;
     }
 
@@ -491,9 +522,18 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
                 if (res == RyujinWhiteWrite.Ok)
                 {
-                    if (_appliedMode == ModeMonitor)
+                    if (_appliedMode == ModeMonitor && wanted.Ryujin2ScreenMode == ModeMonitor)
                     {
-                        SendRyujin2HwMonitor(white, wanted, commit: true);
+                        if (SendRyujin2HwMonitor(white, wanted, commit: true))
+                        {
+                            _failedHwConfig = "";
+                            _hwMonitorRefreshPaused = false;
+                        }
+                        else
+                        {
+                            _hwMonitorRefreshPaused = true;
+                            _nextHwMonitorAtMs = 0;
+                        }
                         return;
                     }
                     if (_appliedMode == ModeImage)
@@ -503,18 +543,39 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
             }
         }
-        if (_appliedMode == ModeMonitor)
+        if (_appliedMode == ModeMonitor && wanted.Ryujin2ScreenMode == ModeMonitor)
         {
             var wantedSlots = RyujinMonitorSensors.NormalizeSlots(wanted.Slots, RyujinMonitorSensors.Ryujin2SlotCount);
             int wantedTheme = RyujinWhiteProtocol.NormalizeHwMonitorTheme(wanted.HwMonitorTheme);
             bool configChanged = wantedTheme != _appliedTheme || !wantedSlots.AsSpan().SequenceEqual(_appliedSlots);
             if (configChanged)
             {
-                SendRyujin2HwMonitor(white, wanted, commit: true);
+                string configKey = $"{wantedTheme}:{string.Join(",", wantedSlots)}";
+                if (configKey == _failedHwConfig)
+                {
+                    return;
+                }
+                if (SendRyujin2HwMonitor(white, wanted, commit: true))
+                {
+                    _failedHwConfig = "";
+                    _hwMonitorRefreshPaused = false;
+                }
+                else
+                {
+                    _failedHwConfig = configKey;
+                    _hwMonitorRefreshPaused = true;
+                    _nextHwMonitorAtMs = 0;
+                    ServiceLog.Warn("[asus-ryujin-cooling] hardware-monitor update failed; pausing until next change or reconnect");
+                }
             }
-            else if (Environment.TickCount64 >= _nextHwMonitorAtMs)
+            else if (!_hwMonitorRefreshPaused && _nextHwMonitorAtMs > 0 && Environment.TickCount64 >= _nextHwMonitorAtMs)
             {
-                SendRyujin2HwMonitor(white, wanted, commit: false);
+                if (!SendRyujin2HwMonitor(white, wanted, commit: false))
+                {
+                    _hwMonitorRefreshPaused = true;
+                    _nextHwMonitorAtMs = 0;
+                    ServiceLog.Warn("[asus-ryujin-cooling] hardware-monitor refresh failed; pausing until next change or reconnect");
+                }
             }
         }
     }

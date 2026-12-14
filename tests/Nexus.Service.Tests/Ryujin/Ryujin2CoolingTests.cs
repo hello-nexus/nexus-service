@@ -473,7 +473,6 @@ public class Ryujin2CoolingTests
     {
         var fake = new RespondingRyujin2Fake();
         var store = new InMemoryConfigStore();
-        store.Update(s => s.Devices.RyujinDisplay.ScreenMode = RyujinCoolingWorker.ModeDefault);
         var gate = new DeviceControlGate(store);
         var hub = new RyujinCoolingHub();
         var worker = new RyujinCoolingWorker(
@@ -487,7 +486,7 @@ public class Ryujin2CoolingTests
             Assert.True(SpinWait.SpinUntil(() => hub.Snapshot.StatusFresh && hub.Snapshot.PumpDuty == 50 && hub.Snapshot.RadiatorFanRpm == 1200, 10000));
             Assert.Equal(0x1988, hub.ProductId);
             Assert.Equal("AURJ1-S750-0104", hub.Firmware);
-            Assert.Equal(180, hub.ReadBackRotation);
+            Assert.Equal(0, hub.ReadBackRotation);
             await worker.StopAsync(CancellationToken.None);
 
             var writes = fake.Writes.ToArray();
@@ -498,6 +497,8 @@ public class Ryujin2CoolingTests
             Assert.Contains(writes, w => w[1] == 0x9A);
             Assert.Contains(writes, w => w[1] == 0xA0);
             Assert.Contains(writes, w => w[1] == 0xA1);
+            // Fresh install with unset Ryujin2ScreenMode must leave the cooler screen untouched.
+            Assert.DoesNotContain(writes, w => w[1] is 0x51 or 0x52 or 0x53 or 0x5D);
         }
         finally
         {

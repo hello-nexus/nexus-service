@@ -34,7 +34,7 @@ public static partial class DevicesRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail("pick a picture or GIF first"));
             }
-            store.Update(s => ApplyRyujinDisplay(s.Devices.RyujinDisplay, body));
+            store.Update(s => ApplyRyujinDisplay(s.Devices.RyujinDisplay, body, profile));
             if (body.Brightness is not null)
             {
                 hub.NoteBrightnessRequest();
@@ -137,7 +137,14 @@ public static partial class DevicesRoutes
                     d.MediaPid = pid;
                     d.UploadedSha = "";
                     d.UploadFailedSha = "";
-                    d.ScreenMode = RyujinCoolingWorker.ModeImage;
+                    if (profile.IsRyujin2)
+                    {
+                        d.Ryujin2ScreenMode = RyujinCoolingWorker.ModeImage;
+                    }
+                    else
+                    {
+                        d.ScreenMode = RyujinCoolingWorker.ModeImage;
+                    }
                 });
                 hub.Upload = RyujinUploadState.Idle;
                 hub.Wake.Release();
@@ -187,7 +194,7 @@ public static partial class DevicesRoutes
         AvailableSensors = new List<string>(RyujinMonitorSensors.Available),
         Theme = RyujinWhiteProtocol.NormalizeHwMonitorTheme(settings.HwMonitorTheme),
         ScreenMode = profile.IsRyujin2
-            ? (settings.ScreenMode is RyujinCoolingWorker.ModeImage or RyujinCoolingWorker.ModeDefault or RyujinCoolingWorker.ModeMonitor ? settings.ScreenMode : RyujinCoolingWorker.ModeMonitor)
+            ? (settings.Ryujin2ScreenMode is RyujinCoolingWorker.ModeImage or RyujinCoolingWorker.ModeDefault or RyujinCoolingWorker.ModeMonitor ? settings.Ryujin2ScreenMode : "")
             : settings.ScreenMode == RyujinCoolingWorker.ModeImage ? RyujinCoolingWorker.ModeImage : profile.HasHardwareMonitor ? RyujinCoolingWorker.ModeMonitor : RyujinCoolingWorker.ModeDefault,
         MediaName = settings.MediaName,
         MediaHeld = settings.MediaSha.Length > 0 && settings.MediaSha == settings.UploadedSha,
@@ -296,7 +303,7 @@ public static partial class DevicesRoutes
         return null;
     }
 
-    internal static void ApplyRyujinDisplay(RyujinDisplaySettings target, RyujinDisplayRequest body)
+    internal static void ApplyRyujinDisplay(RyujinDisplaySettings target, RyujinDisplayRequest body, RyujinDisplayProfile? profile = null)
     {
         if (body.Brightness is int b)
         {
@@ -308,7 +315,14 @@ public static partial class DevicesRoutes
         }
         if (body.ScreenMode is { } screenMode)
         {
-            target.ScreenMode = screenMode;
+            if (profile?.IsRyujin2 == true)
+            {
+                target.Ryujin2ScreenMode = screenMode;
+            }
+            else
+            {
+                target.ScreenMode = screenMode;
+            }
         }
         if (body.SensorCount is int c)
         {
