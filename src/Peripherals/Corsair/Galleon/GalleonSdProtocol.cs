@@ -62,6 +62,9 @@ public static class GalleonSdProtocol
     public const byte ModeHardware = 0x01;
     public const byte ModeSoftware = 0x02;
 
+    /// <summary>Device error status returned when a transaction handle is invalid or contended (e.g. another app closed/stole it).</summary>
+    public const byte StatusHandleError = 0x06;
+
     /// <summary>Lighting-control resource OpenRGB pins the K100 family to; the only resource this driver opens.</summary>
     public const ushort DirectResource = 0x0022;
 
@@ -209,6 +212,27 @@ public static class GalleonSdProtocol
     {
         report = StripReportId(report);
         return report.Length > CommandIndex && report[0] == 0 && report[1] == 0 && report[HostIndex] != 0;
+    }
+
+    /// <summary>
+    /// True for a host-00 vendor-protocol reply frame (<c>00 00 00 CMD ...</c>, 128 wire bytes
+    /// with optional leading 0x00 report id) and exposes its command byte. Rejects all-zero
+    /// reports, non-zero report ids, non-00-00 headers, and non-vendor report lengths (such as
+    /// key, media, or dial input reports).
+    /// </summary>
+    public static bool TryReadVendorReply(ReadOnlySpan<byte> report, out byte command)
+    {
+        command = 0;
+        if (report.Length == WireLength + 1)
+        {
+            if (report[0] != 0) return false;
+            report = report[1..];
+        }
+        if (report.Length != WireLength) return false;
+        if (report[0] != 0 || report[1] != 0 || report[HostIndex] != 0) return false;
+        if (report[CommandIndex] == 0) return false;
+        command = report[CommandIndex];
+        return true;
     }
 
     /// <summary>First value byte of a parsed get reply (<c>00 00 00 02 STATUS VALUE..</c>), or null when the reply is too short.</summary>

@@ -75,8 +75,10 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         public long FirstTakenStamp { get; set; }
         public bool PostConnectReasserted { get; set; }
         public long LastControlReadStamp { get; set; }
+        public long LastControlReadFailureLogStamp { get; set; }
         public bool ControlReadAttempted { get; set; }
         public bool ControlReadUnsupported { get; set; }
+        public bool ForeignYielded { get; set; }
         public int TakeoverLogs { get; set; }
         public int Failures { get; set; }
         public int Sends { get; set; }
@@ -88,6 +90,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private const double MinFrameGapMs = 50;
     private const double KeepAliveMs = 10_000;
     internal const double ControlReadIntervalMs = 10_000;
+    internal const double ControlReadFailureLogMinGapMs = 60_000;
     internal const double PostConnectReassertMs = 3_000;
     internal const int MaxTakeoverLogs = 50;
     internal const int ProbeLampMaxAttempts = 4;
@@ -97,6 +100,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private readonly Func<long> _clock;
     private readonly Action<int> _sleep;
     private readonly Action<string>? _logSink;
+    private readonly GalleonSdHub? _keyboard;
     private readonly object _io = new();
     private Slot? _slot;
     private GalleonSdDialsAttached? _snapshot;
@@ -106,17 +110,19 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private int _logsLeft = LogBudget;
     private bool _capsDumped;
 
-    public GalleonSdDialsHub(IHidEnumerator hid, Func<long>? clock = null)
-        : this(hid, clock, sleep: null, logSink: null)
+    public GalleonSdDialsHub(IHidEnumerator hid, Func<long>? clock = null, GalleonSdHub? keyboard = null)
+        : this(hid, clock, sleep: null, logSink: null, keyboard: keyboard)
     {
     }
 
-    internal GalleonSdDialsHub(IHidEnumerator hid, Func<long>? clock, Action<int>? sleep, Action<string>? logSink = null)
+    internal GalleonSdDialsHub(IHidEnumerator hid, Func<long>? clock, Action<int>? sleep, Action<string>? logSink = null, GalleonSdHub? keyboard = null)
     {
         _hid = hid;
         _clock = clock ?? Stopwatch.GetTimestamp;
         _sleep = sleep ?? Thread.Sleep;
         _logSink = logSink;
+        _keyboard = keyboard;
+        if (_keyboard is { } kb) kb.RetakeAfterForeignQuiet += OnKeyboardForeignRetake;
     }
 
     public GalleonSdDialsAttached? Attached => Volatile.Read(ref _snapshot);
@@ -277,6 +283,8 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     /// </summary>
     public void OnDynamicLightingReleased() => RequestRetake("dynamic lighting released");
 
+    private void OnKeyboardForeignRetake() => RequestRetake("another app quiet on keyboard");
+
     // Outside the shared log budget so a support bundle always shows an event-driven retake.
     private void RequestRetake(string reason)
     {
@@ -302,6 +310,16 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         {
             var slot = _slot;
             if (slot is null) return false;
+            if (_keyboard?.IsAnotherAppActive == true)
+            {
+                if (!slot.ForeignYielded)
+                {
+                    slot.ForeignYielded = true;
+                    EmitInfo("[galleon-sd-dials] another app active on keyboard, stepping aside");
+                }
+                return true;
+            }
+            if (slot.ForeignYielded) slot.ForeignYielded = false;
             var count = slot.Info.LampCount;
             if (leds.Length < count) return false;
             var frame = leds[..count];
@@ -422,6 +440,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
 
     public void Dispose()
     {
+        if (_keyboard is { } kb) kb.RetakeAfterForeignQuiet -= OnKeyboardForeignRetake;
         lock (_io)
         {
             if (_disposed) return;
@@ -500,18 +519,31 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
                 slot.ControlReadUnsupported = true;
                 EmitWarn($"[galleon-sd-dials] control read unsupported (threw {ex.GetType().Name}: {ex.Message})");
             }
+            else
+            {
+                LogControlReadFailureLocked(slot, now, $"threw {ex.GetType().Name}: {ex.Message}");
+            }
             return;
+        }
+
+        if (firstRead)
+        {
+            EmitInfo($"[galleon-sd-dials] first control read ok={ok} raw={LampArrayProtocol.Hex(buf)}");
         }
 
         if (!ok || !LampArrayProtocol.TryParseControl(buf, slot.Ids.Control, out var autonomous))
         {
+            var detail = !ok
+                ? $"GetFeature failed ctrl={slot.Ids.Control}"
+                : $"unexpected reply raw={LampArrayProtocol.Hex(buf)}";
             if (firstRead)
             {
                 slot.ControlReadUnsupported = true;
-                var detail = !ok
-                    ? $"GetFeature failed ctrl={slot.Ids.Control}"
-                    : $"unexpected reply raw={LampArrayProtocol.Hex(buf)}";
                 EmitWarn($"[galleon-sd-dials] control read unsupported ({detail})");
+            }
+            else
+            {
+                LogControlReadFailureLocked(slot, now, detail);
             }
             return;
         }
@@ -528,6 +560,17 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             var suffix = slot.TakeoverLogs == MaxTakeoverLogs ? " (further takeover lines suppressed)" : "";
             EmitInfo($"[galleon-sd-dials] found on own lighting {sinceConnectSec} s after connect, retaking{suffix}");
         }
+    }
+
+    private void LogControlReadFailureLocked(Slot slot, long now, string detail)
+    {
+        if (slot.LastControlReadFailureLogStamp != 0
+            && StampsToMs(now - slot.LastControlReadFailureLogStamp) < ControlReadFailureLogMinGapMs)
+        {
+            return;
+        }
+        slot.LastControlReadFailureLogStamp = now;
+        EmitWarn($"[galleon-sd-dials] control read failed ({detail})");
     }
 
     private static double StampsToMs(long stamps) => stamps * 1000.0 / Stopwatch.Frequency;

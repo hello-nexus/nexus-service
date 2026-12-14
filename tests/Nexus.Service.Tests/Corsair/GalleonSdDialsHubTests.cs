@@ -11,8 +11,8 @@ public class GalleonSdDialsHubTests
 {
     private long _clock = 1_000_000_000;
 
-    private GalleonSdDialsHub NewHub(FakeLampArrayHid hid, List<string>? logs = null, List<int>? sleeps = null) =>
-        new(hid, () => _clock, ms => sleeps?.Add(ms), logs is null ? null : line => logs.Add(line));
+    private GalleonSdDialsHub NewHub(FakeLampArrayHid hid, List<string>? logs = null, List<int>? sleeps = null, GalleonSdHub? keyboard = null) =>
+        new(hid, () => _clock, ms => sleeps?.Add(ms), logs is null ? null : line => logs.Add(line), keyboard);
 
     private void Advance(double seconds) => _clock += (long)(seconds * System.Diagnostics.Stopwatch.Frequency);
 
@@ -546,5 +546,209 @@ public class GalleonSdDialsHubTests
         var takeoverLines = logs.Where(l => l.StartsWith("[galleon-sd-dials] found on own lighting ")).ToList();
         Assert.Equal(GalleonSdDialsHub.MaxTakeoverLogs, takeoverLines.Count);
         Assert.EndsWith("(further takeover lines suppressed)", takeoverLines[^1]);
+    }
+
+    private sealed class MinimalKeyboardDevice : Nexus.Service.Peripherals.Hid.IHidDevice
+    {
+        public Queue<byte[]> Replies { get; } = new();
+        public System.Func<byte[], byte[]?>? OnWrite { get; set; }
+        public int VendorId => GalleonSdProtocol.VendorId;
+        public int ProductId => GalleonSdProtocol.ProductId;
+        public string Path => "galleon";
+        public string? Serial => "SN1";
+        public int UsagePage => GalleonSdProtocol.VendorUsagePage;
+        public int Usage => 1;
+        public bool Write(System.ReadOnlySpan<byte> report)
+        {
+            var r = OnWrite?.Invoke(report[1..].ToArray());
+            if (r is not null) Replies.Enqueue(r);
+            return true;
+        }
+        public int Read(System.Span<byte> buffer, int timeoutMs)
+        {
+            if (!Replies.TryDequeue(out var r)) return 0;
+            r.CopyTo(buffer);
+            return r.Length;
+        }
+        public bool SetFeature(System.ReadOnlySpan<byte> report) => true;
+        public bool GetFeature(System.Span<byte> buffer) => false;
+        public bool GetInputReport(System.Span<byte> buffer) => false;
+        public bool SetOutputReport(System.ReadOnlySpan<byte> report) => true;
+        public void Dispose() { }
+    }
+
+    private sealed class MinimalKeyboardHid : Nexus.Service.Peripherals.Hid.IHidEnumerator
+    {
+        public MinimalKeyboardDevice Device { get; } = new();
+        public IReadOnlyList<Nexus.Service.Peripherals.Hid.HidDeviceInfo> Find(int vendorId, int productId) => FindAll();
+        public IReadOnlyList<Nexus.Service.Peripherals.Hid.HidDeviceInfo> FindAll() => new[]
+        {
+            new Nexus.Service.Peripherals.Hid.HidDeviceInfo
+            {
+                VendorId = GalleonSdProtocol.VendorId,
+                ProductId = GalleonSdProtocol.ProductId,
+                Path = "galleon",
+                Serial = "SN1",
+                UsagePage = GalleonSdProtocol.VendorUsagePage,
+                OutputReportByteLength = 129,
+                InputReportByteLength = 129,
+            },
+        };
+        public Nexus.Service.Peripherals.Hid.IHidDevice? Open(string path, bool forInput = false) => path == "galleon" ? Device : null;
+    }
+
+    private static byte[] KbdReply(byte cmd, byte value = 0)
+    {
+        var r = new byte[129];
+        r[4] = cmd;
+        r[6] = value;
+        return r;
+    }
+
+    [Fact]
+    public void Dials_step_aside_while_keyboard_sees_another_app_and_retake_jointly_after_quiet()
+    {
+        var kbdHid = new MinimalKeyboardHid();
+        kbdHid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            return w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+                ? KbdReply(GalleonSdProtocol.CmdGet, GalleonSdProtocol.ModeHardware)
+                : KbdReply(w[3]);
+        };
+        using var kbdHub = new GalleonSdHub(kbdHid, () => _clock, matchOnLinux: true);
+        kbdHub.Reconcile(true);
+
+        var dialsHid = new FakeLampArrayHid();
+        var logs = new List<string>();
+        using var dialsHub = NewHub(dialsHid, logs, keyboard: kbdHub);
+        dialsHub.Reconcile(true);
+
+        var kbdFrame = Enumerable.Repeat(new RgbColor(10, 20, 30), GalleonSdProtocol.LedCount).ToArray();
+        kbdHub.WriteFrame(kbdFrame);
+        dialsHub.WriteFrame(Solid(10));
+        Advance(4);
+        dialsHub.WriteFrame(Solid(10)); // finishes post-connect re-send
+        var setsBefore = dialsHid.Device.Sets.Count;
+        var ctrlGetsBefore = dialsHid.Device.CtrlGets;
+
+        // Another app appears on the keyboard (host-00 unsolicited reply between frames) and dials flip autonomous.
+        dialsHid.Device.Autonomous = true;
+        for (var i = 0; i < 6; i++)
+        {
+            kbdHid.Device.Replies.Enqueue(KbdReply(GalleonSdProtocol.CmdGet));
+            Advance(2); // total 12 s > ControlReadIntervalMs (10 s)
+            kbdHub.WriteFrame(kbdFrame);
+            Assert.True(kbdHub.IsAnotherAppActive);
+            Assert.True(dialsHub.WriteFrame(Solid((byte)(20 + i))));
+        }
+
+        // Zero dial color writes, zero autonomous writes, zero control reads while active.
+        Assert.Equal(setsBefore, dialsHid.Device.Sets.Count);
+        Assert.Equal(ctrlGetsBefore, dialsHid.Device.CtrlGets);
+        Assert.Single(logs, l => l == "[galleon-sd-dials] another app active on keyboard, stepping aside");
+
+        // Keyboard goes quiet for ForeignQuietMs (5 s), reads back hardware mode, and retakes.
+        Advance(5);
+        kbdHub.WriteFrame(kbdFrame);
+        Assert.False(kbdHub.IsAnotherAppActive);
+
+        // Next dials tick retakes together (autonomous off + current frame, even when frame is unchanged).
+        var ctrlBeforeRetake = Sent(dialsHid.Device, FakeLampArrayDevice.Ctrl).Count();
+        var rangeBeforeRetake = Sent(dialsHid.Device, FakeLampArrayDevice.Range).Count();
+        Assert.True(dialsHub.WriteFrame(Solid(10)));
+
+        Assert.Equal(ctrlBeforeRetake + 1, Sent(dialsHid.Device, FakeLampArrayDevice.Ctrl).Count());
+        Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 0 }, Sent(dialsHid.Device, FakeLampArrayDevice.Ctrl).Last());
+        Assert.Equal(rangeBeforeRetake + 1, Sent(dialsHid.Device, FakeLampArrayDevice.Range).Count());
+        Assert.Contains("[galleon-sd-dials] another app quiet on keyboard, retaking", logs);
+    }
+
+    [Fact]
+    public void Dials_resume_without_extra_retake_when_keyboard_quiet_check_finds_software_mode()
+    {
+        var kbdHid = new MinimalKeyboardHid();
+        kbdHid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            return w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+                ? KbdReply(GalleonSdProtocol.CmdGet, GalleonSdProtocol.ModeSoftware)
+                : KbdReply(w[3]);
+        };
+        using var kbdHub = new GalleonSdHub(kbdHid, () => _clock, matchOnLinux: true);
+        kbdHub.Reconcile(true);
+
+        var dialsHid = new FakeLampArrayHid();
+        using var dialsHub = NewHub(dialsHid, keyboard: kbdHub);
+        dialsHub.Reconcile(true);
+
+        var kbdFrame = Enumerable.Repeat(new RgbColor(10, 20, 30), GalleonSdProtocol.LedCount).ToArray();
+        kbdHub.WriteFrame(kbdFrame);
+        dialsHub.WriteFrame(Solid(10));
+        Advance(4);
+        dialsHub.WriteFrame(Solid(10));
+        var ctrlBefore = Sent(dialsHid.Device, FakeLampArrayDevice.Ctrl).Count();
+
+        kbdHid.Device.Replies.Enqueue(KbdReply(GalleonSdProtocol.CmdGet));
+        Advance(1);
+        kbdHub.WriteFrame(kbdFrame);
+        dialsHub.WriteFrame(Solid(20));
+
+        Advance(5);
+        kbdHub.WriteFrame(kbdFrame);
+        Assert.False(kbdHub.IsAnotherAppActive);
+        Assert.True(dialsHub.WriteFrame(Solid(30)));
+
+        Assert.Equal(ctrlBefore, Sent(dialsHid.Device, FakeLampArrayDevice.Ctrl).Count());
+    }
+
+    [Fact]
+    public void First_control_read_logs_raw_bytes_and_later_failures_are_rate_limited_to_once_per_minute()
+    {
+        var hid = new FakeLampArrayHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+
+        // First control read at t=10 s succeeds and logs raw bytes once.
+        Advance(6);
+        hub.WriteFrame(Solid(11));
+        Assert.Single(logs, l => l == "[galleon-sd-dials] first control read ok=True raw=06 00");
+
+        // Subsequent reads fail every 10 s for 70 s: logged at t=20 s and again at t=80 s (once per minute).
+        hid.Device.FailCtrlGets = true;
+        for (var i = 0; i < 7; i++)
+        {
+            Advance(10);
+            hub.WriteFrame(Solid((byte)(20 + i)));
+        }
+
+        Assert.Single(logs, l => l.StartsWith("[galleon-sd-dials] first control read "));
+        Assert.Equal(2, logs.Count(l => l.StartsWith("[galleon-sd-dials] control read failed (")));
+    }
+
+    [Fact]
+    public void Control_read_leaving_sentinel_untouched_is_detected_as_unsupported()
+    {
+        var hid = new FakeLampArrayHid();
+        hid.Device.LeaveCtrlSentinelUntouched = true;
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+
+        Advance(6);
+        hub.WriteFrame(Solid(11));
+        Advance(10);
+        hub.WriteFrame(Solid(12));
+
+        Assert.Equal(1, hid.Device.CtrlGets);
+        Assert.Single(logs, l => l == "[galleon-sd-dials] first control read ok=True raw=06 FF");
+        Assert.Single(logs, l => l == "[galleon-sd-dials] control read unsupported (unexpected reply raw=06 FF)");
     }
 }

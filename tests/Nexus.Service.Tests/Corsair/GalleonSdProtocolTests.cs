@@ -139,4 +139,46 @@ public class GalleonSdProtocolTests
         Assert.Equal(129, buf.Length);
         Assert.Equal(new byte[] { 0, 0, 1, 0, 0x02, 0x12 }, buf[..6]);
     }
+
+    [Fact]
+    public void TryReadVendorReply_accepts_host_00_vendor_replies_and_rejects_input_and_non_vendor_reports()
+    {
+        var wire = new byte[128];
+        wire[3] = GalleonSdProtocol.CmdGet;
+        Assert.True(GalleonSdProtocol.TryReadVendorReply(wire, out var cmd));
+        Assert.Equal(GalleonSdProtocol.CmdGet, cmd);
+
+        var withId = new byte[129];
+        withId[4] = GalleonSdProtocol.CmdBlockNext;
+        Assert.True(GalleonSdProtocol.TryReadVendorReply(withId, out cmd));
+        Assert.Equal(GalleonSdProtocol.CmdBlockNext, cmd);
+
+        // Host != 0 belongs to IsForeignReport, not host-00 vendor reply.
+        var foreign = new byte[129];
+        foreign[3] = 0x01;
+        foreign[4] = GalleonSdProtocol.CmdGet;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(foreign, out _));
+
+        // All-zero reports carry no command byte.
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[128], out _));
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[129], out _));
+
+        // Non-zero report id or non-00-00 header.
+        var nonZeroReportId = new byte[129];
+        nonZeroReportId[0] = 0x01;
+        nonZeroReportId[4] = GalleonSdProtocol.CmdGet;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(nonZeroReportId, out _));
+
+        var nonZeroHeader = new byte[128];
+        nonZeroHeader[1] = 0x01;
+        nonZeroHeader[3] = GalleonSdProtocol.CmdGet;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(nonZeroHeader, out _));
+
+        // Normal key (8 B), media/consumer (4 B), and dial/event (65 B) input reports.
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[] { 0, 0, 0, 0x04, 0, 0, 0, 0 }, out _));
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[] { 0x02, 0xE9, 0x00, 0x00 }, out _));
+        var dialEvent = new byte[65];
+        dialEvent[3] = 0x01;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(dialEvent, out _));
+    }
 }
