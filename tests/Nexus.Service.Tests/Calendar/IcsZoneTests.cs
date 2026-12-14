@@ -261,12 +261,43 @@ public sealed class IcsZoneTests
     }
 
     [Theory]
-    [InlineData("America/Vancouver", "British Columbia Standard Time")]
-    [InlineData("Canada/Pacific", "British Columbia Standard Time")]
-    [InlineData("America/Edmonton", "Alberta Standard Time")]
-    [InlineData("America/Winnipeg", "Manitoba Standard Time")]
-    public void Canadian_permanent_time_zones_map_to_their_2026_windows_ids(string ianaId, string windowsId)
+    [InlineData("America/Vancouver", "British Columbia Standard Time", "Pacific Standard Time")]
+    [InlineData("Canada/Pacific", "British Columbia Standard Time", "Pacific Standard Time")]
+    [InlineData("America/Edmonton", "Alberta Standard Time", "Mountain Standard Time")]
+    [InlineData("America/Inuvik", "Alberta Standard Time", "Mountain Standard Time")]
+    [InlineData("America/Yellowknife", "Alberta Standard Time", "Mountain Standard Time")]
+    [InlineData("America/Winnipeg", "Manitoba Standard Time", "Central Standard Time")]
+    [InlineData("America/Rainy_River", "Manitoba Standard Time", "Central Standard Time")]
+    public void Canadian_permanent_time_zones_map_to_new_windows_id_with_legacy_fallback(string ianaId, string newWindowsId, string legacyWindowsId)
     {
-        Assert.Equal(windowsId, WindowsZoneMap.ToWindows(ianaId));
+        Assert.Equal(newWindowsId, WindowsZoneMap.ToWindows(ianaId));
+        Assert.Equal(new[] { newWindowsId, legacyWindowsId }, WindowsZoneMap.ToWindowsCandidates(ianaId));
+    }
+
+    [Fact]
+    public void Unpatched_windows_without_vtimezone_falls_back_to_legacy_windows_zone_not_local_clock()
+    {
+        var ics = IcsFixtures.Wrap(
+            "X-WR-TIMEZONE:America/Vancouver",
+            IcsFixtures.Event(
+                "UID:bc-unpatched",
+                "SUMMARY:BC Standup",
+                "DTSTART;TZID=America/Vancouver:20261214T100000",
+                "DTEND;TZID=America/Vancouver:20261214T110000"));
+        var feed = IcsParser.Parse(ics);
+        // Viewer in UTC+9 (e.g. Tokyo) on unpatched Windows: British Columbia Standard Time is missing,
+        // only Pacific Standard Time exists. Must fall back to Pacific Standard Time (UTC-8 -> 18:00Z),
+        // never to the viewer's local UTC+9 clock (01:00Z).
+        var tokyoLocal = TimeZoneInfo.CreateCustomTimeZone("Tokyo Standard Time", TimeSpan.FromHours(9), "Tokyo", "Tokyo");
+        var resolver = new IcsZoneResolver(
+            feed,
+            findSystemZone: id => id == "Pacific Standard Time" ? OldPacificZone : null,
+            localZone: tokyoLocal);
+        var events = new List<Nexus.Service.Models.Calendar.CalendarEventDto>();
+
+        IcsEventExpander.Expand(feed, "cal-bc", Ms(2026, 12, 14), Ms(2026, 12, 15), events, resolver);
+
+        Assert.Equal(0, resolver.Fallbacks);
+        Assert.Equal(Ms(2026, 12, 14, 18), Assert.Single(events).Start);
     }
 }

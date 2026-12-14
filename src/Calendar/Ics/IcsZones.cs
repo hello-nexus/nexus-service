@@ -291,7 +291,7 @@ internal sealed class IcsZoneResolver
             return new TimeZoneInfoZone(direct);
         }
         var mapped = WindowsZoneMap.ToIanaCandidates(tzid).Select(_findSystemZone).FirstOrDefault(z => z is not null)
-            ?? (WindowsZoneMap.ToWindows(tzid) is { } win ? _findSystemZone(win) : null);
+            ?? WindowsZoneMap.ToWindowsCandidates(tzid).Select(_findSystemZone).FirstOrDefault(z => z is not null);
         if (mapped is not null)
         {
             return new TimeZoneInfoZone(mapped);

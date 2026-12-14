@@ -159,7 +159,18 @@ internal static class WindowsZoneMap
         "Line Islands Standard Time|Pacific/Kiritimati,Etc/GMT-14",
     };
 
-    private static readonly Lazy<(Dictionary<string, string[]> WindowsToIana, Dictionary<string, string> IanaToWindows)> Tables = new(Build);
+    /// <summary>
+    /// Pre-split Windows zone id for zones added in newer Windows updates, so an
+    /// unpatched Windows host falls back to the legacy zone instead of the PC's local zone.
+    /// </summary>
+    private static readonly Dictionary<string, string> WindowsFallbacks = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["British Columbia Standard Time"] = "Pacific Standard Time",
+        ["Alberta Standard Time"] = "Mountain Standard Time",
+        ["Manitoba Standard Time"] = "Central Standard Time",
+    };
+
+    private static readonly Lazy<(Dictionary<string, string[]> WindowsToIana, Dictionary<string, string[]> IanaToWindows)> Tables = new(Build);
 
     /// <summary>Primary IANA id for a Windows zone id, or null.</summary>
     public static string? ToIana(string windowsId) =>
@@ -172,25 +183,33 @@ internal static class WindowsZoneMap
     public static IReadOnlyList<string> ToIanaCandidates(string windowsId) =>
         Tables.Value.WindowsToIana.TryGetValue(windowsId, out var v) ? v : [];
 
-    /// <summary>Windows zone id for an IANA id, or null.</summary>
+    /// <summary>Primary Windows zone id for an IANA id, or null.</summary>
     public static string? ToWindows(string ianaId) =>
-        Tables.Value.IanaToWindows.TryGetValue(ianaId, out var v) ? v : null;
+        Tables.Value.IanaToWindows.TryGetValue(ianaId, out var v) ? v[0] : null;
+
+    /// <summary>
+    /// Windows zone ids to try for an IANA id, newest first. When a territory split
+    /// into a new Windows zone, an unpatched host still has the pre-split zone.
+    /// </summary>
+    public static IReadOnlyList<string> ToWindowsCandidates(string ianaId) =>
+        Tables.Value.IanaToWindows.TryGetValue(ianaId, out var v) ? v : [];
 
     internal static IEnumerable<string> WindowsIds => Tables.Value.WindowsToIana.Keys;
 
-    private static (Dictionary<string, string[]>, Dictionary<string, string>) Build()
+    private static (Dictionary<string, string[]>, Dictionary<string, string[]>) Build()
     {
         var w2i = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        var i2w = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var i2w = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in Rows)
         {
             var bar = row.IndexOf('|');
             var win = row.Substring(0, bar);
             var ianas = row.Substring(bar + 1).Split(',');
+            var winCandidates = WindowsFallbacks.TryGetValue(win, out var fallback) ? new[] { win, fallback } : new[] { win };
             w2i[win] = ianas;
             foreach (var iana in ianas)
             {
-                i2w.TryAdd(iana, win);
+                i2w.TryAdd(iana, winCandidates);
             }
         }
         return (w2i, i2w);
