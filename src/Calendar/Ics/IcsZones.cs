@@ -127,7 +127,11 @@ internal sealed class VTimeZoneZone : IIcsZone
         }
     }
 
-    /// <summary>The offset for converting a wall time to an instant. A wall time inside a spring-forward gap uses the offset before the change, which equals shifting the clock forward like <see cref="TimeZoneInfoZone"/>.</summary>
+    /// <summary>
+    /// The offset for converting a wall time to an instant. Matches <see cref="TimeZoneInfoZone"/>:
+    /// a wall time inside a spring-forward gap uses the pre-transition offset (shifting forward),
+    /// and an ambiguous wall time inside a fall-back overlap uses the post-transition (standard) offset.
+    /// </summary>
     private int OffsetForConversion(DateTime local)
     {
         var (onset, offsetTo, offsetFrom, found) = LatestTransition(local);
@@ -135,7 +139,41 @@ internal sealed class VTimeZoneZone : IIcsZone
         {
             return offsetFrom;
         }
+        if (FallBackOverlapOffset(local) is { } fallBackOffset)
+        {
+            return fallBackOffset;
+        }
         return found ? offsetTo : _initialOffset;
+    }
+
+    private int? FallBackOverlapOffset(DateTime local)
+    {
+        int? match = null;
+        DateTime bestOnset = default;
+        void Consider((DateTime OnsetLocal, int OffsetTo, int OffsetFrom) t)
+        {
+            if (t.OnsetLocal > local
+                && t.OffsetTo < t.OffsetFrom
+                && local >= t.OnsetLocal.AddSeconds(t.OffsetTo - t.OffsetFrom)
+                && (match is null || t.OnsetLocal < bestOnset))
+            {
+                bestOnset = t.OnsetLocal;
+                match = t.OffsetTo;
+            }
+        }
+        var nextStatic = LastStaticAtOrBefore(local) + 1;
+        if (nextStatic >= 0 && nextStatic < _staticTransitions.Count)
+        {
+            Consider(_staticTransitions[nextStatic]);
+        }
+        for (var y = local.Year; y <= Math.Min(9998, local.Year + 1); y++)
+        {
+            foreach (var t in Transitions(y))
+            {
+                Consider(t);
+            }
+        }
+        return match;
     }
 
     private (DateTime Onset, int OffsetTo, int OffsetFrom, bool Found) LatestTransition(DateTime local)

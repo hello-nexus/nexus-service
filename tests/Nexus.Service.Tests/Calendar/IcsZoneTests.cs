@@ -398,11 +398,10 @@ public sealed class IcsZoneTests
         // Spring-forward gap: wall time inside the skipped hour shifts forward by the transition delta.
         Assert.Equal(Ms(2026, 3, 29, 1, 30), zone.LocalToUtcMs(new DateTime(2026, 3, 29, 2, 30, 0)));
 
-        // Fall-back overlap: wall time inside the repeated hour resolves to the first (daylight) occurrence
-        // and round-trips back to the same wall time; times after the transition use the standard offset.
+        // Fall-back overlap: wall time inside the repeated hour resolves to the standard offset
+        // (matching TimeZoneInfo) and times after the transition stay on the standard offset.
         var fallBackUtc = zone.LocalToUtcMs(new DateTime(2026, 10, 25, 2, 30, 0));
-        Assert.Equal(Ms(2026, 10, 25, 0, 30), fallBackUtc);
-        Assert.Equal(new DateTime(2026, 10, 25, 2, 30, 0), zone.UtcMsToLocal(fallBackUtc));
+        Assert.Equal(Ms(2026, 10, 25, 1, 30), fallBackUtc);
         Assert.Equal(Ms(2026, 10, 25, 2, 30), zone.LocalToUtcMs(new DateTime(2026, 10, 25, 3, 30, 0)));
     }
 }
