@@ -796,8 +796,15 @@ public sealed class UpdateService : BackgroundService
             }
 
             // The marker.Sha256 was sourced from SHA256SUMS (required for the auto-stage
-            // path); re-verify before launching to detect staged-file tampering.
-            UpdateIntegrity.VerifyAsync(marker.InstallerPath, marker.Sha256, ct).GetAwaiter().GetResult();
+            // path); re-verify hash + publisher signature before launching.
+            UpdateIntegrity.VerifyAsync(
+                marker.InstallerPath,
+                marker.Sha256,
+                ct,
+                version: marker.Version,
+                assetName: marker.AssetName,
+                signature: marker.Signature,
+                allowOfflineRevocation: true).GetAwaiter().GetResult();
 
             var priorStatus = _status;
             var reopenDashboard = marker.ReopenDashboard || s.Update.UpdateMode == "always";
@@ -808,6 +815,8 @@ public sealed class UpdateService : BackgroundService
                 Version = marker.Version,
                 InstallerPath = marker.InstallerPath,
                 Sha256 = marker.Sha256,
+                AssetName = marker.AssetName,
+                Signature = marker.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenDashboard,
                 ExactVersion = marker.ExactVersion,
@@ -1429,7 +1438,13 @@ public sealed class UpdateService : BackgroundService
                 return;
             }
 
-            await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
+            await UpdateIntegrity.VerifyAsync(
+                installerPath,
+                manifest.Sha256!,
+                ct,
+                version: manifest.Version,
+                assetName: manifest.AssetName,
+                signature: manifest.Signature).ConfigureAwait(false);
 
 #if WINDOWS
             if (DeferForOsShutdown($"install of {manifest.Version}"))
@@ -1442,6 +1457,8 @@ public sealed class UpdateService : BackgroundService
                 Version = manifest.Version,
                 InstallerPath = installerPath,
                 Sha256 = manifest.Sha256 ?? "",
+                AssetName = manifest.AssetName,
+                Signature = manifest.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenAfter,
             });
@@ -1546,7 +1563,21 @@ public sealed class UpdateService : BackgroundService
 
             // Phase: verifying
             SetProgress("verifying", 99, "Verifying installer...", manifest.Version);
-            await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
+            try
+            {
+                await UpdateIntegrity.VerifyAsync(
+                    installerPath,
+                    manifest.Sha256!,
+                    ct,
+                    version: manifest.Version,
+                    assetName: manifest.AssetName,
+                    signature: manifest.Signature).ConfigureAwait(false);
+            }
+            catch
+            {
+                TryDeleteStagedFile(installerPath);
+                throw;
+            }
 
             var adopted = _launchAfterStage;
             if (!launchAfterVerify && !adopted)
@@ -1572,6 +1603,8 @@ public sealed class UpdateService : BackgroundService
                     Version = manifest.Version,
                     InstallerPath = installerPath,
                     Sha256 = manifest.Sha256 ?? "",
+                    AssetName = manifest.AssetName,
+                    Signature = manifest.Signature,
                     State = StagedInstallMarkerStore.StatePending,
                 });
                 UpdateStatusState("ready");
@@ -1612,6 +1645,8 @@ public sealed class UpdateService : BackgroundService
                 Version = manifest.Version,
                 InstallerPath = installerPath,
                 Sha256 = manifest.Sha256 ?? "",
+                AssetName = manifest.AssetName,
+                Signature = manifest.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenAfter,
                 ExactVersion = exactVersion,
@@ -1699,6 +1734,8 @@ public sealed class UpdateService : BackgroundService
             Version = manifest.Version,
             InstallerPath = installerPath,
             Sha256 = manifest.Sha256 ?? "",
+            AssetName = manifest.AssetName,
+            Signature = manifest.Signature,
             State = StagedInstallMarkerStore.StateAttempted,
             ExactVersion = exactVersion,
         });
