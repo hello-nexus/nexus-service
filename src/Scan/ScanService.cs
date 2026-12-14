@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,7 +12,8 @@ namespace Nexus.Service.Scan;
 /// <summary>Runs scans single-flight off the request path, keeps the findings current and performs the two confirmed actions.</summary>
 public sealed partial class ScanService
 {
-    public const int ExplainBatchSize = 80;
+    /// <summary>The api accepts this many items per request and splits them into chunks it asks the model about at once, so one request is faster than several in a row.</summary>
+    public const int ExplainBatchSize = 300;
     public const int MaxExplainPerScan = 400;
     public const int NewWindowDays = 7;
     private const int MaxFirstScanAttempts = 3;
@@ -491,18 +493,22 @@ public sealed partial class ScanService
     {
         var token = cts.Token;
         var started = _now();
+        var timings = new ScanTimings();
         try
         {
             var tracked = _store.Read(f => f.Startup.SelectMany(r => r.Entries.Select(e => e.Id)).ToList());
             var seeds = _processes();
+            var inventoryStart = Stopwatch.GetTimestamp();
             var inventory = await Task.Factory.StartNew(
                 () => _platform.Collect(seeds, tracked, token), token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+            timings.Add("inventory", Stopwatch.GetTimestamp() - inventoryStart);
+            timings.Merge("inv.", inventory.Timings);
             token.ThrowIfCancellationRequested();
 
             SetPhase("grouping");
-            var groups = ScanGrouper.Group(inventory, _platform);
-            var usage = _usage.Read(_now());
-            var facts = _facts?.Read(_now()) ?? ScanFacts.Empty;
+            var groups = timings.Measure("group", () => ScanGrouper.Group(inventory, _platform, timings));
+            var usage = timings.Measure("usage", () => _usage.Read(_now()));
+            var facts = timings.Measure("facts", () => _facts?.Read(_now()) ?? ScanFacts.Empty);
             foreach (var g in groups)
             {
                 ApplyUsage(g, usage);
@@ -516,28 +522,29 @@ public sealed partial class ScanService
             {
                 tokens.Add(ScanPaths.FileName(inventory.UserProfile));
             }
-            _store.Update(f =>
+            timings.Measure("persist", () => _store.Update(f =>
             {
                 ScanMerge.ApplyScan(f, groups.Select(g => g.Item).ToList(), now, inventory.UserHiveAvailable);
                 f.PrivateTokens = tokens.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            });
+            }));
+            timings.Count("items", groups.Count);
 
             SetPhase("explaining");
-            if (await ExplainAsync(inventory, token).ConfigureAwait(false))
+            if (await ExplainAsync(inventory, timings, token).ConfigureAwait(false))
             {
                 var done = _now();
                 _store.Update(f => f.FirstScan.CompletedUtcMs = f.FirstScan.CompletedUtcMs == 0 ? done : f.FirstScan.CompletedUtcMs);
             }
-            Finish("ok", null, started);
+            Finish("ok", null, started, timings);
         }
         catch (OperationCanceledException)
         {
-            Finish("cancelled", null, started);
+            Finish("cancelled", null, started, timings);
         }
         catch (Exception ex)
         {
             ServiceLog.Warn($"[scan] failed: {ex.GetType().Name}: {ex.Message}");
-            Finish("failed", ex.GetType().Name, started);
+            Finish("failed", ex.GetType().Name, started, timings);
         }
         finally
         {
@@ -546,7 +553,7 @@ public sealed partial class ScanService
     }
 
     /// <summary>True when the account is entitled and every request that was sent succeeded.</summary>
-    private async Task<bool> ExplainAsync(ScanInventory inventory, CancellationToken ct)
+    private async Task<bool> ExplainAsync(ScanInventory inventory, ScanTimings timings, CancellationToken ct)
     {
         if (_ai is null || !await _ai.IsActiveAsync(ct).ConfigureAwait(false))
         {
@@ -562,11 +569,17 @@ public sealed partial class ScanService
         {
             ct.ThrowIfCancellationRequested();
             var chunk = batch.Items.Skip(offset).Take(ExplainBatchSize).ToList();
+            var requestStart = Stopwatch.GetTimestamp();
             var outcome = await _ai.ExplainAsync(chunk, ct).ConfigureAwait(false);
+            timings.Add("explain", Stopwatch.GetTimestamp() - requestStart);
+            timings.Count("sent", chunk.Count);
             if (outcome.Status != ScanExplainStatus.Ok || outcome.Response is null)
             {
+                timings.Count("explainFailed", 1);
                 return false;
             }
+            timings.Count("answered", outcome.Response.Results.Count);
+            timings.Count("pending", outcome.Response.Pending.Count);
             var mapped = new List<ScanExplainResult>();
             foreach (var result in outcome.Response.Results)
             {
@@ -628,14 +641,16 @@ public sealed partial class ScanService
         }
     }
 
-    private void Finish(string result, string? error, long started)
+    private void Finish(string result, string? error, long started, ScanTimings timings)
     {
+        var duration = Math.Max(0, _now() - started);
         lock (_gate)
         {
             _lastResult = result;
             _lastError = error;
-            _lastDurationMs = Math.Max(0, _now() - started);
+            _lastDurationMs = duration;
             _phase = null;
         }
+        ServiceLog.Info($"[scan] {result} in {duration} ms: {timings}");
     }
 }

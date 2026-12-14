@@ -36,7 +36,8 @@ public interface IScanExplainTransport
 public sealed class CloudScanExplainTransport : IScanExplainTransport
 {
     public const string Path = "/wingman/scan/explain";
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(90);
+    // Longer than the api's own per-chunk limit, so a slow chunk comes back as pending instead of cutting the whole request off.
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(150);
 
     private readonly CloudAccountService _accounts;
     private readonly CloudBillingService? _billing;

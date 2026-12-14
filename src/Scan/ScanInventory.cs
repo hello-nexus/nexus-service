@@ -43,6 +43,8 @@ public sealed class ScanInventory
     /// <summary>False when no user is signed in, so per-user registry sources could not be read.</summary>
     public bool UserHiveAvailable { get; init; } = true;
     public string WindowsDir { get; init; } = @"C:\Windows";
+    /// <summary>How long each source took to read; the platform fills it in and the scan logs it.</summary>
+    public ScanTimings Timings { get; } = new();
 }
 
 /// <summary>signed, unsigned or unknown (the file is missing or could not be read).</summary>

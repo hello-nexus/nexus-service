@@ -34,7 +34,7 @@ public sealed class WindowsScanPlatform : IScanPlatform
     private const int ServiceStartAuto = 2;
     private const int ServiceStartDemand = 3;
 
-    private readonly Dictionary<string, ScanSignerInfo> _signers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ScanSignerCache _signers = new();
     private List<string?>? _own;
 
     public bool Supported => true;
@@ -51,10 +51,6 @@ public sealed class WindowsScanPlatform : IScanPlatform
         }
         try
         {
-            lock (_signers)
-            {
-                _signers.Clear();
-            }
             var sid = ConsoleUserSid.Resolve(UserRun, quietIfHiveMissing: true);
             var profile = ConsoleUserSid.ResolveProfilePath();
             var inventory = new ScanInventory
@@ -67,12 +63,12 @@ public sealed class WindowsScanPlatform : IScanPlatform
             };
             var tracked = new HashSet<string>(trackedEntries, StringComparer.OrdinalIgnoreCase);
             using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
-            ReadPrograms(inventory, machine, sid, ct);
-            ReadStoreApps(inventory, machine, ct);
-            ReadRunEntries(inventory, machine, sid, profile, ct);
-            ReadTasks(inventory, tracked, ct);
-            ReadServices(inventory, machine, tracked, ct);
-            ReadProcesses(inventory, processes, ct);
+            inventory.Timings.Measure("programs", () => ReadPrograms(inventory, machine, sid, ct));
+            inventory.Timings.Measure("storeApps", () => ReadStoreApps(inventory, machine, ct));
+            inventory.Timings.Measure("runs", () => ReadRunEntries(inventory, machine, sid, profile, ct));
+            inventory.Timings.Measure("tasks", () => ReadTasks(inventory, tracked, ct));
+            inventory.Timings.Measure("services", () => ReadServices(inventory, machine, tracked, ct));
+            inventory.Timings.Measure("processes", () => ReadProcesses(inventory, processes, ct));
             return inventory;
         }
         finally
@@ -87,21 +83,19 @@ public sealed class WindowsScanPlatform : IScanPlatform
         }
     }
 
-    public ScanSignerInfo ReadSigner(string path)
+    public ScanSignerInfo ReadSigner(string path) => _signers.Get(path, FileStamp, ReadSignerUncached);
+
+    private static ScanSignerCache.Stamp? FileStamp(string path)
     {
-        lock (_signers)
+        try
         {
-            if (_signers.TryGetValue(path, out var cached))
-            {
-                return cached;
-            }
+            var info = new FileInfo(path);
+            return info.Exists ? new ScanSignerCache.Stamp(info.Length, info.LastWriteTimeUtc.Ticks) : null;
         }
-        var info = ReadSignerUncached(path);
-        lock (_signers)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            _signers[path] = info;
+            return null;
         }
-        return info;
     }
 
     public bool FileExists(string path)
