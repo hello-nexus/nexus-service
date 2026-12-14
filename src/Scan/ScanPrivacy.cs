@@ -5,7 +5,11 @@ using System.Text.RegularExpressions;
 
 namespace Nexus.Service.Scan;
 
-public sealed record ScanExplainBatch(List<ScanExplainItem> Items, Dictionary<string, string> KeyMap);
+public sealed record ScanExplainBatch(List<ScanExplainItem> Items, Dictionary<string, string> KeyMap)
+{
+    /// <summary>Items whose request is the same as an earlier one's (private text removed made them alike): request key to their item keys. They take that request's answer.</summary>
+    public Dictionary<string, List<string>> Twins { get; } = new(StringComparer.Ordinal);
+}
 
 /// <summary>Builds what may leave the PC: names, publishers, signers and exe file names only, never paths, command lines, user names or user-authored items.</summary>
 public static partial class ScanPrivacy
@@ -72,6 +76,14 @@ public static partial class ScanPrivacy
             if (batch.KeyMap.TryAdd(key, item.Key))
             {
                 batch.Items.Add(request);
+            }
+            else if (batch.KeyMap[key] != item.Key)
+            {
+                if (!batch.Twins.TryGetValue(key, out var twins))
+                {
+                    batch.Twins[key] = twins = new List<string>();
+                }
+                twins.Add(item.Key);
             }
         }
         return batch;

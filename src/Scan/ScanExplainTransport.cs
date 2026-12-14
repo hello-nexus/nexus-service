@@ -36,8 +36,9 @@ public interface IScanExplainTransport
 public sealed class CloudScanExplainTransport : IScanExplainTransport
 {
     public const string Path = "/wingman/scan/explain";
-    // Longer than the api's own per-chunk limit, so a slow chunk comes back as pending instead of cutting the whole request off.
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(150);
+    // api.hellonexus.com sits behind Cloudflare, which gives up on an origin after 100 s (a 524); the client stops first. The api keeps
+    // what it answered, so the scan asks again once and gets those answers back without a new model call.
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(95);
 
     private readonly CloudAccountService _accounts;
     private readonly CloudBillingService? _billing;

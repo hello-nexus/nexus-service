@@ -38,7 +38,15 @@ internal sealed class FakeScanPlatform : IScanPlatform
         return Build(this);
     }
 
+    public int FreshSignerReads;
+
     public ScanSignerInfo ReadSigner(string path) => Signers.TryGetValue(path, out var s) ? s : ScanSignerInfo.Unknown;
+
+    public ScanSignerInfo ReadSignerFresh(string path)
+    {
+        Interlocked.Increment(ref FreshSignerReads);
+        return ReadSigner(path);
+    }
 
     public bool FileExists(string path) => Existing.Contains(path);
 

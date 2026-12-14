@@ -50,10 +50,11 @@ public sealed class ScanAutoCheck
         {
             return ScanAutoCheckResult.NotDue;
         }
-        var last = _scan.LastScanUtcMs;
-        var age = _now() - last;
-        var aged = age >= (long)Interval.TotalMilliseconds;
-        var retry = !aged && age >= (long)RetryUnexplainedAfter.TotalMilliseconds && _scan.UnexplainedCount > 0;
+        var now = _now();
+        var lastCheck = _scan.LastCheckUtcMs;
+        // An age below zero means the clock moved back; the check runs and its stamp puts the schedule right.
+        var aged = IsAged(now - lastCheck, Interval);
+        var retry = !aged && IsAged(now - _scan.LastScanUtcMs, RetryUnexplainedAfter) && _scan.RetryableCount > 0;
         if (!aged && !retry)
         {
             return ScanAutoCheckResult.NotDue;
@@ -62,28 +63,36 @@ public sealed class ScanAutoCheck
         {
             return ScanAutoCheckResult.NotDue;
         }
-        if (_busy() || !_scan.Start(background: true).Started)
+        if (_busy())
         {
             return ScanAutoCheckResult.Deferred;
         }
+        var (response, run) = _scan.StartRun(background: true, retry: !aged);
+        if (!response.Started || run is null)
+        {
+            return ScanAutoCheckResult.Deferred;
+        }
+        string result;
         try
         {
-            await _scan.Current!.WaitAsync(ct).ConfigureAwait(false);
+            result = await run.WaitAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             _scan.Cancel();
             throw;
         }
-        if (_scan.Status().LastResult != "ok")
+        if (result != "ok")
         {
             return ScanAutoCheckResult.Failed;
         }
-        // A retry of unexplained items is not news: only the daily check reaches the Home.
+        // A retry of unanswered items is not news: only the daily check reaches the Home.
         if (aged)
         {
-            _record(HandledEventKinds.ScanChecked, Label, Detail(_scan.Summarize(last)));
+            _record(HandledEventKinds.ScanChecked, Label, Detail(_scan.Summarize(lastCheck)));
         }
         return ScanAutoCheckResult.Completed;
     }
+
+    private static bool IsAged(long ageMs, TimeSpan limit) => ageMs < 0 || ageMs >= (long)limit.TotalMilliseconds;
 }

@@ -9,9 +9,9 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Scan;
 
-/// <summary>Runs scans single-flight off the request path, keeps the findings current and performs the two confirmed actions.</summary>
 public readonly record struct ScanCheckSummary(int Items, int New, int Recommended);
 
+/// <summary>Runs scans single-flight off the request path, keeps the findings current and performs the two confirmed actions.</summary>
 public sealed partial class ScanService
 {
     /// <summary>The api accepts this many items per request and splits them into chunks it asks the model about at once, so one request is faster than several in a row.</summary>
@@ -19,6 +19,8 @@ public sealed partial class ScanService
     public const int MaxExplainPerScan = 400;
     public const int NewWindowDays = 7;
     private const int MaxFirstScanAttempts = 3;
+    private static readonly TimeSpan EntitlementFresh = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ExplainRetryDelay = TimeSpan.FromSeconds(30);
 
     private readonly IScanPlatform _platform;
     private readonly Func<IReadOnlyList<ScanProcessSeed>> _processes;
@@ -31,8 +33,9 @@ public sealed partial class ScanService
     private readonly object _gate = new();
 
     private int _firstScanAttempts;
-    private bool _notEntitled;
-    private Dictionary<string, string> _explainIssues = new(StringComparer.Ordinal);
+    private bool? _entitled;
+    private long _entitlementCheckedMs;
+    private int _entitlementRefreshing;
     private Task? _run;
     private CancellationTokenSource? _cts;
     private string? _scanId;
@@ -61,12 +64,78 @@ public sealed partial class ScanService
 
     public long LastScanUtcMs => _store.Read(f => f.LastScanUtcMs);
 
+    /// <summary>When the last full check finished; files from before it was tracked fall back to the last scan.</summary>
+    public long LastCheckUtcMs => _store.Read(f => f.LastCheckUtcMs != 0 ? f.LastCheckUtcMs : f.LastScanUtcMs);
+
     public bool FirstScanCompleted => _store.Read(f => f.FirstScan.CompletedUtcMs) != 0;
 
     public int UnexplainedCount => _store.Read(f => f.Items.Count(ScanMerge.NeedsExplanation));
 
-    /// <summary>True for an official build whose signed-in account has Wingman Pro; the same gate that decides whether a scan asks for explanations.</summary>
-    public async Task<bool> IsEntitledAsync(CancellationToken ct) => _ai is not null && await _ai.IsActiveAsync(ct).ConfigureAwait(false);
+    /// <summary>Unanswered items a new lookup can still help: not unsendable and past their backoff.</summary>
+    public int RetryableCount
+    {
+        get
+        {
+            var now = _now();
+            return _store.Read(f => f.Items.Count(i => ScanMerge.IsRetryable(i, now)));
+        }
+    }
+
+    /// <summary>True for an official build whose signed-in account has Wingman Pro; the same gate that decides whether a scan asks for explanations. Remembers the answer for the findings to read.</summary>
+    public async Task<bool> IsEntitledAsync(CancellationToken ct)
+    {
+        if (_ai is null)
+        {
+            return false;
+        }
+        var entitled = await _ai.IsActiveAsync(ct).ConfigureAwait(false);
+        SetEntitled(entitled);
+        return entitled;
+    }
+
+    private void SetEntitled(bool entitled)
+    {
+        lock (_gate)
+        {
+            _entitled = entitled;
+            _entitlementCheckedMs = _now();
+        }
+    }
+
+    // The findings are read without waiting on the network: a stale answer starts a refresh and the next read sees it.
+    private void RefreshEntitlementSoon()
+    {
+        if (_ai is null)
+        {
+            return;
+        }
+        lock (_gate)
+        {
+            if (_now() - _entitlementCheckedMs < (long)EntitlementFresh.TotalMilliseconds && _entitled is not null)
+            {
+                return;
+            }
+        }
+        if (Interlocked.Exchange(ref _entitlementRefreshing, 1) == 1)
+        {
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                await IsEntitledAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or System.Net.Http.HttpRequestException)
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _entitlementRefreshing, 0);
+            }
+        });
+    }
 
     /// <summary>Counts for the Home line after a check: items on the PC now, those first seen after <paramref name="sinceUtcMs"/>, and those with a recommended action.</summary>
     public ScanCheckSummary Summarize(long sinceUtcMs)
@@ -97,23 +166,27 @@ public sealed partial class ScanService
     }
 
     /// <param name="background">Runs the CPU work of the scan on a thread of below-normal priority, for scans nobody is waiting on.</param>
-    public ScanRunResponse Start(bool background = false)
+    /// <param name="retry">A quiet retry of unanswered items: it does not count as the full check the daily timer follows.</param>
+    public ScanRunResponse Start(bool background = false, bool retry = false) => StartRun(background, retry).Response;
+
+    /// <summary>Starts a scan and hands back its own task, whose result is ok, cancelled or failed; null when none was started.</summary>
+    public (ScanRunResponse Response, Task<string>? Run) StartRun(bool background, bool retry)
     {
         lock (_gate)
         {
             if (!Supported)
             {
-                return new ScanRunResponse();
+                return (new ScanRunResponse(), null);
             }
             if (_run is { IsCompleted: false })
             {
-                return new ScanRunResponse { ScanId = _scanId ?? "", Started = false };
+                return (new ScanRunResponse { ScanId = _scanId ?? "", Started = false }, null);
             }
             lock (_jobsGate)
             {
                 if (_jobs.Any(j => !j.Done))
                 {
-                    return new ScanRunResponse { Started = false };
+                    return (new ScanRunResponse { Started = false }, null);
                 }
             }
             var id = Guid.NewGuid().ToString("N");
@@ -122,8 +195,9 @@ public sealed partial class ScanService
             _cts = cts;
             _startedMs = _now();
             _phase = "inventory";
-            _run = Task.Run(() => RunAsync(cts, background));
-            return new ScanRunResponse { ScanId = id, Started = true };
+            var run = Task.Run(() => RunAsync(cts, background, retry));
+            _run = run;
+            return (new ScanRunResponse { ScanId = id, Started = true }, run);
         }
     }
 
@@ -502,16 +576,17 @@ public sealed partial class ScanService
         Environment.GetFolderPath(Environment.SpecialFolder.Windows),
     }.Where(r => r.Length > 0).ToList();
 
-    /// <summary>What the last explain attempt learned: whether this account gets explanations at all, and why single items did not get one.</summary>
-    private sealed record ExplainContext(bool NotEntitled, IReadOnlyDictionary<string, string> Issues);
-
     private ExplainContext ExplainView()
     {
+        RefreshEntitlementSoon();
         lock (_gate)
         {
-            return new ExplainContext(_ai is null || _notEntitled, _explainIssues);
+            return new ExplainContext(_ai is null || _entitled == false);
         }
     }
+
+    /// <summary>Whether this account gets explanations at all, from the latest entitlement answer.</summary>
+    private sealed record ExplainContext(bool NotEntitled);
 
     private static void ApplyExplainState(ScanItem item, ExplainContext explain)
     {
@@ -519,9 +594,13 @@ public sealed partial class ScanService
             : item.Status != "present" ? (ScanExplainStates.Unavailable, ScanExplainReasons.Gone)
             : item.LocalClass is { } local ? (ScanExplainStates.Local, local)
             : explain.NotEntitled ? (ScanExplainStates.Unavailable, ScanExplainReasons.NotEntitled)
-            : explain.Issues.TryGetValue(item.Key, out var issue)
+            : item.ExplainIssue is { } issue
                 ? (issue == ScanExplainReasons.Unsendable ? ScanExplainStates.Unavailable : ScanExplainStates.Pending, issue)
                 : (ScanExplainStates.Pending, ScanExplainReasons.Queued);
+        // Bookkeeping for the next lookup stays in the file.
+        item.ExplainIssue = null;
+        item.ExplainAttempts = 0;
+        item.ExplainRetryAfterUtcMs = 0;
     }
 
     private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now, ExplainContext explain)
@@ -544,10 +623,11 @@ public sealed partial class ScanService
         var tracked = _store.Read(f => f.Startup.SelectMany(r => r.Entries.Select(e => e.Id)).ToList());
         var inventory = await Task.Factory.StartNew(
             () => _platform.Collect(_processes(), tracked, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
-        return ScanGrouper.Group(inventory, _platform).FirstOrDefault(g => g.Item.Key == key);
+        // An action decides on what is on disk now, so signers are read fresh instead of from what scans remembered.
+        return ScanGrouper.Group(inventory, _platform, freshSigners: true).FirstOrDefault(g => g.Item.Key == key);
     }
 
-    private async Task RunAsync(CancellationTokenSource cts, bool background)
+    private async Task<string> RunAsync(CancellationTokenSource cts, bool background, bool retry)
     {
         var token = cts.Token;
         var started = _now();
@@ -611,16 +691,24 @@ public sealed partial class ScanService
                 var done = _now();
                 _store.Update(f => f.FirstScan.CompletedUtcMs = f.FirstScan.CompletedUtcMs == 0 ? done : f.FirstScan.CompletedUtcMs);
             }
+            if (!retry)
+            {
+                var checkedAt = _now();
+                _store.Update(f => f.LastCheckUtcMs = checkedAt);
+            }
             Finish("ok", null, started, timings);
+            return "ok";
         }
         catch (OperationCanceledException)
         {
             Finish("cancelled", null, started, timings);
+            return "cancelled";
         }
         catch (Exception ex)
         {
             ServiceLog.Warn($"[scan] failed: {ex.GetType().Name}: {ex.Message}");
             Finish("failed", ex.GetType().Name, started, timings);
+            return "failed";
         }
         finally
         {
@@ -635,9 +723,10 @@ public sealed partial class ScanService
         {
             return false;
         }
-        if (!await _ai.IsActiveAsync(ct).ConfigureAwait(false))
+        var active = await _ai.IsActiveAsync(ct).ConfigureAwait(false);
+        SetEntitled(active);
+        if (!active)
         {
-            SetEntitlement(notEntitled: true, new Dictionary<string, string>(StringComparer.Ordinal));
             return false;
         }
         var tokens = new List<string> { inventory.UserName, inventory.MachineName };
@@ -647,98 +736,127 @@ public sealed partial class ScanService
         }
         var (batch, eligible) = _store.Read(f =>
         {
+            // Every scan asks for every unanswered item (the backoff only decides when a quiet retry may start one); unsendable ones are looked at again in case their text changed.
             var waiting = f.Items.Where(ScanMerge.NeedsExplanation).Take(MaxExplainPerScan).ToList();
             return (ScanPrivacy.Build(waiting, tokens), waiting.Select(i => i.Key).ToList());
         });
-        var issues = new Dictionary<string, string>(StringComparer.Ordinal);
-        var sendable = batch.KeyMap.Values.ToHashSet(StringComparer.Ordinal);
-        foreach (var key in eligible.Where(k => !sendable.Contains(k)))
+        var sendable = batch.KeyMap.Values.Concat(batch.Twins.Values.SelectMany(t => t)).ToHashSet(StringComparer.Ordinal);
+        var unsendable = eligible.Where(k => !sendable.Contains(k)).ToList();
+        if (unsendable.Count > 0)
         {
-            issues[key] = ScanExplainReasons.Unsendable;
-        }
-        SetEntitlement(notEntitled: false, issues);
-        try
-        {
-            for (var offset = 0; offset < batch.Items.Count; offset += ExplainBatchSize)
+            var at = _now();
+            _store.Update(f =>
             {
-                ct.ThrowIfCancellationRequested();
-                var chunk = batch.Items.Skip(offset).Take(ExplainBatchSize).ToList();
-                var requestStart = Stopwatch.GetTimestamp();
-                var outcome = await _ai.ExplainAsync(chunk, ct).ConfigureAwait(false);
-                timings.Add("explain", Stopwatch.GetTimestamp() - requestStart);
-                timings.Count("sent", chunk.Count);
-                if (outcome.Status == ScanExplainStatus.Unavailable)
+                foreach (var item in f.Items.Where(i => unsendable.Contains(i.Key)))
                 {
-                    issues.Clear();
-                    SetEntitlement(notEntitled: true, issues);
-                    return false;
+                    ScanMerge.NoteIssue(item, ScanExplainReasons.Unsendable, at);
                 }
-                if (outcome.Status != ScanExplainStatus.Ok || outcome.Response is null)
-                {
-                    timings.Count("explainFailed", 1);
-                    foreach (var item in batch.Items.Skip(offset))
-                    {
-                        NoteIssue(issues, batch, item, ScanExplainReasons.Failed);
-                    }
-                    return false;
-                }
-                timings.Count("answered", outcome.Response.Results.Count);
-                timings.Count("pending", outcome.Response.Pending.Count);
-                var mapped = new List<ScanExplainResult>();
-                foreach (var result in outcome.Response.Results)
-                {
-                    if (batch.KeyMap.TryGetValue(result.Key, out var itemKey))
-                    {
-                        result.Key = itemKey;
-                        mapped.Add(result);
-                    }
-                }
-                var now = _now();
-                _store.Update(f => ScanMerge.ApplyAi(f, mapped, now));
-                var answered = mapped.Where(ScanMerge.IsValid).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
-                var invalid = mapped.Where(r => !ScanMerge.IsValid(r)).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
-                foreach (var item in chunk)
-                {
-                    var itemKey = batch.KeyMap[RequestKey(item)];
-                    if (!answered.Contains(itemKey))
-                    {
-                        issues[itemKey] = invalid.Contains(itemKey) ? ScanExplainReasons.Rejected : ScanExplainReasons.Deferred;
-                    }
-                }
-                PublishIssues(issues);
-            }
-            return true;
+            });
         }
-        finally
+        for (var offset = 0; offset < batch.Items.Count; offset += ExplainBatchSize)
         {
-            PublishIssues(issues);
+            ct.ThrowIfCancellationRequested();
+            var chunk = batch.Items.Skip(offset).Take(ExplainBatchSize).ToList();
+            var outcome = await AskAsync(chunk, timings, ct).ConfigureAwait(false);
+            if (outcome.Status == ScanExplainStatus.Unavailable)
+            {
+                SetEntitled(false);
+                return false;
+            }
+            if (outcome.Status != ScanExplainStatus.Ok || outcome.Response is null)
+            {
+                timings.Count("explainFailed", 1);
+                var failedAt = _now();
+                var failedKeys = batch.Items.Skip(offset).SelectMany(i => ItemKeysOf(batch, i)).ToList();
+                _store.Update(f =>
+                {
+                    foreach (var item in f.Items.Where(i => i.Ai is null && failedKeys.Contains(i.Key)))
+                    {
+                        ScanMerge.NoteIssue(item, ScanExplainReasons.Failed, failedAt);
+                    }
+                });
+                return false;
+            }
+            timings.Count("answered", outcome.Response.Results.Count);
+            timings.Count("pending", outcome.Response.Pending.Count);
+            var mapped = new List<ScanExplainResult>();
+            var invalid = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var result in outcome.Response.Results)
+            {
+                if (!batch.KeyMap.TryGetValue(result.Key, out var itemKey))
+                {
+                    continue;
+                }
+                var keys = new List<string> { itemKey };
+                if (batch.Twins.TryGetValue(result.Key, out var twins))
+                {
+                    keys.AddRange(twins);
+                }
+                foreach (var key in keys)
+                {
+                    if (!ScanMerge.IsValid(result))
+                    {
+                        invalid.Add(key);
+                        continue;
+                    }
+                    mapped.Add(new ScanExplainResult
+                    {
+                        Key = key, What = result.What, Category = result.Category, GamingImpact = result.GamingImpact,
+                        SafeToRemove = result.SafeToRemove, Note = result.Note, Source = result.Source,
+                    });
+                }
+            }
+            var now = _now();
+            var chunkKeys = chunk.SelectMany(i => ItemKeysOf(batch, i)).ToList();
+            _store.Update(f =>
+            {
+                ScanMerge.ApplyAi(f, mapped, now);
+                foreach (var item in f.Items.Where(i => i.Ai is null && chunkKeys.Contains(i.Key)))
+                {
+                    ScanMerge.NoteIssue(item, invalid.Contains(item.Key) ? ScanExplainReasons.Rejected : ScanExplainReasons.Deferred, now);
+                }
+            });
         }
+        return true;
+    }
+
+    /// <summary>One request, asked again once after a pause when it failed: the api keeps what it answered before the connection dropped and serves it back without a new model call.</summary>
+    private async Task<ScanExplainOutcome> AskAsync(List<ScanExplainItem> chunk, ScanTimings timings, CancellationToken ct)
+    {
+        ScanExplainOutcome outcome = new(ScanExplainStatus.Failed, null);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await _delay(ExplainRetryDelay, ct).ConfigureAwait(false);
+            }
+            var requestStart = Stopwatch.GetTimestamp();
+            outcome = await _ai!.ExplainAsync(chunk, ct).ConfigureAwait(false);
+            timings.Add("explain", Stopwatch.GetTimestamp() - requestStart);
+            timings.Count("sent", chunk.Count);
+            if (outcome.Status != ScanExplainStatus.Failed)
+            {
+                break;
+            }
+        }
+        return outcome;
     }
 
     private static string RequestKey(ScanExplainItem item) => ScanKey.ForRequest(item.Kind, item.Name, item.Publisher, item.Signer, item.Exe);
 
-    private static void NoteIssue(Dictionary<string, string> issues, ScanExplainBatch batch, ScanExplainItem item, string reason)
+    private static IEnumerable<string> ItemKeysOf(ScanExplainBatch batch, ScanExplainItem item)
     {
-        if (batch.KeyMap.TryGetValue(RequestKey(item), out var itemKey))
+        var requestKey = RequestKey(item);
+        if (batch.KeyMap.TryGetValue(requestKey, out var itemKey))
         {
-            issues[itemKey] = reason;
+            yield return itemKey;
         }
-    }
-
-    private void SetEntitlement(bool notEntitled, Dictionary<string, string> issues)
-    {
-        lock (_gate)
+        if (batch.Twins.TryGetValue(requestKey, out var twins))
         {
-            _notEntitled = notEntitled;
-            _explainIssues = new Dictionary<string, string>(issues, StringComparer.Ordinal);
-        }
-    }
-
-    private void PublishIssues(Dictionary<string, string> issues)
-    {
-        lock (_gate)
-        {
-            _explainIssues = new Dictionary<string, string>(issues, StringComparer.Ordinal);
+            foreach (var twin in twins)
+            {
+                yield return twin;
+            }
         }
     }
 

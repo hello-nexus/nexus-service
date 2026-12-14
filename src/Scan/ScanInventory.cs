@@ -70,6 +70,9 @@ public interface IScanPlatform
 
     ScanSignerInfo ReadSigner(string path);
 
+    /// <summary>The signer read from the file now, never from what an earlier scan learned; what an action decides on.</summary>
+    ScanSignerInfo ReadSignerFresh(string path) => ReadSigner(path);
+
     bool FileExists(string path);
 
     bool IsOwnExecutable(string path);

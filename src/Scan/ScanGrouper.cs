@@ -47,7 +47,7 @@ public static class ScanGrouper
         public string? DisplayLabel;
     }
 
-    public static List<ScanGroup> Group(ScanInventory inv, IScanPlatform platform, ScanTimings? timings = null)
+    public static List<ScanGroup> Group(ScanInventory inv, IScanPlatform platform, ScanTimings? timings = null, bool freshSigners = false)
     {
         var builders = new Dictionary<string, Builder>(StringComparer.Ordinal);
         var locations = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -232,7 +232,7 @@ public static class ScanGrouper
         var groups = new List<ScanGroup>(builders.Count);
         foreach (var b in builders.Values.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
-            groups.Add(Finish(b, inv, platform, names, timings));
+            groups.Add(Finish(b, inv, platform, names, timings, freshSigners));
         }
         var merged = new Dictionary<string, ScanGroup>(StringComparer.Ordinal);
         foreach (var g in groups)
@@ -283,7 +283,7 @@ public static class ScanGrouper
         : a == ScanLocalClass.Yours || b == ScanLocalClass.Yours ? ScanLocalClass.Yours
         : null;
 
-    private static ScanGroup Finish(Builder b, ScanInventory inv, IScanPlatform platform, Dictionary<int, string> names, ScanTimings? timings)
+    private static ScanGroup Finish(Builder b, ScanInventory inv, IScanPlatform platform, Dictionary<int, string> names, ScanTimings? timings, bool freshSigners)
     {
         var windir = inv.WindowsDir;
         var paths = b.Paths.Where(p => ScanPaths.IsRooted(p)).Distinct(StringComparer.OrdinalIgnoreCase).Take(6).ToList();
@@ -292,7 +292,7 @@ public static class ScanGrouper
         foreach (var path in paths)
         {
             var readStart = timings is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-            var info = platform.ReadSigner(path);
+            var info = freshSigners ? platform.ReadSignerFresh(path) : platform.ReadSigner(path);
             timings?.Add("signer", System.Diagnostics.Stopwatch.GetTimestamp() - readStart);
             if (info.State == ScanSignStates.Signed)
             {

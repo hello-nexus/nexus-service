@@ -85,6 +85,8 @@ public sealed class WindowsScanPlatform : IScanPlatform
 
     public ScanSignerInfo ReadSigner(string path) => _signers.Get(path, FileStamp, ReadSignerUncached);
 
+    public ScanSignerInfo ReadSignerFresh(string path) => ReadSignerUncached(path);
+
     private static ScanSignerCache.Stamp? FileStamp(string path)
     {
         try

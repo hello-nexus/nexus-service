@@ -3508,10 +3508,13 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService(sp =>
         {
             var focus = sp.GetService<Nexus.Service.FocusModes.FocusModeState>();
-            return new Nexus.Service.Scan.ScanAutoCheckWorker(new Nexus.Service.Scan.ScanAutoCheck(
-                sp.GetRequiredService<Nexus.Service.Scan.ScanService>(),
-                () => focus is not null && (focus.IsActive || focus.Games.Count > 0),
-                Nexus.Service.Monitoring.Events.HandledEvents.Record));
+            var scan = sp.GetRequiredService<Nexus.Service.Scan.ScanService>();
+            return new Nexus.Service.Scan.ScanAutoCheckWorker(
+                new Nexus.Service.Scan.ScanAutoCheck(
+                    scan,
+                    () => focus is not null && (focus.IsActive || focus.Games.Count > 0),
+                    Nexus.Service.Monitoring.Events.HandledEvents.Record),
+                scan);
         });
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Scan.IScanPlatform, Nexus.Service.Scan.WindowsScanPlatform>();

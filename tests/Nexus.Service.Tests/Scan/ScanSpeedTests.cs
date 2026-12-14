@@ -68,6 +68,27 @@ public sealed class ScanSpeedTests : IDisposable
     }
 
     [Fact]
+    public void A_full_signer_cache_drops_its_least_recently_used_entries_and_keeps_the_rest()
+    {
+        var cache = new ScanSignerCache();
+        var signed = new ScanSignerInfo(ScanSignStates.Signed, "V");
+        for (var i = 0; i < ScanSignerCache.MaxEntries; i++)
+        {
+            cache.Get("C:\\f" + i + ".exe", _ => new ScanSignerCache.Stamp(1, 1), _ => signed);
+        }
+        cache.Get("C:\\f0.exe", _ => new ScanSignerCache.Stamp(1, 1), _ => signed);
+        cache.Get("C:\\new.exe", _ => new ScanSignerCache.Stamp(1, 1), _ => signed);
+
+        var reads = 0;
+        cache.Get("C:\\f0.exe", _ => new ScanSignerCache.Stamp(1, 1), p => { reads++; return signed; });
+        cache.Get("C:\\f1.exe", _ => new ScanSignerCache.Stamp(1, 1), p => { reads++; return signed; });
+        cache.Get("C:\\f" + (ScanSignerCache.MaxEntries - 1) + ".exe", _ => new ScanSignerCache.Stamp(1, 1), p => { reads++; return signed; });
+
+        Assert.Equal(1, reads);
+        Assert.True(cache.Count > ScanSignerCache.MaxEntries / 2);
+    }
+
+    [Fact]
     public void Signer_cache_stays_bounded()
     {
         var cache = new ScanSignerCache();

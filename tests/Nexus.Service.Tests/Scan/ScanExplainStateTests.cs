@@ -169,4 +169,78 @@ public sealed class ScanExplainStateTests : IDisposable
         Assert.Equal(ScanExplainStates.Unavailable, cam.ExplainState);
         Assert.Equal(ScanExplainReasons.Gone, cam.ExplainReason);
     }
+
+    [Fact]
+    public async Task After_a_restart_a_non_entitled_account_reads_unavailable_without_a_scan_and_issues_survive()
+    {
+        var path = Path.Combine(_dir, "f.json");
+        var failing = new FakeTransport { Respond = _ => new ScanExplainOutcome(ScanExplainStatus.Failed, null) };
+        var first = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), new ScanFindingsStore(path), failing, () => Interlocked.Add(ref _clock, 10));
+        await RunScan(first);
+
+        var restarted = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), new ScanFindingsStore(path), failing, () => Interlocked.Add(ref _clock, 10));
+        Assert.Equal(ScanExplainReasons.Failed, Item(restarted, Cam).ExplainReason);
+
+        var noPro = new FakeTransport { Active = false };
+        var later = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), new ScanFindingsStore(path), noPro, () => Interlocked.Add(ref _clock, 10));
+        Assert.True(await later.IsEntitledAsync(CancellationToken.None) is false);
+        var cam = Item(later, Cam);
+        Assert.Equal(ScanExplainStates.Unavailable, cam.ExplainState);
+        Assert.Equal(ScanExplainReasons.NotEntitled, cam.ExplainReason);
+    }
+
+    [Fact]
+    public async Task An_unsendable_reason_survives_a_restart_and_the_bookkeeping_never_reaches_the_wire_or_the_file_as_state()
+    {
+        var path = Path.Combine(_dir, "f.json");
+        var platform = ScanFixtures.SamplePlatform();
+        platform.Build = _ =>
+        {
+            var inv = ScanFixtures.Sample();
+            inv.Programs.Add(new ScanProgram("alice", "Acme Tools", null, null, null, false));
+            return inv;
+        };
+        var transport = new FakeTransport { Respond = items => FakeTransport.Answer(items) };
+        await RunScan(ScanFixtures.NewService(platform, new ScanFindingsStore(path), transport, () => Interlocked.Add(ref _clock, 10)));
+
+        var restarted = ScanFixtures.NewService(platform, new ScanFindingsStore(path), transport, () => Interlocked.Add(ref _clock, 10));
+        var hidden = restarted.Findings().Items.Single(i => i.Name == "alice");
+        Assert.Equal(ScanExplainReasons.Unsendable, hidden.ExplainReason);
+        Assert.Equal(0, hidden.ExplainAttempts);
+        Assert.Null(hidden.ExplainIssue);
+
+        var raw = File.ReadAllText(path);
+        Assert.DoesNotContain("explainState", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("explainReason", raw, StringComparison.Ordinal);
+        Assert.Contains("explainIssue", raw, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_failed_request_is_asked_again_once_in_the_same_scan_and_the_second_answer_is_taken()
+    {
+        var calls = 0;
+        var transport = new FakeTransport
+        {
+            Respond = items => ++calls == 1 ? new ScanExplainOutcome(ScanExplainStatus.Failed, null) : FakeTransport.Answer(items),
+        };
+        var service = NewService(ScanFixtures.SamplePlatform(), transport);
+        await RunScan(service);
+
+        Assert.Equal(2, transport.Requests.Count);
+        Assert.Equal(0, service.Status().UnexplainedCount);
+        Assert.Equal(ScanExplainStates.Explained, Item(service, Cam).ExplainState);
+    }
+
+    [Fact]
+    public async Task Actions_read_signers_fresh_while_scans_use_what_they_remember()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        var service = NewService(platform, new FakeTransport { Respond = items => FakeTransport.Answer(items) });
+        await RunScan(service);
+        Assert.Equal(0, platform.FreshSignerReads);
+
+        await service.SetStartupAsync(Cam, enabled: false, CancellationToken.None);
+
+        Assert.True(platform.FreshSignerReads > 0);
+    }
 }

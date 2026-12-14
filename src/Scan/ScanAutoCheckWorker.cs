@@ -14,17 +14,23 @@ public sealed class ScanAutoCheckWorker : BackgroundService
     internal static readonly TimeSpan NotDueEvery = TimeSpan.FromMinutes(30);
     internal static readonly TimeSpan DeferredEvery = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan AfterRunEvery = TimeSpan.FromHours(6);
+    internal static readonly TimeSpan ResumeSlack = TimeSpan.FromMinutes(3);
     private const double Spread = 0.2;
 
     private readonly ScanAutoCheck _check;
+    private readonly ScanService _scan;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Func<double> _random;
+    private readonly Func<long> _now;
 
-    public ScanAutoCheckWorker(ScanAutoCheck check, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<double>? random = null)
+    public ScanAutoCheckWorker(
+        ScanAutoCheck check, ScanService scan, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<double>? random = null, Func<long>? now = null)
     {
         _check = check;
+        _scan = scan;
         _delay = delay ?? Task.Delay;
         _random = random ?? Random.Shared.NextDouble;
+        _now = now ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
     /// <summary>The wait before the first check: never right at boot, and spread so many PCs do not call the api together.</summary>
@@ -44,6 +50,10 @@ public sealed class ScanAutoCheckWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!_scan.Supported)
+        {
+            return;
+        }
         try
         {
             await _delay(FirstWait(), stoppingToken).ConfigureAwait(false);
@@ -58,7 +68,14 @@ public sealed class ScanAutoCheckWorker : BackgroundService
                 {
                     ServiceLog.Warn($"[scan] automatic check failed: {ex.GetType().Name}");
                 }
-                await _delay(NextWait(result), stoppingToken).ConfigureAwait(false);
+                var wait = NextWait(result);
+                var waitStart = _now();
+                await _delay(wait, stoppingToken).ConfigureAwait(false);
+                // A timer that fires long after it was due means the PC slept: the check waits again as it does after boot.
+                if (_now() - waitStart > wait.TotalMilliseconds + ResumeSlack.TotalMilliseconds)
+                {
+                    await _delay(FirstWait(), stoppingToken).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException)

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using Nexus.Service.Models;
 
 namespace Nexus.Service.Scan;
@@ -185,10 +186,21 @@ public sealed class ScanItem
     /// <summary>The kind the explain request carries and the key rule follows.</summary>
     public string PrimaryKind { get; set; } = ScanKinds.Process;
     public ScanAi? Ai { get; set; }
-    /// <summary>explained, pending, local or unavailable; set on every read, never stored.</summary>
-    public string ExplainState { get; set; } = ScanExplainStates.Pending;
+    /// <summary>explained, pending, local or unavailable; set on every read. Stored items leave it null, so it is never written to the findings file.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExplainState { get; set; }
     /// <summary>Why, for pending, local and unavailable; null when explained.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExplainReason { get; set; }
+    /// <summary>Stored only: why the last lookup did not give this item an answer (a ScanExplainReasons pending or unsendable value). Cleared on every read.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExplainIssue { get; set; }
+    /// <summary>Stored only: how many lookups were held back or rejected for this item; drives the backoff. Cleared on every read.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int ExplainAttempts { get; set; }
+    /// <summary>Stored only: a quiet retry of unanswered items does not start for this item before this time. Cleared on every read.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long ExplainRetryAfterUtcMs { get; set; }
     public ScanMark? Mark { get; set; }
     public bool Flagged { get; set; }
 
@@ -269,6 +281,8 @@ public sealed class ScanFindingsFile
     public int Version { get; set; } = 1;
     public List<string> PrivateTokens { get; set; } = new();
     public long LastScanUtcMs { get; set; }
+    /// <summary>When the last full check finished (a manual scan or the daily one, not a quiet retry of unanswered items); 0 in files from before it existed.</summary>
+    public long LastCheckUtcMs { get; set; }
     public long BaselineUtcMs { get; set; }
     public List<ScanItem> Items { get; set; } = new();
     public List<ScanMarkEntry> Marks { get; set; } = new();

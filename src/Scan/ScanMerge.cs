@@ -129,6 +129,9 @@ public static class ScanMerge
             {
                 continue;
             }
+            item.ExplainIssue = null;
+            item.ExplainAttempts = 0;
+            item.ExplainRetryAfterUtcMs = 0;
             item.Ai = new ScanAi
             {
                 What = Trim(r.What, 120),
@@ -145,6 +148,29 @@ public static class ScanMerge
             }
         }
         return taken;
+    }
+
+    public const int RetryBackoffHours = 6;
+    public const int MaxBackoffDays = 7;
+
+    /// <summary>Items a later lookup can still help: not unsendable, and past their backoff.</summary>
+    public static bool IsRetryable(ScanItem item, long now) =>
+        NeedsExplanation(item) && item.ExplainIssue != ScanExplainReasons.Unsendable && item.ExplainRetryAfterUtcMs <= now;
+
+    /// <summary>Records why an item went unanswered. A held-back or rejected answer counts against the item and delays the next try (6 h, doubling, at most a week); a failed request does not.</summary>
+    public static void NoteIssue(ScanItem item, string reason, long now)
+    {
+        item.ExplainIssue = reason;
+        if (reason is ScanExplainReasons.Deferred or ScanExplainReasons.Rejected)
+        {
+            item.ExplainAttempts++;
+            var hours = Math.Min(RetryBackoffHours * Math.Pow(2, Math.Min(item.ExplainAttempts - 1, 10)), MaxBackoffDays * 24);
+            item.ExplainRetryAfterUtcMs = now + (long)TimeSpan.FromHours(hours).TotalMilliseconds;
+        }
+        else if (reason == ScanExplainReasons.Unsendable)
+        {
+            item.ExplainRetryAfterUtcMs = 0;
+        }
     }
 
     public static bool IsValid(ScanExplainResult r) =>

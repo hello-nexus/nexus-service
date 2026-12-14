@@ -142,7 +142,8 @@ public sealed class ScanServiceTests : IDisposable
         await RunScan(service);
         Assert.Equal("ok", service.Status().LastResult);
         Assert.Equal(1, service.Status().UnexplainedCount);
-        Assert.Single(transport.Requests.Single());
+        Assert.Equal(2, transport.Requests.Count);
+        Assert.All(transport.Requests, r => Assert.Single(r));
 
         transport.Respond = items => FakeTransport.Answer(items);
         await RunScan(service);
