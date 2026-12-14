@@ -42,6 +42,12 @@ internal sealed class RyujinWhiteDisplay
         _warn = warn;
     }
 
+    /// <summary>Model name included in upload logs; defaults to the White Edition.</summary>
+    public string ModelName { get; init; } = RyujinCoolingProtocol.ModelWhite;
+
+    /// <summary>When true, pads the final bulk chunk with zeros to 4096 bytes.</summary>
+    public bool PadLastChunk { get; init; }
+
     /// <summary>How long a command's reply may take.</summary>
     public int ReplyTimeoutMs { get; init; } = 3000;
 
@@ -131,6 +137,73 @@ internal sealed class RyujinWhiteDisplay
         }
         _info($"[asus-ryujin-cooling] display brightness {RyujinWhiteProtocol.Brightness(before)} -> {percent}, status {Hex(after)}");
         return RyujinWhiteWrite.Ok;
+    }
+
+    /// <summary>
+    /// Changes EC 5C byte 5 (0 or 180 degrees) while preserving all other display status bytes, then verifies via read-back.
+    /// </summary>
+    public RyujinWhiteWrite SetRotation(int degrees, out int? actual)
+    {
+        actual = null;
+        var before = ReadStatus();
+        if (before is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        actual = RyujinWhiteProtocol.RotationDegrees(before);
+        var write = RyujinWhiteProtocol.EncodeDisplayStatusWrite(before, brightnessPercent: null, rotationDegrees: degrees);
+        Drain();
+        if (!Send(write))
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        if (WaitMatch(r => r.Length > 2 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x5C, ReplyTimeoutMs) is not { } ack || ack[2] != 0x00)
+        {
+            Fail("display status write (EC 5C 01) for rotation was not acknowledged with EC 5C 00");
+            return RyujinWhiteWrite.Failed;
+        }
+        var after = ReadStatus();
+        if (after is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        actual = RyujinWhiteProtocol.RotationDegrees(after);
+        if (!RyujinWhiteProtocol.StatusMatches(write, after))
+        {
+            _warn($"[asus-ryujin-cooling] display status read-back differs after rotation: wrote {Hex(write)}, read {Hex(after)}");
+            return RyujinWhiteWrite.Mismatch;
+        }
+        _info($"[asus-ryujin-cooling] display rotation {RyujinWhiteProtocol.RotationDegrees(before)} -> {degrees}, status {Hex(after)}");
+        return RyujinWhiteWrite.Ok;
+    }
+
+    /// <summary>Sends the 4 EC 53 slot frames, the EC 52 layout/theme frame, and optionally the EC 51 21 commit.</summary>
+    public bool SendHwMonitor(IReadOnlyList<byte[]> slotFrames, byte[] layoutFrame, bool commit)
+    {
+        Drain();
+        foreach (var frame in slotFrames)
+        {
+            if (!Send(frame) || !WaitReply(0x53))
+            {
+                Fail($"EC 53 slot {frame[2]} got no reply");
+                return false;
+            }
+        }
+        if (!Send(layoutFrame) || !WaitReply(0x52))
+        {
+            Fail("EC 52 hardware-monitor layout got no reply");
+            return false;
+        }
+        if (commit)
+        {
+            if (!Send(RyujinWhiteProtocol.EncodeHwMonitorCommit()) || !WaitReply(0x51))
+            {
+                Fail("EC 51 21 hardware-monitor commit got no reply");
+                return false;
+            }
+            _info($"[asus-ryujin-cooling] display mode set to hardware monitor (theme {layoutFrame[2]})");
+        }
+        return true;
     }
 
     /// <summary>Reads <c>EC D0</c> and logs it; null when the cooler gives no mode report.</summary>
@@ -392,7 +465,7 @@ internal sealed class RyujinWhiteDisplay
         var clock = Stopwatch.StartNew();
         _erased = false;
         int total = (gif.Length + RyujinWhiteProtocol.ChunkBytes - 1) / RyujinWhiteProtocol.ChunkBytes;
-        _info($"[ryujin-upload] start model=\"{RyujinCoolingProtocol.ModelWhite}\" slot={slot} bytes={gif.Length} chunks={total} frame={RyujinWhiteProtocol.Width}x{RyujinWhiteProtocol.Height}");
+        _info($"[ryujin-upload] start model=\"{ModelName}\" slot={slot} bytes={gif.Length} chunks={total} frame={RyujinWhiteProtocol.Width}x{RyujinWhiteProtocol.Height}");
         if (gif.Length is <= 0 or > RyujinWhiteProtocol.MaxFileBytes)
         {
             return Fail("size", 0, clock, "the file is empty or larger than the cooler's size command can declare");
@@ -457,7 +530,7 @@ internal sealed class RyujinWhiteDisplay
 
         double ackSum = 0, ackMax = 0;
         int sent = 0;
-        foreach (var chunk in RyujinWhiteProtocol.Chunks(gif))
+        foreach (var chunk in RyujinWhiteProtocol.Chunks(gif, PadLastChunk))
         {
             var abort = ct.IsCancellationRequested ? RyujinUploadAbort.Cancelled : AbortCheck?.Invoke() ?? RyujinUploadAbort.None;
             if (abort != RyujinUploadAbort.None)

@@ -8,7 +8,7 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.Ryujin;
 
 /// <summary>What the cooler last reported; duties are -1 until a duty reply has parsed.</summary>
-public sealed record RyujinSnapshot(double LiquidTempC, int PumpRpm, int FanRpm, int PumpDuty, int FanDuty, bool StatusFresh)
+public sealed record RyujinSnapshot(double LiquidTempC, int PumpRpm, int FanRpm, int PumpDuty, int FanDuty, bool StatusFresh, int RadiatorFanRpm = 0, int RadiatorFanDuty = -1)
 {
     public static readonly RyujinSnapshot Empty = new(0, 0, 0, -1, -1, false);
 }
@@ -44,8 +44,12 @@ public sealed class RyujinCoolingHub : IDisposable
     private int? _wantPump;
     private int? _wantFan;
     private string? _wantReason;
+    private int? _wantRadiatorFan;
+    private string? _wantRadiatorReason;
     private bool _dutySeen;
     private bool _statusSeen;
+    private bool _radiatorSpeedSeen;
+    private bool _radiatorDutySeen;
     private bool _fallback;
     private bool _pumpMoved;
     private int _pollsWithoutDuty;
@@ -193,6 +197,34 @@ public sealed class RyujinCoolingHub : IDisposable
         }
     }
 
+    private int _rotationRequested;
+
+    /// <summary>A user asked for a rotation; the worker writes it once and the request is spent.</summary>
+    public void NoteRotationRequest() => Volatile.Write(ref _rotationRequested, 1);
+
+    internal bool TakeRotationRequest() => Interlocked.Exchange(ref _rotationRequested, 0) == 1;
+
+    private int _readBackRotation = -1;
+
+    /// <summary>The rotation the screen last reported this session; null before it has reported one.</summary>
+    public int? ReadBackRotation
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _readBackRotation < 0 ? null : _readBackRotation;
+            }
+        }
+        set
+        {
+            lock (_stateLock)
+            {
+                _readBackRotation = value ?? -1;
+            }
+        }
+    }
+
     private volatile int _productId = RyujinCoolingProtocol.ProductId;
     private volatile string _firmware = "";
 
@@ -217,8 +249,10 @@ public sealed class RyujinCoolingHub : IDisposable
             }
             _productId = productId;
             Volatile.Write(ref _brightnessRequested, 0);
+            Volatile.Write(ref _rotationRequested, 0);
             _firmware = "";
             _readBackBrightness = -1;
+            _readBackRotation = -1;
             _statusHeld = false;
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
@@ -232,8 +266,12 @@ public sealed class RyujinCoolingHub : IDisposable
         _wantPump = null;
         _wantFan = null;
         _wantReason = null;
+        _wantRadiatorFan = null;
+        _wantRadiatorReason = null;
         _dutySeen = false;
         _statusSeen = false;
+        _radiatorSpeedSeen = false;
+        _radiatorDutySeen = false;
         _fallback = false;
         _pumpMoved = false;
         _pollsWithoutDuty = 0;
@@ -282,6 +320,25 @@ public sealed class RyujinCoolingHub : IDisposable
         return true;
     }
 
+    /// <summary>Records the duty wanted for the AIO radiator fan controller (Ryujin II).</summary>
+    public bool RequestRadiatorFan(int percent, string reason)
+    {
+        lock (_stateLock)
+        {
+            if (_device is null)
+            {
+                return false;
+            }
+            _wantRadiatorFan = RyujinCoolingProtocol.ClampFan(percent);
+            if (_wantRadiatorReason is null || reason != KeepaliveReason)
+            {
+                _wantRadiatorReason = reason;
+            }
+        }
+        Wake.Release();
+        return true;
+    }
+
     /// <summary>
     /// Writes the wanted duty if one is waiting and both channels are known. A channel nobody is
     /// driving and the cooler has not reported waits for its first duty reply; the safe duty is
@@ -320,11 +377,14 @@ public sealed class RyujinCoolingHub : IDisposable
     {
         IHidDevice? device;
         int productId;
-        int pump;
-        int fan;
-        int? oldPump;
-        int? oldFan;
-        string reason;
+        int? pump = null;
+        int? fan = null;
+        int? oldPump = null;
+        int? oldFan = null;
+        string reason = KeepaliveReason;
+        int? radFan = null;
+        int? oldRadFan = null;
+        string radReason = KeepaliveReason;
         lock (_stateLock)
         {
             if (_device is null)
@@ -332,52 +392,91 @@ public sealed class RyujinCoolingHub : IDisposable
                 LastFailure = "no device attached";
                 return false;
             }
-            if (_wantPump is null && _wantFan is null)
-            {
-                return true;
-            }
-            var snap = _snapshot;
-            int? knownPump = snap.PumpDuty >= 0 ? snap.PumpDuty : _fallback ? RyujinCoolingProtocol.FallbackDuty : null;
-            int? knownFan = snap.FanDuty >= 0 ? snap.FanDuty : _fallback ? RyujinCoolingProtocol.FallbackDuty : null;
-            if ((_wantPump ?? knownPump) is not { } p || (_wantFan ?? knownFan) is not { } f)
-            {
-                return true;
-            }
-            pump = p;
-            fan = f;
-            oldPump = snap.PumpDuty >= 0 ? snap.PumpDuty : null;
-            oldFan = snap.FanDuty >= 0 ? snap.FanDuty : null;
-            reason = _wantReason ?? KeepaliveReason;
             device = _device;
             productId = _productId;
-            _wantPump = null;
-            _wantFan = null;
-            _wantReason = null;
+            var snap = _snapshot;
+            if (_wantPump is not null || _wantFan is not null)
+            {
+                int? knownPump = snap.PumpDuty >= 0 ? snap.PumpDuty : _fallback ? RyujinCoolingProtocol.FallbackDuty : null;
+                int? knownFan = snap.FanDuty >= 0 ? snap.FanDuty : _fallback ? RyujinCoolingProtocol.FallbackDuty : null;
+                if ((_wantPump ?? knownPump) is { } p && (_wantFan ?? knownFan) is { } f)
+                {
+                    pump = p;
+                    fan = f;
+                    oldPump = snap.PumpDuty >= 0 ? snap.PumpDuty : null;
+                    oldFan = snap.FanDuty >= 0 ? snap.FanDuty : null;
+                    reason = _wantReason ?? KeepaliveReason;
+                    _wantPump = null;
+                    _wantFan = null;
+                    _wantReason = null;
+                }
+            }
+            if (_wantRadiatorFan is { } rf)
+            {
+                radFan = rf;
+                oldRadFan = snap.RadiatorFanDuty >= 0 ? snap.RadiatorFanDuty : null;
+                radReason = _wantRadiatorReason ?? KeepaliveReason;
+                _wantRadiatorFan = null;
+                _wantRadiatorReason = null;
+            }
         }
-        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan, productId)))
+        if (pump is { } pVal && fan is { } fVal)
         {
-            LastFailure = $"duty write failed (write error {device.LastWriteError})";
+            if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pVal, fVal, productId)))
+            {
+                LastFailure = $"duty write failed (write error {device.LastWriteError})";
+                lock (_stateLock)
+                {
+                    _wantPump ??= pVal;
+                    _wantFan ??= fVal;
+                    _wantReason ??= reason;
+                    if (radFan is { } rfBack)
+                    {
+                        _wantRadiatorFan ??= rfBack;
+                        _wantRadiatorReason ??= radReason;
+                    }
+                }
+                return false;
+            }
             lock (_stateLock)
             {
-                _wantPump ??= pump;
-                _wantFan ??= fan;
-                _wantReason ??= reason;
+                _snapshot = _snapshot with { PumpDuty = pVal, FanDuty = fVal };
+                // Any write that changes the pump from what the cooler held counts, a fallback included.
+                _pumpMoved |= oldPump != pVal;
             }
-            return false;
+            if (oldPump != pVal || oldFan != fVal)
+            {
+                Info($"[asus-ryujin-cooling] duty pump {Show(oldPump)} -> {pVal}, fan {Show(oldFan)} -> {fVal} ({reason})");
+            }
+            else if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
+            {
+                Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pVal}% fan={fVal}% ({reason})");
+            }
         }
-        lock (_stateLock)
+        if (radFan is { } radVal)
         {
-            _snapshot = _snapshot with { PumpDuty = pump, FanDuty = fan };
-            // Any write that changes the pump from what the cooler held counts, a fallback included.
-            _pumpMoved |= oldPump != pump;
-        }
-        if (oldPump != pump || oldFan != fan)
-        {
-            Info($"[asus-ryujin-cooling] duty pump {Show(oldPump)} -> {pump}, fan {Show(oldFan)} -> {fan} ({reason})");
-        }
-        else if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
-        {
-            Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pump}% fan={fan}% ({reason})");
+            if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetControllerDuty(radVal)))
+            {
+                LastFailure = $"radiator fan duty write failed (write error {device.LastWriteError})";
+                lock (_stateLock)
+                {
+                    _wantRadiatorFan ??= radVal;
+                    _wantRadiatorReason ??= radReason;
+                }
+                return false;
+            }
+            lock (_stateLock)
+            {
+                _snapshot = _snapshot with { RadiatorFanDuty = radVal };
+            }
+            if (oldRadFan != radVal)
+            {
+                Info($"[asus-ryujin-cooling] duty radiator-fans {Show(oldRadFan)} -> {radVal} ({radReason})");
+            }
+            else
+            {
+                Debug($"[asus-ryujin-cooling] ryujin2 radiator-fans duty write {radVal}% ({radReason})");
+            }
         }
         return true;
     }
@@ -431,6 +530,29 @@ public sealed class RyujinCoolingHub : IDisposable
         {
             LastFailure = "duty reply read failed";
             return false;
+        }
+        if (_productId == RyujinCoolingProtocol.ProductIdRyujin2)
+        {
+            if (!WriteGated(device, RyujinCoolingProtocol.EncodeControllerSpeedRequest()))
+            {
+                LastFailure = $"radiator fan speed request write failed (write error {device.LastWriteError})";
+                return false;
+            }
+            if (!ReadControllerReplies(device, speeds: true))
+            {
+                LastFailure = "radiator fan speed reply read failed";
+                return false;
+            }
+            if (!WriteGated(device, RyujinCoolingProtocol.EncodeControllerDutyRequest()))
+            {
+                LastFailure = $"radiator fan duty request write failed (write error {device.LastWriteError})";
+                return false;
+            }
+            if (!ReadControllerReplies(device, speeds: false))
+            {
+                LastFailure = "radiator fan duty reply read failed";
+                return false;
+            }
         }
         lock (_stateLock)
         {
@@ -564,6 +686,66 @@ public sealed class RyujinCoolingHub : IDisposable
                 return true;
             }
             LogUnparsed(report, status);
+            return true;
+        }
+        return true;
+    }
+
+    private bool ReadControllerReplies(IHidDevice device, bool speeds)
+    {
+        Span<byte> buffer = stackalloc byte[RyujinCoolingProtocol.ReportLength];
+        for (int i = 0; i < MaxReadsPerRequest; i++)
+        {
+            int n = device.Read(buffer, ReplyTimeoutMs);
+            if (n < 0)
+            {
+                return false;
+            }
+            if (n == 0)
+            {
+                return true;
+            }
+            var report = buffer[..n];
+            bool match = speeds
+                ? RyujinCoolingProtocol.IsControllerSpeedReply(report)
+                : RyujinCoolingProtocol.IsControllerDutyReply(report);
+            if (!match)
+            {
+                continue;
+            }
+            if (speeds && RyujinCoolingProtocol.TryParseControllerSpeeds(report, out var rpms, out var effective))
+            {
+                bool first;
+                lock (_stateLock)
+                {
+                    _snapshot = _snapshot with { RadiatorFanRpm = effective };
+                    first = !_radiatorSpeedSeen;
+                    _radiatorSpeedSeen = true;
+                }
+                if (first)
+                {
+                    Info($"[asus-ryujin-cooling] first radiator fan speed reply: [{string.Join(", ", rpms)}] -> {effective} rpm, raw {Hex(report)}");
+                }
+                return true;
+            }
+            if (!speeds && RyujinCoolingProtocol.TryParseControllerDuty(report, out var duty))
+            {
+                bool first;
+                lock (_stateLock)
+                {
+                    if (_wantRadiatorFan is null || _snapshot.RadiatorFanDuty < 0)
+                    {
+                        _snapshot = _snapshot with { RadiatorFanDuty = duty };
+                    }
+                    first = !_radiatorDutySeen;
+                    _radiatorDutySeen = true;
+                }
+                if (first)
+                {
+                    Info($"[asus-ryujin-cooling] first radiator fan duty reply: {duty}%, raw {Hex(report)}");
+                }
+                return true;
+            }
             return true;
         }
         return true;

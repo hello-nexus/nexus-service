@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Peripherals.Ryujin;
 
@@ -17,9 +18,11 @@ internal static class RyujinMonitorSensors
 
     public const int MinCount = 2;
     public const int MaxCount = 3;
+    public const int Ryujin2SlotCount = 4;
 
     public static readonly string[] Available = { CpuTemp, GpuTemp, LiquidTemp, PumpRpm, FanRpm };
     public static readonly string[] DefaultSlots = { CpuTemp, GpuTemp, PumpRpm };
+    public static readonly string[] Ryujin2DefaultSlots = { CpuTemp, GpuTemp, LiquidTemp, PumpRpm };
 
     public static bool IsValid(string? id) => id is not null && Array.IndexOf(Available, id) >= 0;
 
@@ -34,12 +37,13 @@ internal static class RyujinMonitorSensors
     };
 
     /// <summary>Always one valid id per slot: a stored slot that is missing or unknown falls back to its default.</summary>
-    public static string[] NormalizeSlots(IReadOnlyList<string>? stored)
+    public static string[] NormalizeSlots(IReadOnlyList<string>? stored, int count = MaxCount)
     {
-        var slots = new string[MaxCount];
+        var defaults = count == Ryujin2SlotCount ? Ryujin2DefaultSlots : DefaultSlots;
+        var slots = new string[count];
         for (int i = 0; i < slots.Length; i++)
         {
-            slots[i] = stored is not null && i < stored.Count && IsValid(stored[i]) ? stored[i] : DefaultSlots[i];
+            slots[i] = stored is not null && i < stored.Count && IsValid(stored[i]) ? stored[i] : defaults[i];
         }
         return slots;
     }
@@ -66,6 +70,30 @@ internal static class RyujinMonitorFrames
         }
         return frames;
     }
+
+    /// <summary>Builds the 4 EC 53 slot reports for the S750 hardware-monitor screen, formatted per user unit preferences.</summary>
+    public static IReadOnlyList<byte[]> BuildS750(IReadOnlyList<string> slots, RyujinReadings readings, UnitsSettings? units)
+    {
+        var chosen = RyujinMonitorSensors.NormalizeSlots(slots, RyujinMonitorSensors.Ryujin2SlotCount);
+        var frames = new List<byte[]>(RyujinMonitorSensors.Ryujin2SlotCount);
+        for (int slot = 0; slot < RyujinMonitorSensors.Ryujin2SlotCount; slot++)
+        {
+            string id = chosen[slot];
+            string value = FormatS750(id, readings, units) ?? "--";
+            frames.Add(RyujinWhiteProtocol.EncodeHwMonitorSlot(slot, RyujinMonitorSensors.Name(id), value));
+        }
+        return frames;
+    }
+
+    private static string? FormatS750(string id, RyujinReadings r, UnitsSettings? units) => id switch
+    {
+        RyujinMonitorSensors.CpuTemp => r.CpuC is { } c && float.IsFinite(c) ? RyujinWhiteProtocol.FormatTemperature(c, units) : null,
+        RyujinMonitorSensors.GpuTemp => r.GpuC is { } g && float.IsFinite(g) ? RyujinWhiteProtocol.FormatTemperature(g, units) : null,
+        RyujinMonitorSensors.LiquidTemp => r.LiquidC is { } l && float.IsFinite(l) ? RyujinWhiteProtocol.FormatTemperature(l, units) : null,
+        RyujinMonitorSensors.PumpRpm => r.PumpRpm is { } p && p >= 0 ? RyujinWhiteProtocol.FormatRpm(p) : null,
+        RyujinMonitorSensors.FanRpm => r.FanRpm is { } f && f >= 0 ? RyujinWhiteProtocol.FormatRpm(f) : null,
+        _ => null,
+    };
 
     private static string? Format(string id, RyujinReadings r) => id switch
     {

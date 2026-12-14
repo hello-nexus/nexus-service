@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.Text;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Peripherals.Ryujin;
 
@@ -36,13 +38,27 @@ internal static class RyujinWhiteProtocol
 
     public const byte ModePlayStored = 0x10;
     public const byte ModeSlideshow = 0x1F;
+    public const byte ModeHwMonitor = 0x21;
+
+    public const int HwMonitorSlots = 4;
+    public const int HwMonitorThemeMin = 0;
+    public const int HwMonitorThemeMax = 2;
+    public const int HwMonitorRefreshMs = 5700;
 
     /// <summary>Bytes of the display status a read returns and a write carries, report id included.</summary>
     public const int StatusLength = 16;
 
     private const int StatusCodeOffset = 2;
     private const int BacklightOffset = 4;
+    private const int RotationOffset = 5;
     private const int BrightnessOffset = 7;
+
+    private const int HwLabelOffset = 3;
+    private const int HwValueOffset = 39;
+
+    private const string DegreeCelsius = "℃";
+    private const string DegreeFahrenheit = "℉";
+    private const string RpmGlyph = "↌";
 
     public const byte EventDisk = 0x12;
     public const byte EventFile = 0x13;
@@ -72,7 +88,7 @@ internal static class RyujinWhiteProtocol
     /// nothing shows which one the screen follows, so both are set. Zero is never written: that is a dark screen
     /// the vendor app then refuses to repair.
     /// </summary>
-    public static byte[] EncodeDisplayStatusWrite(ReadOnlySpan<byte> status, int? brightnessPercent)
+    public static byte[] EncodeDisplayStatusWrite(ReadOnlySpan<byte> status, int? brightnessPercent, int? rotationDegrees = null)
     {
         var report = new byte[RyujinCoolingProtocol.ReportLength];
         status[..Math.Min(status.Length, StatusLength)].CopyTo(report);
@@ -86,10 +102,106 @@ internal static class RyujinWhiteProtocol
             report[BacklightOffset] = (byte)percent;
             report[BrightnessOffset] = (byte)percent;
         }
+        if (rotationDegrees is { } degrees)
+        {
+            if (degrees is not (0 or 180))
+            {
+                throw new ArgumentOutOfRangeException(nameof(rotationDegrees), degrees, "rotation is 0 or 180");
+            }
+            report[RotationOffset] = (byte)(degrees == 180 ? 0x01 : 0x00);
+        }
         return report;
     }
 
     public static int Brightness(ReadOnlySpan<byte> status) => status[BrightnessOffset];
+
+    public static int RotationDegrees(ReadOnlySpan<byte> status) => status[RotationOffset] != 0 ? 180 : 0;
+
+    public static int NormalizeHwMonitorTheme(int theme) => theme is >= HwMonitorThemeMin and <= HwMonitorThemeMax ? theme : HwMonitorThemeMin;
+
+    /// <summary>One hardware-monitor slot (0..3): UTF-8 label in bytes 3..38 and value with unit in bytes 39..64.</summary>
+    public static byte[] EncodeHwMonitorSlot(int slot, string label, string value)
+    {
+        if (slot is < 0 or >= HwMonitorSlots)
+        {
+            throw new ArgumentOutOfRangeException(nameof(slot), slot, "slot is 0 to 3");
+        }
+        var report = Report(0x53);
+        report[2] = (byte)slot;
+        WriteUtf8(report, HwLabelOffset, HwValueOffset - HwLabelOffset, label);
+        WriteUtf8(report, HwValueOffset, RyujinCoolingProtocol.ReportLength - HwValueOffset, value);
+        return report;
+    }
+
+    /// <summary>Hardware-monitor layout and theme (0..2) for 4 sensors.</summary>
+    public static byte[] EncodeHwMonitorLayout(int theme)
+    {
+        int normalized = NormalizeHwMonitorTheme(theme);
+        var report = Report(0x52);
+        report[2] = (byte)normalized;
+        report[3] = HwMonitorSlots - 1;
+        report[4] = 0x02;
+        report[5] = 0x02;
+        if (normalized == 2)
+        {
+            report.AsSpan(9, 17).Fill(0xFF);
+        }
+        else
+        {
+            for (int group = 0; group < 3; group++)
+            {
+                int at = 10 + group * 4;
+                report[at] = 0xFF;
+                report[at + 1] = 0xFF;
+                report[at + 2] = 0xFF;
+            }
+        }
+        return report;
+    }
+
+    /// <summary>Commits the hardware-monitor screen (<c>EC 51 21</c>).</summary>
+    public static byte[] EncodeHwMonitorCommit()
+    {
+        var report = Report(0x51);
+        report[2] = ModeHwMonitor;
+        return report;
+    }
+
+    public static string FormatTemperature(double celsius, UnitsSettings? units)
+    {
+        bool fahrenheit = string.Equals(units?.MonitoringTempUnit, "f", StringComparison.OrdinalIgnoreCase);
+        double value = fahrenheit ? celsius * 9.0 / 5.0 + 32.0 : celsius;
+        string fmt = units?.MonitoringWholeNumbers == true ? "0" : "0.0";
+        string number = FormatDecimal(value.ToString(fmt, CultureInfo.InvariantCulture), units?.NumberFormat);
+        return number + (fahrenheit ? DegreeFahrenheit : DegreeCelsius);
+    }
+
+    public static string FormatRpm(int rpm) =>
+        rpm.ToString(CultureInfo.InvariantCulture) + RpmGlyph;
+
+    private static string FormatDecimal(string invariantText, string? numberFormat)
+    {
+        bool comma = string.Equals(numberFormat, "comma", StringComparison.OrdinalIgnoreCase)
+            || (!string.Equals(numberFormat, "dot", StringComparison.OrdinalIgnoreCase)
+                && CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator == ",");
+        return comma ? invariantText.Replace('.', ',') : invariantText;
+    }
+
+    private static void WriteUtf8(byte[] report, int offset, int capacity, string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+        var bytes = Encoding.UTF8.GetBytes(text);
+        int len = Math.Min(bytes.Length, capacity);
+        // Avoid splitting a multi-byte UTF-8 sequence at the boundary.
+        while (len > 0 && len < bytes.Length && (bytes[len] & 0xC0) == 0x80)
+        {
+            len--;
+        }
+        Array.Copy(bytes, 0, report, offset, len);
+    }
 
     /// <summary>True when a read-back carries the bytes that were written (the status code byte aside).</summary>
     public static bool StatusMatches(ReadOnlySpan<byte> written, ReadOnlySpan<byte> readBack)
@@ -223,12 +335,22 @@ internal static class RyujinWhiteProtocol
         return true;
     }
 
-    /// <summary>The file in chunks of <see cref="ChunkBytes"/>; the last is short, with no padding.</summary>
-    public static System.Collections.Generic.IEnumerable<byte[]> Chunks(byte[] file)
+    /// <summary>The file in chunks of <see cref="ChunkBytes"/>; pads the last chunk with zeros only when requested.</summary>
+    public static System.Collections.Generic.IEnumerable<byte[]> Chunks(byte[] file, bool padLastChunk = false)
     {
         for (int at = 0; at < file.Length; at += ChunkBytes)
         {
-            yield return file.AsSpan(at, Math.Min(ChunkBytes, file.Length - at)).ToArray();
+            int len = Math.Min(ChunkBytes, file.Length - at);
+            if (padLastChunk && len < ChunkBytes)
+            {
+                var padded = new byte[ChunkBytes];
+                file.AsSpan(at, len).CopyTo(padded);
+                yield return padded;
+            }
+            else
+            {
+                yield return file.AsSpan(at, len).ToArray();
+            }
         }
     }
 

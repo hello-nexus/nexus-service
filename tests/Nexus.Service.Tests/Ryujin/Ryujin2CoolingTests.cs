@@ -57,6 +57,63 @@ public class Ryujin2CoolingTests
         return r;
     }
 
+    private static byte[] ControllerSpeedReply(int fan1, int fan2, int fan3, int fan4)
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x20;
+        r[3] = (byte)(fan4 & 0xFF);
+        r[4] = (byte)(fan4 >> 8);
+        r[5] = (byte)(fan1 & 0xFF);
+        r[6] = (byte)(fan1 >> 8);
+        r[7] = (byte)(fan2 & 0xFF);
+        r[8] = (byte)(fan2 >> 8);
+        r[9] = (byte)(fan3 & 0xFF);
+        r[10] = (byte)(fan3 >> 8);
+        return r;
+    }
+
+    private static byte[] ControllerDutyReply(byte rawDuty)
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x21;
+        r[4] = rawDuty;
+        return r;
+    }
+
+    private static byte[] DisplayStatusReply(byte rot = 0x01)
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x5C;
+        r[4] = 0x64;
+        r[5] = rot;
+        r[7] = 0x64;
+        r[8] = 0x14;
+        return r;
+    }
+
+    private static byte[] DisplayModeReply()
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x50;
+        r[3] = 0x01;
+        r[4] = 0x30;
+        r[5] = 0x14;
+        return r;
+    }
+
+    private static byte[] FirmwareReply(string fw = "AURJ1-S750-0104")
+    {
+        var r = new byte[65];
+        r[0] = 0xEC;
+        r[1] = 0x02;
+        System.Text.Encoding.ASCII.GetBytes(fw).CopyTo(r, 3);
+        return r;
+    }
+
     private static (RyujinCoolingHub hub, RyujinCoolingProvider provider, RyujinDeviceFake fake) ConnectedRyujin2()
     {
         var fake = new RyujinDeviceFake();
@@ -161,25 +218,35 @@ public class Ryujin2CoolingTests
         {
             fake.QueueReply(Ryujin2StatusReply(29, 8, 2250, 1350));
             fake.QueueReply(DutyReply(60, 40));
+            fake.QueueReply(ControllerSpeedReply(1100, 1120, 1080, 0));
+            fake.QueueReply(ControllerDutyReply(0x4F));
 
             Assert.True(hub.Poll());
 
             var pollWrites = fake.Writes.ToArray();
-            Assert.Equal(2, pollWrites.Length);
+            Assert.Equal(4, pollWrites.Length);
             Assert.Equal(new byte[] { 0xEC, 0x99 }, pollWrites[0][0..2]);
             Assert.Equal(new byte[] { 0xEC, 0x9A }, pollWrites[1][0..2]);
+            Assert.Equal(new byte[] { 0xEC, 0xA0 }, pollWrites[2][0..2]);
+            Assert.Equal(new byte[] { 0xEC, 0xA1 }, pollWrites[3][0..2]);
 
             var channels = provider.GetFanChannels();
+            Assert.Equal(3, channels.Count);
             var pump = Assert.Single(channels, c => c.Kind == FanKinds.Pump);
-            var fan = Assert.Single(channels, c => c.Kind == FanKinds.Fan);
+            var fan = Assert.Single(channels, c => c.Id == "asus-ryujin-lcd:fan");
+            var rad = Assert.Single(channels, c => c.Id == "asus-ryujin-lcd:radiator-fans");
             Assert.Equal("Ryujin II Pump", pump.Name);
             Assert.Equal("Ryujin II Fan", fan.Name);
+            Assert.Equal("Ryujin II Radiator Fans", rad.Name);
             Assert.Equal("ASUS ROG Ryujin II", pump.DeviceName);
             Assert.Equal("ASUS ROG Ryujin II", fan.DeviceName);
+            Assert.Equal("ASUS ROG Ryujin II", rad.DeviceName);
             Assert.Equal(2250, pump.Rpm);
             Assert.Equal(60, pump.DutyPercent);
             Assert.Equal(1350, fan.Rpm);
             Assert.Equal(40, fan.DutyPercent);
+            Assert.Equal(1100, rad.Rpm);
+            Assert.Equal(31, rad.DutyPercent);
 
             var temp = Assert.Single(provider.GetTemperatureSources());
             Assert.Equal("asus-ryujin-lcd:liquid", temp.Id);
@@ -236,12 +303,14 @@ public class Ryujin2CoolingTests
             Assert.True(hub.Flush());
             Assert.Empty(fake.Writes);
 
-            // Status poll still runs normally.
+            // Status poll still runs normally (including 0xA0/0xA1 radiator fan reads).
             fake.QueueReply(Ryujin2StatusReply(31, 0, 2300, 1050));
             fake.QueueReply(DutyReply(65, 30));
+            fake.QueueReply(ControllerSpeedReply(0, 0, 0, 0));
+            fake.QueueReply(ControllerDutyReply(0x4F));
             Assert.True(hub.Poll());
-            Assert.Equal(2, fake.Writes.Count);
-            Assert.All(fake.Writes, w => Assert.Contains(w[1], new byte[] { 0x99, 0x9A }));
+            Assert.Equal(4, fake.Writes.Count);
+            Assert.All(fake.Writes, w => Assert.Contains(w[1], new byte[] { 0x99, 0x9A, 0xA0, 0xA1 }));
         }
         finally
         {
@@ -400,12 +469,11 @@ public class Ryujin2CoolingTests
     }
 
     [Fact]
-    public async Task Worker_with_control_on_sends_only_cooling_polls_and_no_display_or_controller_commands()
+    public async Task Worker_with_control_on_runs_s750_startup_and_cooling_polls()
     {
-        var fake = new RyujinDeviceFake();
-        fake.QueueReply(Ryujin2StatusReply(31, 2, 2400, 900));
-        fake.QueueReply(DutyReply(50, 30));
+        var fake = new RespondingRyujin2Fake();
         var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.RyujinDisplay.ScreenMode = RyujinCoolingWorker.ModeDefault);
         var gate = new DeviceControlGate(store);
         var hub = new RyujinCoolingHub();
         var worker = new RyujinCoolingWorker(
@@ -416,13 +484,20 @@ public class Ryujin2CoolingTests
         try
         {
             await worker.StartAsync(CancellationToken.None);
-            Assert.True(SpinWait.SpinUntil(() => hub.Snapshot.StatusFresh && hub.Snapshot.PumpDuty == 50, 10000));
+            Assert.True(SpinWait.SpinUntil(() => hub.Snapshot.StatusFresh && hub.Snapshot.PumpDuty == 50 && hub.Snapshot.RadiatorFanRpm == 1200, 10000));
             Assert.Equal(0x1988, hub.ProductId);
+            Assert.Equal("AURJ1-S750-0104", hub.Firmware);
+            Assert.Equal(180, hub.ReadBackRotation);
             await worker.StopAsync(CancellationToken.None);
 
             var writes = fake.Writes.ToArray();
-            Assert.NotEmpty(writes);
-            Assert.All(writes, w => Assert.Contains(w[1], new byte[] { 0x99, 0x9A }));
+            Assert.Contains(writes, w => w[1] == 0xDC);
+            Assert.Contains(writes, w => w[1] == 0xD0);
+            Assert.Contains(writes, w => w[1] == 0x82);
+            Assert.Contains(writes, w => w[1] == 0x99);
+            Assert.Contains(writes, w => w[1] == 0x9A);
+            Assert.Contains(writes, w => w[1] == 0xA0);
+            Assert.Contains(writes, w => w[1] == 0xA1);
         }
         finally
         {
@@ -431,15 +506,16 @@ public class Ryujin2CoolingTests
     }
 
     [Fact]
-    public void Display_routes_reject_writes_and_media_picks_for_ryujin2()
+    public void Display_routes_reject_brightness_and_allow_media_picks_for_ryujin2()
     {
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 50 }, RyujinDisplayProfile.Ryujin2));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 180 }, RyujinDisplayProfile.Ryujin2));
 
         var hub = new RyujinCoolingHub();
         hub.Attach(new RyujinDeviceFake(), 0x1988);
         try
         {
-            Assert.NotNull(DevicesRoutes.RefuseMediaPick(hub));
+            Assert.Null(DevicesRoutes.RefuseMediaPick(hub));
         }
         finally
         {
@@ -462,6 +538,57 @@ public class Ryujin2CoolingTests
         Assert.Equal("ROG Ryujin II", catalogRow.Model);
         Assert.Equal("aio", catalogRow.Category);
         Assert.Empty(catalogRow.Capabilities);
+    }
+
+    private sealed class RespondingRyujin2Fake : IHidDevice
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> _replies = new();
+        public System.Collections.Concurrent.ConcurrentQueue<byte[]> Writes { get; } = new();
+        public int VendorId => RyujinCoolingProtocol.VendorId;
+        public int ProductId => RyujinCoolingProtocol.ProductIdRyujin2;
+        public string Path => @"\\?\hid#vid_0b05&pid_1988&mi_01#fake";
+        public string? Serial => "RYUJIN2-TEST";
+        public int UsagePage => RyujinCoolingProtocol.Ryujin2UsagePage;
+        public int Usage => RyujinCoolingProtocol.Ryujin2Usage;
+        public int LastWriteError => 0;
+
+        public bool Write(ReadOnlySpan<byte> data)
+        {
+            var copy = data.ToArray();
+            Writes.Enqueue(copy);
+            byte[]? reply = copy.Length > 1 ? copy[1] switch
+            {
+                0xDC => DisplayStatusReply(rot: 0x01),
+                0xD0 => DisplayModeReply(),
+                0x82 => FirmwareReply(),
+                0x99 => Ryujin2StatusReply(31, 2, 2400, 900),
+                0x9A => DutyReply(50, 30),
+                0xA0 => ControllerSpeedReply(1200, 1200, 0, 0),
+                0xA1 => ControllerDutyReply(0x80),
+                _ => null,
+            } : null;
+            if (reply is not null)
+            {
+                _replies.Enqueue(reply);
+            }
+            return true;
+        }
+
+        public int Read(Span<byte> buffer, int timeoutMs)
+        {
+            if (timeoutMs == 0 || !_replies.TryDequeue(out var next))
+            {
+                return 0;
+            }
+            next.CopyTo(buffer);
+            return next.Length;
+        }
+
+        public bool SetFeature(ReadOnlySpan<byte> data) => true;
+        public bool GetFeature(Span<byte> buffer) => false;
+        public bool GetInputReport(Span<byte> buffer) => false;
+        public bool SetOutputReport(ReadOnlySpan<byte> data) => true;
+        public void Dispose() { }
     }
 
     private sealed class OnlyPidUsb : IUsbEnumerator

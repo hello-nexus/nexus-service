@@ -21,7 +21,7 @@ public static partial class DevicesRoutes
     private static void MapRyujinEndpoints(WebApplication app)
     {
         app.MapGet("/devices/asus-ryujin-extreme/display", (IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
-            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId), AppJsonContext.Default.RyujinDisplayStateResponse));
+            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId, hub.ReadBackRotation), AppJsonContext.Default.RyujinDisplayStateResponse));
 
         app.MapPut("/devices/asus-ryujin-extreme/display", (RyujinDisplayRequest body, IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
         {
@@ -38,6 +38,10 @@ public static partial class DevicesRoutes
             if (body.Brightness is not null)
             {
                 hub.NoteBrightnessRequest();
+            }
+            if (body.Rotation is not null)
+            {
+                hub.NoteRotationRequest();
             }
             hub.Wake.Release();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
@@ -93,7 +97,7 @@ public static partial class DevicesRoutes
                     await input.ReadExactlyAsync(source, ctx.RequestAborted);
                 }
                 var profile = RyujinDisplayProfile.For(pid);
-                var encoded = profile.IsWhite
+                var encoded = profile.IsS750
                     ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
                     : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
                 if (!encoded.Ok)
@@ -115,7 +119,7 @@ public static partial class DevicesRoutes
                     ServiceLog.Warn($"[ryujin-upload] encoded file not saved: {ex.Message}");
                     return Results.Json(ApiResponse.Fail("The stored file is in use; try again in a moment"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
                 }
-                ServiceLog.Info(profile.IsWhite
+                ServiceLog.Info(profile.IsS750
                     ? $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} GIF"
                     : $"[ryujin-upload] picked {file.Length} byte source as {encoded.Frames} frame(s), {avi.Length} byte AVI");
                 var name = Path.GetFileName(file.FileName);
@@ -163,8 +167,8 @@ public static partial class DevicesRoutes
     private static readonly string RyujinTooLargeMessage = $"File too large (max {RyujinMediaBodyLimit / 1024 / 1024} MB)";
     private static readonly SemaphoreSlim RyujinMediaGate = new(1, 1);
 
-    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null, int productId = 0) =>
-        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload, connected, productId), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness);
+    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null, int productId = 0, int? readBackRotation = null) =>
+        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload, connected, productId), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness, readBackRotation);
 
     private static RyujinUploadState EffectiveUpload(RyujinDisplaySettings settings, RyujinUploadState? upload, bool connected, int productId) =>
         upload is { State: not "idle" } ? upload
@@ -172,16 +176,19 @@ public static partial class DevicesRoutes
         : settings.MediaSha.Length > 0 && settings.UploadFailedSha == settings.MediaSha ? new RyujinUploadState("failed", 0, 0, "the last upload of this file failed", RyujinCoolingWorker.ReasonFailed)
         : RyujinUploadState.Idle;
 
-    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload, RyujinDisplayProfile profile, int? readBackBrightness) => new()
+    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload, RyujinDisplayProfile profile, int? readBackBrightness, int? readBackRotation) => new()
     {
         IsConnected = connected,
         Model = profile.Key,
         Brightness = readBackBrightness ?? settings.Brightness,
-        Rotation = settings.Rotation,
-        SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
-        Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
+        Rotation = profile.IsRyujin2 ? (readBackRotation ?? (settings.Rotation == 180 ? 180 : 0)) : settings.Rotation,
+        SensorCount = profile.IsRyujin2 ? RyujinMonitorSensors.Ryujin2SlotCount : RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
+        Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots, profile.IsRyujin2 ? RyujinMonitorSensors.Ryujin2SlotCount : RyujinMonitorSensors.MaxCount)),
         AvailableSensors = new List<string>(RyujinMonitorSensors.Available),
-        ScreenMode = settings.ScreenMode == RyujinCoolingWorker.ModeImage ? RyujinCoolingWorker.ModeImage : profile.HasHardwareMonitor ? RyujinCoolingWorker.ModeMonitor : RyujinCoolingWorker.ModeDefault,
+        Theme = RyujinWhiteProtocol.NormalizeHwMonitorTheme(settings.HwMonitorTheme),
+        ScreenMode = profile.IsRyujin2
+            ? (settings.ScreenMode is RyujinCoolingWorker.ModeImage or RyujinCoolingWorker.ModeDefault or RyujinCoolingWorker.ModeMonitor ? settings.ScreenMode : RyujinCoolingWorker.ModeMonitor)
+            : settings.ScreenMode == RyujinCoolingWorker.ModeImage ? RyujinCoolingWorker.ModeImage : profile.HasHardwareMonitor ? RyujinCoolingWorker.ModeMonitor : RyujinCoolingWorker.ModeDefault,
         MediaName = settings.MediaName,
         MediaHeld = settings.MediaSha.Length > 0 && settings.MediaSha == settings.UploadedSha,
         UploadState = upload.State,
@@ -198,9 +205,9 @@ public static partial class DevicesRoutes
         {
             return "this model's screen is not supported";
         }
-        if (!profile.HasHardwareMonitor)
+        if (profile.IsWhite)
         {
-            if (body.Rotation is not null || body.SensorCount is not null || body.Slots is not null)
+            if (body.Rotation is not null || body.SensorCount is not null || body.Slots is not null || body.Theme is not null)
             {
                 return "this model's screen has no rotation or sensor readings to set";
             }
@@ -208,6 +215,53 @@ public static partial class DevicesRoutes
             {
                 return "screenMode must be default or image";
             }
+            if (body.Brightness is int wb && (wb < RyujinMonitorProtocol.MinBrightness || wb > RyujinMonitorProtocol.MaxBrightness))
+            {
+                return $"brightness must be {RyujinMonitorProtocol.MinBrightness} to {RyujinMonitorProtocol.MaxBrightness}";
+            }
+            return null;
+        }
+        if (profile.IsRyujin2)
+        {
+            if (body.Brightness is not null)
+            {
+                return "this model's brightness is not supported";
+            }
+            if (body.SensorCount is not null)
+            {
+                return "this model always shows 4 sensors";
+            }
+            if (body.Rotation is int r2 && r2 is not (0 or 180))
+            {
+                return "rotation must be 0 or 180";
+            }
+            if (body.ScreenMode is { } m2 && m2 is not (RyujinCoolingWorker.ModeDefault or RyujinCoolingWorker.ModeImage or RyujinCoolingWorker.ModeMonitor))
+            {
+                return "screenMode must be default, image, or monitor";
+            }
+            if (body.Theme is int theme && (theme < RyujinWhiteProtocol.HwMonitorThemeMin || theme > RyujinWhiteProtocol.HwMonitorThemeMax))
+            {
+                return $"theme must be {RyujinWhiteProtocol.HwMonitorThemeMin} to {RyujinWhiteProtocol.HwMonitorThemeMax}";
+            }
+            if (body.Slots is { } slots2)
+            {
+                if (slots2.Count != RyujinMonitorSensors.Ryujin2SlotCount)
+                {
+                    return $"slots must list {RyujinMonitorSensors.Ryujin2SlotCount} sensors";
+                }
+                foreach (var id in slots2)
+                {
+                    if (!RyujinMonitorSensors.IsValid(id))
+                    {
+                        return $"unknown sensor: {id}";
+                    }
+                }
+            }
+            return null;
+        }
+        if (body.Theme is not null)
+        {
+            return "this model has no hardware-monitor theme setting";
         }
         if (body.Brightness is int brightness && (brightness < RyujinMonitorProtocol.MinBrightness || brightness > RyujinMonitorProtocol.MaxBrightness))
         {
@@ -217,7 +271,7 @@ public static partial class DevicesRoutes
         {
             return "rotation must be 0 or 90";
         }
-        if (profile.HasHardwareMonitor && body.ScreenMode is { } mode && mode is not (RyujinCoolingWorker.ModeMonitor or RyujinCoolingWorker.ModeImage))
+        if (body.ScreenMode is { } mode && mode is not (RyujinCoolingWorker.ModeMonitor or RyujinCoolingWorker.ModeImage))
         {
             return "screenMode must be monitor or image";
         }
@@ -264,6 +318,10 @@ public static partial class DevicesRoutes
         {
             target.Slots = new List<string>(slots);
         }
+        if (body.Theme is int theme)
+        {
+            target.HwMonitorTheme = theme;
+        }
     }
 }
 
@@ -274,13 +332,14 @@ public sealed class RyujinDisplayRequest
     public int? SensorCount { get; set; }
     public List<string>? Slots { get; set; }
     public string? ScreenMode { get; set; }
+    public int? Theme { get; set; }
 }
 
 public sealed class RyujinDisplayStateResponse
 {
     public bool IsConnected { get; set; }
 
-    /// <summary>Which screen the page is for: extreme (hardware-monitor readings, rotation) or white (stored GIF, brightness).</summary>
+    /// <summary>Which screen the page is for: extreme, white, or ryujin2.</summary>
     public string Model { get; set; } = "extreme";
     public int Brightness { get; set; }
 
@@ -288,6 +347,7 @@ public sealed class RyujinDisplayStateResponse
     public int SensorCount { get; set; }
     public List<string> Slots { get; set; } = new();
     public List<string> AvailableSensors { get; set; } = new();
+    public int Theme { get; set; }
     public string ScreenMode { get; set; } = RyujinCoolingWorker.ModeMonitor;
     public string MediaName { get; set; } = "";
     public bool MediaHeld { get; set; }

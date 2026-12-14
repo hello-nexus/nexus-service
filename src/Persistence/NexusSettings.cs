@@ -3036,8 +3036,11 @@ public sealed class RyujinDisplaySettings
     /// <summary>The slot <see cref="StoredBytes"/> was stored in.</summary>
     public int StoredFileSlot { get; set; }
 
-    /// <summary>Product id of the White Edition on which Nexus switched the screen to its stored GIF and has not put the built-in animation back; 0 when none.</summary>
+    /// <summary>Product id of the S750 cooler on which Nexus switched the screen to its stored GIF and has not put the built-in animation back; 0 when none.</summary>
     public int ImageModePid { get; set; }
+
+    /// <summary>Hardware-monitor theme (0..2) for S750 coolers that support the EC 52 layout command.</summary>
+    public int HwMonitorTheme { get; set; }
 }
 
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>

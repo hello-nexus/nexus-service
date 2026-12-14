@@ -55,10 +55,15 @@ internal static class RyujinCoolingProtocol
     private const byte CmdSetDuty = 0x1A;
     private const byte DutyChannel = 1;
     private const byte DutyChannelRyujin2 = 0;
+    private const byte CmdSetControllerDuty = 0x21;
     private const byte RequestStatus = 0x99;
     private const byte ResponseStatus = 0x19;
     private const byte RequestDuty = 0x9A;
     private const byte ResponseDuty = 0x1A;
+    private const byte RequestControllerSpeed = 0xA0;
+    private const byte ResponseControllerSpeed = 0x20;
+    private const byte RequestControllerDuty = 0xA1;
+    private const byte ResponseControllerDuty = 0x21;
 
     private const double MaxPlausibleTempC = 100;
     private const int TempOffset = 5;
@@ -101,6 +106,21 @@ internal static class RyujinCoolingProtocol
 
     public static byte[] EncodeDutyRequest() => Request(RequestDuty);
 
+    public static byte[] EncodeSetControllerDuty(int percent)
+    {
+        var report = new byte[ReportLength];
+        report[0] = ReportId;
+        report[1] = CmdSetControllerDuty;
+        report[2] = 0x00;
+        report[3] = 0x00;
+        report[4] = (byte)Math.Round(ClampFan(percent) * 255.0 / 100.0, MidpointRounding.AwayFromZero);
+        return report;
+    }
+
+    public static byte[] EncodeControllerSpeedRequest() => Request(RequestControllerSpeed);
+
+    public static byte[] EncodeControllerDutyRequest() => Request(RequestControllerDuty);
+
     public static int ClampPump(int percent) => Math.Clamp(percent, PumpDutyFloor, 100);
 
     public static int ClampFan(int percent) => Math.Clamp(percent, 0, 100);
@@ -133,6 +153,51 @@ internal static class RyujinCoolingProtocol
     /// <summary>True when the report carries the header of the reply to a status or a duty request.</summary>
     public static bool IsReplyTo(ReadOnlySpan<byte> report, bool status) =>
         report.Length >= 2 && report[0] == ReportId && report[1] == (status ? ResponseStatus : ResponseDuty);
+
+    public static bool IsControllerSpeedReply(ReadOnlySpan<byte> report) =>
+        report.Length >= 2 && report[0] == ReportId && report[1] == ResponseControllerSpeed;
+
+    public static bool IsControllerDutyReply(ReadOnlySpan<byte> report) =>
+        report.Length >= 2 && report[0] == ReportId && report[1] == ResponseControllerDuty;
+
+    /// <summary>Parses the 4 radiator fan speeds (port 4 at offset 3, ports 1..3 at offsets 5, 7, 9) and returns the average of active fans.</summary>
+    public static bool TryParseControllerSpeeds(ReadOnlySpan<byte> report, out int[] rpms, out int effectiveRpm)
+    {
+        rpms = Array.Empty<int>();
+        effectiveRpm = 0;
+        if (report.Length < 11 || report[0] != ReportId || report[1] != ResponseControllerSpeed)
+        {
+            return false;
+        }
+        int speed1 = report[5] | (report[6] << 8);
+        int speed2 = report[7] | (report[8] << 8);
+        int speed3 = report[9] | (report[10] << 8);
+        int speed4 = report[3] | (report[4] << 8);
+        rpms = new[] { speed1, speed2, speed3, speed4 };
+        int sum = 0;
+        int active = 0;
+        foreach (int rpm in rpms)
+        {
+            if (rpm > 0)
+            {
+                sum += rpm;
+                active++;
+            }
+        }
+        effectiveRpm = active > 0 ? (int)Math.Round((double)sum / active, MidpointRounding.AwayFromZero) : 0;
+        return true;
+    }
+
+    public static bool TryParseControllerDuty(ReadOnlySpan<byte> report, out int dutyPercent)
+    {
+        dutyPercent = 0;
+        if (report.Length < 5 || report[0] != ReportId || report[1] != ResponseControllerDuty)
+        {
+            return false;
+        }
+        dutyPercent = (int)Math.Round(report[4] * 100.0 / 255.0, MidpointRounding.AwayFromZero);
+        return true;
+    }
 
     public static bool TryParseDuty(ReadOnlySpan<byte> report, out int pumpPercent, out int fanPercent)
     {
