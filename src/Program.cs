@@ -1122,32 +1122,33 @@ static void FastServiceShutdown(WebApplication app)
         lightsOff,
         // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
         // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land, and the fan hand-back, which it would refuse.
-        Task.Run(async () =>
+        // SPD page-0 reset runs strictly after OpenRGB blanking and daemon exit finish so no daemon write interleaves with it.
+        Task.Run(() =>
         {
-            try
-            {
-                await lightsOff.ConfigureAwait(false);
-                await fanRelease.ConfigureAwait(false);
-                var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
-                if (rgb is not null)
+            var cap = osShutdown
+                ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
+                : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
+            var maxSpdBudget = TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200);
+            return Nexus.Service.Sensors.ShutdownSpdSequence.RunAsync(
+                lightsOff,
+                fanRelease,
+                async () =>
                 {
-                    // What is left of the teardown cap, less the kill tail of a missed deadline; too little left
-                    // for a graceful stop means a plain kill, so the cap holds.
-                    var cap = osShutdown
-                        ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
-                        : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
-                    var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
-                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: deadline is not null && Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
-                }
-            }
-            catch { }
+                    var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+                    if (rgb is not null)
+                    {
+                        var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
+                        await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: deadline is not null && Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
+                    }
+                },
+                budget => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(budget),
+                () => sw.Elapsed,
+                cap,
+                maxSpdBudget);
         }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()?.ResetConnectedSurfacesForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.Nollie.NollieConnectionWorker>()?.ReleaseAllForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>()?.ReleaseForShutdown(); } catch { } }),
-        // Parallel with the daemon stop on purpose: the SMBus mutex is taken per transaction, not across pages, so the
-        // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
-        Task.Run(() => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200)); } catch { } }),
         Task.Run(() => { try { ReleaseUniversalScreen88(sp); } catch { } }),
         Task.Run(() => { try { ReleaseCorsairLinkLcd(sp); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.CorsairLink.CorsairLinkConnectionWorker>()?.ReleaseForShutdown(); } catch { } }),

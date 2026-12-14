@@ -15,6 +15,13 @@ internal static class SmbusMutexReclaimer
     internal const string MutexName = @"Global\Access_SMBUS.HTP.Method";
 
     internal static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(250);
+    internal static readonly TimeSpan DefaultBackoffBudget = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan[] RetryDelays =
+    [
+        TimeSpan.FromMilliseconds(100),
+        TimeSpan.FromMilliseconds(200),
+        TimeSpan.FromMilliseconds(400),
+    ];
     private static readonly TimeSpan JoinTimeout = TimeSpan.FromSeconds(1);
 
     internal enum Outcome
@@ -42,6 +49,81 @@ internal static class SmbusMutexReclaimer
         else if (outcome is Outcome.HeldByOther or Outcome.Failed)
         {
             ServiceLog.Info($"[smbus] mutex not reclaimed ({reason}): {outcome}");
+        }
+        return outcome;
+    }
+
+    /// <summary>
+    /// Reclaims the mutex and, when HeldByOther, backs off and retries within <paramref name="maxTotalWait"/>
+    /// so resume/spawn does not immediately race an active SMBus user. Pass TimeSpan.Zero on shutdown paths.
+    /// </summary>
+    public static Outcome ReclaimWithBackoff(string reason, TimeSpan? maxTotalWait = null, CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return Outcome.NotApplicable;
+        }
+        var budget = maxTotalWait ?? DefaultBackoffBudget;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var outcome = ReclaimWithBackoff(
+            () => Reclaim(MutexName, WaitTimeout),
+            delay =>
+            {
+                if (ct.CanBeCanceled)
+                {
+                    ct.WaitHandle.WaitOne(delay);
+                }
+                else
+                {
+                    Thread.Sleep(delay);
+                }
+            },
+            () => sw.Elapsed,
+            budget,
+            ct);
+
+        if (outcome == Outcome.Reclaimed)
+        {
+            ServiceLog.Warn($"[smbus] reclaimed an abandoned SMBus mutex ({reason})");
+        }
+        else if (outcome is Outcome.HeldByOther or Outcome.Failed)
+        {
+            ServiceLog.Info($"[smbus] mutex not reclaimed ({reason}): {outcome}");
+        }
+        return outcome;
+    }
+
+    internal static Outcome ReclaimWithBackoff(
+        Func<Outcome> probe,
+        Action<TimeSpan> sleep,
+        Func<TimeSpan> elapsed,
+        TimeSpan maxTotalWait,
+        CancellationToken ct = default)
+    {
+        var outcome = probe();
+        if (outcome != Outcome.HeldByOther || maxTotalWait <= TimeSpan.Zero || ct.IsCancellationRequested)
+        {
+            return outcome;
+        }
+
+        for (var attempt = 0; attempt < RetryDelays.Length; attempt++)
+        {
+            var remaining = maxTotalWait - elapsed();
+            if (remaining <= TimeSpan.Zero || ct.IsCancellationRequested)
+            {
+                break;
+            }
+            var delay = RetryDelays[attempt] < remaining ? RetryDelays[attempt] : remaining;
+            sleep(delay);
+            if (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            outcome = probe();
+            if (outcome != Outcome.HeldByOther)
+            {
+                return outcome;
+            }
         }
         return outcome;
     }

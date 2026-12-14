@@ -236,4 +236,96 @@ public class SpdReadPolicyTests
         Assert.True(probe!());
         release.Set();
     }
+
+    [Fact]
+    public async Task ShutdownSpdSequence_RunsResetStrictlyAfterBlankAndDaemonStop()
+    {
+        var order = new List<string>();
+        var lightsOff = Task.Run(async () =>
+        {
+            await Task.Delay(25);
+            order.Add("lightsOff");
+        });
+        var fanRelease = Task.Run(() => order.Add("fanRelease"));
+        TimeSpan? seenBudget = null;
+
+        await ShutdownSpdSequence.RunAsync(
+            lightsOff,
+            fanRelease,
+            async () =>
+            {
+                await Task.Delay(15);
+                order.Add("stopDaemon");
+            },
+            budget =>
+            {
+                seenBudget = budget;
+                order.Add("resetSpd");
+            },
+            () => TimeSpan.FromMilliseconds(300),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.Equal("resetSpd", order[^1]);
+        Assert.True(order.IndexOf("lightsOff") < order.IndexOf("stopDaemon"));
+        Assert.True(order.IndexOf("stopDaemon") < order.IndexOf("resetSpd"));
+        Assert.Equal(TimeSpan.FromMilliseconds(1200), seenBudget);
+    }
+
+    [Fact]
+    public async Task ShutdownSpdSequence_ClampsToRemainingBudgetAndSurvivesDaemonError()
+    {
+        TimeSpan? seenBudget = null;
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => throw new InvalidOperationException("daemon stuck"),
+            budget => seenBudget = budget,
+            () => TimeSpan.FromMilliseconds(3700),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.Equal(TimeSpan.FromMilliseconds(300), seenBudget);
+
+        var calledWhenExpired = false;
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => Task.CompletedTask,
+            _ => calledWhenExpired = true,
+            () => TimeSpan.FromMilliseconds(4500),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.False(calledWhenExpired);
+    }
+
+    [Fact]
+    public void SourceScan_SensorsRamSpdToolkitCallsAreGuardedBySmbusAccessGuard()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Nexus.Service.csproj")))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+
+        var sensorsDir = Path.Combine(dir!.FullName, "src", "Sensors");
+        Assert.True(Directory.Exists(sensorsDir));
+
+        var sensitive = new System.Text.RegularExpressions.Regex(
+            @"i2c_smbus_|DDR5Accessor\.IsAvailable|SMBusManager\.DetectSMBuses|new\s+SPDDetector\b",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        foreach (var file in Directory.EnumerateFiles(sensorsDir, "*.cs", SearchOption.AllDirectories))
+        {
+            var text = File.ReadAllText(file);
+            if (!sensitive.IsMatch(text))
+            {
+                continue;
+            }
+            Assert.Equal("LhmComputer.cs", Path.GetFileName(file));
+            Assert.Contains("SmbusAccessGuard.TryRun", text);
+        }
+    }
 }

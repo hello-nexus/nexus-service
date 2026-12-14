@@ -133,3 +133,39 @@ public static class SpdPageResetRunner
         }
     }
 }
+
+/// <summary>
+/// Sequences shutdown SMBus teardown so OpenRGB blanking and daemon exit finish before the final SPD page-0 reset.
+/// </summary>
+public static class ShutdownSpdSequence
+{
+    public static async Task RunAsync(
+        Task lightsOff,
+        Task fanRelease,
+        Func<Task> stopDaemon,
+        Action<TimeSpan> resetSpdPages,
+        Func<TimeSpan> elapsed,
+        TimeSpan teardownCap,
+        TimeSpan maxSpdBudget)
+    {
+        try
+        {
+            await lightsOff.ConfigureAwait(false);
+            await fanRelease.ConfigureAwait(false);
+            await stopDaemon().ConfigureAwait(false);
+        }
+        catch { }
+
+        try
+        {
+            var remaining = teardownCap - elapsed();
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+            var budget = remaining < maxSpdBudget ? remaining : maxSpdBudget;
+            resetSpdPages(budget);
+        }
+        catch { }
+    }
+}
