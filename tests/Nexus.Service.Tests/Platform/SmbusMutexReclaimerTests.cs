@@ -74,61 +74,52 @@ public class SmbusMutexReclaimerTests
     }
 
     [Fact]
-    public void Backoff_retries_held_mutex_and_succeeds_when_owner_releases()
+    public void Backoff_waits_once_for_full_budget_and_uses_wait_timeout_when_zero()
     {
-        var probes = 0;
-        var sleeps = new List<TimeSpan>();
-        var fakeElapsed = TimeSpan.Zero;
+        TimeSpan? seenBudget = null;
+        var calls = 0;
         var outcome = SmbusMutexReclaimer.ReclaimWithBackoff(
-            () => ++probes < 3 ? SmbusMutexReclaimer.Outcome.HeldByOther : SmbusMutexReclaimer.Outcome.Clean,
-            d => { sleeps.Add(d); fakeElapsed += d; },
-            () => fakeElapsed,
+            wait => { calls++; seenBudget = wait; return SmbusMutexReclaimer.Outcome.Clean; },
             TimeSpan.FromMilliseconds(1500));
 
         Assert.Equal(SmbusMutexReclaimer.Outcome.Clean, outcome);
-        Assert.Equal(3, probes);
-        Assert.Equal(new[] { TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200) }, sleeps);
-    }
+        Assert.Equal(1, calls);
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), seenBudget);
 
-    [Fact]
-    public void Backoff_bounds_total_wait_and_skips_retry_when_budget_is_zero()
-    {
-        var shutdownSleeps = 0;
+        TimeSpan? shutdownWait = null;
         var shutdownOutcome = SmbusMutexReclaimer.ReclaimWithBackoff(
-            () => SmbusMutexReclaimer.Outcome.HeldByOther,
-            _ => shutdownSleeps++,
-            () => TimeSpan.Zero,
+            wait => { shutdownWait = wait; return SmbusMutexReclaimer.Outcome.HeldByOther; },
             TimeSpan.Zero);
+
         Assert.Equal(SmbusMutexReclaimer.Outcome.HeldByOther, shutdownOutcome);
-        Assert.Equal(0, shutdownSleeps);
-
-        var sleeps = new List<TimeSpan>();
-        var fakeElapsed = TimeSpan.Zero;
-        var cappedOutcome = SmbusMutexReclaimer.ReclaimWithBackoff(
-            () => { fakeElapsed += TimeSpan.FromMilliseconds(120); return SmbusMutexReclaimer.Outcome.HeldByOther; },
-            d => { sleeps.Add(d); fakeElapsed += d; },
-            () => fakeElapsed,
-            TimeSpan.FromMilliseconds(350));
-
-        Assert.Equal(SmbusMutexReclaimer.Outcome.HeldByOther, cappedOutcome);
-        Assert.True(sleeps.Count > 0);
-        Assert.True(sleeps.Sum(s => s.TotalMilliseconds) <= 350);
+        Assert.Equal(SmbusMutexReclaimer.WaitTimeout, shutdownWait);
     }
 
     [Fact]
-    public void Backoff_stops_immediately_when_cancelled()
+    public void Single_wait_reclaim_succeeds_promptly_when_owner_releases_within_budget()
     {
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-        var sleeps = 0;
-        var outcome = SmbusMutexReclaimer.ReclaimWithBackoff(
-            () => SmbusMutexReclaimer.Outcome.HeldByOther,
-            _ => sleeps++,
-            () => TimeSpan.Zero,
-            TimeSpan.FromSeconds(5),
-            cts.Token);
+        var name = UniqueName();
+        using var held = new ManualResetEventSlim();
+        using var keep = new Mutex(false, name);
+        var owner = new Thread(() =>
+        {
+            keep.WaitOne();
+            held.Set();
+            Thread.Sleep(100);
+            keep.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+        };
+        owner.Start();
+        Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
 
-        Assert.Equal(SmbusMutexReclaimer.Outcome.HeldByOther, outcome);
-        Assert.Equal(0, sleeps);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var outcome = SmbusMutexReclaimer.Reclaim(name, TimeSpan.FromMilliseconds(1500));
+        sw.Stop();
+        owner.Join();
+
+        Assert.Equal(SmbusMutexReclaimer.Outcome.Clean, outcome);
+        Assert.True(sw.ElapsedMilliseconds < 1000);
     }
 }

@@ -5,9 +5,7 @@ namespace Nexus.Service.Platform;
 
 /// <summary>
 /// Clears an abandoned system-wide SMBus mutex. A process killed while it holds the mutex leaves it abandoned, and
-/// the next waiter that sees that state owns it. BlackSharp's WorldMutex.Lock treats the abandoned wait result as a
-/// failed lock and never unlocks, so the service thread keeps the mutex until exit and every other SMBus user, the
-/// OpenRGB child included, waits on it without a timeout. Taking and releasing it once on a thread of our own hands
+/// the next waiter that sees that state owns it. Taking and releasing it once on a thread of our own hands
 /// it back in a clean state.
 /// </summary>
 internal static class SmbusMutexReclaimer
@@ -16,13 +14,7 @@ internal static class SmbusMutexReclaimer
 
     internal static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(250);
     internal static readonly TimeSpan DefaultBackoffBudget = TimeSpan.FromMilliseconds(1500);
-    private static readonly TimeSpan[] RetryDelays =
-    [
-        TimeSpan.FromMilliseconds(100),
-        TimeSpan.FromMilliseconds(200),
-        TimeSpan.FromMilliseconds(400),
-    ];
-    private static readonly TimeSpan JoinTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan JoinMargin = TimeSpan.FromMilliseconds(750);
 
     internal enum Outcome
     {
@@ -35,52 +27,22 @@ internal static class SmbusMutexReclaimer
     }
 
     /// <summary>Windows only: the mutex belongs to the Windows SMBus driver stack.</summary>
-    public static Outcome Reclaim(string reason)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return Outcome.NotApplicable;
-        }
-        var outcome = Reclaim(MutexName, WaitTimeout);
-        if (outcome == Outcome.Reclaimed)
-        {
-            ServiceLog.Warn($"[smbus] reclaimed an abandoned SMBus mutex ({reason})");
-        }
-        else if (outcome is Outcome.HeldByOther or Outcome.Failed)
-        {
-            ServiceLog.Info($"[smbus] mutex not reclaimed ({reason}): {outcome}");
-        }
-        return outcome;
-    }
+    public static Outcome Reclaim(string reason) =>
+        ReclaimWithBackoff(reason, maxTotalWait: TimeSpan.Zero);
 
     /// <summary>
-    /// Reclaims the mutex and, when HeldByOther, backs off and retries within <paramref name="maxTotalWait"/>
-    /// so resume/spawn does not immediately race an active SMBus user. Pass TimeSpan.Zero on shutdown paths.
+    /// Waits up to <paramref name="maxTotalWait"/> in a single WaitOne (at least <see cref="WaitTimeout"/>)
+    /// so resume/spawn waits cleanly for an active SMBus user to release without sleeping between probes
+    /// or overshooting the budget. Pass TimeSpan.Zero on shutdown paths.
     /// </summary>
-    public static Outcome ReclaimWithBackoff(string reason, TimeSpan? maxTotalWait = null, CancellationToken ct = default)
+    public static Outcome ReclaimWithBackoff(string reason, TimeSpan? maxTotalWait = null)
     {
         if (!OperatingSystem.IsWindows())
         {
             return Outcome.NotApplicable;
         }
         var budget = maxTotalWait ?? DefaultBackoffBudget;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var outcome = ReclaimWithBackoff(
-            () => Reclaim(MutexName, WaitTimeout),
-            delay =>
-            {
-                if (ct.CanBeCanceled)
-                {
-                    ct.WaitHandle.WaitOne(delay);
-                }
-                else
-                {
-                    Thread.Sleep(delay);
-                }
-            },
-            () => sw.Elapsed,
-            budget,
-            ct);
+        var outcome = ReclaimWithBackoff(wait => Reclaim(MutexName, wait), budget);
 
         if (outcome == Outcome.Reclaimed)
         {
@@ -93,39 +55,10 @@ internal static class SmbusMutexReclaimer
         return outcome;
     }
 
-    internal static Outcome ReclaimWithBackoff(
-        Func<Outcome> probe,
-        Action<TimeSpan> sleep,
-        Func<TimeSpan> elapsed,
-        TimeSpan maxTotalWait,
-        CancellationToken ct = default)
+    internal static Outcome ReclaimWithBackoff(Func<TimeSpan, Outcome> waitForBudget, TimeSpan maxTotalWait)
     {
-        var outcome = probe();
-        if (outcome != Outcome.HeldByOther || maxTotalWait <= TimeSpan.Zero || ct.IsCancellationRequested)
-        {
-            return outcome;
-        }
-
-        for (var attempt = 0; attempt < RetryDelays.Length; attempt++)
-        {
-            var remaining = maxTotalWait - elapsed();
-            if (remaining <= TimeSpan.Zero || ct.IsCancellationRequested)
-            {
-                break;
-            }
-            var delay = RetryDelays[attempt] < remaining ? RetryDelays[attempt] : remaining;
-            sleep(delay);
-            if (ct.IsCancellationRequested)
-            {
-                break;
-            }
-            outcome = probe();
-            if (outcome != Outcome.HeldByOther)
-            {
-                return outcome;
-            }
-        }
-        return outcome;
+        var effectiveWait = maxTotalWait > WaitTimeout ? maxTotalWait : WaitTimeout;
+        return waitForBudget(effectiveWait);
     }
 
     // Mutex ownership is per thread, so wait and release must happen on the same one, and not on a pool thread.
@@ -138,7 +71,8 @@ internal static class SmbusMutexReclaimer
             Name = "smbus-mutex-reclaim",
         };
         worker.Start();
-        return worker.Join(JoinTimeout) ? outcome : Outcome.Failed;
+        var joinTimeout = waitTimeout + JoinMargin;
+        return worker.Join(joinTimeout) ? outcome : Outcome.Failed;
     }
 
     private static Outcome ReclaimOnThisThread(string name, TimeSpan waitTimeout)
@@ -167,8 +101,9 @@ internal static class SmbusMutexReclaimer
                 {
                     mutex.ReleaseMutex();
                 }
-                catch (ApplicationException)
+                catch (ApplicationException ex)
                 {
+                    ServiceLog.Warn($"[smbus] mutex release failed: {ex.Message}");
                     return Outcome.Failed;
                 }
                 return abandoned ? Outcome.Reclaimed : Outcome.Clean;

@@ -671,6 +671,15 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
 
+        if (_disposed || IsRunning)
+        {
+            return;
+        }
+
+        // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
+        CleanupOrphans();
+        SmbusMutexReclaimer.ReclaimWithBackoff("before OpenRGB spawn");
+
         lock (_lock)
         {
             if (_disposed)
@@ -684,9 +693,6 @@ public sealed class OpenRgbProcessManager : IDisposable
             }
 
             CleanupProcessLocked();
-            CleanupOrphans();
-            // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
-            SmbusMutexReclaimer.ReclaimWithBackoff("before OpenRGB spawn");
 
             // Use a service-owned config directory so we don't collide with any
             // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
@@ -979,9 +985,8 @@ public sealed class OpenRgbProcessManager : IDisposable
                 if (_proc.WaitForExit((int)PostKillWait.TotalMilliseconds))
                 {
                     ServiceLog.Info($"[openrgb-proc] killed pid={pid}");
-                    SmbusMutexReclaimer.ReclaimWithBackoff(
-                        "after OpenRGB kill",
-                        maxTotalWait: _disposed ? TimeSpan.Zero : TimeSpan.FromMilliseconds(1000));
+                    // Runs under _lock and during StopDaemonAsync shutdown; keep to a single bounded WaitTimeout.
+                    SmbusMutexReclaimer.ReclaimWithBackoff("after OpenRGB kill", maxTotalWait: TimeSpan.Zero);
                 }
                 else
                 {
