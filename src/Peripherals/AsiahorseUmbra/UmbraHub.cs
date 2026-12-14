@@ -94,7 +94,7 @@ public sealed class UmbraHub : IDisposable
                 LogConnectFailure("info-decode", $"raw={Convert.ToHexString(infoReply)}");
                 return false;
             }
-            if (_productId == UmbraProtocol.ProductIdV2 && info.ModelCode != UmbraProtocol.ModelCode)
+            if (info.ModelCode != UmbraProtocol.ModelCode)
             {
                 if (_rejectedModel != info.ModelCode)
                 {

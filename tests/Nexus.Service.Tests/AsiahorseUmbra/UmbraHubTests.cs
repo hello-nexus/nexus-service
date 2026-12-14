@@ -354,9 +354,21 @@ public class UmbraHubTests
     [InlineData(1)]
     [InlineData(4)]
     [InlineData(10)]
-    public void Connect_accepts_any_model_code_for_fe05(int modelCode)
+    public void Connect_refuses_a_wrong_model_code_for_fe05(int modelCode)
     {
         var fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1) { ModelCode = modelCode };
+        using var hub = new UmbraHub();
+        hub.Attach(fake);
+
+        Assert.False(hub.Connect());
+        Assert.False(hub.IsConnected);
+        Assert.Equal(0, hub.ConnectEpoch);
+    }
+
+    [Fact]
+    public void Connect_accepts_fe05_with_the_supported_model_code()
+    {
+        var fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1) { ModelCode = UmbraProtocol.ModelCode };
         using var hub = new UmbraHub();
         hub.Attach(fake);
 

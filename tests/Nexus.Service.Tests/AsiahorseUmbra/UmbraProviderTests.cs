@@ -388,7 +388,6 @@ public class UmbraProviderTests
         Assert.Equal(new byte[] { 0x52, 0x42, 0x07, 0x00, 0xFB, 0x44, 0xDA }, v1Fake.Writes[1][..7]);
         Assert.Equal(new byte[] { 0x52, 0x42, 0x07, 0x00, 0x08, 0x00, 0xA3 }, v1Fake.Writes[2][..7]);
 
-        // Verify V2 produces byte-identical frames for the exact same operations.
         var v2Store = new InMemoryConfigStore();
         using var v2Hub = new UmbraHub();
         var v2Fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV2);

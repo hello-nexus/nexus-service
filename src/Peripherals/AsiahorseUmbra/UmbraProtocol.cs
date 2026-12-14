@@ -13,7 +13,7 @@ internal static class UmbraProtocol
     public const int ProductIdV1 = 0xFE05;
     public static readonly int[] ProductIds = { ProductIdV2, ProductIdV1 };
     public const int FrameLength = 64;
-    // Both V2 (FE04) and V1 (FE05) report ModelCode 5 in their 00 info reply.
+    // Both supported models report this code in their info reply.
     public const int ModelCode = 5;
     public const int PortCount = 10;
     public const int MaxLedCount = 120;
@@ -23,7 +23,7 @@ internal static class UmbraProtocol
     public static bool IsSupportedProductId(int productId) =>
         productId == ProductIdV2 || productId == ProductIdV1;
 
-    // Both V2 (FE04) and V1 (FE05) support continuous 0..100% PWM duty (FB) and MB sync (08).
+    // Both supported models accept fan duty and motherboard sync writes.
     public static bool SupportsCooling(int productId) => IsSupportedProductId(productId);
 
     public static string ModelNameFor(int productId) => productId switch
