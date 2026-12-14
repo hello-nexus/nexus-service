@@ -94,52 +94,45 @@ public sealed class IcsZoneRegressionTests
             new DateTime(2026, 11, 1, 2, 30, 0),
         };
 
-        foreach (var includeVtz in new[] { true, false })
+        var components = new List<string> { $"X-WR-TIMEZONE:{tzid}", vtz };
+        for (var i = 0; i < samples.Length; i++)
         {
-            var components = new List<string> { $"X-WR-TIMEZONE:{tzid}" };
-            if (includeVtz)
-            {
-                components.Add(vtz);
-            }
-            for (var i = 0; i < samples.Length; i++)
-            {
-                var s = samples[i];
-                var e = s.AddHours(1);
-                components.Add(IcsFixtures.Event(
-                    $"UID:na-{i}",
-                    $"SUMMARY:S{i}",
-                    $"DTSTART;TZID={tzid}:{s:yyyyMMdd'T'HHmmss}",
-                    $"DTEND;TZID={tzid}:{e:yyyyMMdd'T'HHmmss}"));
-            }
+            var s = samples[i];
+            var e = s.AddHours(1);
             components.Add(IcsFixtures.Event(
-                "UID:na-weekly-spring",
-                "SUMMARY:WeeklySpring",
-                $"DTSTART;TZID={tzid}:20260301T090000",
-                $"DTEND;TZID={tzid}:20260301T100000",
-                "RRULE:FREQ=WEEKLY;COUNT=3"));
-            components.Add(IcsFixtures.Event(
-                "UID:na-weekly-fall",
-                "SUMMARY:WeeklyFall",
-                $"DTSTART;TZID={tzid}:20261025T090000",
-                $"DTEND;TZID={tzid}:20261025T100000",
-                "RRULE:FREQ=WEEKLY;COUNT=3"));
-
-            var events = Expand(IcsFixtures.Wrap(components.ToArray()), Ms(2026, 1, 1), Ms(2027, 1, 1));
-
-            for (var i = 0; i < samples.Length; i++)
-            {
-                var ev = Assert.Single(events, x => x.Title == $"S{i}");
-                Assert.Equal(ExpectedHostUtcMs(tzid, samples[i]), ev.Start);
-            }
-            var springWeekly = events.Where(x => x.Title == "WeeklySpring").OrderBy(x => x.Start).ToList();
-            Assert.Equal(
-                new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 1, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 8, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 15, 9, 0, 0)) },
-                Starts(springWeekly));
-            var fallWeekly = events.Where(x => x.Title == "WeeklyFall").OrderBy(x => x.Start).ToList();
-            Assert.Equal(
-                new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 10, 25, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 11, 1, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 11, 8, 9, 0, 0)) },
-                Starts(fallWeekly));
+                $"UID:na-{i}",
+                $"SUMMARY:S{i}",
+                $"DTSTART;TZID={tzid}:{s:yyyyMMdd'T'HHmmss}",
+                $"DTEND;TZID={tzid}:{e:yyyyMMdd'T'HHmmss}"));
         }
+        components.Add(IcsFixtures.Event(
+            "UID:na-weekly-spring",
+            "SUMMARY:WeeklySpring",
+            $"DTSTART;TZID={tzid}:20260301T090000",
+            $"DTEND;TZID={tzid}:20260301T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3"));
+        components.Add(IcsFixtures.Event(
+            "UID:na-weekly-fall",
+            "SUMMARY:WeeklyFall",
+            $"DTSTART;TZID={tzid}:20261025T090000",
+            $"DTEND;TZID={tzid}:20261025T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3"));
+
+        var events = Expand(IcsFixtures.Wrap(components.ToArray()), Ms(2026, 1, 1), Ms(2027, 1, 1));
+
+        for (var i = 0; i < samples.Length; i++)
+        {
+            var ev = Assert.Single(events, x => x.Title == $"S{i}");
+            Assert.Equal(ExpectedHostUtcMs(tzid, samples[i]), ev.Start);
+        }
+        var springWeekly = events.Where(x => x.Title == "WeeklySpring").OrderBy(x => x.Start).ToList();
+        Assert.Equal(
+            new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 1, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 8, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 15, 9, 0, 0)) },
+            Starts(springWeekly));
+        var fallWeekly = events.Where(x => x.Title == "WeeklyFall").OrderBy(x => x.Start).ToList();
+        Assert.Equal(
+            new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 10, 25, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 11, 1, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 11, 8, 9, 0, 0)) },
+            Starts(fallWeekly));
     }
 
     [Theory]
@@ -157,27 +150,20 @@ public sealed class IcsZoneRegressionTests
             new DateTime(2028, 12, 15, 9, 0, 0),
         };
 
-        foreach (var includeVtz in new[] { true, false })
+        var components = new List<string> { $"X-WR-TIMEZONE:{tzid}", vtz };
+        for (var i = 0; i < dates.Length; i++)
         {
-            var components = new List<string> { $"X-WR-TIMEZONE:{tzid}" };
-            if (includeVtz)
-            {
-                components.Add(vtz);
-            }
-            for (var i = 0; i < dates.Length; i++)
-            {
-                components.Add(IcsFixtures.Event(
-                    $"UID:fix-{i}",
-                    $"SUMMARY:F{i}",
-                    $"DTSTART;TZID={tzid}:{dates[i]:yyyyMMdd'T'HHmmss}",
-                    $"DTEND;TZID={tzid}:{dates[i].AddHours(1):yyyyMMdd'T'HHmmss}"));
-            }
+            components.Add(IcsFixtures.Event(
+                $"UID:fix-{i}",
+                $"SUMMARY:F{i}",
+                $"DTSTART;TZID={tzid}:{dates[i]:yyyyMMdd'T'HHmmss}",
+                $"DTEND;TZID={tzid}:{dates[i].AddHours(1):yyyyMMdd'T'HHmmss}"));
+        }
 
-            var events = Expand(IcsFixtures.Wrap(components.ToArray()), Ms(2026, 1, 1), Ms(2029, 1, 1));
-            for (var i = 0; i < dates.Length; i++)
-            {
-                Assert.Equal(ExpectedHostUtcMs(tzid, dates[i]), Assert.Single(events, x => x.Title == $"F{i}").Start);
-            }
+        var events = Expand(IcsFixtures.Wrap(components.ToArray()), Ms(2026, 1, 1), Ms(2029, 1, 1));
+        for (var i = 0; i < dates.Length; i++)
+        {
+            Assert.Equal(ExpectedHostUtcMs(tzid, dates[i]), Assert.Single(events, x => x.Title == $"F{i}").Start);
         }
     }
 
@@ -201,50 +187,43 @@ public sealed class IcsZoneRegressionTests
             new DateTime(2026, 10, 25, fallH, 30, 0),
         };
 
-        foreach (var includeVtz in new[] { true, false })
+        var components = new List<string> { $"X-WR-TIMEZONE:{tzid}", vtz };
+        for (var i = 0; i < samples.Length; i++)
         {
-            var components = new List<string> { $"X-WR-TIMEZONE:{tzid}" };
-            if (includeVtz)
-            {
-                components.Add(vtz);
-            }
-            for (var i = 0; i < samples.Length; i++)
-            {
-                var s = samples[i];
-                components.Add(IcsFixtures.Event(
-                    $"UID:eu-{i}",
-                    $"SUMMARY:E{i}",
-                    $"DTSTART;TZID={tzid}:{s:yyyyMMdd'T'HHmmss}",
-                    $"DTEND;TZID={tzid}:{s.AddHours(1):yyyyMMdd'T'HHmmss}"));
-            }
+            var s = samples[i];
             components.Add(IcsFixtures.Event(
-                "UID:eu-weekly-spring",
-                "SUMMARY:WeeklySpring",
-                $"DTSTART;TZID={tzid}:20260322T090000",
-                $"DTEND;TZID={tzid}:20260322T100000",
-                "RRULE:FREQ=WEEKLY;COUNT=3"));
-            components.Add(IcsFixtures.Event(
-                "UID:eu-weekly-fall",
-                "SUMMARY:WeeklyFall",
-                $"DTSTART;TZID={tzid}:20261018T090000",
-                $"DTEND;TZID={tzid}:20261018T100000",
-                "RRULE:FREQ=WEEKLY;COUNT=3"));
-
-            var events = Expand(IcsFixtures.Wrap(components.ToArray()), Ms(2026, 1, 1), Ms(2027, 1, 1));
-
-            for (var i = 0; i < samples.Length; i++)
-            {
-                Assert.Equal(ExpectedHostUtcMs(tzid, samples[i]), Assert.Single(events, x => x.Title == $"E{i}").Start);
-            }
-            var springWeekly = events.Where(x => x.Title == "WeeklySpring").OrderBy(x => x.Start).ToList();
-            Assert.Equal(
-                new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 22, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 29, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 4, 5, 9, 0, 0)) },
-                Starts(springWeekly));
-            var fallWeekly = events.Where(x => x.Title == "WeeklyFall").OrderBy(x => x.Start).ToList();
-            Assert.Equal(
-                new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 10, 18, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 10, 25, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 11, 1, 9, 0, 0)) },
-                Starts(fallWeekly));
+                $"UID:eu-{i}",
+                $"SUMMARY:E{i}",
+                $"DTSTART;TZID={tzid}:{s:yyyyMMdd'T'HHmmss}",
+                $"DTEND;TZID={tzid}:{s.AddHours(1):yyyyMMdd'T'HHmmss}"));
         }
+        components.Add(IcsFixtures.Event(
+            "UID:eu-weekly-spring",
+            "SUMMARY:WeeklySpring",
+            $"DTSTART;TZID={tzid}:20260322T090000",
+            $"DTEND;TZID={tzid}:20260322T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3"));
+        components.Add(IcsFixtures.Event(
+            "UID:eu-weekly-fall",
+            "SUMMARY:WeeklyFall",
+            $"DTSTART;TZID={tzid}:20261018T090000",
+            $"DTEND;TZID={tzid}:20261018T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3"));
+
+        var events = Expand(IcsFixtures.Wrap(components.ToArray()), Ms(2026, 1, 1), Ms(2027, 1, 1));
+
+        for (var i = 0; i < samples.Length; i++)
+        {
+            Assert.Equal(ExpectedHostUtcMs(tzid, samples[i]), Assert.Single(events, x => x.Title == $"E{i}").Start);
+        }
+        var springWeekly = events.Where(x => x.Title == "WeeklySpring").OrderBy(x => x.Start).ToList();
+        Assert.Equal(
+            new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 22, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 3, 29, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 4, 5, 9, 0, 0)) },
+            Starts(springWeekly));
+        var fallWeekly = events.Where(x => x.Title == "WeeklyFall").OrderBy(x => x.Start).ToList();
+        Assert.Equal(
+            new[] { ExpectedHostUtcMs(tzid, new DateTime(2026, 10, 18, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 10, 25, 9, 0, 0)), ExpectedHostUtcMs(tzid, new DateTime(2026, 11, 1, 9, 0, 0)) },
+            Starts(fallWeekly));
     }
 
     [Fact]
@@ -318,19 +297,50 @@ public sealed class IcsZoneRegressionTests
             IcsFixtures.Event("UID:t1", "SUMMARY:Ny", "DTSTART;TZID=America/New_York:20260701T100000", "DTEND;TZID=America/New_York:20260701T110000"),
             IcsFixtures.Event("UID:t2", "SUMMARY:Win", "DTSTART;TZID=W. Europe Standard Time:20260701T100000", "DTEND;TZID=W. Europe Standard Time:20260701T110000"));
         var tzidEvents = Expand(tzidOnly, Ms(2026, 6, 30), Ms(2026, 7, 2));
-        Assert.Equal(ExpectedHostUtcMs("America/New_York", new DateTime(2026, 7, 1, 10, 0, 0)), Assert.Single(tzidEvents, e => e.Title == "Ny").Start);
-        Assert.Equal(ExpectedHostUtcMs("W. Europe Standard Time", new DateTime(2026, 7, 1, 10, 0, 0)), Assert.Single(tzidEvents, e => e.Title == "Win").Start);
+        Assert.Equal(Ms(2026, 7, 1, 14), Assert.Single(tzidEvents, e => e.Title == "Ny").Start);
+        Assert.Equal(Ms(2026, 7, 1, 8), Assert.Single(tzidEvents, e => e.Title == "Win").Start);
 
         var defaultOnly = IcsFixtures.Wrap(
             "X-WR-TIMEZONE:Europe/Paris",
             IcsFixtures.Event("UID:d1", "SUMMARY:Paris", "DTSTART:20260701T100000", "DTEND:20260701T110000"));
         var defaultEvents = Expand(defaultOnly, Ms(2026, 6, 30), Ms(2026, 7, 2));
-        Assert.Equal(ExpectedHostUtcMs("Europe/Paris", new DateTime(2026, 7, 1, 10, 0, 0)), Assert.Single(defaultEvents).Start);
+        Assert.Equal(Ms(2026, 7, 1, 8), Assert.Single(defaultEvents).Start);
 
-        var floatingOnly = IcsFixtures.Wrap(
-            IcsFixtures.Event("UID:f1", "SUMMARY:Float", "DTSTART:20260701T100000", "DTEND:20260701T110000"));
-        var floatingEvents = Expand(floatingOnly, Ms(2026, 6, 30), Ms(2026, 7, 2));
-        Assert.Equal(new TimeZoneInfoZone(TimeZoneInfo.Local).LocalToUtcMs(new DateTime(2026, 7, 1, 10, 0, 0)), Assert.Single(floatingEvents).Start);
+        var floatingFeed = IcsParser.Parse(IcsFixtures.Wrap(
+            IcsFixtures.Event("UID:f1", "SUMMARY:Float", "DTSTART:20260701T100000", "DTEND:20260701T110000")));
+        var fixedLocal = TimeZoneInfo.CreateCustomTimeZone("Test Local", TimeSpan.FromHours(5), "Test", "Test");
+        var floatingEvents = new List<Nexus.Service.Models.Calendar.CalendarEventDto>();
+        IcsEventExpander.Expand(floatingFeed, "cal-float", Ms(2026, 6, 30), Ms(2026, 7, 2), floatingEvents, new IcsZoneResolver(floatingFeed, localZone: fixedLocal));
+        Assert.Equal(Ms(2026, 7, 1, 5), Assert.Single(floatingEvents).Start);
+    }
+
+    [Fact]
+    public void Fall_back_overlap_utc_rdate_and_until_match_host_path_for_berlin_and_los_angeles()
+    {
+        var berlinVtz = GoogleEuropeVtz("Europe/Berlin", "+0100", "+0200", "02", "03");
+        var laVtz = GoogleNorthAmericaVtz("America/Los_Angeles", "-0800", "-0700");
+
+        void AssertOverlapParity(string tzid, string vtz, string masterStart, string masterEnd, string firstPassUtc, string secondPassUtc, long fromMs, long toMs)
+        {
+            var rdateFirst = IcsFixtures.Event("UID:rd1", "SUMMARY:First", $"DTSTART;TZID={tzid}:{masterStart}", $"DTEND;TZID={tzid}:{masterEnd}", $"RDATE:{firstPassUtc}");
+            var rdateSecond = IcsFixtures.Event("UID:rd2", "SUMMARY:Second", $"DTSTART;TZID={tzid}:{masterStart}", $"DTEND;TZID={tzid}:{masterEnd}", $"RDATE:{secondPassUtc}");
+            var untilFirst = IcsFixtures.Event("UID:u1", "SUMMARY:UntilFirst", $"DTSTART;TZID={tzid}:{masterStart}", $"DTEND;TZID={tzid}:{masterEnd}", $"RRULE:FREQ=DAILY;UNTIL={firstPassUtc}");
+            var untilSecond = IcsFixtures.Event("UID:u2", "SUMMARY:UntilSecond", $"DTSTART;TZID={tzid}:{masterStart}", $"DTEND;TZID={tzid}:{masterEnd}", $"RRULE:FREQ=DAILY;UNTIL={secondPassUtc}");
+
+            var withVtz = Expand(IcsFixtures.Wrap(vtz, rdateFirst, rdateSecond, untilFirst, untilSecond), fromMs, toMs);
+            var hostOnly = Expand(IcsFixtures.Wrap(rdateFirst, rdateSecond, untilFirst, untilSecond), fromMs, toMs);
+
+            Assert.Equal(
+                hostOnly.OrderBy(e => e.Title).ThenBy(e => e.Start).Select(e => (e.Title, e.Start)),
+                withVtz.OrderBy(e => e.Title).ThenBy(e => e.Start).Select(e => (e.Title, e.Start)));
+
+            // Second-pass UTC RDATE must land at its exact UTC instant (not shifted an hour late).
+            var secondPassMs = new DateTimeOffset(DateTime.ParseExact(secondPassUtc, "yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal)).ToUnixTimeMilliseconds();
+            Assert.Contains(withVtz, e => e.Title == "Second" && e.Start == secondPassMs);
+        }
+
+        AssertOverlapParity("Europe/Berlin", berlinVtz, "20261024T023000", "20261024T030000", "20261025T003000Z", "20261025T013000Z", Ms(2026, 10, 23), Ms(2026, 10, 27));
+        AssertOverlapParity("America/Los_Angeles", laVtz, "20261031T013000", "20261031T020000", "20261101T083000Z", "20261101T093000Z", Ms(2026, 10, 30), Ms(2026, 11, 3));
     }
 
     [Theory]

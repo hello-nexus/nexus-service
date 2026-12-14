@@ -395,13 +395,18 @@ public sealed class IcsZoneTests
         var feed = IcsParser.Parse(IcsFixtures.Wrap(IcsFixtures.CustomZone));
         var zone = new IcsZoneResolver(feed, findSystemZone: _ => null).Resolve("Nexus Test Zone");
 
-        // Spring-forward gap: wall time inside the skipped hour shifts forward by the transition delta.
+        // Spring-forward gap: wall time inside the skipped hour shifts forward by the transition delta,
+        // and an instant just before the gap maps to the pre-transition wall time.
         Assert.Equal(Ms(2026, 3, 29, 1, 30), zone.LocalToUtcMs(new DateTime(2026, 3, 29, 2, 30, 0)));
+        Assert.Equal(new DateTime(2026, 3, 29, 1, 30, 0), zone.UtcMsToLocal(Ms(2026, 3, 29, 0, 30)));
 
         // Fall-back overlap: wall time inside the repeated hour resolves to the standard offset
-        // (matching TimeZoneInfo) and times after the transition stay on the standard offset.
+        // (matching TimeZoneInfo), both UTC passes map back to the repeated wall time, and times
+        // after the transition stay on the standard offset.
         var fallBackUtc = zone.LocalToUtcMs(new DateTime(2026, 10, 25, 2, 30, 0));
         Assert.Equal(Ms(2026, 10, 25, 1, 30), fallBackUtc);
+        Assert.Equal(new DateTime(2026, 10, 25, 2, 30, 0), zone.UtcMsToLocal(Ms(2026, 10, 25, 0, 30)));
+        Assert.Equal(new DateTime(2026, 10, 25, 2, 30, 0), zone.UtcMsToLocal(fallBackUtc));
         Assert.Equal(Ms(2026, 10, 25, 2, 30), zone.LocalToUtcMs(new DateTime(2026, 10, 25, 3, 30, 0)));
     }
 }

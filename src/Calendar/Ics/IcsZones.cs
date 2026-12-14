@@ -96,11 +96,13 @@ internal sealed class VTimeZoneZone : IIcsZone
     public DateTime UtcMsToLocal(long utcMs)
     {
         var utc = DateTimeOffset.FromUnixTimeMilliseconds(utcMs).UtcDateTime;
-        // The offset in effect for the instant: try the offsets this zone uses and keep the one that round-trips.
+        // The offset in effect for the instant: try the offsets this zone uses and keep the one
+        // that maps back to this instant (including both passes of a fall-back overlap, while
+        // rejecting wall times inside a spring-forward gap).
         foreach (var offset in CandidateOffsets(utc.Year))
         {
             var local = utc.AddSeconds(offset);
-            if (OffsetForLocal(local) == offset)
+            if (OffsetForConversion(local) == offset || (FallBackOverlapOffset(local) is not null && OffsetForLocal(local) == offset))
             {
                 return DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
             }
