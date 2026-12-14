@@ -36,7 +36,6 @@ public class OpenRgbStartGateTests : IDisposable
         var fakeExe = Path.Combine(_dir, "openrgb-headless");
         File.WriteAllText(fakeExe, "");
 
-        using var manager = new OpenRgbProcessManager(fakeExe);
         using var inReclaim = new ManualResetEventSlim();
         using var releaseReclaim = new ManualResetEventSlim();
 
@@ -44,18 +43,21 @@ public class OpenRgbStartGateTests : IDisposable
         var reclaimCalls = 0;
         var spawnCalls = 0;
 
-        manager.CleanupOrphansForTest = () => Interlocked.Increment(ref cleanupCalls);
-        manager.ReclaimBeforeSpawnForTest = () =>
-        {
-            Interlocked.Increment(ref reclaimCalls);
-            inReclaim.Set();
-            Assert.True(releaseReclaim.Wait(TimeSpan.FromSeconds(5)));
-        };
-        manager.SpawnForTest = () =>
-        {
-            Interlocked.Increment(ref spawnCalls);
-            return SpawnDummyChild();
-        };
+        var strategy = new OpenRgbProcessManager.StartStrategy(
+            CleanupOrphans: () => Interlocked.Increment(ref cleanupCalls),
+            ReclaimBeforeSpawn: () =>
+            {
+                Interlocked.Increment(ref reclaimCalls);
+                inReclaim.Set();
+                Assert.True(releaseReclaim.Wait(TimeSpan.FromSeconds(5)));
+            },
+            Spawn: () =>
+            {
+                Interlocked.Increment(ref spawnCalls);
+                return SpawnDummyChild();
+            });
+
+        using var manager = new OpenRgbProcessManager(fakeExe, store: null, gate: null, giveUpOnLoaderFailures: null, testStartStrategy: strategy);
 
         var first = Task.Run(() => manager.Start());
         Assert.True(inReclaim.Wait(TimeSpan.FromSeconds(5)));
@@ -80,6 +82,53 @@ public class OpenRgbStartGateTests : IDisposable
 
         Assert.Equal(1, Volatile.Read(ref cleanupCalls));
         Assert.Equal(1, Volatile.Read(ref reclaimCalls));
+        Assert.Equal(1, Volatile.Read(ref spawnCalls));
+        Assert.True(manager.IsRunning);
+    }
+
+    [Fact]
+    public async Task Stop_during_gated_Start_aborts_spawn_without_wedging_later_starts()
+    {
+        var fakeExe = Path.Combine(_dir, "openrgb-headless");
+        File.WriteAllText(fakeExe, "");
+
+        using var inReclaim = new ManualResetEventSlim();
+        using var releaseReclaim = new ManualResetEventSlim();
+
+        var spawnCalls = 0;
+        var gateReclaim = 1;
+
+        var strategy = new OpenRgbProcessManager.StartStrategy(
+            CleanupOrphans: () => { },
+            ReclaimBeforeSpawn: () =>
+            {
+                if (Interlocked.Exchange(ref gateReclaim, 0) == 1)
+                {
+                    inReclaim.Set();
+                    Assert.True(releaseReclaim.Wait(TimeSpan.FromSeconds(5)));
+                }
+            },
+            Spawn: () =>
+            {
+                Interlocked.Increment(ref spawnCalls);
+                return SpawnDummyChild();
+            });
+
+        using var manager = new OpenRgbProcessManager(fakeExe, store: null, gate: null, giveUpOnLoaderFailures: null, testStartStrategy: strategy);
+
+        var startTask = Task.Run(() => manager.Start());
+        Assert.True(inReclaim.Wait(TimeSpan.FromSeconds(5)));
+
+        // Stop must not block on _startGate, and must abort the in-flight Start before it spawns.
+        manager.Stop();
+        releaseReclaim.Set();
+        await startTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, Volatile.Read(ref spawnCalls));
+        Assert.False(manager.IsRunning);
+
+        // A later Start with no intervening Stop proceeds normally.
+        manager.Start();
         Assert.Equal(1, Volatile.Read(ref spawnCalls));
         Assert.True(manager.IsRunning);
     }
