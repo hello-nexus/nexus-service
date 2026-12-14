@@ -32,6 +32,7 @@ public partial class PersistedCopySiteTests
         "src/Deck/RecentAppsService.cs:RecentApp",
         "src/Lifecycle/FeatureReconciler.cs:FeaturesSettings",
         "src/Lighting/LightingPresetLooks.cs:LightingPresetLook",
+        "src/Lighting/LightingPresetLooks.cs:AnimateEffectState",
         "src/Lighting/Mappings/HyteChainArtifacts.cs:MappingArtifact",
         "src/Lighting/PinMigration.cs:DevicePin",
         "src/Lighting/Rgb/OpenRgbDetectorExclusions.cs:OpenRgbDetectorExclusion",

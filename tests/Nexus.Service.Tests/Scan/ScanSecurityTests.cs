@@ -461,10 +461,11 @@ public sealed class ScanSecurityTests : IDisposable
     [Fact]
     public void Usage_facts_use_the_real_last_seen_time_and_leave_unrecorded_apps_unknown()
     {
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // The clock and the history retention are both fixed: retention is a process-wide setting other tests change while this runs.
+        var now = 1_800_000_000_000L;
         var apps = new RecordingApps { OldSeenFrom = (now / 1000) - (45 * 86_400L) };
 
-        var facts = new ScanFactsSource(() => Array.Empty<string>(), () => Array.Empty<string>(), null, apps).Read(now);
+        var facts = new ScanFactsSource(() => Array.Empty<string>(), () => Array.Empty<string>(), null, apps, () => 90).Read(now);
 
         Assert.Equal(now, facts.Seen["recent"].LastMs);
         Assert.Equal(ScanFactsSource.RecentDays, facts.Seen["recent"].Days30);

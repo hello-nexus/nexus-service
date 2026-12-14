@@ -17,10 +17,13 @@ public sealed class ScanFactsSource : IScanFactsSource
     private readonly Func<IReadOnlyList<string>> _gameStores;
     private readonly IScreenTimeStore? _screenTime;
     private readonly IAppUsageHistoryStore? _apps;
+    private readonly Func<int> _retentionDays;
 
     public ScanFactsSource(
-        Func<IReadOnlyList<string>> detectedDevices, Func<IReadOnlyList<string>> gameStores, IScreenTimeStore? screenTime, IAppUsageHistoryStore? apps)
+        Func<IReadOnlyList<string>> detectedDevices, Func<IReadOnlyList<string>> gameStores, IScreenTimeStore? screenTime, IAppUsageHistoryStore? apps,
+        Func<int>? retentionDays = null)
     {
+        _retentionDays = retentionDays ?? (() => MetricsHistory.RetentionDays);
         _detectedDevices = detectedDevices;
         _gameStores = gameStores;
         _screenTime = screenTime;
@@ -122,7 +125,7 @@ public sealed class ScanFactsSource : IScanFactsSource
             var to = nowSec - (day * 86_400L);
             Scan(to - 86_400, to, countDay: true);
         }
-        var weeks = Math.Max(0, (MetricsHistory.RetentionDays - RecentDays) / 7);
+        var weeks = Math.Max(0, (_retentionDays() - RecentDays) / 7);
         for (var week = 0; week < weeks; week++)
         {
             var to = nowSec - (RecentDays * 86_400L) - (week * 7 * 86_400L);
