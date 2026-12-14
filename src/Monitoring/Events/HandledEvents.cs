@@ -30,6 +30,7 @@ public static class HandledEventKinds
     public const string SettingsRescued = "auto.settings-rescued";
     public const string Updated = "auto.updated";
     public const string Alert = "auto.alert";
+    public const string ScanChecked = "auto.scan-checked";
 }
 
 /// <summary>Writes automatic-action events into the monitoring event store.

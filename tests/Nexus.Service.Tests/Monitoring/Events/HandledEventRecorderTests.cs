@@ -111,7 +111,7 @@ public class HandledEventRecorderTests
             .Select(f => (string)f.GetRawConstantValue()!)
             .ToList();
 
-        Assert.Equal(20, kinds.Count);
+        Assert.Equal(21, kinds.Count);
         Assert.All(kinds, k => Assert.StartsWith("auto.", k));
         Assert.Equal(kinds.Count, kinds.Distinct().Count());
     }

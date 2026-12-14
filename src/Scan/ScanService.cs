@@ -10,6 +10,8 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Scan;
 
 /// <summary>Runs scans single-flight off the request path, keeps the findings current and performs the two confirmed actions.</summary>
+public readonly record struct ScanCheckSummary(int Items, int New, int Recommended);
+
 public sealed partial class ScanService
 {
     /// <summary>The api accepts this many items per request and splits them into chunks it asks the model about at once, so one request is faster than several in a row.</summary>
@@ -57,6 +59,31 @@ public sealed partial class ScanService
 
     public bool Supported => _platform.Supported;
 
+    public long LastScanUtcMs => _store.Read(f => f.LastScanUtcMs);
+
+    public bool FirstScanCompleted => _store.Read(f => f.FirstScan.CompletedUtcMs) != 0;
+
+    public int UnexplainedCount => _store.Read(f => f.Items.Count(ScanMerge.NeedsExplanation));
+
+    /// <summary>True for an official build whose signed-in account has Wingman Pro; the same gate that decides whether a scan asks for explanations.</summary>
+    public async Task<bool> IsEntitledAsync(CancellationToken ct) => _ai is not null && await _ai.IsActiveAsync(ct).ConfigureAwait(false);
+
+    /// <summary>Counts for the Home line after a check: items on the PC now, those first seen after <paramref name="sinceUtcMs"/>, and those with a recommended action.</summary>
+    public ScanCheckSummary Summarize(long sinceUtcMs)
+    {
+        var explain = ExplainView();
+        return _store.Read(file =>
+        {
+            var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
+            var now = _now();
+            var present = file.Items.Where(i => i.Status == "present").ToList();
+            return new ScanCheckSummary(
+                present.Count,
+                sinceUtcMs > 0 ? present.Count(i => i.FirstSeenUtcMs > sinceUtcMs) : 0,
+                present.Count(i => Project(i, marks, file.BaselineUtcMs, now, explain).Recommended is not null));
+        });
+    }
+
     /// <summary>The running (or last) scan, for callers that wait on it.</summary>
     public Task? Current
     {
@@ -69,7 +96,8 @@ public sealed partial class ScanService
         }
     }
 
-    public ScanRunResponse Start()
+    /// <param name="background">Runs the CPU work of the scan on a thread of below-normal priority, for scans nobody is waiting on.</param>
+    public ScanRunResponse Start(bool background = false)
     {
         lock (_gate)
         {
@@ -94,7 +122,7 @@ public sealed partial class ScanService
             _cts = cts;
             _startedMs = _now();
             _phase = "inventory";
-            _run = Task.Run(() => RunAsync(cts));
+            _run = Task.Run(() => RunAsync(cts, background));
             return new ScanRunResponse { ScanId = id, Started = true };
         }
     }
@@ -519,7 +547,7 @@ public sealed partial class ScanService
         return ScanGrouper.Group(inventory, _platform).FirstOrDefault(g => g.Item.Key == key);
     }
 
-    private async Task RunAsync(CancellationTokenSource cts)
+    private async Task RunAsync(CancellationTokenSource cts, bool background)
     {
         var token = cts.Token;
         var started = _now();
@@ -536,28 +564,46 @@ public sealed partial class ScanService
             token.ThrowIfCancellationRequested();
 
             SetPhase("grouping");
-            var groups = timings.Measure("group", () => ScanGrouper.Group(inventory, _platform, timings));
-            var usage = timings.Measure("usage", () => _usage.Read(_now()));
-            var facts = timings.Measure("facts", () => _facts?.Read(_now()) ?? ScanFacts.Empty);
-            foreach (var g in groups)
+            void Digest()
             {
-                ApplyUsage(g, usage);
-                ScanPolicy.ApplyFacts(g.Item, NamesOf(g), facts);
-            }
-            token.ThrowIfCancellationRequested();
+                var groups = timings.Measure("group", () => ScanGrouper.Group(inventory, _platform, timings));
+                var usage = timings.Measure("usage", () => _usage.Read(_now()));
+                var facts = timings.Measure("facts", () => _facts?.Read(_now()) ?? ScanFacts.Empty);
+                foreach (var g in groups)
+                {
+                    ApplyUsage(g, usage);
+                    ScanPolicy.ApplyFacts(g.Item, NamesOf(g), facts);
+                }
+                token.ThrowIfCancellationRequested();
 
-            var now = _now();
-            var tokens = new List<string> { inventory.UserName, inventory.MachineName };
-            if (!string.IsNullOrEmpty(inventory.UserProfile))
-            {
-                tokens.Add(ScanPaths.FileName(inventory.UserProfile));
+                var now = _now();
+                var tokens = new List<string> { inventory.UserName, inventory.MachineName };
+                if (!string.IsNullOrEmpty(inventory.UserProfile))
+                {
+                    tokens.Add(ScanPaths.FileName(inventory.UserProfile));
+                }
+                timings.Measure("persist", () => _store.Update(f =>
+                {
+                    ScanMerge.ApplyScan(f, groups.Select(g => g.Item).ToList(), now, inventory.UserHiveAvailable);
+                    f.PrivateTokens = tokens.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                }));
+                timings.Count("items", groups.Count);
             }
-            timings.Measure("persist", () => _store.Update(f =>
+
+            if (background)
             {
-                ScanMerge.ApplyScan(f, groups.Select(g => g.Item).ToList(), now, inventory.UserHiveAvailable);
-                f.PrivateTokens = tokens.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            }));
-            timings.Count("items", groups.Count);
+                await Task.Factory.StartNew(
+                    () =>
+                    {
+                        TryLowerPriority();
+                        Digest();
+                    },
+                    token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+            }
+            else
+            {
+                Digest();
+            }
 
             SetPhase("explaining");
             if (await ExplainAsync(inventory, timings, token).ConfigureAwait(false))
@@ -732,6 +778,18 @@ public sealed partial class ScanService
             }
         }
         return total;
+    }
+
+    // The thread is dedicated to this work and dropped afterwards, so the priority needs no restoring.
+    private static void TryLowerPriority()
+    {
+        try
+        {
+            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+        }
+        catch (Exception ex) when (ex is ThreadStateException or InvalidOperationException)
+        {
+        }
     }
 
     private void SetPhase(string phase)

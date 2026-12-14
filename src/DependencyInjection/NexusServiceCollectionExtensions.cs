@@ -3505,6 +3505,14 @@ public static class NexusServiceCollectionExtensions
     {
         services.AddSingleton<Nexus.Service.Scan.ScanFindingsStore>();
         services.AddHostedService(sp => new Nexus.Service.Scan.ScanFirstRunWorker(sp.GetRequiredService<Nexus.Service.Scan.ScanService>()));
+        services.AddHostedService(sp =>
+        {
+            var focus = sp.GetService<Nexus.Service.FocusModes.FocusModeState>();
+            return new Nexus.Service.Scan.ScanAutoCheckWorker(new Nexus.Service.Scan.ScanAutoCheck(
+                sp.GetRequiredService<Nexus.Service.Scan.ScanService>(),
+                () => focus is not null && (focus.IsActive || focus.Games.Count > 0),
+                Nexus.Service.Monitoring.Events.HandledEvents.Record));
+        });
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Scan.IScanPlatform, Nexus.Service.Scan.WindowsScanPlatform>();
 #else
