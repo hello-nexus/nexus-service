@@ -21,7 +21,7 @@ public static class PanelDeckRoutes
 {
     public static void MapPanelDeckEndpoints(this WebApplication app)
     {
-        app.MapPost("/panel/deck/dispatch", async (PanelDeckDispatchBody body, PanelDeviceRegistry registry, IConfigStore store, IDeckActionExecutor executor, CancellationToken ct) =>
+        app.MapPost("/panel/deck/dispatch", async (HttpContext ctx, PanelDeckDispatchBody body, PanelDeviceRegistry registry, IConfigStore store, IDeckActionExecutor executor, PanelPhonePairingService pairing, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.DeviceId) || string.IsNullOrWhiteSpace(body.WidgetId))
             {
@@ -32,11 +32,69 @@ public static class PanelDeckRoutes
             {
                 return Results.NotFound(ApiResponse.Fail("deck slot not found"));
             }
+            if (ctx.Items.TryGetValue(PathAuthMiddleware.PhoneSessionIdItem, out var rawSession)
+                && rawSession is string sessionId
+                && !string.IsNullOrEmpty(sessionId))
+            {
+                var (needsPower, needsScreenCapture) = InspectRequiredPhonePermissions(action);
+                if ((needsPower && !pairing.HasSessionPermission(sessionId, PhoneSessionPermission.Power))
+                    || (needsScreenCapture && !pairing.HasSessionPermission(sessionId, PhoneSessionPermission.ScreenCapture)))
+                {
+                    return Results.Json(
+                        ApiResponse.Fail("This device does not have permission for this action."),
+                        AppJsonContext.Default.ApiResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+            }
             var folderPath = body.FolderPath ?? new List<int>();
             var latchKey = $"panel:{body.DeviceId}:{body.WidgetId}:{body.Page}:{string.Join('.', folderPath)}:{body.Slot}";
             await executor.ExecuteAsync(action, $"panel:{body.DeviceId}", body.Slot, latchKey, ct);
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
+    }
+
+    /// <summary>
+    /// Recursively inspects a deck action (including <c>sequence</c> steps and
+    /// <c>toggle</c> branches) to determine whether a paired phone session needs
+    /// per-device <see cref="PhoneSessionPermission.Power"/> or
+    /// <see cref="PhoneSessionPermission.ScreenCapture"/> permission.
+    /// </summary>
+    internal static (bool NeedsPower, bool NeedsScreenCapture) InspectRequiredPhonePermissions(DeckAction? action, int depth = 0)
+    {
+        if (action is null || depth > 16)
+            return (false, false);
+
+        if (string.Equals(action.Type, "power", StringComparison.OrdinalIgnoreCase))
+            return (true, false);
+
+        if (string.Equals(action.Type, "system", StringComparison.OrdinalIgnoreCase)
+            && action.SystemAction?.Op is { } op
+            && (string.Equals(op, "screenshot", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(op, "screenRecord", StringComparison.OrdinalIgnoreCase)))
+        {
+            return (false, true);
+        }
+
+        var needsPower = false;
+        var needsScreen = false;
+        if (string.Equals(action.Type, "sequence", StringComparison.OrdinalIgnoreCase) && action.Steps is not null)
+        {
+            foreach (var step in action.Steps)
+            {
+                var (p, s) = InspectRequiredPhonePermissions(step?.Action, depth + 1);
+                needsPower |= p;
+                needsScreen |= s;
+            }
+        }
+        else if (string.Equals(action.Type, "toggle", StringComparison.OrdinalIgnoreCase))
+        {
+            var (p1, s1) = InspectRequiredPhonePermissions(action.On, depth + 1);
+            var (p2, s2) = InspectRequiredPhonePermissions(action.Off, depth + 1);
+            needsPower |= p1 || p2;
+            needsScreen |= s1 || s2;
+        }
+
+        return (needsPower, needsScreen);
     }
 
     /// <summary>

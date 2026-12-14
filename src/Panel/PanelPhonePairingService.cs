@@ -160,11 +160,50 @@ public sealed class PanelPhonePairingService
     {
         public string FormatDisplayLabel(string fallback = "Phone remote")
         {
-            var label = string.IsNullOrWhiteSpace(DeviceLabel) ? fallback : DeviceLabel.Trim();
-            return string.IsNullOrWhiteSpace(RemoteAddress)
+            var sanitized = SanitizeControlChars(DeviceLabel);
+            var label = string.IsNullOrWhiteSpace(sanitized) ? fallback : sanitized;
+            var ip = SanitizeControlChars(RemoteAddress);
+            return string.IsNullOrWhiteSpace(ip)
                 ? label
-                : $"{label} ({RemoteAddress.Trim()})";
+                : $"{label} ({ip})";
         }
+    }
+
+    /// <summary>
+    /// Strips ASCII/Unicode control characters (including CR/LF/TAB) and
+    /// collapses whitespace so a LAN caller cannot inject spoofed lines into
+    /// tray balloons or pairing prompts.
+    /// </summary>
+    internal static string SanitizeControlChars(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "";
+        var sb = new StringBuilder(value.Length);
+        var lastSpace = false;
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                if (!lastSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    lastSpace = true;
+                }
+                continue;
+            }
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!lastSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    lastSpace = true;
+                }
+                continue;
+            }
+            sb.Append(ch);
+            lastSpace = false;
+        }
+        return sb.ToString().Trim();
     }
 
     /// <summary>
@@ -491,6 +530,7 @@ public sealed class PanelPhonePairingService
         var effectiveDeviceId = string.IsNullOrWhiteSpace(deviceId)
             ? context.Request.Query["deviceId"].ToString()
             : deviceId;
+        var presentedSessionId = ResolveValidSessionId(context);
         var result = ClaimCore(
             pairToken,
             // The client-detected class (iPad / Android tablet) wins; the UA guess
@@ -503,7 +543,8 @@ public sealed class PanelPhonePairingService
             overRelay: false,
             claimedOverHttps: context.Request.IsHttps,
             supportsSasApproval: supportsSasApproval,
-            presentedValidSession: PresentsValidSession(context));
+            presentedValidSession: !string.IsNullOrEmpty(presentedSessionId),
+            presentedSessionId: presentedSessionId);
 
         if (!result.Ok)
         {
@@ -575,18 +616,25 @@ public sealed class PanelPhonePairingService
     }
 
     /// <summary>
-    /// True when the request carries a live session token (bearer or cookie),
-    /// the only evidence that lets a re-pair skip host approval. A client
-    /// supplied deviceId or a UA+IP match proves nothing: both are spoofable.
+    /// Returns the authenticated session id when the request carries a live
+    /// session token (bearer or cookie), or null otherwise. Binding re-pair
+    /// SAS-bypass and permission preservation to this exact session id stops
+    /// an unprivileged session from taking over or inheriting another device's
+    /// permissions by supplying its deviceId or sharing an IP+UA fingerprint.
     /// </summary>
-    private bool PresentsValidSession(HttpContext context)
+    private string? ResolveValidSessionId(HttpContext context)
     {
         var bearer = Nexus.Service.Auth.AuthRequestPolicy.ExtractBearerOrQueryToken(context);
-        if (TryValidateSessionToken(bearer, context, out _))
-            return true;
+        if (TryValidateSessionToken(bearer, context, out var bearerSessionId) && !string.IsNullOrEmpty(bearerSessionId))
+            return bearerSessionId;
         var cookie = context.Request.Cookies[SessionCookieName];
-        return !string.Equals(bearer, cookie, StringComparison.Ordinal)
-            && TryValidateSessionToken(cookie, context, out _);
+        if (!string.Equals(bearer, cookie, StringComparison.Ordinal)
+            && TryValidateSessionToken(cookie, context, out var cookieSessionId)
+            && !string.IsNullOrEmpty(cookieSessionId))
+        {
+            return cookieSessionId;
+        }
+        return null;
     }
 
     /// <summary>Test seam: runs between the early single-flight check and the locked recheck.</summary>
@@ -661,7 +709,8 @@ public sealed class PanelPhonePairingService
         bool overRelay,
         bool claimedOverHttps,
         bool supportsSasApproval = false,
-        bool presentedValidSession = false)
+        bool presentedValidSession = false,
+        string? presentedSessionId = null)
     {
         if (!GetRemoteControlEnabled())
             return ClaimResult.Fail("remote-disabled");
@@ -733,7 +782,8 @@ public sealed class PanelPhonePairingService
             var nonce = RandomNumberGenerator.GetBytes(16);
             var requestId = CreateToken(16);
             var sas = ComputeSas(string.Empty, nonce, SpkiFingerprint);
-            var deviceLabel = string.IsNullOrWhiteSpace(deviceName) ? DescribeDevice(userAgent) : deviceName.Trim();
+            var sanitizedName = SanitizeControlChars(deviceName);
+            var deviceLabel = string.IsNullOrWhiteSpace(sanitizedName) ? DescribeDevice(userAgent) : sanitizedName;
             if (deviceLabel.Length > 64)
             {
                 deviceLabel = deviceLabel[..64];
@@ -831,26 +881,32 @@ public sealed class PanelPhonePairingService
             // device so re-pairing replaces rather than accumulates.
             bool? preservedAllowPower = null;
             bool? preservedAllowScreenCapture = null;
-            if (presentedValidSession)
+            if (presentedValidSession && !string.IsNullOrEmpty(presentedSessionId))
             {
+                // Preserve permissions and replace ONLY the exact session that
+                // authenticated this request - never another device's session
+                // matched by attacker-supplied deviceId or shared IP+UA.
                 var prior = s.Auth.PanelPhoneSessions.FirstOrDefault(session =>
-                    (!string.IsNullOrEmpty(normalizedDeviceId) && string.Equals(session.DeviceId, normalizedDeviceId, StringComparison.Ordinal))
-                    || (!string.IsNullOrEmpty(deviceFingerprint) && string.Equals(GetSessionFingerprint(session), deviceFingerprint, StringComparison.Ordinal)));
+                    string.Equals(session.Id, presentedSessionId, StringComparison.Ordinal));
                 if (prior is not null)
                 {
                     preservedAllowPower = prior.AllowPower ?? true;
                     preservedAllowScreenCapture = prior.AllowScreenCapture ?? true;
+                    s.Auth.PanelPhoneSessions.Remove(prior);
                 }
             }
-            if (!string.IsNullOrEmpty(normalizedDeviceId))
+            else
             {
-                s.Auth.PanelPhoneSessions.RemoveAll(session =>
-                    string.Equals(session.DeviceId, normalizedDeviceId, StringComparison.Ordinal));
-            }
-            if (!string.IsNullOrEmpty(deviceFingerprint))
-            {
-                s.Auth.PanelPhoneSessions.RemoveAll(session =>
-                    string.Equals(GetSessionFingerprint(session), deviceFingerprint, StringComparison.Ordinal));
+                if (!string.IsNullOrEmpty(normalizedDeviceId))
+                {
+                    s.Auth.PanelPhoneSessions.RemoveAll(session =>
+                        string.Equals(session.DeviceId, normalizedDeviceId, StringComparison.Ordinal));
+                }
+                if (!string.IsNullOrEmpty(deviceFingerprint))
+                {
+                    s.Auth.PanelPhoneSessions.RemoveAll(session =>
+                        string.Equals(GetSessionFingerprint(session), deviceFingerprint, StringComparison.Ordinal));
+                }
             }
             s.Auth.PanelPhoneSessions.Insert(0, new PanelPhoneSessionToken
             {
@@ -1165,6 +1221,10 @@ public sealed class PanelPhonePairingService
             s.Auth.RemoteControlEnabled = enabled;
             changed = true;
         });
+        if (!enabled)
+        {
+            DisarmWifiPairing();
+        }
         if (changed && !enabled)
             await _hub.KickAllPhoneAsync();
     }
@@ -2027,9 +2087,11 @@ public sealed class PanelPhonePairingService
             }
 
             // Pairing must be explicitly armed on the PC (Pair Remote open or
-            // timed discovery active). Rejecting unarmed requests prevents any
-            // LAN host from raising unsolicited Allow/Deny prompts on the PC.
-            if (_wifiPairArmedUntilMs <= nowMs)
+            // timed discovery active). Wired Android phones over USB ADB
+            // (PhoneTunnelPorts.IsTunnelRequest) are exempt because physical USB
+            // attachment + ADB RSA authorization + on-PC SAS Allow/Deny already
+            // prove user presence, and IsTunnelRequest is unforgeable from LAN.
+            if (!PhoneTunnelPorts.IsTunnelRequest(context) && _wifiPairArmedUntilMs <= nowMs)
             {
                 RegisterFailedAttemptLocked(remoteAddress, nowMs);
                 return new PanelPhonePairCodeSubmitResponse
@@ -2065,7 +2127,8 @@ public sealed class PanelPhonePairingService
             var requestId = CreateToken(16);
             var sas = ComputeSas(string.Empty, nonce, SpkiFingerprint);
             var userAgent = context.Request.Headers["User-Agent"].ToString();
-            var deviceLabel = string.IsNullOrWhiteSpace(deviceName) ? DescribeDevice(userAgent) : deviceName.Trim();
+            var sanitizedName = SanitizeControlChars(deviceName);
+            var deviceLabel = string.IsNullOrWhiteSpace(sanitizedName) ? DescribeDevice(userAgent) : sanitizedName;
             if (deviceLabel.Length > 64) deviceLabel = deviceLabel[..64];
 
             _pairCode = new PairCodeState

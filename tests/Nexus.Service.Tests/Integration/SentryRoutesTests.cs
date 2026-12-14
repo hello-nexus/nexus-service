@@ -126,8 +126,18 @@ public sealed class SentryRoutesTests : IClassFixture<SentryAppFactory>
     public async Task A_phone_can_lock_and_arm_through_the_provider()
     {
         _factory.Power.OnLock = () => _sentry.OnLockChanged(true);
+        var client = Phone();
 
-        var phone = await Phone().PostAsync("/sentry/arm", Json("""{"lock":true}"""));
+        // Newly paired phone sessions start without Power permission.
+        var denied = await client.PostAsync("/sentry/arm", Json("""{"lock":true}"""));
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(0, _factory.Power.LockCalls);
+
+        // Once granted Power permission per device, lock + arm succeeds.
+        var sessionId = Assert.Single(_pairing.GetSessions(0).Sessions).Id;
+        Assert.True(_pairing.SetSessionPermissions(sessionId, allowPower: true, allowScreenCapture: null));
+
+        var phone = await client.PostAsync("/sentry/arm", Json("""{"lock":true}"""));
 
         Assert.Equal(HttpStatusCode.OK, phone.StatusCode);
         Assert.Equal(1, _factory.Power.LockCalls);

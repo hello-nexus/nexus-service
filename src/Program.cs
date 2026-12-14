@@ -182,14 +182,6 @@ if (OperatingSystem.IsWindows()
     Nexus.Service.Platform.WindowsDirectorySecurity.RepairPrivateDataRoot(
         Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
         msg => (startupAclWarnings ??= new List<string>()).Add(msg));
-#if WINDOWS
-    // Upgrade existing installs whose firewall rule still opens the Public
-    // profile. Reads the registry directly; spawns zero netsh processes when
-    // already restricted to private,domain.
-    Nexus.Service.Lifecycle.WindowsServiceInstaller.RepairFirewallRuleIfNeeded(
-        Environment.ProcessPath,
-        msg => (startupAclWarnings ??= new List<string>()).Add(msg));
-#endif
 }
 
 // Capture stdout / stderr to a rotating nexus-service.log file before anything else
@@ -224,6 +216,18 @@ if (serviceMode && !testHost && OperatingSystem.IsWindows())
         singleInstance.Dispose();
         singleInstance = null;
     }
+#if WINDOWS
+    else
+    {
+        // Upgrade existing installs whose firewall rule still opens the Public
+        // profile. Runs only in the primary Windows Service instance after
+        // acquiring the singleton mutex so a secondary/temporary executable can
+        // never overwrite the installed service's firewall program= path.
+        Nexus.Service.Lifecycle.WindowsServiceInstaller.RepairFirewallRuleIfNeeded(
+            Environment.ProcessPath,
+            msg => Nexus.Service.Platform.ServiceLog.Warn($"[firewall] {msg}"));
+    }
+#endif
 }
 else if (!serviceMode && !testHost)
 {
