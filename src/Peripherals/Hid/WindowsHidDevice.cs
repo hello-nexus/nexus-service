@@ -99,8 +99,7 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
     private bool GetFeatureCore(Span<byte> buffer)
     {
         if (_handle == IntPtr.Zero) return false;
-        var buf = new byte[Math.Max(buffer.Length, _featureReportLen)];
-        buf[0] = buffer[0]; // report id must be preset on input
+        var buf = HidReportPadding.Pad(buffer, _featureReportLen);
         var ok = NativeApi.HidD_GetFeature(_handle, buf, (uint)buf.Length);
         if (ok)
         {

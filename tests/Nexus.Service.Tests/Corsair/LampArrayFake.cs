@@ -14,6 +14,7 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
     public bool FailSets { get; set; }
     public bool FailGets { get; set; }
     public bool FailCtrlGets { get; set; }
+    public bool LeaveCtrlSentinelUntouched { get; set; }
     public bool Autonomous { get; set; } = true;
     public byte[]? CtrlGetOverride { get; set; }
     public int CtrlGets { get; private set; }
@@ -78,6 +79,7 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
         {
             CtrlGets++;
             if (FailCtrlGets) return false;
+            if (LeaveCtrlSentinelUntouched) return true;
             if (CtrlGetOverride is not null)
             {
                 var n = Math.Min(buffer.Length, CtrlGetOverride.Length);

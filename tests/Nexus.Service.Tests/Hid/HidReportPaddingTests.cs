@@ -32,4 +32,17 @@ public class HidReportPaddingTests
         var report = new byte[] { 0xE0, 0x50, 0x00 };
         Assert.Equal(report, HidReportPadding.Pad(report, 0));
     }
+
+    // WindowsHidDevice.GetFeatureCore pads via HidReportPadding.Pad so caller-preset sentinels
+    // (such as GalleonSdDialsHub's 0xFF in byte 1 of a 2-byte LampArray control report) survive.
+    [Fact]
+    public void GetFeature_buffer_padding_preserves_caller_sentinel_bytes()
+    {
+        var control = new byte[] { 0xE5, 0xFF };
+        var padded = HidReportPadding.Pad(control, 51);
+        Assert.Equal(51, padded.Length);
+        Assert.Equal(0xE5, padded[0]);
+        Assert.Equal(0xFF, padded[1]);
+        Assert.All(padded[2..], b => Assert.Equal(0, b));
+    }
 }
