@@ -343,6 +343,72 @@ public sealed class IcsZoneRegressionTests
         AssertOverlapParity("America/Los_Angeles", laVtz, "20261031T013000", "20261031T020000", "20261101T083000Z", "20261101T093000Z", Ms(2026, 10, 30), Ms(2026, 11, 3));
     }
 
+    [Fact]
+    public void Southern_hemisphere_spring_forward_and_fall_back_utc_rdate_and_until_match_host_path()
+    {
+        static string SouthernVtz(string tzid, string stdOffset, string dstOffset, string springMonth, string springByDay) =>
+            "BEGIN:VTIMEZONE\r\n" +
+            $"TZID:{tzid}\r\n" +
+            $"X-LIC-LOCATION:{tzid}\r\n" +
+            $"BEGIN:STANDARD\r\nTZOFFSETFROM:{dstOffset}\r\nTZOFFSETTO:{stdOffset}\r\nDTSTART:19700405T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU\r\nEND:STANDARD\r\n" +
+            $"BEGIN:DAYLIGHT\r\nTZOFFSETFROM:{stdOffset}\r\nTZOFFSETTO:{dstOffset}\r\nDTSTART:19701004T020000\r\nRRULE:FREQ=YEARLY;BYMONTH={springMonth};BYDAY={springByDay}\r\nEND:DAYLIGHT\r\n" +
+            "END:VTIMEZONE";
+
+        var sydneyVtz = SouthernVtz("Australia/Sydney", "+1000", "+1100", "10", "1SU");
+        var aucklandVtz = SouthernVtz("Pacific/Auckland", "+1200", "+1300", "9", "-1SU");
+
+        void AssertSouthernParity(
+            string tzid,
+            string vtz,
+            string springMasterStart,
+            string springMasterEnd,
+            string beforeGapUtc,
+            string afterGapUtc,
+            long springFrom,
+            long springTo,
+            string fallMasterStart,
+            string fallMasterEnd,
+            string firstPassUtc,
+            string secondPassUtc,
+            long fallFrom,
+            long fallTo)
+        {
+            var springUntil = IcsFixtures.Event("UID:su", "SUMMARY:SpringUntil", $"DTSTART;TZID={tzid}:{springMasterStart}", $"DTEND;TZID={tzid}:{springMasterEnd}", $"RRULE:FREQ=DAILY;UNTIL={afterGapUtc}");
+            var springRdateBefore = IcsFixtures.Event("UID:srb", "SUMMARY:SpringBefore", $"DTSTART;TZID={tzid}:{springMasterStart}", $"DTEND;TZID={tzid}:{springMasterEnd}", $"RDATE:{beforeGapUtc}");
+            var springRdateAfter = IcsFixtures.Event("UID:sra", "SUMMARY:SpringAfter", $"DTSTART;TZID={tzid}:{springMasterStart}", $"DTEND;TZID={tzid}:{springMasterEnd}", $"RDATE:{afterGapUtc}");
+
+            var springWithVtz = Expand(IcsFixtures.Wrap(vtz, springUntil, springRdateBefore, springRdateAfter), springFrom, springTo);
+            var springHostOnly = Expand(IcsFixtures.Wrap(springUntil, springRdateBefore, springRdateAfter), springFrom, springTo);
+            Assert.Equal(
+                springHostOnly.OrderBy(e => e.Title).ThenBy(e => e.Start).Select(e => (e.Title, e.Start)),
+                springWithVtz.OrderBy(e => e.Title).ThenBy(e => e.Start).Select(e => (e.Title, e.Start)));
+            Assert.Equal(4, springWithVtz.Count(e => e.Title == "SpringUntil"));
+
+            var fallRdateFirst = IcsFixtures.Event("UID:fr1", "SUMMARY:FallFirst", $"DTSTART;TZID={tzid}:{fallMasterStart}", $"DTEND;TZID={tzid}:{fallMasterEnd}", $"RDATE:{firstPassUtc}");
+            var fallRdateSecond = IcsFixtures.Event("UID:fr2", "SUMMARY:FallSecond", $"DTSTART;TZID={tzid}:{fallMasterStart}", $"DTEND;TZID={tzid}:{fallMasterEnd}", $"RDATE:{secondPassUtc}");
+            var fallUntilFirst = IcsFixtures.Event("UID:fu1", "SUMMARY:FallUntilFirst", $"DTSTART;TZID={tzid}:{fallMasterStart}", $"DTEND;TZID={tzid}:{fallMasterEnd}", $"RRULE:FREQ=DAILY;UNTIL={firstPassUtc}");
+            var fallUntilSecond = IcsFixtures.Event("UID:fu2", "SUMMARY:FallUntilSecond", $"DTSTART;TZID={tzid}:{fallMasterStart}", $"DTEND;TZID={tzid}:{fallMasterEnd}", $"RRULE:FREQ=DAILY;UNTIL={secondPassUtc}");
+
+            var fallWithVtz = Expand(IcsFixtures.Wrap(vtz, fallRdateFirst, fallRdateSecond, fallUntilFirst, fallUntilSecond), fallFrom, fallTo);
+            var fallHostOnly = Expand(IcsFixtures.Wrap(fallRdateFirst, fallRdateSecond, fallUntilFirst, fallUntilSecond), fallFrom, fallTo);
+            Assert.Equal(
+                fallHostOnly.OrderBy(e => e.Title).ThenBy(e => e.Start).Select(e => (e.Title, e.Start)),
+                fallWithVtz.OrderBy(e => e.Title).ThenBy(e => e.Start).Select(e => (e.Title, e.Start)));
+        }
+
+        AssertSouthernParity(
+            "Australia/Sydney",
+            sydneyVtz,
+            "20261001T033000", "20261001T040000", "20261003T153000Z", "20261003T163000Z", Ms(2026, 9, 30), Ms(2026, 10, 6),
+            "20260404T023000", "20260404T030000", "20260404T153000Z", "20260404T163000Z", Ms(2026, 4, 3), Ms(2026, 4, 7));
+
+        AssertSouthernParity(
+            "Pacific/Auckland",
+            aucklandVtz,
+            "20260924T033000", "20260924T040000", "20260926T133000Z", "20260926T143000Z", Ms(2026, 9, 23), Ms(2026, 9, 29),
+            "20260404T023000", "20260404T030000", "20260404T133000Z", "20260404T143000Z", Ms(2026, 4, 3), Ms(2026, 4, 7));
+    }
+
     [Theory]
     [InlineData("BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nEND:VTIMEZONE")]
     [InlineData("BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:STANDARD\r\nDTSTART:20200101T020000\r\nEND:STANDARD\r\nEND:VTIMEZONE")]

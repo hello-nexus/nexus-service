@@ -96,18 +96,24 @@ internal sealed class VTimeZoneZone : IIcsZone
     public DateTime UtcMsToLocal(long utcMs)
     {
         var utc = DateTimeOffset.FromUnixTimeMilliseconds(utcMs).UtcDateTime;
-        // The offset in effect for the instant: try the offsets this zone uses and keep the one
-        // that maps back to this instant (including both passes of a fall-back overlap, while
-        // rejecting wall times inside a spring-forward gap).
+        // The offset in effect for the instant: accept any candidate offset that maps back to a
+        // real wall time (rejecting spring-forward gaps and accepting both passes of a fall-back overlap).
         foreach (var offset in CandidateOffsets(utc.Year))
         {
             var local = utc.AddSeconds(offset);
-            if (OffsetForConversion(local) == offset || (FallBackOverlapOffset(local) is not null && OffsetForLocal(local) == offset))
+            if (!IsInSpringForwardGap(local)
+                && (OffsetForLocal(local) == offset || FallBackOverlapOffset(local) == offset))
             {
                 return DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
             }
         }
         return DateTime.SpecifyKind(utc.AddSeconds(OffsetForLocal(utc)), DateTimeKind.Unspecified);
+    }
+
+    private bool IsInSpringForwardGap(DateTime local)
+    {
+        var (onset, offsetTo, offsetFrom, found) = LatestTransition(local);
+        return found && offsetTo > offsetFrom && local < onset.AddSeconds(offsetTo - offsetFrom);
     }
 
     private IEnumerable<int> CandidateOffsets(int year)
