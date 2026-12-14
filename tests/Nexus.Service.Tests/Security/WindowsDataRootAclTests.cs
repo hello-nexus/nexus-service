@@ -216,6 +216,62 @@ public class WindowsDataRootAclTests : IDisposable
         Assert.Contains(logs, l => l.Contains("reparse point", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void Windows_EnsureUserDashboardEdgeDir_keeps_folder_in_data_root_with_scoped_non_inherited_acl()
+    {
+        if (!IsElevatedWindows())
+            return;
+
+        var root = Path.Combine(_tempDir, "NexusEdge");
+        Directory.CreateDirectory(root);
+        var settingsPath = Path.Combine(root, "settings.json");
+        File.WriteAllText(settingsPath, "{\"desktopToken\":\"secret\"}");
+        Assert.True(WindowsDirectorySecurity.RepairPrivateDataRoot(root));
+
+        using var id = WindowsIdentity.GetCurrent();
+        var userSid = id.User!;
+        var logs = new List<string>();
+
+        Assert.True(WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(root, userSid.Value, logs.Add));
+        Assert.Empty(logs);
+
+        var container = Path.Combine(root, "DashboardEdge");
+        var userDir = WindowsDirectorySecurity.DashboardEdgeDir(root, userSid);
+
+        // Container and parent files remain strictly SYSTEM + Administrators only.
+        Assert.True(WindowsDirectorySecurity.IsProtectedPrivate(root));
+        Assert.True(WindowsDirectorySecurity.IsProtectedPrivate(settingsPath));
+        Assert.True(WindowsDirectorySecurity.IsProtectedPrivate(container));
+
+        // Per-user subfolder has non-inherited ACL: SYSTEM + Admins + this user only (no Users/Everyone).
+        Assert.True(WindowsDirectorySecurity.IsProtectedUserScoped(userDir, userSid));
+        Assert.False(WindowsDirectorySecurity.IsProtectedUserScoped(userDir, new SecurityIdentifier("S-1-5-21-1-2-3-9999")));
+        AssertNoUsersAccess(new DirectoryInfo(userDir).GetAccessControl());
+
+        // Dirtying the container with Users access and re-running RepairPrivateDataRoot
+        // re-locks the container while preserving the per-user DashboardEdge ACL.
+        GrantUsersReadWrite(container);
+        Assert.False(WindowsDirectorySecurity.IsProtectedPrivate(container));
+        Assert.True(WindowsDirectorySecurity.RepairPrivateDataRoot(root, logs.Add));
+        Assert.True(WindowsDirectorySecurity.IsProtectedPrivate(root));
+        Assert.True(WindowsDirectorySecurity.IsProtectedPrivate(container));
+        Assert.True(WindowsDirectorySecurity.IsProtectedUserScoped(userDir, userSid));
+
+        // Broad principals and invalid SIDs are rejected.
+        foreach (var rejectedSid in new[] { "S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-7", "S-1-5-4", "not-a-sid" })
+        {
+            Assert.False(WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(root, rejectedSid, logs.Add));
+        }
+
+        // Reparse point container is rejected.
+        var linkRoot = Path.Combine(_tempDir, "NexusEdgeLink");
+        Directory.CreateDirectory(linkRoot);
+        var linkTarget = Path.Combine(_tempDir, "EdgeLinkTarget");
+        Directory.CreateDirectory(linkTarget);
+        Directory.CreateSymbolicLink(Path.Combine(linkRoot, "DashboardEdge"), linkTarget);
+        Assert.False(WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(linkRoot, userSid.Value, logs.Add));
+    }
+
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static void GrantUsersReadWrite(string dir)
     {

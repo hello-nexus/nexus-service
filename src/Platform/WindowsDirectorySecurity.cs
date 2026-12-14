@@ -329,6 +329,25 @@ public static class WindowsDirectorySecurity
                 allOk = false;
         }
 
+        // If DashboardEdge exists, lock the container itself to SYSTEM + Administrators
+        // while leaving per-user <userSid> subfolders' non-inherited ACLs intact.
+        var edgeContainer = Path.Combine(rootDir, "DashboardEdge");
+        if (Directory.Exists(edgeContainer))
+        {
+            try
+            {
+                if (IsReparsePoint(edgeContainer))
+                    log?.Invoke($"[acl-repair] skipping reparse point subdir: {edgeContainer}");
+                else
+                    ProtectPrivateDirectory(edgeContainer, resetOwner: true);
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"[acl-repair] failed to protect subdir {edgeContainer}: {ex.Message}");
+                allOk = false;
+            }
+        }
+
         return allOk;
     }
 
@@ -434,6 +453,155 @@ public static class WindowsDirectorySecurity
             return false;
         }
     }
+
+    /// <summary>
+    /// Per-user Edge --app fallback profile directory inside %ProgramData%\Nexus\DashboardEdge\&lt;userSid&gt;.
+    /// Stays under the Nexus data root with its own non-inherited ACL granting only
+    /// SYSTEM, Administrators, and that specific interactive user.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static string DashboardEdgeDir(string dataRoot, SecurityIdentifier userSid) =>
+        Path.Combine(dataRoot, "DashboardEdge", userSid.Value);
+
+    /// <summary>
+    /// Creates <paramref name="dir"/> (and its parent container locked to SYSTEM + Administrators)
+    /// with a protected non-inherited ACL granting SYSTEM FullControl, Administrators FullControl,
+    /// and <paramref name="userSid"/> Modify. Refuses reparse points and broad well-known groups
+    /// (Users, Everyone, Authenticated Users, Anonymous). Parent files remain inaccessible.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static void ProtectUserScopedDirectory(string dir, SecurityIdentifier userSid, bool resetOwner = true)
+    {
+        if (IsDisallowedUserScopedSid(userSid))
+            throw new ArgumentException($"Refusing to grant user-scoped access to broad principal: {userSid.Value}", nameof(userSid));
+
+        var parent = Path.GetDirectoryName(dir);
+        if (!string.IsNullOrEmpty(parent))
+        {
+            if (IsReparsePoint(parent))
+                throw new IOException($"Refusing to create user-scoped directory under reparse point: {parent}");
+            ProtectPrivateDirectory(parent, resetOwner: resetOwner);
+        }
+
+        if (IsReparsePoint(dir))
+            throw new IOException($"Refusing to protect reparse point directory: {dir}");
+
+        var info = Directory.CreateDirectory(dir);
+        if (IsReparsePoint(dir))
+            throw new IOException($"Refusing to protect reparse point directory: {dir}");
+
+        var sec = new DirectorySecurity();
+        sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        void Allow(SecurityIdentifier sid, FileSystemRights rights) =>
+            sec.AddAccessRule(new FileSystemAccessRule(
+                sid, rights, inherit, PropagationFlags.None, AccessControlType.Allow));
+
+        Allow(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl);
+        Allow(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl);
+        Allow(userSid, FileSystemRights.Modify);
+        info.SetAccessControl(sec);
+
+        if (resetOwner)
+        {
+            TryResetDirectoryOwner(info);
+        }
+    }
+
+    /// <summary>
+    /// Idempotently provisions %ProgramData%\Nexus\DashboardEdge\&lt;userSid&gt; for an interactive
+    /// session user. Non-fatal: logs any error and returns false.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static bool EnsureUserDashboardEdgeDir(string dataRoot, string? userSidString, Action<string>? log = null)
+    {
+        if (string.IsNullOrWhiteSpace(userSidString))
+            return false;
+        try
+        {
+            if (IsReparsePoint(dataRoot))
+            {
+                log?.Invoke($"[acl-user-dir] refusing reparse point root: {dataRoot}");
+                return false;
+            }
+            var sid = new SecurityIdentifier(userSidString.Trim());
+            if (IsDisallowedUserScopedSid(sid))
+            {
+                log?.Invoke($"[acl-user-dir] refusing broad SID: {sid.Value}");
+                return false;
+            }
+            var dir = DashboardEdgeDir(dataRoot, sid);
+            ProtectUserScopedDirectory(dir, sid, resetOwner: true);
+            if (!IsOwnedByAdmins(dir))
+            {
+                log?.Invoke($"[acl-user-dir] directory {dir} is not owned by SYSTEM or Administrators after owner reset");
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[acl-user-dir] failed to provision DashboardEdge for {userSidString}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="dir"/> is NOT a reparse point, is owned by SYSTEM or Administrators,
+    /// has inheritance protection enabled, grants Allow ONLY to SYSTEM, Administrators, and
+    /// <paramref name="expectedUserSid"/>, and grants <paramref name="expectedUserSid"/> Modify.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static bool IsProtectedUserScoped(string dir, SecurityIdentifier expectedUserSid)
+    {
+        try
+        {
+            if (IsReparsePoint(dir) || !Directory.Exists(dir) || IsDisallowedUserScopedSid(expectedUserSid))
+                return false;
+
+            var sec = new DirectorySecurity(dir, AccessControlSections.Owner | AccessControlSections.Access);
+            var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (!IsAdminOrSystemSid(owner))
+                return false;
+
+            if (!sec.AreAccessRulesProtected)
+                return false;
+
+            var rules = sec.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+            var hasUserModify = false;
+            var hasAdminOrSystem = false;
+            foreach (AuthorizationRule rule in rules)
+            {
+                if (rule is not FileSystemAccessRule fsRule || fsRule.AccessControlType != AccessControlType.Allow)
+                    continue;
+                if (fsRule.IdentityReference is not SecurityIdentifier sid)
+                    return false;
+                if (sid.Equals(expectedUserSid))
+                {
+                    if ((fsRule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify)
+                        hasUserModify = true;
+                    continue;
+                }
+                if (!IsAdminOrSystemSid(sid))
+                    return false;
+                hasAdminOrSystem = true;
+            }
+
+            return hasUserModify && hasAdminOrSystem;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsDisallowedUserScopedSid(SecurityIdentifier sid) =>
+        sid.IsWellKnown(WellKnownSidType.WorldSid)
+        || sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid)
+        || sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid)
+        || sid.IsWellKnown(WellKnownSidType.AnonymousSid)
+        || sid.IsWellKnown(WellKnownSidType.InteractiveSid);
 
     /// <summary>
     /// True when <paramref name="dir"/> is owned by SYSTEM or Administrators.

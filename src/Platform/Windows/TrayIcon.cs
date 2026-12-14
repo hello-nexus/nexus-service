@@ -948,13 +948,33 @@ public static class TrayIcon
             }
 
             var url = $"http://localhost:{port}{path}";
-            // Isolated profile dir in the user's LocalAppData so the interactive
-            // Edge --app fallback stays writable when %ProgramData%\Nexus is locked
-            // to SYSTEM + Administrators. Matches nexus-overlay's UserDataPaths.
-            var userDataDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Nexus", "DashboardEdge");
-            try { System.IO.Directory.CreateDirectory(userDataDir); } catch { /* best-effort */ }
+            // Per-user scoped profile dir inside %ProgramData%\Nexus\DashboardEdge\<userSid>.
+            // Provisioned on demand by the service (non-inherited ACL: SYSTEM, Administrators,
+            // and this interactive user only) with zero access to protected parent files.
+            var dataRoot = Nexus.Service.Persistence.NexusDataPaths.NexusRoot();
+            string userDataDir;
+            var dirReady = true;
+            using (var currentIdentity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            {
+                var userSid = currentIdentity.User;
+                userDataDir = userSid is not null
+                    ? Nexus.Service.Platform.WindowsDirectorySecurity.DashboardEdgeDir(dataRoot, userSid)
+                    : System.IO.Path.Combine(dataRoot, "DashboardEdge");
+                if (userSid is not null
+                    && (Nexus.Service.Platform.WindowsDirectorySecurity.IsLocalSystem()
+                        || Nexus.Service.Platform.ProcessElevation.GetCurrent().IsElevated))
+                {
+                    dirReady = Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(dataRoot, userSid.Value);
+                }
+            }
+            if (!dirReady
+                || !System.IO.Directory.Exists(userDataDir)
+                || Nexus.Service.Platform.WindowsDirectorySecurity.IsReparsePoint(userDataDir))
+            {
+                DiagFile($"DashboardEdge dir unavailable ({userDataDir}), falling back to default browser");
+                OpenDashboard(port, path);
+                return;
+            }
 
             var psi = new System.Diagnostics.ProcessStartInfo
             {
@@ -987,7 +1007,7 @@ public static class TrayIcon
             catch (Exception ex)
             {
                 DiagFile($"Edge --app failed: {ex.Message}, falling back to default browser");
-                OpenDashboard(port);
+                OpenDashboard(port, path);
             }
         }
     }

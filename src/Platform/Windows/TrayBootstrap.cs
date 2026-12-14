@@ -612,6 +612,15 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
+            // Provision this interactive user's scoped Edge fallback profile dir inside
+            // %ProgramData%\Nexus\DashboardEdge\<userSid> on demand (non-inherited ACL).
+            if (sessionUsers.ForSession(conn.SessionId) is { UserId: { Length: > 0 } userSid })
+            {
+                Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(
+                    Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+                    userSid,
+                    msg => ServiceLog.Warn(msg));
+            }
             var updateState = app.Services.GetService<Nexus.Service.Update.UpdateService>()?.Status.State;
             if (!string.Equals(updateState, "installing", StringComparison.Ordinal)
                 && Nexus.Service.Lifecycle.DashboardReopenFlag.TryConsume(out var reopenRoute))
@@ -644,7 +653,17 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on assignment change failed: {ex.Message}"); }
         }
         app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
-        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += _ => PushProfilesQuietly();
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += user =>
+        {
+            if (user is { UserId: { Length: > 0 } userSid })
+            {
+                Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(
+                    Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+                    userSid,
+                    msg => ServiceLog.Warn(msg));
+            }
+            PushProfilesQuietly();
+        };
 
         trayStore.OnChanged += () =>
         {
