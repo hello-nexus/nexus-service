@@ -526,8 +526,8 @@ public static class ConflictAppCatalog
             DefaultWhitelisted = true,
             DisplayName = "ZMatrices",
             Category = "cooling",
-            Handlers = new[] { "zmatrices-lcd", "zmatrices-max-e87", "arc" },
-            DisplayHandlers = new[] { "zmatrices-lcd", "zmatrices-max-e87", "arc" },
+            Handlers = new[] { "zmatrices-lcd", "zmatrices-max-e87", "lmk100", "arc" },
+            DisplayHandlers = new[] { "zmatrices-lcd", "zmatrices-max-e87", "lmk100", "arc" },
             ProcessNames = new[] { "ZMatrices", "zmUsbSendJpg" },
         },
 

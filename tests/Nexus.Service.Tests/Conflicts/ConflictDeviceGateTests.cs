@@ -226,6 +226,7 @@ public class ConflictDeviceGateTests
     [InlineData("tryx-kanali", "Kanali", "tryx")]
     [InlineData("zmatrices", "ZMatrices", "zmatrices-lcd")]
     [InlineData("zmatrices", "ZMatrices", "zmatrices-max-e87")]
+    [InlineData("zmatrices", "ZMatrices", "lmk100")]
     [InlineData("zmatrices", "ZMatrices", "arc")]
     [InlineData("deepcool", "DeepCool", "deepcool-mystique")]
     [InlineData("elgato-stream-deck", "StreamDeck", "streamdeck")]

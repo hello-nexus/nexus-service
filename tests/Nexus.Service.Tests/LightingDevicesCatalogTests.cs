@@ -35,6 +35,27 @@ public class LightingDevicesCatalogTests
         Assert.Equal("0x0300", hyteKeeb.ProductId);
     }
 
+    [Fact]
+    public void Catalog_ListsLmk100LcdAsNativeScreenOnlyWithoutAffectingMaxE87()
+    {
+        var lmk = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.VendorId == "0x3402" && d.ProductId == "0x0C07");
+        Assert.Equal("nexus", lmk.Source);
+        Assert.Equal("iBUYPOWER", lmk.Vendor);
+        Assert.Equal("LMK100", lmk.Model);
+        Assert.Equal("keyboard", lmk.Category);
+        Assert.Equal(new[] { "screen" }, lmk.Capabilities);
+
+        var e87 = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.VendorId == "0x38C1" && d.ProductId == "0x0032");
+        Assert.Equal("nexus", e87.Source);
+        Assert.Equal("ZMatrices", e87.Vendor);
+        Assert.Equal("MAX E87", e87.Model);
+        Assert.DoesNotContain((0x3402 << 16) | 0x0C07, LightingDevicesCatalog.OpenRgbUsbIds);
+    }
+
     [Theory]
     // PIDs the extractor must resolve from sibling headers, not the detector file.
     [InlineData("Corsair K70 RGB PRO", "0x1B1C", "0x1BC4")]
