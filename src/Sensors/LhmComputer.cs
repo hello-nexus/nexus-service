@@ -204,7 +204,10 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 {
                     // A mutex abandoned by an earlier OpenRGB child would otherwise be adopted by this process for good.
                     SmbusMutexReclaimer.ReclaimWithBackoff("before sensor open");
-                    _computer.Open();
+                    using (SmbusHolderTracker.Shared.Enter("lhm-open"))
+                    {
+                        _computer.Open();
+                    }
                     _opened = true;
                     LogMissingAmdTemperatureSensors();
                     SuperIoDeadChipWatch.Shared.Arm("startup");
@@ -408,14 +411,17 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                     // Group first (cancels its retry task, closes its DIMMs), then
                     // the driver swap. Re-enabling probes eight addresses
                     // synchronously under the lock.
-                    _computer.IsMemoryEnabled = false;
-                    // Detach, never UnloadDriver: Unload disposes the PawnIO modules,
-                    // and the closed group's SPDAccessor finalizers reset the DIMM
-                    // page through them later, dereferencing the disposed module on
-                    // the finalizer thread and terminating the process. The old
-                    // modules stay open until the next re-enable re-detects buses.
-                    DriverManager.Driver = decision.Wanted ? null : NoSpdDriver.Instance;
-                    _computer.IsMemoryEnabled = true;
+                    using (SmbusHolderTracker.Shared.Enter("lhm-spd-gate"))
+                    {
+                        _computer.IsMemoryEnabled = false;
+                        // Detach, never UnloadDriver: Unload disposes the PawnIO modules,
+                        // and the closed group's SPDAccessor finalizers reset the DIMM
+                        // page through them later, dereferencing the disposed module on
+                        // the finalizer thread and terminating the process. The old
+                        // modules stay open until the next re-enable re-detects buses.
+                        DriverManager.Driver = decision.Wanted ? null : NoSpdDriver.Instance;
+                        _computer.IsMemoryEnabled = true;
+                    }
                     _spdActive = decision.Wanted;
                 }
                 finally
@@ -482,11 +488,14 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var buses = SMBusManager.RegisteredSMBuses.Select(b => (ISpdBus)new ToolkitSpdBus(b)).ToArray();
-        return LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.TryRun(
-            () => SpdPageReset.Run(buses, addresses, expired),
-            out var resetCount)
-            ? resetCount
-            : 0;
+        using (SmbusHolderTracker.Shared.Enter("lhm-spd-reset"))
+        {
+            return LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.TryRun(
+                () => SpdPageReset.Run(buses, addresses, expired),
+                out var resetCount)
+                ? resetCount
+                : 0;
+        }
     }
 
     private static void CollectDimmAddresses(IEnumerable<IHardware> hardware, List<byte> addresses)
@@ -754,6 +763,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 if (hw.HardwareType == HardwareType.Psu)
                 {
                     lock (Nexus.Service.Peripherals.Corsair.Psu.CorsairPsuBus.Gate)
+                    {
+                        hw.Update();
+                    }
+                }
+                else if (isDimm)
+                {
+                    using (SmbusHolderTracker.Shared.Enter($"lhm-dimm:{item}"))
                     {
                         hw.Update();
                     }

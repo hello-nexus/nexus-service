@@ -46,11 +46,23 @@ internal static class SmbusMutexReclaimer
 
         if (outcome == Outcome.Reclaimed)
         {
+            SmbusHolderTracker.Shared.ObserveNonHeld();
             ServiceLog.Warn($"[smbus] reclaimed an abandoned SMBus mutex ({reason})");
         }
-        else if (outcome is Outcome.HeldByOther or Outcome.Failed)
+        else if (outcome == Outcome.HeldByOther)
+        {
+            if (SmbusHolderTracker.Shared.TryDescribeHeldOnChange(out var detail))
+            {
+                ServiceLog.Info($"[smbus] mutex not reclaimed ({reason}): {outcome}; {detail}");
+            }
+        }
+        else if (outcome == Outcome.Failed)
         {
             ServiceLog.Info($"[smbus] mutex not reclaimed ({reason}): {outcome}");
+        }
+        else
+        {
+            SmbusHolderTracker.Shared.ObserveNonHeld();
         }
         return outcome;
     }
@@ -96,15 +108,19 @@ internal static class SmbusMutexReclaimer
                 catch (AbandonedMutexException)
                 {
                     abandoned = true;
+                    SmbusHolderTracker.Shared.RecordAbandoned("smbus-reclaim");
                 }
-                try
+                using (SmbusHolderTracker.Shared.Enter("smbus-reclaim"))
                 {
-                    mutex.ReleaseMutex();
-                }
-                catch (ApplicationException ex)
-                {
-                    ServiceLog.Warn($"[smbus] mutex release failed: {ex.Message}");
-                    return Outcome.Failed;
+                    try
+                    {
+                        mutex.ReleaseMutex();
+                    }
+                    catch (ApplicationException ex)
+                    {
+                        ServiceLog.Warn($"[smbus] mutex release failed: {ex.Message}");
+                        return Outcome.Failed;
+                    }
                 }
                 return abandoned ? Outcome.Reclaimed : Outcome.Clean;
             }

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Nexus.Service.Platform;
+using Nexus.Service.Sensors;
 
 namespace Nexus.Service.Conflicts;
 
@@ -50,6 +52,9 @@ public sealed class ConflictGracefulEnd
 
     internal static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Bounded wait for an in-flight LHM DIMM read to finish before killing a conflict app.</summary>
+    internal static readonly TimeSpan SmbusQuiesceWait = TimeSpan.FromSeconds(2);
+
     private readonly Func<ConflictAppDefinition, IReadOnlyList<int>> _findPids;
     private readonly Func<IReadOnlyList<int>, long> _ageMs;
     private readonly Func<IReadOnlyList<int>, int, SessionEndOutcome> _send;
@@ -60,6 +65,9 @@ public sealed class ConflictGracefulEnd
     private readonly Action<int> _sleepMs;
     private readonly Action<string>? _log;
     private readonly bool _canSend;
+    private readonly Func<IDisposable> _pauseSpd;
+    private readonly Action _waitOutsideSmbus;
+    private readonly Action<string> _reclaimSmbus;
 
     public ConflictGracefulEnd(IAppSessionEnder? ender, Action<string>? log = null)
         : this(
@@ -86,7 +94,10 @@ public sealed class ConflictGracefulEnd
         Func<long> clockMs,
         Action<int> sleepMs,
         Action<string>? log = null,
-        bool canSend = true)
+        bool canSend = true,
+        Func<IDisposable>? pauseSpd = null,
+        Action? waitOutsideSmbus = null,
+        Action<string>? reclaimSmbus = null)
     {
         _findPids = findPids;
         _ageMs = ageMs;
@@ -98,6 +109,9 @@ public sealed class ConflictGracefulEnd
         _sleepMs = sleepMs;
         _log = log;
         _canSend = canSend;
+        _pauseSpd = pauseSpd ?? (() => LhmWalkWatch.Shared.PauseSpd());
+        _waitOutsideSmbus = waitOutsideSmbus ?? (() => LhmWalkWatch.Shared.WaitUntilOutsideSmbusItem(SmbusQuiesceWait));
+        _reclaimSmbus = reclaimSmbus ?? (reason => SmbusMutexReclaimer.Reclaim(reason));
     }
 
     // A broken helper pipe throws; that is the same as no helper, and the hard kill still follows.
@@ -128,9 +142,14 @@ public sealed class ConflictGracefulEnd
             _log?.Invoke($"{def.DisplayName}: an installer is running; not ending it");
             return;
         }
-        if (def.GracefulProcessNames.Length == 0 || !_canSend)
+        if (def.IsSetting)
         {
             _hardKill(def);
+            return;
+        }
+        if (def.GracefulProcessNames.Length == 0 || !_canSend)
+        {
+            KillAndReclaim(def);
             return;
         }
         var start = _clockMs();
@@ -152,7 +171,14 @@ public sealed class ConflictGracefulEnd
             else if (seen || !_anyRunning(def))
             {
                 _log?.Invoke($"{def.DisplayName} closed after {now - start} ms");
-                if (_anyRunning(def)) _hardKill(def);
+                if (_anyRunning(def))
+                {
+                    KillAndReclaim(def);
+                }
+                else if (seen)
+                {
+                    ReclaimAfterExit(def);
+                }
                 return;
             }
             if (now >= deadline) break;
@@ -190,6 +216,28 @@ public sealed class ConflictGracefulEnd
             _sleepMs((int)PollInterval.TotalMilliseconds);
         }
         _log?.Invoke($"{def.DisplayName} still running after {_clockMs() - start} ms (close request: {last}); ending it");
-        _hardKill(def);
+        KillAndReclaim(def);
+    }
+
+    // Pause in-process DIMM reads across the kill and reclaim so an abandoned SMBus mutex is cleared before LHM can acquire it.
+    private void KillAndReclaim(ConflictAppDefinition def)
+    {
+        using var pause = _pauseSpd();
+        _waitOutsideSmbus();
+        try
+        {
+            _hardKill(def);
+        }
+        finally
+        {
+            _reclaimSmbus($"after conflict kill ({def.Id})");
+        }
+    }
+
+    private void ReclaimAfterExit(ConflictAppDefinition def)
+    {
+        using var pause = _pauseSpd();
+        _waitOutsideSmbus();
+        _reclaimSmbus($"after conflict close ({def.Id})");
     }
 }

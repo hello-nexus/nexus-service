@@ -366,4 +366,134 @@ public class ConflictGracefulEndTests
         Assert.Contains("iCUE", icue.GracefulProcessNames);
         Assert.All(icue.GracefulProcessNames, n => Assert.Contains(n, icue.ProcessNames));
     }
+
+    [Fact]
+    public void Immediate_kill_pauses_spd_waits_outside_smbus_kills_and_reclaims_in_order()
+    {
+        var events = new List<string>();
+        var ender = new ConflictGracefulEnd(
+            _ => Array.Empty<int>(),
+            _ => 0,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => false,
+            _ => false,
+            def => events.Add($"kill:{def.Id}"),
+            () => 0,
+            _ => { },
+            canSend: true,
+            pauseSpd: () =>
+            {
+                events.Add("pause");
+                return new ActionDisposable(() => events.Add("unpause"));
+            },
+            waitOutsideSmbus: () => events.Add("wait"),
+            reclaimSmbus: reason => events.Add($"reclaim:{reason}"));
+
+        ender.End(Plain);
+
+        Assert.Equal(
+            new[] { "pause", "wait", "kill:plain", "reclaim:after conflict kill (plain)", "unpause" },
+            events);
+    }
+
+    [Fact]
+    public void Hard_kill_throwing_still_reclaims_smbus_and_unpauses_spd()
+    {
+        var events = new List<string>();
+        var ender = new ConflictGracefulEnd(
+            _ => Array.Empty<int>(),
+            _ => 0,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => false,
+            _ => false,
+            _ =>
+            {
+                events.Add("kill");
+                throw new InvalidOperationException("boom");
+            },
+            () => 0,
+            _ => { },
+            canSend: true,
+            pauseSpd: () =>
+            {
+                events.Add("pause");
+                return new ActionDisposable(() => events.Add("unpause"));
+            },
+            waitOutsideSmbus: () => events.Add("wait"),
+            reclaimSmbus: reason => events.Add($"reclaim:{reason}"));
+
+        Assert.Throws<InvalidOperationException>(() => ender.End(Plain));
+
+        Assert.Equal(
+            new[] { "pause", "wait", "kill", "reclaim:after conflict kill (plain)", "unpause" },
+            events);
+    }
+
+    [Fact]
+    public void Graceful_exit_reclaims_smbus_under_spd_pause()
+    {
+        var now = 0L;
+        var events = new List<string>();
+        var ender = new ConflictGracefulEnd(
+            _ => now >= 1000 ? Array.Empty<int>() : new[] { 4242 },
+            _ => 60_000 + now,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => now < 1000,
+            _ => false,
+            def => events.Add($"kill:{def.Id}"),
+            () => now,
+            ms => now += ms,
+            canSend: true,
+            pauseSpd: () =>
+            {
+                events.Add("pause");
+                return new ActionDisposable(() => events.Add("unpause"));
+            },
+            waitOutsideSmbus: () => events.Add("wait"),
+            reclaimSmbus: reason => events.Add($"reclaim:{reason}"));
+
+        ender.End(Graceful);
+
+        Assert.Equal(
+            new[] { "pause", "wait", "reclaim:after conflict close (app)", "unpause" },
+            events);
+    }
+
+    [Fact]
+    public void Setting_conflict_does_not_pause_spd_or_reclaim_smbus()
+    {
+        var setting = new ConflictAppDefinition
+        {
+            Id = "windows-dynamic-lighting",
+            DisplayName = "Windows Dynamic Lighting",
+            IsSetting = true,
+        };
+        var events = new List<string>();
+        var ender = new ConflictGracefulEnd(
+            _ => Array.Empty<int>(),
+            _ => 0,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => false,
+            _ => false,
+            def => events.Add($"kill:{def.Id}"),
+            () => 0,
+            _ => { },
+            canSend: true,
+            pauseSpd: () =>
+            {
+                events.Add("pause");
+                return new ActionDisposable(() => events.Add("unpause"));
+            },
+            waitOutsideSmbus: () => events.Add("wait"),
+            reclaimSmbus: reason => events.Add($"reclaim:{reason}"));
+
+        ender.End(setting);
+
+        Assert.Equal(new[] { "kill:windows-dynamic-lighting" }, events);
+    }
+
+    private sealed class ActionDisposable(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
 }
