@@ -1305,6 +1305,41 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void A_revert_while_already_recovering_is_logged_but_does_not_bypass_the_recovery_backoff()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 5; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        Assert.Equal(5, st.RecoverySent);
+        st.RecoverySentMs = 50_000;
+        var interval = Slv3LightingFrameWriter.RecoveryIntervalMs(st.RecoverySent);
+        Assert.Equal(8_000, interval);
+
+        // Live frame echoes, then the chain reverts again well before the 8 s recovery backoff elapses.
+        var logs = new List<string>();
+        hub.DeviceWatch.NoteSent(mac, "72000001", 51_000, logs.Add, live: true);
+        hub.DeviceWatch.NoteReported(mac, "72000001", 51_500, logs.Add);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 53_500, logs.Add);
+        Assert.Contains(logs, l => l.Contains("[slv3-revert]", StringComparison.Ordinal));
+
+        writer.TickRecovery(mac, st, 53_500);
+        Assert.True(st.Recovering);
+        Assert.False(st.ForceResend);
+        Assert.False(st.ForcePriority);
+        Assert.Equal(5, st.RecoverySent);
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+
+        writer.TickRecovery(mac, st, 50_000 + interval - 1);
+        Assert.False(st.ForceResend);
+
+        writer.TickRecovery(mac, st, 50_000 + interval);
+        Assert.True(st.ForceResend);
+        Assert.True(st.ForcePriority);
+        Assert.True(st.Recovering);
+    }
+
+    [Fact]
     public void A_window_slot_echo_ends_recovery_and_the_next_revert_starts_the_ladder_over_while_a_live_report_does_not()
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();

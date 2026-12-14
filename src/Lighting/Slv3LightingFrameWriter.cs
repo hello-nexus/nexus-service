@@ -1042,12 +1042,12 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// <summary>Takes a pending revert resend, enters recovery on a revert, and keeps a recovering chain going.</summary>
     internal void TickRecovery(string macHex, ChainRolling st, double nowMs)
     {
-        if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority))
+        // Recovery owns a recovering chain's resends, so neither a spell-end replay nor another revert bypasses its backoff.
+        if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority) && !st.Recovering)
         {
             var prior = st.UploadedWindowId;
-            // Recovery owns a recovering chain's resends, so a spell-end replay must not bypass its pacing and priority.
-            if (resendPriority || !st.Recovering) RequestResend(st, nowMs, resendPriority);
-            if (resendPriority && !st.Recovering)
+            RequestResend(st, nowMs, resendPriority);
+            if (resendPriority)
             {
                 st.RecoveryIntentGen = st.IntentGen;
                 st.Recovering = true;
