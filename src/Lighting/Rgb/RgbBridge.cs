@@ -133,9 +133,10 @@ public sealed class RgbBridge : IDisposable
     private int _expectedDevices;
     // Settle-stall restarts spent under the current arming of _expectedDevices; Interlocked.
     private int _settleStallBounces;
-    // Resume bookkeeping for the service self-restart; Interlocked.
+    // Resume / cold-boot / conflict-exit bookkeeping for the service self-restart; Interlocked.
     private long _resumeTicks;
     private int _devicesAtResume;
+    private string? _selfRestartEpisodeReason;
     private long _selfRestartResumeTicks;
     private long _selfRestartRefusedResume;
     private long _heldDiagResume;
@@ -151,6 +152,9 @@ public sealed class RgbBridge : IDisposable
     internal bool SelfRestartDeciding => Volatile.Read(ref _selfRestartDeciding) != 0;
     /// <summary>Restarts the service; the argument names what triggered it. Null where self-restart is not wired.</summary>
     internal Func<string, bool>? SelfRestart { get; set; }
+    /// <summary>Expected device count from detector-map.json for cold-boot and post-conflict settle-stall arming.</summary>
+    internal Func<int> ExpectedFromDetectorMap { get; set; } = () => OpenRgbDetectorMap.Current.Count;
+    internal SmbusHolderTracker HolderTracker { get; set; } = SmbusHolderTracker.Shared;
     /// <summary>Clock for the detection-activity and settle-stall gates, replaceable so tests need no wall-clock waits.</summary>
     internal Func<long> NowTicks { get; set; } = () => DateTime.UtcNow.Ticks;
     /// <summary>Test stand-in for both the watchdog's uptime and the reconnect's time since spawn (the process manager is sealed).</summary>
@@ -564,6 +568,7 @@ public sealed class RgbBridge : IDisposable
 
             _proc.ResetLoaderFailures();
             _proc.Start();
+            ArmExpectedFromDetectorMap("cold-boot");
 
             _ = Task.Run(EnsureConnectedAsync);
             _ = Task.Run(() => DeviceRefreshLoopAsync(refreshToken));
@@ -1183,6 +1188,7 @@ public sealed class RgbBridge : IDisposable
             known = Math.Max(_devices.Count, Volatile.Read(ref _expectedDevices));
         }
         Volatile.Write(ref _devicesAtResume, known);
+        Volatile.Write(ref _selfRestartEpisodeReason, "system-resume");
         Interlocked.Exchange(ref _resumeTicks, NowTicks());
         BounceSubprocess("system-resume");
     }
@@ -1200,7 +1206,47 @@ public sealed class RgbBridge : IDisposable
     {
         lock (_lock)
         { ResetWatchdogLocked(); }
+        ArmExpectedFromDetectorMap("conflict-exit");
         Redetect("conflict-exit", detectorsChanged: false);
+    }
+
+    private void ArmExpectedFromDetectorMap(string reason)
+    {
+        if (!SettleStallEnabled)
+        {
+            return;
+        }
+        var expected = ExpectedFromDetectorMap();
+        if (expected <= 0)
+        {
+            return;
+        }
+        int prevExpected;
+        lock (_lock)
+        {
+            if (_devices.Count > 0)
+            {
+                return;
+            }
+            prevExpected = Volatile.Read(ref _expectedDevices);
+            if (expected > prevExpected)
+            {
+                Volatile.Write(ref _expectedDevices, expected);
+            }
+        }
+        var now = NowTicks();
+        var episode = Interlocked.Read(ref _resumeTicks);
+        if (episode == 0 || now - episode > SelfRestartWindow.Ticks)
+        {
+            Volatile.Write(ref _devicesAtResume, expected);
+            Volatile.Write(ref _selfRestartEpisodeReason, reason);
+            Interlocked.Exchange(ref _resumeTicks, now);
+        }
+        if (prevExpected == 0)
+        {
+            Volatile.Write(ref _settleWaitsForConnect, 0);
+            ArmSettleCheck(SettleStallTimeout, fresh: true);
+        }
     }
 
     private void ResetWatchdogLocked()
@@ -1727,7 +1773,14 @@ public sealed class RgbBridge : IDisposable
         {
             return false;
         }
-        return restart($"{source}, {devices} devices known before the suspend, smbus mutex=held, {LhmWalkSummary(WalkWatch)}");
+        var episodeReason = Volatile.Read(ref _selfRestartEpisodeReason) ?? "system-resume";
+        var holder = HolderTracker.DescribeCurrent();
+        var walk = LhmWalkSummary(WalkWatch);
+        ServiceLog.Warn($"[smbus] {SmbusMutexReclaimer.MutexName} held after {episodeReason} ({source}, {devices} expected device(s), {holder}, {walk}); triggering service self-restart");
+        var deviceContext = episodeReason == "system-resume"
+            ? $"{devices} devices known before the suspend"
+            : $"{devices} expected devices ({episodeReason})";
+        return restart($"{source}, {deviceContext}, smbus mutex=held, {walk}");
     }
 
     private bool SelfRestartPreconditions(out Func<string, bool> restart, out long resume, out int devices)
@@ -1798,7 +1851,7 @@ public sealed class RgbBridge : IDisposable
         MutexWaitSummary = $"smbus mutex wait {SelfRestartMutexWindow.TotalSeconds:F1}s: {state} (restart={held}); walk at start: {walkAtStart}; at end: {walkAtEnd}";
         if (Interlocked.Exchange(ref _heldDiagResume, resume) != resume)
         {
-            ServiceLog.Info($"[resume] {MutexWaitSummary}; holder process is not obtainable in-process");
+            ServiceLog.Info($"[resume] {MutexWaitSummary}; {HolderTracker.DescribeCurrent()}");
         }
         if (held && Interlocked.Exchange(ref _quiesceProbeResume, resume) != resume)
         {
@@ -2605,6 +2658,12 @@ public sealed class RgbBridge : IDisposable
                         + $"settle-stall restarts used {Volatile.Read(ref _settleStallBounces)}): recovered");
                 }
                 DisarmSettleStall();
+                if (Volatile.Read(ref _selfRestartEpisodeReason) != "system-resume")
+                {
+                    Interlocked.Exchange(ref _resumeTicks, 0);
+                    Volatile.Write(ref _devicesAtResume, 0);
+                    Volatile.Write(ref _selfRestartEpisodeReason, null);
+                }
             }
             // Ids are never reused within a daemon run, so ones gone from the list are dead.
             _directModeApplied.IntersectWith(addresses);

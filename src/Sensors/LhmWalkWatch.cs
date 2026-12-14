@@ -150,11 +150,32 @@ internal sealed class LhmWalkWatch
     internal (string Item, TimeSpan Age)? CurrentItem => Volatile.Read(ref _item) is { } at ? (at.Item, TimeSpan.FromMilliseconds(_nowMs() - at.StartMs)) : null;
 
     private long _spdQuiescedUntilMs;
+    private int _spdPauseCount;
 
     /// <summary>Pauses our own DIMM reads for <paramref name="duration"/>: a diagnostic that shows whether the mutex holder is our walk. Expires on its own.</summary>
     internal void QuiesceSpdFor(TimeSpan duration) => Interlocked.Exchange(ref _spdQuiescedUntilMs, _nowMs() + (long)duration.TotalMilliseconds);
 
-    internal bool SpdQuiesced => _nowMs() < Interlocked.Read(ref _spdQuiescedUntilMs);
+    /// <summary>Ref-counted pause for DIMM reads across a conflict-app kill and SMBus mutex reclaim.</summary>
+    internal IDisposable PauseSpd()
+    {
+        Interlocked.Increment(ref _spdPauseCount);
+        return new SpdPauseScope(this);
+    }
+
+    internal bool SpdQuiesced => Volatile.Read(ref _spdPauseCount) > 0 || _nowMs() < Interlocked.Read(ref _spdQuiescedUntilMs);
+
+    private sealed class SpdPauseScope(LhmWalkWatch owner) : IDisposable
+    {
+        private LhmWalkWatch? _owner = owner;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _owner, null) is { } target)
+            {
+                Interlocked.Decrement(ref target._spdPauseCount);
+            }
+        }
+    }
 
     /// <summary>Count of walks begun so far. A caller that records it can later ask whether a walk begun after that point has completed.</summary>
     internal long BeginSeq => Interlocked.Read(ref _beginSeq);

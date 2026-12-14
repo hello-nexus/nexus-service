@@ -497,4 +497,22 @@ public class LhmWalkWatchTests
     {
         Assert.Equal(expected, LhmWalkWatch.IsUnidentifiable(id));
     }
+
+    [Fact]
+    public void Pause_spd_is_ref_counted_and_safe_on_double_dispose()
+    {
+        var watch = NewWatch();
+        Assert.False(watch.SpdQuiesced);
+
+        var first = watch.PauseSpd();
+        var second = watch.PauseSpd();
+        Assert.True(watch.SpdQuiesced);
+
+        first.Dispose();
+        first.Dispose();
+        Assert.True(watch.SpdQuiesced);
+
+        second.Dispose();
+        Assert.False(watch.SpdQuiesced);
+    }
 }

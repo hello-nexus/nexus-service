@@ -1266,4 +1266,74 @@ public class RgbBridgeWatchdogTests : IDisposable
         Assert.Equal(0, _bridge.ExpectedDevices);
         Assert.Empty(_deadlines.Created);
     }
+
+    [Fact]
+    public async Task Cold_boot_with_expected_devices_and_held_mutex_triggers_self_restart_once()
+    {
+        UseFakeClock();
+        _controller.Devices = Array.Empty<RgbDevice>();
+        _bridge.ExpectedFromDetectorMap = () => 4;
+        WireSelfRestart();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1, TimeSpan.FromSeconds(10)));
+        Assert.Equal(4, _bridge.ExpectedDevices);
+
+        Advance(TimeSpan.FromSeconds(30));
+        await PollAndExpectNoBounceAsync(0);
+
+        Assert.True(await WaitUntilAsync(() => _selfRestarts.Count == 1, TimeSpan.FromSeconds(5)));
+        Assert.Contains("4 expected devices (cold-boot)", _selfRestarts[0]);
+        Assert.Contains("smbus mutex=held", _selfRestarts[0]);
+        Assert.False(_bridge.MaybeSelfRestart("repeat"));
+    }
+
+    [Fact]
+    public async Task Cold_boot_with_empty_detector_map_does_not_arm_settle_stall()
+    {
+        UseFakeClock();
+        _controller.Devices = Array.Empty<RgbDevice>();
+        _bridge.ExpectedFromDetectorMap = () => 0;
+        WireSelfRestart();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1, TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(0, _bridge.ExpectedDevices);
+        Assert.False(_bridge.MaybeSelfRestart("cold-boot"));
+        Assert.Empty(_selfRestarts);
+    }
+
+    [Fact]
+    public async Task Cold_boot_settling_with_devices_clears_cold_boot_self_restart_episode()
+    {
+        UseFakeClock();
+        _bridge.ExpectedFromDetectorMap = () => 4;
+        WireSelfRestart();
+        await ActivateAndSettleAsync();
+
+        Assert.Equal(0, _bridge.ExpectedDevices);
+        Assert.False(_bridge.MaybeSelfRestart("after-settle"));
+        Assert.Empty(_selfRestarts);
+    }
+
+    [Fact]
+    public async Task Conflict_exit_with_zero_devices_and_non_empty_detector_map_arms_self_restart()
+    {
+        UseFakeClock();
+        _controller.Devices = Array.Empty<RgbDevice>();
+        _bridge.ExpectedFromDetectorMap = () => 0;
+        WireSelfRestart();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1, TimeSpan.FromSeconds(10)));
+
+        _bridge.ExpectedFromDetectorMap = () => 6;
+        _bridge.RecoverAfterConflictExit();
+        Assert.Equal(6, _bridge.ExpectedDevices);
+
+        Advance(TimeSpan.FromSeconds(30));
+        await PollAndExpectNoBounceAsync(0);
+
+        Assert.True(await WaitUntilAsync(() => _selfRestarts.Count == 1, TimeSpan.FromSeconds(5)));
+        Assert.Contains("6 expected devices (conflict-exit)", _selfRestarts[0]);
+        Assert.False(_bridge.MaybeSelfRestart("repeat"));
+    }
 }
