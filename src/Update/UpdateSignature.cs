@@ -25,8 +25,9 @@ public static class UpdateSignature
     /// </summary>
     public static readonly string[] TrustedPublicKeysSpki =
     [
-        // Owner setup required before first H5 release: paste the base64 DER
-        // SubjectPublicKeyInfo of the Linux release signing key here.
+        // Linux release signing key (ECDSA P-256, created 2026-12-14,
+        // SHA-256(SPKI DER): a6849348d50ed9133804a1d3289a121d24527b8500542d3fe82f679b504ec5d4).
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYqiC0KGX/k21aNpmG2UeOMZotKM00MTJQn48o9ks+ihkPj1638cR5Kz3CyU+QnJ3M9uL6CWKX3ei0kDfDC9JZw==",
     ];
 
     /// <summary>Exact UTF-8 bytes signed over version, asset filename, and lowercase SHA-256.</summary>
