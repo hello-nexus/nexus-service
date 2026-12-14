@@ -1340,6 +1340,65 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void Same_tick_window_echo_then_revert_re_enters_recovery_and_revert_then_echo_exits_cleanly()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 4; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.WindowFirstFrame = 900;
+
+        // Window echo followed by a revert before the next TickRecovery must leave old recovery and re-enter fresh.
+        hub.DeviceWatch.NoteSent(mac, "0208080A", 20_000, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "0208080A", 20_100, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 20_200, NoLog);
+
+        writer.TickRecovery(mac, st, 20_200);
+        Assert.True(st.Recovering);
+        Assert.Equal(0, st.RecoverySent);
+        Assert.True(st.ForceResend);
+        Assert.True(st.ForcePriority);
+        Assert.Equal(long.MinValue, st.WindowFirstFrame);
+        Assert.Equal(hub.DeviceWatch.WindowEchoCount(mac), st.RecoveryEchoBase);
+
+        // Revert followed by a window echo before TickRecovery clears the stale resend and exits recovery cleanly.
+        st.ForceResend = false;
+        st.ForcePriority = false;
+        hub.DeviceWatch.NoteSent(mac, "0208080B", 30_000, NoLog);
+        hub.DeviceWatch.NoteSent(mac, "72000002", 30_050, NoLog, live: true);
+        hub.DeviceWatch.NoteReported(mac, "72000002", 30_100, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 30_200, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "0208080B", 30_300, NoLog);
+
+        writer.TickRecovery(mac, st, 30_300);
+        Assert.False(st.Recovering);
+        Assert.False(st.ForceResend);
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+    }
+
+    [Fact]
+    public void A_revert_during_recovery_clears_window_coverage_without_forcing_a_resend()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 5; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.RecoverySentMs = 50_000;
+        st.WindowFirstFrame = 900;
+
+        hub.DeviceWatch.NoteSent(mac, "72000001", 51_000, NoLog, live: true);
+        hub.DeviceWatch.NoteReported(mac, "72000001", 51_500, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 53_500, NoLog);
+
+        writer.TickRecovery(mac, st, 53_500);
+        Assert.True(st.Recovering);
+        Assert.Equal(long.MinValue, st.WindowFirstFrame);
+        Assert.False(st.ForceResend);
+        Assert.False(st.ForcePriority);
+        Assert.Equal(5, st.RecoverySent);
+    }
+
+    [Fact]
     public void A_window_slot_echo_ends_recovery_and_the_next_revert_starts_the_ladder_over_while_a_live_report_does_not()
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();

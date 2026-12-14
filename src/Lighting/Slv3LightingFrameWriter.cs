@@ -1042,30 +1042,60 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// <summary>Takes a pending revert resend, enters recovery on a revert, and keeps a recovering chain going.</summary>
     internal void TickRecovery(string macHex, ChainRolling st, double nowMs)
     {
-        // Recovery owns a recovering chain's resends, so neither a spell-end replay nor another revert bypasses its backoff.
-        if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority) && !st.Recovering)
+        if (st.Recovering)
         {
-            var prior = st.UploadedWindowId;
-            RequestResend(st, nowMs, resendPriority);
-            if (resendPriority)
+            CheckRecoveryExit(macHex, st, nowMs);
+        }
+        if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority))
+        {
+            if (st.Recovering)
             {
-                st.RecoveryIntentGen = st.IntentGen;
-                st.Recovering = true;
-                st.RecoveryStartMs = nowMs;
-                st.RecoveryWindows = 0;
-                st.RecoverySentMs = 0;
-                st.RecoverySent = 0;
-                st.RecoveryLoggedSent = 0;
-                st.RecoveryLoggedMs = nowMs;
-                st.RecoveryWindowId = prior;
-                st.RecoveryEchoBase = _hub.DeviceWatch.WindowEchoCount(macHex);
-                ServiceLog.Info($"[slv3-recovery] chain {macHex} entered recovery after revert {RecoveryState(macHex, st)}");
+                // Recovery owns pacing; on a revert, drop window coverage so live frames replace the firmware default.
+                if (resendPriority) st.WindowFirstFrame = long.MinValue;
+            }
+            else
+            {
+                var prior = st.UploadedWindowId;
+                RequestResend(st, nowMs, resendPriority);
+                if (resendPriority)
+                {
+                    st.RecoveryIntentGen = st.IntentGen;
+                    st.Recovering = true;
+                    st.RecoveryStartMs = nowMs;
+                    st.RecoveryWindows = 0;
+                    st.RecoverySentMs = 0;
+                    st.RecoverySent = 0;
+                    st.RecoveryLoggedSent = 0;
+                    st.RecoveryLoggedMs = nowMs;
+                    st.RecoveryWindowId = prior;
+                    st.RecoveryEchoBase = _hub.DeviceWatch.WindowEchoCount(macHex);
+                    ServiceLog.Info($"[slv3-recovery] chain {macHex} entered recovery after revert {RecoveryState(macHex, st)}");
+                }
             }
         }
         if (st.Recovering)
         {
             ContinueRecovery(macHex, st, nowMs);
         }
+    }
+
+    private bool CheckRecoveryExit(string macHex, ChainRolling st, double nowMs)
+    {
+        var watch = _hub.DeviceWatch;
+        if (!watch.Knows(macHex))
+        {
+            LeaveRecovery(macHex, st, nowMs, "chain no longer listed");
+            return true;
+        }
+        var echoes = watch.WindowEchoCount(macHex);
+        // The watch's counter restarts when it forgets the chain.
+        if (echoes < st.RecoveryEchoBase) st.RecoveryEchoBase = echoes;
+        if (echoes > st.RecoveryEchoBase)
+        {
+            LeaveRecovery(macHex, st, nowMs, "echoed");
+            return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -1075,18 +1105,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// </summary>
     internal void ContinueRecovery(string macHex, ChainRolling st, double nowMs)
     {
-        var watch = _hub.DeviceWatch;
-        if (!watch.Knows(macHex))
+        if (CheckRecoveryExit(macHex, st, nowMs))
         {
-            LeaveRecovery(macHex, st, nowMs, "chain no longer listed");
-            return;
-        }
-        var echoes = watch.WindowEchoCount(macHex);
-        // The watch's counter restarts when it forgets the chain.
-        if (echoes < st.RecoveryEchoBase) st.RecoveryEchoBase = echoes;
-        if (echoes > st.RecoveryEchoBase)
-        {
-            LeaveRecovery(macHex, st, nowMs, "echoed");
             return;
         }
         if (_hub.TxThrottled || st.Upload is not null || st.ForceResend)

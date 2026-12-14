@@ -348,6 +348,8 @@ internal sealed class Slv3DeviceWatch
                 {
                     c.WindowEchoes++;
                     c.WindowSent[i] = "";
+                    c.ResendPending = false;
+                    c.ResendPriority = false;
                     break;
                 }
             }
