@@ -253,14 +253,30 @@ public sealed class UpdateIntegrityTests
     }
 
     [Fact]
+    public void LinuxSignature_RejectsNewlineInjectionInVersionOrAssetName()
+    {
+        Assert.False(UpdateSignature.Verify("v3.1.14\nv3.1.15", NodeTestAsset, NodeTestSha, NodeTestSignature, [NodeTestKeySpki]));
+        Assert.False(UpdateSignature.Verify(NodeTestVersion, "a\nb", NodeTestSha, NodeTestSignature, [NodeTestKeySpki]));
+    }
+
+    [Fact]
     public void WindowsSignedPeVersion_AcceptsMatchingCoreAndRejectsRollbackMismatch()
     {
-        UpdateIntegrity.ValidateSignedPeVersion("v3.1.14", 3, 1, 14, "Nexus-Setup.exe");
-        UpdateIntegrity.ValidateSignedPeVersion("v3.1.14-beta.2", 3, 1, 14, "Nexus-Setup.exe");
+        // New H5+ installers stamp full ProductVersion (VersionInfoProductTextVersion).
+        UpdateIntegrity.ValidateSignedPeVersion("v3.1.14", 3, 1, 14, "3.1.14", "Nexus-Setup.exe");
+        UpdateIntegrity.ValidateSignedPeVersion("v3.1.14-beta.2", 3, 1, 14, "3.1.14-beta.2", "Nexus-Setup.exe");
+        // Customer alpha builds signed with Azure Trusted Signing must pass.
+        UpdateIntegrity.ValidateSignedPeVersion("v3.1.14-alpha.12.wingman", 3, 1, 14, "3.1.14-alpha.12.wingman", "Nexus-Setup.exe");
+        // Pre-H5 installers (3.1.13) default to 4-part "M.m.p.0" ProductVersion and still pass.
+        UpdateIntegrity.ValidateSignedPeVersion("v3.1.13", 3, 1, 13, "3.1.13.0", "Nexus-Setup.exe");
 
         // Older signed installer re-uploaded under a newer release tag must be rejected.
         Assert.Throws<InvalidDataException>(() =>
-            UpdateIntegrity.ValidateSignedPeVersion("v3.1.99", 3, 1, 11, "Nexus-Setup.exe"));
+            UpdateIntegrity.ValidateSignedPeVersion("v3.1.99", 3, 1, 11, "3.1.11.0", "Nexus-Setup.exe"));
+
+        // Same-core prerelease swapped under stable tag must be rejected.
+        Assert.Throws<InvalidDataException>(() =>
+            UpdateIntegrity.ValidateSignedPeVersion("v3.1.14", 3, 1, 14, "3.1.14-beta.1", "Nexus-Setup.exe"));
     }
 
 #if WINDOWS
@@ -308,14 +324,25 @@ public sealed class UpdateIntegrityTests
         var originalBytes = await File.ReadAllBytesAsync(nexusExe);
         var originalSha = Convert.ToHexString(SHA256.HashData(originalBytes)).ToLowerInvariant();
         var vi = System.Diagnostics.FileVersionInfo.GetVersionInfo(nexusExe);
-        var actualTag = $"v{vi.FileMajorPart}.{vi.FileMinorPart}.{vi.FileBuildPart}";
+        var product = (vi.ProductVersion ?? "").Split('+')[0].Trim();
+        var actualTag = string.IsNullOrEmpty(product)
+            ? $"v{vi.FileMajorPart}.{vi.FileMinorPart}.{vi.FileBuildPart}"
+            : $"v{product}";
 
-        // Must pass WinVerifyTrust + Microsoft Identity Verification Root + Nexus durable-identity EKU + matching version.
+        // Must pass WinVerifyTrust + Microsoft Identity Verification Root + Nexus durable-identity EKU + matching version (including customer alpha builds).
         await UpdateIntegrity.VerifyAsync(nexusExe, originalSha, CancellationToken.None, version: actualTag);
 
         // Must reject version swap / rollback (validly signed Nexus binary presented as a different version).
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             UpdateIntegrity.VerifyAsync(nexusExe, originalSha, CancellationToken.None, version: "v99.0.0"));
+
+        // If running a prerelease/alpha build, must also reject presenting it under the bare stable tag.
+        if (product.Contains('-'))
+        {
+            var stableTag = $"v{vi.FileMajorPart}.{vi.FileMinorPart}.{vi.FileBuildPart}";
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                UpdateIntegrity.VerifyAsync(nexusExe, originalSha, CancellationToken.None, version: stableTag));
+        }
 
         // Tamper 1 byte and recompute SHA-256 (simulating a compromised release + forged SHA256SUMS).
         var tamperedPath = Path.Combine(Path.GetTempPath(), $"nexus-tampered-{Guid.NewGuid():N}.exe");

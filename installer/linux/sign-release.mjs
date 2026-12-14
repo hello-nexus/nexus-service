@@ -70,6 +70,9 @@ function main() {
   }
 
   const assetName = args['asset-name'] || basename(filePath);
+  if (/[\r\n]/.test(assetName)) {
+    throw new Error(`Invalid asset name: ${assetName}`);
+  }
   const outPath = args.output || `${filePath}.sig`;
 
   const fileBytes = readFileSync(filePath);

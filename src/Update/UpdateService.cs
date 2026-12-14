@@ -961,6 +961,11 @@ public sealed class UpdateService : BackgroundService
             return (false, "Cannot install: no SHA-256 hash available for the update.");
         }
 
+        if (!HasRequiredSignature(_latestManifest))
+        {
+            return (false, "Cannot install: release signature is missing.");
+        }
+
         if (Interlocked.CompareExchange(ref _installing, 1, 0) != 0)
         {
             // A background auto-stage holds the lock and nothing is staged yet:
@@ -1038,6 +1043,19 @@ public sealed class UpdateService : BackgroundService
         return VersionCompare.IsNewer(targetVersion, runningVersion) ? "upgrade" : "downgrade";
     }
 
+    private static bool HasRequiredSignature(UpdateManifest? manifest)
+    {
+        if (manifest is null) return false;
+#if LINUX
+        return !string.IsNullOrWhiteSpace(manifest.Signature);
+#else
+        return true;
+#endif
+    }
+
+    private static bool CanStageManifest(UpdateManifest? manifest) =>
+        manifest?.Sha256IsFromSumsFile == true && HasRequiredSignature(manifest);
+
     /// <summary>First reason a channel switch to <paramref name="target"/> is refused, or null.</summary>
     internal static string? CheckSwitchTarget(
         string? channel, string? requestedVersion, UpdateManifest? target, string runningVersion, bool canApply)
@@ -1065,6 +1083,10 @@ public sealed class UpdateService : BackgroundService
         if (string.IsNullOrEmpty(target.Sha256))
         {
             return "Cannot install: no SHA-256 hash available for the release.";
+        }
+        if (!HasRequiredSignature(target))
+        {
+            return "Cannot install: release signature is missing.";
         }
         return null;
     }
@@ -1103,7 +1125,7 @@ public sealed class UpdateService : BackgroundService
 
             response.Version = manifest.Version;
             response.Direction = ComputeDirection(manifest.Version, BuildInfo.Version);
-            response.CanAutoInstall = CanApplyUpdates && !string.IsNullOrEmpty(manifest.Sha256);
+            response.CanAutoInstall = CanApplyUpdates && !string.IsNullOrEmpty(manifest.Sha256) && HasRequiredSignature(manifest);
             response.DownloadUrl = manifest.AssetUrl;
             response.ReleaseNotes = manifest.Notes;
         }
@@ -1287,7 +1309,7 @@ public sealed class UpdateService : BackgroundService
                 PublishedAtUnix = manifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
                 DownloadUrl = manifest?.AssetUrl ?? "",
                 CanAutoInstall = CanApplyUpdates,
-                CanStage = manifest?.Sha256IsFromSumsFile == true,
+                CanStage = CanStageManifest(manifest),
             };
 
             // "download" stages a download+verify but does not install.
@@ -1302,7 +1324,7 @@ public sealed class UpdateService : BackgroundService
             var alreadyStaged = _updateReady
                 && string.Equals(_stagedVersion, manifest?.Version, StringComparison.OrdinalIgnoreCase);
             var autoStage = manifest is not null
-                && ShouldAutoStage(offerUpdate, mode, alreadyStaged, CanApplyUpdates, manifest.Sha256IsFromSumsFile);
+                && ShouldAutoStage(offerUpdate, mode, alreadyStaged, CanApplyUpdates, CanStageManifest(manifest));
             // A newer release supersedes the staged one even when it cannot be
             // staged itself: "Update now" would check the old file against its hash.
             var superseded = _updateReady && !alreadyStaged && offerUpdate;
@@ -1366,7 +1388,7 @@ public sealed class UpdateService : BackgroundService
                 PublishedAtUnix = _latestManifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
                 DownloadUrl = _latestManifest?.AssetUrl ?? "",
                 CanAutoInstall = CanApplyUpdates,
-                CanStage = _latestManifest?.Sha256IsFromSumsFile == true,
+                CanStage = CanStageManifest(_latestManifest),
             };
             if (ex is RateLimitedException limited)
             {
@@ -1398,7 +1420,7 @@ public sealed class UpdateService : BackgroundService
             PublishedAtUnix = _latestManifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
             DownloadUrl = _latestManifest?.AssetUrl ?? "",
             CanAutoInstall = CanApplyUpdates,
-            CanStage = _latestManifest?.Sha256IsFromSumsFile == true,
+            CanStage = CanStageManifest(_latestManifest),
         };
     }
 

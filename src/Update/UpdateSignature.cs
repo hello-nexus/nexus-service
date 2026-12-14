@@ -52,6 +52,8 @@ public static class UpdateSignature
             || string.IsNullOrWhiteSpace(assetName)
             || string.IsNullOrWhiteSpace(sha256)
             || string.IsNullOrWhiteSpace(signature)
+            || version.IndexOfAny(['\r', '\n']) >= 0
+            || assetName.IndexOfAny(['\r', '\n']) >= 0
             || trustedKeysSpki.Length == 0)
         {
             return false;

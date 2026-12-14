@@ -102,7 +102,13 @@ internal static partial class UnixUpdateApplier
             throw new InvalidOperationException("Extracting the update failed.");
         }
 
-        var script = Path.Combine(extractDir, "nexus", "install.sh");
+        var nexusDir = Path.Combine(extractDir, "nexus");
+        if (Directory.Exists(nexusDir) && new DirectoryInfo(nexusDir).LinkTarget is not null)
+        {
+            throw new InvalidDataException("The update's nexus directory must not be a symbolic link.");
+        }
+
+        var script = Path.Combine(nexusDir, "install.sh");
         if (!File.Exists(script))
         {
             throw new InvalidDataException("The update has no install.sh.");

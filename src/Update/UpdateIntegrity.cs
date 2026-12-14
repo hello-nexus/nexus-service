@@ -31,6 +31,7 @@ public static class UpdateIntegrity
     // profile (American Future Technology Corp).
     internal const string DurableIdentityEku = "1.3.6.1.4.1.311.97.136769232.76527832.760955542.540107317";
     internal const string CodeSigningEku = "1.3.6.1.5.5.7.3.3";
+    private const string CommonNameOid = "2.5.4.3";
     private const string OrganizationOid = "2.5.4.10";
     private const string MicrosoftIdentityRootPrefix = "Microsoft Identity Verification Root Certificate Authority";
     private const string MicrosoftOrganization = "Microsoft Corporation";
@@ -130,18 +131,13 @@ public static class UpdateIntegrity
 
     /// <summary>
     /// Verifies that the chain's root CA is Microsoft's Azure Trusted Signing
-    /// root (CN starting with <see cref="MicrosoftIdentityRootPrefix"/> and
-    /// Organization RDN <see cref="MicrosoftOrganization"/>).
+    /// root by matching exact CN (OID 2.5.4.3) and Organization (OID 2.5.4.10)
+    /// RDNs rather than <c>GetNameInfo</c> fallback semantics.
     /// </summary>
     internal static bool IsMicrosoftTrustedSigningRoot(X509Certificate2 root)
     {
-        var cn = root.GetNameInfo(X509NameType.SimpleName, forIssuer: false);
-        if (string.IsNullOrEmpty(cn)
-            || !cn.StartsWith(MicrosoftIdentityRootPrefix, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
+        var hasCn = false;
+        var hasOrg = false;
         foreach (var rdn in root.SubjectName.EnumerateRelativeDistinguishedNames())
         {
             if (rdn.HasMultipleElements)
@@ -149,14 +145,22 @@ public static class UpdateIntegrity
                 continue;
             }
 
-            if (string.Equals(rdn.GetSingleElementType().Value, OrganizationOid, StringComparison.Ordinal)
-                && string.Equals(rdn.GetSingleElementValue(), MicrosoftOrganization, StringComparison.Ordinal))
+            var oid = rdn.GetSingleElementType().Value;
+            var val = rdn.GetSingleElementValue();
+            if (string.Equals(oid, CommonNameOid, StringComparison.Ordinal)
+                && val is not null
+                && val.StartsWith(MicrosoftIdentityRootPrefix, StringComparison.Ordinal))
             {
-                return true;
+                hasCn = true;
+            }
+            else if (string.Equals(oid, OrganizationOid, StringComparison.Ordinal)
+                && string.Equals(val, MicrosoftOrganization, StringComparison.Ordinal))
+            {
+                hasOrg = true;
             }
         }
 
-        return false;
+        return hasCn && hasOrg;
     }
 
     /// <summary>
@@ -184,16 +188,23 @@ public static class UpdateIntegrity
     }
 
     /// <summary>
-    /// Verifies that a signed Windows PE's embedded numeric version
-    /// (<c>Major.Minor.Patch</c>) matches the requested release tag so a
-    /// compromised release host cannot swap an older signed installer under a
-    /// newer tag (rollback attack).
+    /// Verifies that a signed Windows PE's embedded version matches the requested
+    /// release tag so a compromised release host cannot swap an older signed
+    /// installer (or a same-core prerelease) under a newer tag.
+    ///
+    /// Always checks <c>Major.Minor.Patch</c>. When <paramref name="peProductVersion"/>
+    /// carries a full semver string (stamped via <c>VersionInfoProductTextVersion</c>
+    /// on H5+ installers and .NET <c>InformationalVersion</c>), also requires an
+    /// exact match against <paramref name="expectedTag"/> (without leading <c>v</c>).
+    /// Pre-H5 Inno installers whose <c>ProductVersion</c> defaults to 4-part numeric
+    /// <c>Major.Minor.Patch.0</c> still pass via the numeric core check.
     /// </summary>
     internal static void ValidateSignedPeVersion(
         string? expectedTag,
         int peMajor,
         int peMinor,
         int peBuild,
+        string? peProductVersion,
         string fileName)
     {
         if (string.IsNullOrWhiteSpace(expectedTag))
@@ -210,6 +221,33 @@ public static class UpdateIntegrity
         {
             throw new InvalidDataException(
                 $"{fileName} signed version {peMajor}.{peMinor}.{peBuild} does not match expected release {expected.Major}.{expected.Minor}.{expected.Patch} ({expectedTag}).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(peProductVersion))
+        {
+            // Strip any "+gitsha" build metadata suffix that .NET InformationalVersion may append.
+            var product = peProductVersion.Trim();
+            var plus = product.IndexOf('+');
+            if (plus >= 0)
+            {
+                product = product[..plus];
+            }
+
+            // Pre-H5 Inno installers without VersionInfoProductTextVersion default to 4-part "M.m.p.0".
+            var isLegacyFourPart = string.Equals(
+                product,
+                $"{peMajor}.{peMinor}.{peBuild}.0",
+                StringComparison.Ordinal);
+
+            if (!isLegacyFourPart)
+            {
+                var expectedFull = expectedTag.TrimStart('v', 'V');
+                if (!string.Equals(product, expectedFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException(
+                        $"{fileName} signed product version '{product}' does not match expected release '{expectedFull}'.");
+                }
+            }
         }
     }
 
@@ -255,7 +293,7 @@ public static class UpdateIntegrity
         if (!string.IsNullOrWhiteSpace(expectedVersion))
         {
             var vi = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
-            ValidateSignedPeVersion(expectedVersion, vi.FileMajorPart, vi.FileMinorPart, vi.FileBuildPart, fileName);
+            ValidateSignedPeVersion(expectedVersion, vi.FileMajorPart, vi.FileMinorPart, vi.FileBuildPart, vi.ProductVersion, fileName);
         }
     }
 
@@ -289,6 +327,9 @@ public static class UpdateIntegrity
             var result = WinVerifyTrust(IntPtr.Zero, ref actionGuid, ref trustData);
             if (allowOfflineRevocation && (result == CertERevocationFailure || result == CryptERevocationOffline))
             {
+                // Boot-time ApplyPendingInstall may run before Wi-Fi is up; skip
+                // network revocation fetch on offline errors only (CERT_E_REVOKED
+                // 0x800B010C never enters this branch).
                 CloseTrustState(ref actionGuid, ref trustData);
                 trustData.dwStateAction = WtdStateActionVerify;
                 trustData.fdwRevocationChecks = WtdRevokeNone;
@@ -319,6 +360,7 @@ public static class UpdateIntegrity
                 X509Certificate2? leaf = null;
                 X509Certificate2? root = null;
                 var chainCount = 0;
+                var rootIsTrusted = false;
                 try
                 {
                     for (uint idx = 0; ; idx++)
@@ -336,6 +378,7 @@ public static class UpdateIntegrity
                         }
 
                         chainCount++;
+                        rootIsTrusted = provCert->fTrustedRoot != 0;
                         var loaded = LoadCertFromContext(provCert->pCert);
                         if (leaf is null)
                         {
@@ -352,9 +395,10 @@ public static class UpdateIntegrity
                         }
                     }
 
-                    if (leaf is null || root is null || chainCount < 2)
+                    if (leaf is null || root is null || chainCount < 2 || !rootIsTrusted)
                     {
-                        throw new InvalidDataException($"WinVerifyTrust returned an incomplete certificate chain (length {chainCount}).");
+                        throw new InvalidDataException(
+                            $"WinVerifyTrust returned an incomplete or untrusted certificate chain (length {chainCount}, trustedRoot={rootIsTrusted}).");
                     }
 
                     return (leaf, root);
