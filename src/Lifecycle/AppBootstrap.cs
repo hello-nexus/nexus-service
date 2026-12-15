@@ -222,11 +222,11 @@ internal static class AppBootstrap
         // profile-switch callback resolves it lazily; once warm it's a
         // dictionary lookup against the DI cache.
         var sp = app.Services;
-        profileManager.OnProfileSwitched += () =>
+        profileManager.ProfileSwitched += args =>
         {
             ReapplyAfterProfileSwitch(
                 sp, curveEngine, lightingEngine, lightingProvider, configStore,
-                applyDeviceHardware: !profileManager.LastSwitchSkippedNeverClass);
+                applyDeviceHardware: args.ApplyDeviceHardware);
             ReapplyPanelsAfterProfileSwitch(sp, configStore);
         };
         var panelRegistry = sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>();

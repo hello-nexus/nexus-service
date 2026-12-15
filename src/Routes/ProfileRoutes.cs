@@ -116,7 +116,7 @@ public static class ProfileRoutes
                 : Results.Ok(ApiResponse.Ok());
         }).SupportNever();
 
-        app.MapPost("/profiles/create", (CreateProfileBody body, ProfileManager pm) =>
+        app.MapPost("/profiles/create", (CreateProfileBody body, HttpContext ctx, ProfileManager pm) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
             {
@@ -125,7 +125,8 @@ public static class ProfileRoutes
 
             try
             {
-                var entry = pm.CreateProfile(body.Name);
+                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
+                var entry = pm.CreateProfile(body.Name, skipNeverCategories: isSupport);
                 return Results.Ok(new ProfileResponse { Profile = entry });
             }
             catch (ProfileNameConflictException)
@@ -226,9 +227,10 @@ public static class ProfileRoutes
             }
         }).SupportChange();
 
-        app.MapPost("/profiles/{id}/save", (string id, ProfileManager pm) =>
+        app.MapPost("/profiles/{id}/save", (string id, HttpContext ctx, ProfileManager pm) =>
         {
-            pm.SaveActiveProfile();
+            var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
+            pm.SaveActiveProfile(skipNeverCategories: isSupport);
             return ApiResponse.Ok();
         }).SupportChange();
 
@@ -435,15 +437,26 @@ public static class ProfileRoutes
             }
         }).SupportChange();
 
-        app.MapPut("/profiles/sharing/categories", (SetCategorySharedBody body, ProfileManager pm, MultiplexHub hub) =>
+        app.MapPut("/profiles/sharing/categories", (SetCategorySharedBody body, HttpContext ctx, ProfileManager pm, MultiplexHub hub) =>
         {
             if (string.IsNullOrWhiteSpace(body.Category))
             {
                 return Results.BadRequest(ApiResponse.Fail("category is required."));
             }
+            var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
+            var normalized = ProfileSharing.Normalize(body.Category);
+            if (isSupport
+                && normalized is not null
+                && ProfileSharing.SupportNeverCategories.Contains(normalized))
+            {
+                return Results.Json(
+                    ApiResponse.Fail("This category cannot be modified in a support session."),
+                    AppJsonContext.Default.ApiResponse,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
             try
             {
-                var changed = pm.SetCategoryShared(body.Category, body.Shared);
+                var changed = pm.SetCategoryShared(body.Category, body.Shared, skipNeverCategories: isSupport);
                 if (changed)
                 {
                     // Toggling a category preserves its data (we never wipe to
@@ -528,8 +541,9 @@ public static class ProfileRoutes
             try
             {
                 pm.EnsureNotHeld();
+                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
                 var normalized = ProfileSharing.Normalize(category);
-                if (SupportSessionContext.TryGetPrincipal(ctx, out _)
+                if (isSupport
                     && normalized is not null
                     && ProfileSharing.SupportNeverCategories.Contains(normalized))
                 {
@@ -559,7 +573,7 @@ public static class ProfileRoutes
                         catch { }
                     }
                 }
-                pm.ResetCategory(id, category);
+                pm.ResetCategory(id, category, skipNeverCategories: isSupport);
                 // Re-engage engines from the freshly-defaulted settings when
                 // the live state changed (active profile, or shared category
                 // that writes through to active).

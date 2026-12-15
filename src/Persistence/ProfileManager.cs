@@ -29,6 +29,9 @@ public sealed class ProfileNameConflictException : Exception
     }
 }
 
+/// <summary>Per-call metadata delivered with <see cref="ProfileManager.ProfileSwitched"/> so subscribers never read shared mutable state.</summary>
+public readonly record struct ProfileSwitchEventArgs(bool ApplyDeviceHardware);
+
 public sealed partial class ProfileManager : IDisposable
 {
 
@@ -53,13 +56,10 @@ public sealed partial class ProfileManager : IDisposable
     private bool _bootSeedsDeferred;
     // True when profiles.json could not be opened: the list in memory is a rebuild, and writing it would replace a file never seen.
     private bool _manifestUnreadable;
-    // True when the current active profile was loaded via a support-session switch without applying Never-class categories (Device/Dashboard).
-    // Prevents subsequent flushes from overwriting the target profile's saved Never-class data on disk.
-    private bool _skipNeverCategoriesOnFlush;
     private JitteredPeriodicTimer? _flushTimer;
 
-    /// <summary>True when the most recent profile switch intentionally skipped Never-class categories (Device/Dashboard) for a support session.</summary>
-    public bool LastSwitchSkippedNeverClass { get; private set; }
+    /// <summary>Fires outside the lock after a profile switch or sharing change with per-call switch options.</summary>
+    public event Action<ProfileSwitchEventArgs>? ProfileSwitched;
 
     public event Action? OnProfileSwitched;
 
@@ -521,7 +521,7 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    public ProfileEntry CreateProfile(string name)
+    public ProfileEntry CreateProfile(string name, bool skipNeverCategories = false)
     {
         ProfileEntry entry;
         lock (_lock)
@@ -539,13 +539,13 @@ public sealed partial class ProfileManager : IDisposable
             }
             EnsureNameAvailable(trimmed, excludeProfileId: null);
 
-            FlushActiveProfile();
+            FlushActiveProfile(skipNeverCategories);
 
             var id = Guid.NewGuid().ToString("N")[..8];
             var now = DateTimeOffset.UtcNow.ToString("o");
             entry = new ProfileEntry { Id = id, Name = trimmed, CreatedAt = now, UpdatedAt = now };
 
-            SaveProfileFile(id);
+            SaveProfileFile(id, skipNeverCategories);
 
             var from = ActiveEntryForLog();
             _manifest.Profiles.Add(entry);
@@ -645,7 +645,7 @@ public sealed partial class ProfileManager : IDisposable
         if (switched)
         {
             ActiveProfileChanged?.Invoke(activeAfter);
-            OnProfileSwitched?.Invoke();
+            RaiseProfileSwitched();
         }
     }
 
@@ -770,9 +770,7 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             var from = ActiveEntryForLog();
-            FlushActiveProfile();
-            _skipNeverCategoriesOnFlush = !applyNeverClassSettings;
-            LastSwitchSkippedNeverClass = !applyNeverClassSettings;
+            FlushActiveProfile(skipNeverCategories: !applyNeverClassSettings);
             LoadProfileIntoSettings(profileId, applyNeverClassSettings: applyNeverClassSettings);
 
             _manifest.ActiveProfileId = profileId;
@@ -783,6 +781,12 @@ public sealed partial class ProfileManager : IDisposable
         }
 
         ActiveProfileChanged?.Invoke(profileId);
+        RaiseProfileSwitched(applyDeviceHardware: applyNeverClassSettings);
+    }
+
+    private void RaiseProfileSwitched(bool applyDeviceHardware = true)
+    {
+        ProfileSwitched?.Invoke(new ProfileSwitchEventArgs(applyDeviceHardware));
         OnProfileSwitched?.Invoke();
     }
 
@@ -1073,6 +1077,11 @@ public sealed partial class ProfileManager : IDisposable
             try { ((Action<string>)handler)(activeId); }
             catch (Exception ex) { ServiceLog.Warn($"[profiles] active-profile handler failed: {ex.Message}"); }
         }
+        foreach (var handler in ProfileSwitched?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            try { ((Action<ProfileSwitchEventArgs>)handler)(new ProfileSwitchEventArgs(ApplyDeviceHardware: true)); }
+            catch (Exception ex) { ServiceLog.Warn($"[profiles] switch handler failed: {ex.Message}"); }
+        }
         foreach (var handler in OnProfileSwitched?.GetInvocationList() ?? Array.Empty<Delegate>())
         {
             try { ((Action)handler)(); }
@@ -1107,10 +1116,10 @@ public sealed partial class ProfileManager : IDisposable
         { ThrowIfHeld(); }
     }
 
-    public void SaveActiveProfile()
+    public void SaveActiveProfile(bool skipNeverCategories = false)
     {
         lock (_lock)
-        { FlushActiveProfile(); }
+        { FlushActiveProfile(skipNeverCategories); }
     }
 
     public void MarkDirty()
@@ -1267,7 +1276,7 @@ public sealed partial class ProfileManager : IDisposable
 
         if (reactivate)
         {
-            OnProfileSwitched?.Invoke();
+            RaiseProfileSwitched();
         }
         else if (panelsAdded)
         {
@@ -1578,7 +1587,7 @@ public sealed partial class ProfileManager : IDisposable
         try { LibraryReplaced?.Invoke(); }
         catch (Exception ex) { Console.Error.WriteLine($"[profiles] library handler failed: {ex.Message}"); }
         ActiveProfileChanged?.Invoke(activeAfter);
-        OnProfileSwitched?.Invoke();
+        RaiseProfileSwitched();
     }
 
     /// <summary>Caller holds _lock. The profile files now on disk for <paramref name="manifest"/>, as the incoming library the shared-category check compares.</summary>
@@ -1731,7 +1740,7 @@ public sealed partial class ProfileManager : IDisposable
 
         if (reactivate)
         {
-            OnProfileSwitched?.Invoke();
+            RaiseProfileSwitched();
         }
         else if (panelsAdded)
         {
@@ -1877,7 +1886,7 @@ public sealed partial class ProfileManager : IDisposable
         };
     }
 
-    private void FlushActiveProfile()
+    private void FlushActiveProfile(bool skipNeverCategories = false)
     {
         // Held edits stay live and unsaved; Keep saves them, DiscardHeldEdits drops them. While a swap is unfinished live settings may be the previous owner's and reach no profile file.
         if (_heldFor is not null || SwapMarkerSet)
@@ -1889,7 +1898,7 @@ public sealed partial class ProfileManager : IDisposable
             return;
         }
 
-        SaveProfileFile(_manifest.ActiveProfileId);
+        SaveProfileFile(_manifest.ActiveProfileId, skipNeverCategories);
 
         // Eager-copy model: every profile's JSON physically holds the same
         // value for shared categories. After flushing the active profile,
@@ -1897,7 +1906,7 @@ public sealed partial class ProfileManager : IDisposable
         // stay in sync. No routing layer on load - whatever's on disk is
         // the truth for every profile.
         var settings = _store.Load();
-        var sharedToPropagate = _skipNeverCategoriesOnFlush
+        var sharedToPropagate = skipNeverCategories
             ? settings.SharedCategories.Where(c => !ProfileSharing.SupportNeverCategories.Contains(c)).ToList()
             : settings.SharedCategories;
         if (sharedToPropagate.Count > 0)
@@ -1964,15 +1973,15 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    private void SaveProfileFile(string profileId)
+    private void SaveProfileFile(string profileId, bool skipNeverCategories = false)
     {
         // Eager-copy model: every profile's JSON holds the full state. Shared
         // sections happen to be identical across profiles because the flush +
         // propagate step keeps them in sync, but each file is a complete
-        // standalone snapshot. When a support switch skipped Never-class
-        // categories, write only the loaded Change categories so we never
-        // overwrite the target profile's saved Device/Dashboard on disk.
-        var categories = _skipNeverCategoriesOnFlush
+        // standalone snapshot. When a support call skips Never-class
+        // categories, write only Change categories so we never overwrite
+        // saved Device/Dashboard data on disk.
+        var categories = skipNeverCategories
             ? ProfileSharing.SupportChangeCategories
             : ProfileSharing.All;
         UpdateProfileFile(profileId, categories, _store.Load());
@@ -2379,15 +2388,19 @@ public sealed partial class ProfileManager : IDisposable
     }
 
     /// <summary>Toggle a category's Shared/Per-profile state. Returns true when the state actually changed. Throws on unknown category.</summary>
-    public bool SetCategoryShared(string category, bool shared)
+    public bool SetCategoryShared(string category, bool shared, bool skipNeverCategories = false)
     {
         lock (_lock)
         {
             ThrowIfHeld();
             var normalized = ProfileSharing.Normalize(category)
                 ?? throw new ArgumentException($"Unknown category '{category}'.");
+            if (skipNeverCategories && ProfileSharing.SupportNeverCategories.Contains(normalized))
+            {
+                throw new InvalidOperationException($"Category '{normalized}' cannot be modified in a support session.");
+            }
 
-            FlushActiveProfile();
+            FlushActiveProfile(skipNeverCategories);
 
             var current = _store.Load();
             var isShared = current.SharedCategories.Contains(normalized);
@@ -2473,12 +2486,12 @@ public sealed partial class ProfileManager : IDisposable
         // same way they are on /profiles/{id}/switch, so the user sees the
         // newly-shared (or newly-per-profile) data take effect immediately
         // instead of needing to switch profiles to force a reload.
-        OnProfileSwitched?.Invoke();
+        RaiseProfileSwitched(applyDeviceHardware: !skipNeverCategories);
         return true;
     }
 
     /// <summary>Reset one category. If shared, the reset is redirected to the Primary's JSON regardless of the named profileId, and the in-memory state is updated so the active profile reflects defaults immediately. If per-profile, the named profile's JSON is reset for that category; if the named profile is the active one, in-memory is also cleared.</summary>
-    public void ResetCategory(string profileId, string category)
+    public void ResetCategory(string profileId, string category, bool skipNeverCategories = false)
     {
         var panelsReset = false;
         lock (_lock)
@@ -2490,8 +2503,12 @@ public sealed partial class ProfileManager : IDisposable
             }
             var normalized = ProfileSharing.Normalize(category)
                 ?? throw new ArgumentException($"Unknown category '{category}'.");
+            if (skipNeverCategories && ProfileSharing.SupportNeverCategories.Contains(normalized))
+            {
+                throw new InvalidOperationException($"Category '{normalized}' cannot be reset in a support session.");
+            }
 
-            FlushActiveProfile();
+            FlushActiveProfile(skipNeverCategories);
 
             var settings = _store.Load();
             var isShared = settings.SharedCategories.Contains(normalized);
@@ -2504,7 +2521,7 @@ public sealed partial class ProfileManager : IDisposable
                 // profile's JSON. Effectively a global reset for that
                 // category.
                 _store.Update(s => ProfileSharing.ResetCategory(s, normalized));
-                FlushActiveProfile();
+                FlushActiveProfile(skipNeverCategories);
             }
             else
             {
@@ -2540,7 +2557,9 @@ public sealed partial class ProfileManager : IDisposable
                 throw new KeyNotFoundException("Profile not found.");
             }
 
-            FlushActiveProfile();
+            var skipNever = excludedCategories is not null
+                && ProfileSharing.SupportNeverCategories.Any(excludedCategories.Contains);
+            FlushActiveProfile(skipNeverCategories: skipNever);
 
             var settings = _store.Load();
             var perProfileCats = ProfileSharing.All
