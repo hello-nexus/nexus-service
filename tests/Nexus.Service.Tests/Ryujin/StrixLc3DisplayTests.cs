@@ -44,7 +44,7 @@ public class StrixLc3DisplayTests
         Assert.Equal("AXLC2-S5F9-0105", RyujinWhiteProtocol.TryParseFirmware(
             Report("EC 02 00 41 58 4C 43 32 2D 53 35 46 39 2D 30 31 30 35")));
 
-        // Select file: EC 72 01 01 (still JPEG) and EC 72 01 00 (animated AVI)
+        // Select still JPEG and animated AVI slots.
         Assert.Equal(Report("EC 72 01 01"), StrixLc3Protocol.EncodeSelectFile());
         Assert.Equal(Report("EC 72 01 00"), StrixLc3Protocol.EncodeSelectFile(StrixLc3Protocol.SlotAnimation));
 
@@ -201,7 +201,7 @@ public class StrixLc3DisplayTests
         var log = new List<string>();
         var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
 
-        // 30% -> 50% (Capture 2 #38-#49)
+        // Brightness step from initial level to mid level.
         Assert.Equal(RyujinWhiteWrite.Ok, display.SetBrightness(50, out int? actual50));
         Assert.Equal(50, actual50);
         var writes50 = link.HidWrites.Where(w => w[1] == 0x5C).ToList();
@@ -210,7 +210,7 @@ public class StrixLc3DisplayTests
         Assert.Equal(Report("EC 5C 01 00 00 1E 00 00 00 1E 14 00 00 00 00 32 14"), writes50[1]);
         Assert.Equal(Report("EC 5C 01 00 00 32 00 00 00 32 14 00 00 00 00 32 14"), writes50[2]);
 
-        // 50% -> 100% (Capture 2 #50-#61)
+        // Brightness step from mid level to full level.
         link.HidWrites.Clear();
         Assert.Equal(RyujinWhiteWrite.Ok, display.SetBrightness(100, out int? actual100));
         Assert.Equal(100, actual100);
@@ -228,13 +228,13 @@ public class StrixLc3DisplayTests
         var log = new List<string>();
         var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
 
-        // Rotate 0 -> 90 (Capture 2 #62-#65)
+        // Rotate clockwise to landscape orientation.
         Assert.Equal(RyujinWhiteWrite.Ok, display.SetRotation(90, out int? rot90));
         Assert.Equal(90, rot90);
         var write90 = Assert.Single(link.HidWrites, w => w[1] == 0x5C);
         Assert.Equal(Report("EC 5C 01 5A 00 64 00 00 00 64 14 00 00 00 00 64 14"), write90);
 
-        // Rotate 90 -> 0 (Capture 2 #66-#69)
+        // Rotate back to default orientation.
         link.HidWrites.Clear();
         Assert.Equal(RyujinWhiteWrite.Ok, display.SetRotation(0, out int? rot0));
         Assert.Equal(0, rot0);
@@ -251,12 +251,12 @@ public class StrixLc3DisplayTests
 
         Assert.True(StrixLc3Protocol.IsAviPayload(avi));
         Assert.Equal(StrixLc3Protocol.SlotAnimation, StrixLc3Protocol.SlotForPayload(avi));
-        // avih: us_per_frame = 40000 (25 fps), max_bps = 0x41EB00, width = 480, height = 480
+        // Verify AVI main header timing, throughput, and frame dimensions.
         Assert.Equal(40_000u, BitConverter.ToUInt32(avi, 32));
         Assert.Equal(0x41EB00u, BitConverter.ToUInt32(avi, 36));
         Assert.Equal(480u, BitConverter.ToUInt32(avi, 64));
         Assert.Equal(480u, BitConverter.ToUInt32(avi, 68));
-        // strh: rate = 25
+        // Verify stream header frame rate.
         Assert.Equal(25u, BitConverter.ToUInt32(avi, 132));
 
         var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModeDefault);
@@ -272,7 +272,7 @@ public class StrixLc3DisplayTests
         Assert.Equal(expectedChunks, link.BulkChunks.Count);
         Assert.All(link.BulkChunks, c => Assert.Equal(4096, c.Length));
 
-        // Slot 0x00 (EC 72 01 00), 24-bit LE size declaration, commit EC 73 FF
+        // Verify animation slot selection, size declaration, and commit.
         Assert.Contains(link.HidWrites, w => w[1] == 0x72 && w[2] == 0x01 && w[3] == 0x00 && w[4] == 0x00);
         Assert.Contains(link.HidWrites, w =>
             w[1] == 0x7F && w[2] == 0x02
@@ -281,7 +281,7 @@ public class StrixLc3DisplayTests
             && w[5] == (byte)((avi.Length >> 16) & 0xFF));
         Assert.Contains(link.HidWrites, w => w[1] == 0x73 && w[2] == 0xFF);
 
-        // Inferred GIF activation on slot 0x00: clock + EC 5D ... 11 00 ... 05 + EC 51 11 00
+        // Inferred animation activation on the animation slot.
         Assert.True(display.PlayStored(StrixLc3Protocol.SlotAnimation));
         Assert.Contains(link.HidWrites, w => w[1] == 0x5D && w[4] == 0x11 && w[5] == 0x00 && w[9] == 0x05);
         Assert.Contains(link.HidWrites, w => w[1] == 0x51 && w[2] == 0x11 && w[3] == 0x00);
@@ -310,15 +310,16 @@ public class StrixLc3DisplayTests
     [Fact]
     public async Task Worker_reopens_handle_and_reasserts_after_link_failure_and_host_resume()
     {
-        var firstHandle = new StrixResponderHidDevice();
-        var secondHandle = new StrixResponderHidDevice();
-        var thirdHandle = new StrixResponderHidDevice();
-        var handles = new Queue<IHidDevice>(new IHidDevice[] { firstHandle, secondHandle, thirdHandle });
+        var firstHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 0);
+        var secondHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 0);
+        var thirdHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 0);
+        var fourthHandle = new StrixResponderHidDevice(initialBrightness: 100, initialRotation: 90);
+        var handles = new Queue<IHidDevice>(new IHidDevice[] { firstHandle, secondHandle, thirdHandle, fourthHandle });
         int openCount = 0;
         var hid = new SequentialStrixEnumerator(() =>
         {
             Interlocked.Increment(ref openCount);
-            return handles.Count > 0 ? handles.Dequeue() : thirdHandle;
+            return handles.Count > 0 ? handles.Dequeue() : fourthHandle;
         });
         var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductIdStrixLc3);
         var store = new InMemoryConfigStore();
@@ -330,9 +331,15 @@ public class StrixLc3DisplayTests
             d.UploadedSha = "AABB";
             d.MediaPid = RyujinCoolingProtocol.ProductIdStrixLc3;
             d.StoredSlot = StrixLc3Protocol.SlotImage;
+            d.Brightness = 30;
+            d.Rotation = 0;
         });
         var gate = new DeviceControlGate(store);
         var hub = new RyujinCoolingHub();
+        // Resume while disconnected is a no-op.
+        hub.OnSystemResumed();
+        Assert.False(hub.TakeResumeRequest());
+
         var worker = new RyujinCoolingWorker(
             hid, hub, new RyujinCoolingProvider(hub), gate,
             new HardwarePresence(usb), store, new StubSensorProvider())
@@ -348,24 +355,40 @@ public class StrixLc3DisplayTests
             Assert.True(SpinWait.SpinUntil(() => firstHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
             Assert.Equal(1, Volatile.Read(ref openCount));
 
-            // Simulate stale HID handle: next write fails, worker must tear down and reopen a fresh handle and re-assert.
+            // Simulate stale HID handle during brightness and rotation requests: worker reopens and applies both.
             firstHandle.FailWrites = true;
-            store.Update(s => s.Devices.RyujinDisplay.Rotation = 90);
+            store.Update(s =>
+            {
+                s.Devices.RyujinDisplay.Brightness = 100;
+                s.Devices.RyujinDisplay.Rotation = 90;
+            });
+            hub.NoteBrightnessRequest();
             hub.NoteRotationRequest();
             hub.Wake.Release();
 
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 2
-                && secondHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
+                && secondHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage)
+                && hub.ReadBackBrightness == 100
+                && hub.ReadBackRotation == 90, 5000));
+            Assert.Equal(4, secondHandle.SnapshotWrites().Count(w => w[1] == 0x5C));
 
-            // Simulate host resume: worker must reopen a third handle and re-assert without idle EC DC polls.
+            // Simulate host resume when cooler reset brightness/rotation: worker reopens and re-applies both.
             hub.OnSystemResumed();
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 3
-                && thirdHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
+                && thirdHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage)
+                && hub.ReadBackBrightness == 100
+                && hub.ReadBackRotation == 90, 5000));
+            Assert.Equal(4, thirdHandle.SnapshotWrites().Count(w => w[1] == 0x5C));
 
+            // Simulate host resume when cooler already reports matching brightness/rotation: zero settings writes.
+            hub.OnSystemResumed();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 4
+                && fourthHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
             int cyclesAfterResume = worker.Cycles;
-            int dcAfterResume = thirdHandle.SnapshotWrites().Count(w => w[1] == 0xDC);
+            int dcAfterResume = fourthHandle.SnapshotWrites().Count(w => w[1] == 0xDC);
             Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cyclesAfterResume + 4, 5000));
-            Assert.Equal(dcAfterResume, thirdHandle.SnapshotWrites().Count(w => w[1] == 0xDC));
+            Assert.Equal(dcAfterResume, fourthHandle.SnapshotWrites().Count(w => w[1] == 0xDC));
+            Assert.DoesNotContain(fourthHandle.SnapshotWrites(), w => w[1] == 0x5C);
         }
         finally
         {
@@ -386,7 +409,7 @@ public class StrixLc3DisplayTests
         var tempFile = Path.Combine(Path.GetTempPath(), $"strix-gif-test-{Guid.NewGuid():N}.avi");
         await File.WriteAllBytesAsync(tempFile, avi);
 
-        // EC 5D succeeds with 0x00, EC 51 for slot 0 is rejected with status 0x01.
+        // Display list succeeds while commit for the animation slot is rejected.
         var hidDevice = new StrixResponderHidDevice(initialMode: initialMode, initialModeArg1: initialSlot, rejectPlaySlot0: true);
         var hid = new StrixEnumerator(hidDevice);
         var bulk = new FakeBulkFactory(hidDevice);
@@ -423,20 +446,20 @@ public class StrixLc3DisplayTests
             Assert.Equal(StrixLc3Protocol.SlotAnimation, saved.StoredFileSlot);
 
             var writes = hidDevice.SnapshotWrites();
-            // EC 5D succeeded and EC 51 for slot 0 was attempted and rejected.
+            // Display list succeeded and animation slot commit was attempted and rejected.
             Assert.Contains(writes, w => w[1] == 0x5D && w[4] == 0x11 && w[5] == 0x00);
             Assert.Contains(writes, w => w[1] == 0x51 && w[2] == 0x11 && w[3] == 0x00);
 
             if (expectRestoreStill)
             {
-                // Previous still image in slot 1 was restored after slot 0 rejection.
+                // Previous still image was restored after animation slot rejection.
                 var lastPlay = writes.Last(w => w[1] == 0x51);
                 Assert.Equal(StrixLc3Protocol.ModePlayImage, lastPlay[2]);
                 Assert.Equal(StrixLc3Protocol.SlotImage, lastPlay[3]);
             }
             else
             {
-                // Previous built-in animation was restored after slot 0 rejection.
+                // Previous built-in animation was restored after animation slot rejection.
                 var lastPlay = writes.Last(w => w[1] == 0x51);
                 Assert.Equal(StrixLc3Protocol.ModeDefault, lastPlay[2]);
             }
@@ -751,16 +774,20 @@ public class StrixLc3DisplayTests
         private readonly List<byte[]> _writes = new();
         private readonly object _lock = new();
         private readonly bool _rejectPlaySlot0;
+        private readonly byte[] _status;
         private byte _mode;
         private byte _modeArg1;
 
         public volatile bool FailWrites;
 
-        public StrixResponderHidDevice(byte initialMode = StrixLc3Protocol.ModeDefault, byte initialModeArg1 = 0x00, bool rejectPlaySlot0 = false)
+        public StrixResponderHidDevice(byte initialMode = StrixLc3Protocol.ModeDefault, byte initialModeArg1 = 0x00, bool rejectPlaySlot0 = false, int initialBrightness = 30, int initialRotation = 0)
         {
             _mode = initialMode;
             _modeArg1 = initialModeArg1;
             _rejectPlaySlot0 = rejectPlaySlot0;
+            _status = Report("EC 5C 00 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14");
+            _status[3] = (byte)(initialRotation == 90 ? 0x5A : 0x00);
+            _status[5] = _status[9] = _status[15] = (byte)initialBrightness;
         }
 
         public void EnqueueChunkAck()
@@ -800,7 +827,11 @@ public class StrixLc3DisplayTests
                 switch (copy[1])
                 {
                     case 0xDC:
-                        _replies.Enqueue(Report("EC 5C 00 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14"));
+                        _replies.Enqueue(_status.ToArray());
+                        break;
+                    case 0x5C:
+                        Array.Copy(copy, 3, _status, 3, StrixLc3Protocol.StatusLength - 3);
+                        _replies.Enqueue(Report("EC 5C 00"));
                         break;
                     case 0xD0:
                         _replies.Enqueue(Report($"EC 50 00 01 31 {_mode:X2} {_modeArg1:X2} 00 01 30 31 30 33"));

@@ -186,11 +186,12 @@ public sealed class RyujinCoolingHub : IDisposable
 
     /// <summary>
     /// Host resumed from sleep: for non-cooling profiles (which skip periodic HID polls), wake the worker so it
-    /// reopens a fresh HID handle and re-asserts stored media. No-op for cooling-capable Ryujin models.
+    /// reopens a fresh HID handle and re-asserts stored media and display settings. No-op when disconnected or for
+    /// cooling-capable Ryujin models.
     /// </summary>
     public void OnSystemResumed()
     {
-        if (RyujinDisplayProfile.For(_productId).HasCooling)
+        if (!_connected || RyujinDisplayProfile.For(_productId).HasCooling)
         {
             return;
         }
@@ -265,8 +266,11 @@ public sealed class RyujinCoolingHub : IDisposable
                 _upload = RyujinUploadState.Idle;
             }
             _productId = productId;
-            Volatile.Write(ref _brightnessRequested, 0);
-            Volatile.Write(ref _rotationRequested, 0);
+            if (RyujinDisplayProfile.For(productId).HasCooling)
+            {
+                Volatile.Write(ref _brightnessRequested, 0);
+                Volatile.Write(ref _rotationRequested, 0);
+            }
             Volatile.Write(ref _resumePending, 0);
             _firmware = "";
             _readBackBrightness = -1;

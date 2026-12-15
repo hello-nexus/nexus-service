@@ -203,11 +203,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
             {
+                _strixReopenPending = false;
+                _brightnessPending = false;
+                _rotationPending = false;
                 ServiceLog.Info("[asus-ryujin-cooling] session ends: Nexus control of the cooler was turned off");
                 return;
             }
             if (!profile.HasCooling && _hub.TakeResumeRequest())
             {
+                _strixReopenPending = true;
                 ServiceLog.Info("[asus-ryujin-cooling] session ends: host resumed from sleep; reopening handle");
                 return;
             }
@@ -243,6 +247,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 if (linkFailed)
                 {
+                    _strixReopenPending = true;
                     ServiceLog.Warn("[asus-ryujin-cooling] session ends: HID read/write failed; reopening handle");
                     return;
                 }
@@ -318,6 +323,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private string _failedPlay = "";
     private bool _brightnessPending;
     private bool _rotationPending;
+    private bool _strixReopenPending;
 
     /// <summary>
     /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
@@ -333,8 +339,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         _appliedMode = ModeDefault;
         _failedPlay = "";
-        _brightnessPending = false;
-        _rotationPending = false;
+        if (profile.HasCooling)
+        {
+            _brightnessPending = false;
+            _rotationPending = false;
+        }
         var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn, profile) { NowClock = Now };
         var status = white.ReadStatus();
         if (status is null)
@@ -365,6 +374,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
         if (profile.HasRotation && profile.IsStrixLc3)
         {
             _hub.ReadBackRotation = StrixLc3Protocol.Rotation(status);
+        }
+        if (!profile.HasCooling && _strixReopenPending)
+        {
+            _strixReopenPending = false;
+            _brightnessPending = true;
+            _rotationPending = true;
         }
         return true;
     }
@@ -475,8 +490,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// <summary>
     /// White Edition: one user request is one attempt, a read, a write of the changed bytes and a read-back. The
     /// write is skipped when the screen already reports the wanted value, and a failed attempt waits for the next request.
+    /// STRIX LC III (!HasCooling): keeps the request pending until acknowledged so a stale-handle reopen re-applies it.
     /// </summary>
-    private void ApplyWhiteBrightness(RyujinDisplaySettings wanted, bool requested)
+    private void ApplyWhiteBrightness(RyujinDisplaySettings wanted, bool requested, RyujinDisplayProfile profile)
     {
         if (_whiteHid is not { } white)
         {
@@ -490,15 +506,23 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             return;
         }
-        _brightnessPending = false;
         if (_hub.ReadBackBrightness == wanted.Brightness)
         {
+            _brightnessPending = false;
             return;
         }
-        white.SetBrightness(wanted.Brightness, out int? actual);
+        if (profile.HasCooling)
+        {
+            _brightnessPending = false;
+        }
+        var writeResult = white.SetBrightness(wanted.Brightness, out int? actual);
         if (actual is { } reported)
         {
             _hub.ReadBackBrightness = reported;
+        }
+        if (!profile.HasCooling && (writeResult == RyujinWhiteWrite.Ok || (!white.LinkFailed && actual == wanted.Brightness)))
+        {
+            _brightnessPending = false;
         }
     }
 
@@ -516,15 +540,19 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             return;
         }
-        _rotationPending = false;
         if (_hub.ReadBackRotation == wanted.Rotation)
         {
+            _rotationPending = false;
             return;
         }
-        white.SetRotation(wanted.Rotation, out int? actual);
+        var writeResult = white.SetRotation(wanted.Rotation, out int? actual);
         if (actual is { } reported)
         {
             _hub.ReadBackRotation = reported;
+        }
+        if (writeResult == RyujinWhiteWrite.Ok || (!white.LinkFailed && actual == wanted.Rotation))
+        {
+            _rotationPending = false;
         }
     }
 
@@ -840,7 +868,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             if (profile.HasBrightness)
             {
-                ApplyWhiteBrightness(wanted, requested);
+                ApplyWhiteBrightness(wanted, requested, profile);
             }
             if (profile.HasRotation)
             {
