@@ -369,6 +369,12 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     /// <summary>Hash of the specs summary last delivered to nexus-api; a changed hash triggers a re-send.</summary>
     public string FleetSpecsHash { get; set; } = "";
 
+    /// <summary>Hash of (version, detected OpenRGB controllers) last delivered to nexus-api; a changed hash triggers a re-send once the daily rate limit allows.</summary>
+    public string FleetOpenRgbHash { get; set; } = "";
+
+    /// <summary>Round-trip UTC timestamp of the last specs send that included OpenRGB controllers; bounds OpenRGB controller updates to at most once per 24 hours per install.</summary>
+    public string FleetOpenRgbSentAt { get; set; } = "";
+
     /// <summary>Hash of the profile signature last sent as the nexus-api profile event; persisted so a restart does not resend an unchanged profile.</summary>
     public string ProfileSignature { get; set; } = "";
 
