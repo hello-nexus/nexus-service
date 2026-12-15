@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using Nexus.Service.Conflicts;
 using Nexus.Service.Devices;
 
 namespace Nexus.Service.Sockets;
@@ -42,19 +41,16 @@ public static class SupportTopicAllowlist
         PanelTopics.Displays,
         PanelTopics.PanelDevice,
 
-        // System hardware setup, case, accent, load problems, conflicts, preferences
+        // System hardware setup, case, accent, preferences revision
         PanelTopics.SystemSetup,
         PanelTopics.SystemCase,
         PanelTopics.SystemAccent,
-        PanelTopics.LoadProblems,
-        ConflictWatcher.Topic,
         PanelTopics.Prefs,
 
-        // Diagnostics alerts, SMART poll state, 1 Hz sensor history tail, timeline events
+        // Diagnostics alerts, SMART poll state, 1 Hz sensor history tail
         PanelTopics.SensorAlerts,
         PanelTopics.SmartPoll,
         PanelTopics.MonitoringHistoryTail,
-        PanelTopics.MonitoringEvents,
     };
 
     public static IReadOnlySet<string> Allowed => AllowedTopics;

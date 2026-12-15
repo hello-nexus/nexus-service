@@ -243,7 +243,7 @@ public static partial class LianLiFlexRoutes
                 return Results.Json(ApiResponse.Fail("no screen to restart"), AppJsonContext.Default.ApiResponse, statusCode: 409);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapPost("/devices/lianli-flex/identify", (Slv3MacRequest body, Nexus.Service.Lighting.FlexLightingFrameWriter writer, FlexHub hub, IConfigStore store) =>
         {

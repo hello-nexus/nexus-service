@@ -87,7 +87,7 @@ public static partial class DevicesRoutes
             if (!ok)
                 return Results.Problem("Failed to write firmware setting to SmartHub.");
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        }).SupportNever();
 
         // GET /devices/smarthub/composition - mirror state (no rings axis, ports fixed).
         app.MapGet("/devices/smarthub/composition", (SmartHubHub hub, IConfigStore store) =>

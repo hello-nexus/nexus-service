@@ -11,7 +11,7 @@ public static class KeebRoutes
 
     public static void MapKeebEndpoints(this WebApplication app)
     {
-        app.MapGet("/keeb/state", (int? layer, IKeebProvider k) => k.GetState(layer ?? 0)).SupportView();
+        app.MapGet("/keeb/state", (int? layer, IKeebProvider k) => k.GetState(layer ?? 0)).SupportNever();
         app.MapGet("/keeb/layer/{layer}", (int layer, IKeebProvider k) => k.GetState(layer)).SupportNever();
         app.MapPost("/keeb/layer/{layer}/key", (int layer, SetLayerKeyBody body, IKeebProvider k) =>
         {

@@ -522,7 +522,7 @@ public static partial class DevicesRoutes
                     ActiveId = s.Lighting.ActiveLayoutPresetId,
                 },
                 Nexus.Service.Serialization.AppJsonContext.Default.LayoutPresetsResponse);
-        }).AllowPanel().SupportView();
+        }).AllowPanel().SupportNever();
 
         app.MapPost("/devices/lighting-devices/layout-presets", (
             CreateLayoutPresetBody body,
@@ -754,7 +754,7 @@ public static partial class DevicesRoutes
                 preset.Apps = resolved;
             });
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapDelete("/devices/lighting-devices/layout-presets/{id}", (
             string id,
@@ -989,7 +989,7 @@ public static partial class DevicesRoutes
             });
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        }).SupportNever();
         app.MapPost("/devices/lighting-devices/brightness", (SetLightingDeviceBrightness body, ILightingDeviceProvider ld, FeatureGates gates) =>
         {
             if (!gates.Lighting)

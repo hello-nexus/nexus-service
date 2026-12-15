@@ -56,7 +56,13 @@ public static class ProfileRoutes
         app.MapGet("/profiles", (HttpContext ctx, ProfileManager pm, ProfileAssignmentService assignments, IConfigStore store) =>
         {
             var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
-            return BuildList(pm, assignments, isDesktop, store);
+            var list = BuildList(pm, assignments, isDesktop, store);
+            if (SupportSessionContext.TryGetPrincipal(ctx, out _))
+            {
+                list.ForAccountId = null;
+                list.LibraryDecisionAccountId = null;
+            }
+            return list;
         }).SupportView();
 
         app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto()).SupportNever();
@@ -377,7 +383,7 @@ public static class ProfileRoutes
                 AmdGpuLightingApplicable = OperatingSystem.IsLinux(),
                 Features = s.Features,
             };
-        }).AllowPanel().SupportView();
+        }).AllowPanel().SupportNever();
 
         // Read current sharing config: which profile is the Primary, which
         // categories are Shared, and the full list of category ids the UI
@@ -795,7 +801,7 @@ public static class ProfileRoutes
             if (dashboardAfter is not null)
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
             return ApiResponse.Ok();
-        }).AllowPanel().SupportChange();
+        }).AllowPanel().SupportNever();
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpRequest req)

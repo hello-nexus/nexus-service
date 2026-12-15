@@ -169,7 +169,7 @@ public static class InstallDefaultsRoutes
                     RemoteControlEnabled = s.Auth?.RemoteControlEnabled ?? InstallDefaults.Auth.RemoteControlEnabled,
                 },
             };
-        }).AllowPanel().SupportView();
+        }).AllowPanel().SupportNever();
     }
 
     // Flatten a runtime PanelLayoutDto (pages → widgets) into the

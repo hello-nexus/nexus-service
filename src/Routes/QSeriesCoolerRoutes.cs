@@ -53,7 +53,7 @@ public static partial class DevicesRoutes
                 return Results.Problem("Failed to set Q-series control mode.");
             Nexus.Service.Cooling.QSeriesCoolerCoolingProvider.RecordHandBackChoice(store, hub.DeviceId, (byte)body.Mode);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        }).SupportNever();
 
         // Turbo unlocks the pump's full speed range (persisted to the MCU).
         app.MapPut("/devices/qseries/turbo", (QSeriesTurboRequest body, QSeriesCoolerHub hub) =>
@@ -63,7 +63,7 @@ public static partial class DevicesRoutes
             if (!hub.SetTurbo(body.On))
                 return Results.Problem("Failed to set Q-series turbo.");
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        }).SupportNever();
 
         // Read the firmware-driven LED animation (effect + RGB + brightness). What
         // the pump-head/strip LEDs show when the firmware is driving them directly.
@@ -109,7 +109,7 @@ public static partial class DevicesRoutes
             if (!ok)
                 return Results.Problem("Failed to write firmware animation to Q-series cooler.");
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        }).SupportNever();
 
         // Read the device's stored firmware temperature curve (pump + fan). Used by
         // the Q60 settings tab to seed the two curve editors. `supported` is false on
@@ -167,7 +167,7 @@ public static partial class DevicesRoutes
             if (!hub.WriteFirmwareCurve(points))
                 return Results.Problem("Failed to write Q-series firmware curve.");
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        }).SupportNever();
 
         // Reboot the panel's Android side. Returns once queued: the tick loop owns
         // the transport, and the cold qshell bootstrap that follows takes ~2 min over

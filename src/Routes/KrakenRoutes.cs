@@ -363,7 +363,7 @@ public static partial class DevicesRoutes
             });
 
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        }).SupportNever();
     }
 
     private static int IndexOfChannel(IReadOnlyList<KrakenLightingChannel> channels, string? zoneId)

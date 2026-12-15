@@ -39,8 +39,28 @@ public static class SystemRoutes
         // Async so the first post-boot request waits for LHM's background open
         // to finish (~1-3 s) and returns fully-populated CPU/motherboard/GPU
         // names. Subsequent calls hit the cache and return in microseconds.
-        app.MapGet("/system/specs", (SystemSpecsCollector collector, HttpContext ctx) =>
-            collector.GetAsync(ctx.RequestAborted)).AllowPanel().SupportView();
+        app.MapGet("/system/specs", async (SystemSpecsCollector collector, HttpContext ctx) =>
+        {
+            var specs = await collector.GetAsync(ctx.RequestAborted).ConfigureAwait(false);
+            if (!SupportSessionContext.TryGetPrincipal(ctx, out _))
+                return specs;
+
+            return new SystemSpecsResponse
+            {
+                PcName = "<pc>",
+                OsBuild = specs.OsBuild,
+                Processor = specs.Processor,
+                Motherboard = specs.Motherboard,
+                Memory = specs.Memory,
+                Storage = specs.Storage,
+                GraphicsCard = specs.GraphicsCard,
+                PrimaryGpu = specs.PrimaryGpu,
+                Monitor = specs.Monitor,
+                SoundCard = specs.SoundCard,
+                NetworkCard = specs.NetworkCard,
+                HardwareIds = specs.HardwareIds,
+            };
+        }).AllowPanel().SupportView();
 
         // Installed font families of this PC for the panel font picker. Family names only, so panel sessions may read it.
         // Empty on failure or an unsupported OS. ?peek=true never enumerates and reports whether a
@@ -113,7 +133,7 @@ public static class SystemRoutes
                 return Results.Json(ApiResponse.Fail("The preview could not be saved."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status500InternalServerError);
             }
             return Results.NoContent();
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapGet("/system/preview", async (HttpRequest req, HttpResponse res, SystemPreviewStore previews, SystemCaseService cases, CancellationToken ct) =>
         {
@@ -135,7 +155,7 @@ public static class SystemRoutes
 
         // Whether this machine is listed among the account's Systems. Turning it off removes it from the account.
         app.MapGet("/system/report", (CloudAccountService accounts, IConfigStore store) =>
-            new SystemReportResponse { InstallId = accounts.ResolveStableInstallId(), Report = store.Load().ReportSystem }).SupportView();
+            new SystemReportResponse { InstallId = accounts.ResolveStableInstallId(), Report = store.Load().ReportSystem }).SupportNever();
 
         app.MapPut("/system/report", async (SetSystemReportBody body, CloudDeviceReporter reporter, CloudAccountService accounts, IConfigStore store) =>
         {
@@ -144,7 +164,7 @@ public static class SystemRoutes
                 return Results.Json(ApiResponse.Fail("The account could not be updated."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status502BadGateway);
             }
             return Results.Ok(new SystemReportResponse { InstallId = accounts.ResolveStableInstallId(), Report = store.Load().ReportSystem });
-        }).SupportChange();
+        }).SupportNever();
 
         // OS accent for the web's "system" accent source. Windows/macOS push it
         // from their native shell; Linux has no shell (the dashboard is a

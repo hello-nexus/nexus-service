@@ -394,7 +394,7 @@ public static class PanelRoutes
             return Results.Json(
                 new PanelDeviceListResponse { Devices = devices },
                 AppJsonContext.Default.PanelDeviceListResponse);
-        }).AllowPanel().SupportView();
+        }).AllowPanel().SupportNever();
 
         app.MapPost("/panel/devices", (PanelDeviceCreateBody? body, HttpContext ctx, IServiceProvider sp, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
@@ -431,7 +431,7 @@ public static class PanelRoutes
             if (streams.SecondaryMonitorStates().TryGetValue(id, out var monitorState))
                 ApplyMonitorState(record, monitorState, streams);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
-        }).AllowPanel().SupportView();
+        }).AllowPanel().SupportNever();
 
         // Live slider step: puts the level on the backlight with no record write or broadcast, so a
         // drag stays cheap. The record POST commits the final value; a drag nobody finishes is
@@ -527,7 +527,7 @@ public static class PanelRoutes
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, slotBefore, updated.Layout);
             }
             return Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
-        }).AllowPanel().SupportChange();
+        }).AllowPanel().SupportNever();
 
         // Named personalization snapshots per panel. Dashboard-only, like the
         // lighting preset routes; PanelPresetSwitcher loads them on app focus.
@@ -537,7 +537,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportView();
+        }).SupportNever();
 
         app.MapPost("/panel/devices/{id}/presets", (string id, PanelPresetNameBody body, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
@@ -552,7 +552,7 @@ public static class PanelRoutes
             if (body.Fresh)
                 BroadcastDeviceChanged(hub, id);
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapPut("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelPresetNameBody body, PanelDeviceRegistry registry) =>
         {
@@ -563,7 +563,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapDelete("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelDeviceRegistry registry) =>
         {
@@ -571,7 +571,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapPost("/panel/devices/{id}/presets/{presetId}/activate", (string id, string presetId, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
@@ -580,7 +580,7 @@ public static class PanelRoutes
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             BroadcastDeviceChanged(hub, id);
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary) =>
         {
@@ -676,7 +676,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         // Personalization reset: the record's layout/theme/background/widget
         // fields return to their just-allocated state (defaults reseed on the
@@ -693,7 +693,7 @@ public static class PanelRoutes
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             BroadcastDeviceChanged(hub, id);
             return Results.Json(reset, AppJsonContext.Default.PanelDeviceRecord);
-        }).SupportChange();
+        }).SupportNever();
 
         // Hardware-settings reset: everything the device's Settings tab
         // drives returns to defaults and is APPLIED to the hardware - Y70

@@ -32,7 +32,7 @@ public static class ConflictRoutes
             foreach (var c in conflicts)
                 response.Conflicts.Add(c);
             return Results.Ok(response);
-        }).SupportView();
+        }).SupportNever();
 
         // Every app the catalog knows about, running or not - what the
         // settings modal lists so a user can opt an app out of the startup
@@ -72,7 +72,7 @@ public static class ConflictRoutes
                 });
             }
             return Results.Ok(response);
-        }).SupportView();
+        }).SupportNever();
 
         // Disables everything the app's own recipe finds enabled. Only ever
         // reached from an explicit per-app user action; nothing here runs on
@@ -179,7 +179,7 @@ public static class ConflictRoutes
             // Rescans so the filtered list reflects the change at once, as a pillar change does.
             watcher.PillarsChanged();
             return Results.Ok(new SetConflictWhitelistedResponse());
-        }).SupportChange();
+        }).SupportNever();
 
         // Also the "Turn off" action for a setting entry (Windows Dynamic
         // Lighting): ConflictKiller writes it off and answers from the re-read.

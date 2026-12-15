@@ -86,7 +86,7 @@ public static class CoolingRoutes
             }
 #endif
             return error is not null ? Results.Ok(ApiResponse.Fail(error)) : Results.Ok(result);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapPost("/cooling/guard/trip/acknowledge", (ThermalGuardController guard, FeatureGates gates) =>
         {
@@ -123,7 +123,7 @@ public static class CoolingRoutes
             }
             var (result, error) = guard.RestoreCurves();
             return error is not null ? Results.Ok(ApiResponse.Fail(error)) : Results.Ok(result);
-        }).SupportChange();
+        }).SupportNever();
 
         app.MapPost("/cooling/curves/lint", (SetCurvesBody body, ThermalGuardController guard) =>
             guard.Lint(body)).SupportView();

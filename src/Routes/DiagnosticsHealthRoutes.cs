@@ -71,7 +71,7 @@ public static class DiagnosticsHealthRoutes
         // still collected internally and still shown in the support bundle's
         // ungrouped incidents.json.
         app.MapGet("/diagnostics/incidents", (int? days, EventLogMonitor events, SteamGameLibraryCache steamCache) =>
-            BuildIncidentsResponse(events, steamCache, Math.Clamp(days ?? MaxIncidentDays, 1, MaxIncidentDays), group: true, includeGpuDriver: false)).SupportView();
+            BuildIncidentsResponse(events, steamCache, Math.Clamp(days ?? MaxIncidentDays, 1, MaxIncidentDays), group: true, includeGpuDriver: false)).SupportNever();
 
         app.MapGet("/diagnostics/smart", (string? refresh, SmartHealthMonitor smart) =>
         {
@@ -264,6 +264,7 @@ public static class DiagnosticsHealthRoutes
         }).LocalhostOnly().SupportView();
 
         app.MapGet("/diagnostics/report.pdf", async (
+            HttpContext ctx,
             DiagnosticsHealthModel healthModel,
             SystemSpecsCollector specs,
             SmartHealthMonitor smart,
@@ -277,8 +278,15 @@ public static class DiagnosticsHealthRoutes
             var smartSnapshot = smart.Snapshot();
             var ignored = store.Load().Diagnostics.IgnoredComponents ?? new List<string>();
             var snapshot = await DiagnosticsReportBuilder.GatherAsync(health, specs, smartSnapshot, gpu, events, memDiag, pnp, ignored);
+            var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
+            if (isSupport)
+            {
+                snapshot = snapshot with { MachineName = "<pc>" };
+            }
             var pdfBytes = DiagnosticsReportBuilder.Build(snapshot);
-            var fileName = $"nexus-diagnostics-report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf";
+            var fileName = isSupport
+                ? $"nexus-diagnostics-report-{DateTime.Now:yyyyMMdd-HHmm}.pdf"
+                : $"nexus-diagnostics-report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf";
             return Results.File(pdfBytes, "application/pdf", fileName);
         }).LocalhostOnly().SupportView();
 

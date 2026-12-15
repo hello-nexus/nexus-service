@@ -32,7 +32,7 @@ public static partial class DevicesRoutes
             SpeakerChange(sp, s => body.Channel is not null && body.Gain is null ? SpeakerStatus.Invalid : s.SetChannelGain(body.Channel, body.Gain ?? 1))).SupportChange();
 
         app.MapPost("/devices/logitech-speaker/volume", (LogitechSpeakerLevelRequest body, IServiceProvider sp) =>
-            SpeakerChange(sp, s => body.Level is { } level ? s.SetVolume(level) : SpeakerStatus.Invalid)).SupportChange();
+            SpeakerChange(sp, s => body.Level is { } level ? s.SetVolume(level) : SpeakerStatus.Invalid)).SupportNever();
 
         app.MapPost("/devices/logitech-speaker/subwoofer", (LogitechSpeakerLevelRequest body, IServiceProvider sp) =>
             SpeakerChange(sp, s => body.Level is { } level && float.IsFinite(level) ? s.SetSubwoofer((int)Math.Round(level)) : SpeakerStatus.Invalid)).SupportChange();

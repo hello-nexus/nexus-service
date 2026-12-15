@@ -242,7 +242,7 @@ public static class MonitoringHistoryRoutes
             var clampedLimit = Math.Clamp(limit ?? DefaultEventsLimit, MinEventsLimit, MaxEventsLimit);
             var events = store.Query(from.Value, toMs, clampedLimit);
             return Results.Ok(new MonitoringEventsResponse(events.Select(ToEventDto).ToList()));
-        }).AllowPanel().SupportView();
+        }).AllowPanel().SupportNever();
 
         app.MapPost("/monitoring/events", (MonitoringEventCreateRequest body, IMonitoringEventStore store) =>
         {
@@ -263,7 +263,7 @@ public static class MonitoringHistoryRoutes
                 new MonitoringEventCreateResponse(ToEventDto(created)),
                 AppJsonContext.Default.MonitoringEventCreateResponse,
                 statusCode: 201);
-        }).AllowPanel().SupportChange();
+        }).AllowPanel().SupportNever();
 
         app.MapDelete("/monitoring/events/{id:long}", (long id, IMonitoringEventStore store) =>
         {
@@ -283,7 +283,7 @@ public static class MonitoringHistoryRoutes
 
             store.DeleteCustom(id);
             return Results.NoContent();
-        }).AllowPanel().SupportChange();
+        }).AllowPanel().SupportNever();
 
         app.MapGet("/monitoring/history/apps", (
             long? from, long? to, string? series, string? process, int? maxApps, int? maxPoints,

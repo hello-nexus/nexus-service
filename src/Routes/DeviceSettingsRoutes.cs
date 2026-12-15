@@ -49,6 +49,6 @@ public static partial class DevicesRoutes
             return applyError is null
                 ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
                 : DeviceFail(StatusCodes.Status502BadGateway, applyError);
-        }).SupportChange();
+        }).SupportNever();
     }
 }

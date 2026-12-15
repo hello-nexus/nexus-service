@@ -69,7 +69,7 @@ public static partial class DevicesRoutes
             });
             NollieStandalone.Refresh(controller, store.Load());
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        }).SupportNever();
 
         // Simulated board (no HID hardware). Served in every build, like the
         // Stream Deck simulator: the web shows the row only with dev tools on,

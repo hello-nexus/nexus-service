@@ -62,7 +62,7 @@ public static partial class DevicesRoutes
                 });
             }
             return Results.Json(response, AppJsonContext.Default.OpenRgbManualDevicesResponse);
-        }).SupportView();
+        }).SupportNever();
 
         app.MapPost("/devices/openrgb/manual-devices/qmk", (AddQmkDeviceBody body, IConfigStore store, RgbBridge? bridge) =>
         {

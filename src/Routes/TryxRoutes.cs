@@ -300,7 +300,7 @@ public static class TryxRoutes
                 ServiceLog.Warn($"[tryx] cloud catalog fetch failed: {ex.GetType().Name}: {ex.Message}");
             }
             return Results.Json(resp, AppJsonContext.Default.TryxCloudCatalogResponse);
-        }).SupportView();
+        }).SupportNever();
 
         app.MapGet("/tryx/cloud/cover/{id:int}", async (int id, TryxPanoramaHub hub, CancellationToken ct) =>
         {
@@ -313,7 +313,7 @@ public static class TryxRoutes
             {
                 return Results.NotFound();
             }
-        }).AllowQueryToken().SupportView();
+        }).AllowQueryToken().SupportNever();
 
         app.MapPost("/tryx/cloud/install", async (TryxCloudInstallRequest body, TryxPanoramaHub hub, CancellationToken ct) =>
         {
