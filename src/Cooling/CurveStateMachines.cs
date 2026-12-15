@@ -190,10 +190,11 @@ internal sealed class SymmetricalHysteresis
 }
 
 /// <summary>
-/// Trigger curve: a two-state latch (idle or load). Holds the latched side
-/// until the temperature sits past the opposite threshold for the response
-/// time, and always returns that side's current configured speed. Port of
-/// FanControl's TriggerFanCurve.
+/// Trigger curve: a two-state latch (idle or load) based on FanControl's
+/// TriggerFanCurve, with two deliberate differences: it always returns the
+/// latched side's current speed (so edits apply immediately) and the
+/// response-time counter only counts toward the opposite side, including right
+/// after a cold start.
 /// </summary>
 internal sealed class TriggerCurveState
 {
