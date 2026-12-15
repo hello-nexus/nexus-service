@@ -797,6 +797,49 @@ internal static class WindowsServiceInstaller
         }
     }
 
+    // Returns the live PID of the Windows service from SCM (works for standard
+    // non-admin interactive callers because SERVICE_QUERY_STATUS is granted to
+    // Authenticated Users by default).
+    internal static bool TryQueryServiceProcessId(string serviceName, out uint pid)
+    {
+        pid = 0;
+        var hScm = OpenSCManager(null, null, SC_MANAGER_CONNECT);
+        if (hScm == IntPtr.Zero)
+        {
+            return false;
+        }
+        try
+        {
+            var hSvc = OpenService(hScm, serviceName, SERVICE_QUERY_STATUS);
+            if (hSvc == IntPtr.Zero)
+            {
+                return false;
+            }
+            try
+            {
+                if (!QueryServiceStatusEx(hSvc, SC_STATUS_PROCESS_INFO, out var status,
+                    (uint)Marshal.SizeOf<SERVICE_STATUS_PROCESS>(), out _))
+                {
+                    return false;
+                }
+                if (status.dwProcessId == 0)
+                {
+                    return false;
+                }
+                pid = status.dwProcessId;
+                return true;
+            }
+            finally
+            {
+                CloseServiceHandle(hSvc);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(hScm);
+        }
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool MoveFileEx(string lpExistingFileName, string? lpNewFileName, uint dwFlags);
     private const uint MOVEFILE_DELAY_UNTIL_REBOOT = 0x4;

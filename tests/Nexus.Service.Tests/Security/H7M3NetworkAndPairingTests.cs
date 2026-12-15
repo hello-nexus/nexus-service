@@ -236,15 +236,19 @@ public class H7M3NetworkAndPairingTests
     [Fact]
     public void PairBroadcastPublicGet_RequiresLoopbackOrHttps()
     {
-        Assert.False(PathAuthMiddleware.IsPublicEndpoint(
-            MakeCtx("192.168.1.50", "192.168.1.10:9400", isHttps: false, path: "/panel/phone/pair-broadcast"),
-            "/panel/phone/pair-broadcast"));
-        Assert.True(PathAuthMiddleware.IsPublicEndpoint(
-            MakeCtx("192.168.1.50", "192.168.1.10:9443", isHttps: true, path: "/panel/phone/pair-broadcast"),
-            "/panel/phone/pair-broadcast"));
-        Assert.True(PathAuthMiddleware.IsPublicEndpoint(
-            MakeCtx("127.0.0.1", "localhost:9400", isHttps: false, path: "/panel/phone/pair-broadcast"),
-            "/panel/phone/pair-broadcast"));
+        var ep = new Endpoint(_ => Task.CompletedTask, new EndpointMetadataCollection(AllowPublicAccess.LoopbackOrHttps), "pair-broadcast");
+
+        var lanHttp = MakeCtx("192.168.1.50", "192.168.1.10:9400", isHttps: false, path: "/panel/phone/pair-broadcast");
+        lanHttp.SetEndpoint(ep);
+        Assert.False(PathAuthMiddleware.IsPublicEndpoint(lanHttp, "/panel/phone/pair-broadcast"));
+
+        var lanHttps = MakeCtx("192.168.1.50", "192.168.1.10:9443", isHttps: true, path: "/panel/phone/pair-broadcast");
+        lanHttps.SetEndpoint(ep);
+        Assert.True(PathAuthMiddleware.IsPublicEndpoint(lanHttps, "/panel/phone/pair-broadcast"));
+
+        var loopback = MakeCtx("127.0.0.1", "localhost:9400", isHttps: false, path: "/panel/phone/pair-broadcast");
+        loopback.SetEndpoint(ep);
+        Assert.True(PathAuthMiddleware.IsPublicEndpoint(loopback, "/panel/phone/pair-broadcast"));
     }
 
     [Fact]

@@ -183,12 +183,12 @@ public class SandboxIsolationDefenseTests
             if (!AuthRequestPolicy.IsAllowedPairFetchDest(ctx))
                 return Results.Json(new { error = true }, statusCode: 403);
             return Results.Ok(new { token = tokens.Token });
-        });
+        }).AllowPublic();
         app.MapGet("/panel/phone/pair-qr", () => Results.Ok(new { pairToken = "qr-secret" }));
         app.MapGet("/apps-api/installed/{id}/asset/{**path}", () => Results.Bytes([1, 2, 3], "image/png"))
             .AllowPanel()
             .AllowQueryToken();
-        app.MapGet("/sandbox.html", () => Results.Content("<!doctype html>", "text/html"));
+        app.MapGet("/sandbox.html", () => Results.Content("<!doctype html>", "text/html")).AllowPublic();
 
         await app.StartAsync();
         using var client = app.GetTestClient();

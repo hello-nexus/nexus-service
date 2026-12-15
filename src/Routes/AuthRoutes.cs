@@ -33,6 +33,6 @@ public static class AuthRoutes
             }
 
             return Results.Ok(new PairResponse(token));
-        });
+        }).AllowPublic();
     }
 }

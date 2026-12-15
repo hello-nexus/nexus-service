@@ -803,8 +803,9 @@ public static class NexusServiceCollectionExtensions
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
         {
             services.AddSingleton<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
-            services.AddSingleton<Nexus.Service.Lighting.Rgb.IRgbController>(_ =>
-                new Nexus.Service.Lighting.Rgb.OpenRgbController());
+            services.AddSingleton<Nexus.Service.Lighting.Rgb.IRgbController>(sp =>
+                new Nexus.Service.Lighting.Rgb.OpenRgbController(
+                    authTokenProvider: () => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>().AuthToken));
             services.AddSingleton<Nexus.Service.Lighting.Rgb.RgbBridge>();
             services.AddSingleton(sp => new Nexus.Service.Lighting.Rgb.OpenRgbWriteHealthPoller(
                 sp.GetRequiredService<Nexus.Service.Lighting.LightingWriteHealth>(),

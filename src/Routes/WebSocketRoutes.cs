@@ -120,7 +120,7 @@ public static class WebSocketRoutes
             using WebSocket socket = await ctx.WebSockets.AcceptWebSocketAsync();
             var relay = ctx.RequestServices.GetRequiredService<Nexus.Service.Relay.RelayConnectionService>();
             await RunUntilShutdownAsync(ctx, ct => relay.HandleInboundSealedTunnelAsync(socket, ct));
-        });
+        }).AllowPublic();
     }
 
     // A socket loop on RequestAborted alone outlives the host stop: Kestrel's

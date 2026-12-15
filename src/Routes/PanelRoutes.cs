@@ -68,7 +68,7 @@ public static class PanelRoutes
                 return Results.Ok(result);
             }
             return Results.BadRequest(result);
-        });
+        }).AllowPublic();
 
         app.MapGet("/panel/phone/service-info", (PanelPhonePairingService pairing) =>
             Results.Json(
@@ -154,7 +154,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RemoteControlStateResponse { Enabled = pairing.GetRemoteControlEnabled() },
                 AppJsonContext.Default.RemoteControlStateResponse);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/remote-control", async (RemoteControlToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -178,7 +178,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RelayStateResponse { Enabled = pairing.GetRelayEnabled() },
                 AppJsonContext.Default.RelayStateResponse);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/relay", (RelayToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -235,7 +235,7 @@ public static class PanelRoutes
             return Results.Json(
                 new PairBroadcastStateResponse { Mode = mode, UntilUnixSeconds = until },
                 AppJsonContext.Default.PairBroadcastStateResponse);
-        });
+        }).AllowPublic(requireLoopbackOrHttps: true);
 
         app.MapPost("/panel/phone/pair-broadcast", (PairBroadcastSetRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -284,7 +284,7 @@ public static class PanelRoutes
                 _ => 400,
             };
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: statusCode);
-        });
+        }).AllowPublic();
 
         // Manual pair-code flow. /start + /host-decision require the desktop
         // token (only a user at the PC can mint / approve a code). /submit
@@ -303,7 +303,7 @@ public static class PanelRoutes
             return result.Accepted
                 ? Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse)
                 : Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: result.Error == "rate-limited" ? 429 : 400);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/pair-code/confirm", (HttpContext ctx, PanelPhonePairCodeConfirmBody body, PanelPhonePairingService pairing) =>
         {
@@ -323,7 +323,7 @@ public static class PanelRoutes
                     });
             }
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeConfirmResponse);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/pair-code/host-decision", (HttpContext ctx, PanelPhonePairCodeHostDecisionBody body, PanelPhonePairingService pairing, TokenService tokens) =>
         {

@@ -2,10 +2,13 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Lifecycle;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Helper;
@@ -24,22 +27,38 @@ namespace Nexus.Service.Helper;
 public sealed class HelperClientLoop
 {
     private const int ConnectTimeoutMs = 5000;
+    private const string LocalSystemSid = "S-1-5-18";
 
     private readonly HelperHandlerRegistry _registry;
     private readonly HelperOutbound _outbound;
     private readonly Action? _onDisconnected;
     private readonly Action? _onConnected;
+    private readonly string _pipeName;
+    private readonly Func<NamedPipeClientStream, bool> _verifyServer;
 
     // onDisconnected fires each time an established pipe drops (service stop,
     // crash, transient close). The tray uses it to hide the icon while the
     // service is down; the service re-pushes visibility on the next connect.
     // onConnected fires once the pipe accepts outbound sends.
     public HelperClientLoop(HelperHandlerRegistry registry, HelperOutbound outbound, Action? onDisconnected = null, Action? onConnected = null)
+        : this(registry, outbound, onDisconnected, onConnected, pipeName: null, verifyServer: null)
+    {
+    }
+
+    internal HelperClientLoop(
+        HelperHandlerRegistry registry,
+        HelperOutbound outbound,
+        Action? onDisconnected,
+        Action? onConnected,
+        string? pipeName,
+        Func<NamedPipeClientStream, bool>? verifyServer)
     {
         _registry = registry;
         _outbound = outbound;
         _onDisconnected = onDisconnected;
         _onConnected = onConnected;
+        _pipeName = string.IsNullOrEmpty(pipeName) ? HelperPipeServer.PipeName : pipeName;
+        _verifyServer = verifyServer ?? VerifyLocalSystemServiceServer;
     }
 
     public async Task RunAsync(CancellationToken exit)
@@ -49,13 +68,23 @@ public sealed class HelperClientLoop
         {
             try
             {
+                // Identification level: the service can identify the helper
+                // (GetNamedPipeClientProcessId / token SID) without being able
+                // to impersonate the interactive user.
                 using var pipe = new NamedPipeClientStream(
                     serverName: ".",
-                    pipeName: HelperPipeServer.PipeName,
+                    pipeName: _pipeName,
                     direction: PipeDirection.InOut,
-                    options: PipeOptions.Asynchronous);
+                    options: PipeOptions.Asynchronous,
+                    impersonationLevel: TokenImpersonationLevel.Identification);
 
                 await pipe.ConnectAsync(ConnectTimeoutMs, exit).ConfigureAwait(false);
+
+                if (!_verifyServer(pipe))
+                {
+                    Console.Error.WriteLine("[helper-client] pipe server failed LocalSystem NexusService verification; closing");
+                    throw new UnauthorizedAccessException("Pipe server is not the LocalSystem NexusService.");
+                }
 
                 await SendHelloAsync(pipe, exit).ConfigureAwait(false);
                 backoff = TimeSpan.FromSeconds(1);
@@ -177,5 +206,45 @@ public sealed class HelperClientLoop
         if (payload is null) return null;
         return JsonSerializer.Deserialize(payload, AppJsonContext.Default.HelperEnvelope);
     }
+
+    /// <summary>
+    /// Verifies that the connected named-pipe server is the live LocalSystem
+    /// <c>NexusService</c> process:
+    ///   1. Pipe object owner SID is <c>S-1-5-18</c> (LocalSystem) via READ_CONTROL.
+    ///   2. Kernel server PID (<c>GetNamedPipeServerProcessId</c>) matches the live
+    ///      SCM PID of <c>NexusService</c>.
+    /// Both checks work for a standard (non-admin) interactive user without
+    /// requiring <c>OpenProcessToken</c> on LocalSystem.
+    /// </summary>
+    internal static bool VerifyLocalSystemServiceServer(NamedPipeClientStream pipe)
+    {
+        try
+        {
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var serverPid) || serverPid == 0)
+            {
+                return false;
+            }
+            var ownerSid = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier))?.Value;
+            if (!WindowsServiceInstaller.TryQueryServiceProcessId(WindowsServiceInstaller.ServiceName, out var servicePid))
+            {
+                return false;
+            }
+            return IsTrustedServerIdentity(serverPid, ownerSid, servicePid);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsTrustedServerIdentity(uint serverPid, string? pipeOwnerSid, uint servicePid)
+        => serverPid != 0
+            && servicePid != 0
+            && serverPid == servicePid
+            && string.Equals(pipeOwnerSid, LocalSystemSid, StringComparison.OrdinalIgnoreCase);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint serverProcessId);
 }
 #endif

@@ -32,6 +32,11 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// drivers that report their negotiated wire parameters only at debug.</summary>
     internal const string VerbosityEnvVar = "NEXUS_OPENRGB_VERBOSITY";
 
+    /// <summary>Environment variable carrying the per-launch SDK auth secret to the child daemon.</summary>
+    internal const string AuthTokenEnvVar = "NEXUS_OPENRGB_AUTH_TOKEN";
+
+    internal const string DefaultHost = "127.0.0.1";
+
     private const int VersionProbeTimeoutMs = 2000;
 
     private static int _daemonBuildLogged;
@@ -48,6 +53,13 @@ public sealed class OpenRgbProcessManager : IDisposable
     private bool _disposed;
     private readonly OpenRgbLoaderFailureTracker _loaderFailures;
     private int _refusalLogged;
+    private string? _authToken;
+
+    /// <summary>Per-launch secret presented by <see cref="OpenRgbController"/> on connect; rotated on every daemon spawn.</summary>
+    public string? AuthToken => Volatile.Read(ref _authToken);
+
+    internal static string GenerateAuthToken()
+        => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
     public OpenRgbProcessManager(string? overrideExePath = null, Nexus.Service.Persistence.IConfigStore? store = null,
         Nexus.Service.Devices.DeviceControlGate? gate = null, bool? giveUpOnLoaderFailures = null)
@@ -717,6 +729,9 @@ public sealed class OpenRgbProcessManager : IDisposable
             EnsureExecutable(_exePath);
             LogDaemonBuildOnce(_exePath);
 
+            var authToken = GenerateAuthToken();
+            Volatile.Write(ref _authToken, authToken);
+
             var psi = new ProcessStartInfo
             {
                 FileName = _exePath,
@@ -726,7 +741,10 @@ public sealed class OpenRgbProcessManager : IDisposable
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
+            psi.Environment[AuthTokenEnvVar] = authToken;
             psi.ArgumentList.Add("--server");
+            psi.ArgumentList.Add("--server-host");
+            psi.ArgumentList.Add(DefaultHost);
             psi.ArgumentList.Add("--server-port");
             psi.ArgumentList.Add(DefaultPort.ToString());
             psi.ArgumentList.Add("--noautoconnect");

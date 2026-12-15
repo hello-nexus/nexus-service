@@ -64,6 +64,7 @@ public static class OpenRgbProtocol
         NexusCoolingSetDuties = 40001,
         NexusWriteHealth = 40002,
         NexusGracefulExit = 40003,
+        NexusAuth = 40006,
     }
 
     /// <summary>
@@ -113,6 +114,9 @@ public static class OpenRgbProtocol
         var dataSize = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(12, 4));
         return (deviceIndex, packetId, dataSize);
     }
+
+    /// <summary>NEXUS_AUTH body: raw UTF-8 bytes of the per-launch secret (no NUL terminator).</summary>
+    public static byte[] BuildAuthBody(string token) => Encoding.UTF8.GetBytes(token);
 
     /// <summary>
     /// SET_CLIENT_NAME body: raw UTF-8 bytes + a trailing NUL terminator.

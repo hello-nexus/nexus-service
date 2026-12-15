@@ -57,7 +57,7 @@ public sealed class HelperConnection : IAsyncDisposable
     /// the hello frame, registers the connection, runs the read loop until
     /// the pipe closes, then unregisters and disposes.
     /// </summary>
-    public static async Task RunAsync(NamedPipeServerStream pipe, HelperRegistry registry, CancellationToken outerCt)
+    public static async Task RunAsync(NamedPipeServerStream pipe, HelperRegistry registry, CancellationToken outerCt, Action? onPipeClosed = null)
     {
         HelperConnection? conn = null;
         try
@@ -123,6 +123,7 @@ public sealed class HelperConnection : IAsyncDisposable
             {
                 try { pipe.Dispose(); } catch { }
             }
+            try { onPipeClosed?.Invoke(); } catch { }
         }
     }
 

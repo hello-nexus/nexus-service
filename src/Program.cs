@@ -752,7 +752,7 @@ app.UseStaticFiles(new StaticFileOptions
 app.UseRouting();
 
 // Private Network Access: Chrome gates a request from a public page
-// (https://hellonexus.com) to a loopback address (http://localhost:9400) behind
+// (https://my.hellonexus.com) to a loopback address (http://localhost:9400) behind
 // a preflight that must be answered with Access-Control-Allow-Private-Network.
 // ASP.NET's CORS middleware doesn't emit it, so echo it for our allowlisted
 // origins - this is what lets the hosted web app detect and drive a local Nexus
@@ -900,6 +900,8 @@ app.MapFallbackToFile("store/{**appId}", "index.html");
 // dot (SDK app:<id> pages, device/<key>); real /system/* endpoints are Order-0
 // routes matched before this catch-all at Order int.MaxValue.
 app.MapFallbackToFile("system/{**rest}", "index.html");
+// Phone QR and pairing shells open without an Authorization header or Accept: text/html.
+app.MapFallbackToFile("panel/phone", "index.html").AllowPublic();
 app.MapFallbackToFile("index.html");
 Nexus.Service.Lifecycle.BootTimer.Mark("after MapFallbackToFile");
 

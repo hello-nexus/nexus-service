@@ -186,7 +186,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.bytes, media.Value.contentType);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
 #if DEV_TOOLS
         // Serves store/ files of an installed app for the local listing preview.
@@ -208,7 +208,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.Bytes, media.Value.ContentType);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 #endif
 
         // Install one version from the asset CDN. Distinct path from the
@@ -544,7 +544,7 @@ public static class AppRoutes
         app.MapGet("/apps-api/code/{sessionId}/{**path}",
             (string sessionId, string? path, HttpContext ctx,
              AppCodeSessionService sessions, AppRegistry registry) =>
-            ServeCodeFile(sessionId, path, ctx, sessions, registry));
+            ServeCodeFile(sessionId, path, ctx, sessions, registry)).AllowPublic();
     }
 
     private static IResult ServeCodeFile(
