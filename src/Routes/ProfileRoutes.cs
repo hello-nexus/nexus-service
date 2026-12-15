@@ -116,7 +116,7 @@ public static class ProfileRoutes
                 : Results.Ok(ApiResponse.Ok());
         }).SupportNever();
 
-        app.MapPost("/profiles/create", (CreateProfileBody body, HttpContext ctx, ProfileManager pm) =>
+        app.MapPost("/profiles/create", (CreateProfileBody body, ProfileManager pm) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
             {
@@ -125,8 +125,7 @@ public static class ProfileRoutes
 
             try
             {
-                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
-                var entry = pm.CreateProfile(body.Name, skipNeverCategories: isSupport);
+                var entry = pm.CreateProfile(body.Name);
                 return Results.Ok(new ProfileResponse { Profile = entry });
             }
             catch (ProfileNameConflictException)
@@ -143,7 +142,6 @@ public static class ProfileRoutes
         {
             try
             {
-                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
                 // Before the guard: a hidden library must not even say whose profile an id is.
                 pm.EnsureNotHeld();
                 var decision = guard.Authorize(id);
@@ -159,7 +157,7 @@ public static class ProfileRoutes
                         AppJsonContext.Default.ProfileAssignedToOtherResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
-                pm.SwitchProfile(id, "route", applyNeverClassSettings: !isSupport);
+                pm.SwitchProfile(id, "route");
                 var s = store.Load();
                 var prefs = new Preferences
                 {
@@ -227,10 +225,9 @@ public static class ProfileRoutes
             }
         }).SupportChange();
 
-        app.MapPost("/profiles/{id}/save", (string id, HttpContext ctx, ProfileManager pm) =>
+        app.MapPost("/profiles/{id}/save", (string id, ProfileManager pm) =>
         {
-            var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
-            pm.SaveActiveProfile(skipNeverCategories: isSupport);
+            pm.SaveActiveProfile();
             return ApiResponse.Ok();
         }).SupportChange();
 
@@ -456,7 +453,7 @@ public static class ProfileRoutes
             }
             try
             {
-                var changed = pm.SetCategoryShared(body.Category, body.Shared, skipNeverCategories: isSupport);
+                var changed = pm.SetCategoryShared(body.Category, body.Shared);
                 if (changed)
                 {
                     // Toggling a category preserves its data (we never wipe to
@@ -480,11 +477,10 @@ public static class ProfileRoutes
         // Shared categories are untouched. If the named profile is the active
         // one, in-memory state is updated and a broadcast fires; otherwise the
         // reset only touches that profile's JSON on disk.
-        app.MapPost("/profiles/{id}/reset", (string id, HttpContext ctx, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
+        app.MapPost("/profiles/{id}/reset", (string id, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
         {
             try
             {
-                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
                 // A refused reset must not stop the engine first.
                 pm.EnsureNotHeld();
                 // Halt the live lighting engine when the reset clears in-memory
@@ -503,7 +499,7 @@ public static class ProfileRoutes
                     catch { }
                 }
                 var coolingShared = settings.SharedCategories.Contains(ProfileSharing.Cooling);
-                pm.ResetProfile(id, excludedCategories: isSupport ? ProfileSharing.SupportNeverCategories : null);
+                pm.ResetProfile(id);
                 // Re-engage engines from the freshly-defaulted settings so the
                 // "on by default" cooling preset + lighting sync mode run
                 // instead of leaving the engines idle.
@@ -530,7 +526,7 @@ public static class ProfileRoutes
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
             }
-        }).SupportChange();
+        }).SupportNever();
 
         // Reset a single category. If the category is shared, the reset is
         // redirected to the Primary's data and affects every profile. If the
@@ -573,7 +569,7 @@ public static class ProfileRoutes
                         catch { }
                     }
                 }
-                pm.ResetCategory(id, category, skipNeverCategories: isSupport);
+                pm.ResetCategory(id, category);
                 // Re-engage engines from the freshly-defaulted settings when
                 // the live state changed (active profile, or shared category
                 // that writes through to active).

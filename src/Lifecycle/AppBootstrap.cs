@@ -222,11 +222,9 @@ internal static class AppBootstrap
         // profile-switch callback resolves it lazily; once warm it's a
         // dictionary lookup against the DI cache.
         var sp = app.Services;
-        profileManager.ProfileSwitched += args =>
+        profileManager.OnProfileSwitched += () =>
         {
-            ReapplyAfterProfileSwitch(
-                sp, curveEngine, lightingEngine, lightingProvider, configStore,
-                applyDeviceHardware: args.ApplyDeviceHardware);
+            ReapplyAfterProfileSwitch(sp, curveEngine, lightingEngine, lightingProvider, configStore);
             ReapplyPanelsAfterProfileSwitch(sp, configStore);
         };
         var panelRegistry = sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>();
@@ -272,8 +270,7 @@ internal static class AppBootstrap
     // callable directly against a hand-built IServiceProvider in tests.
     internal static void ReapplyAfterProfileSwitch(
         IServiceProvider sp, CurveEngine curveEngine, LightingEngine lightingEngine,
-        ILightingProvider lightingProvider, IConfigStore configStore,
-        bool applyDeviceHardware = true)
+        ILightingProvider lightingProvider, IConfigStore configStore)
     {
         try
         {
@@ -301,18 +298,15 @@ internal static class AppBootstrap
             // stack save, so the incoming profile's slots are pushed here.
             lightingEngine.SetStackSlots(configStore.Load().Lighting.DeviceStacks);
 
-            if (applyDeviceHardware)
-            {
-                // Keeb is profile-scoped via the Device sharing category;
-                // push the incoming profile's game mode/firmware lighting/
-                // rotary and re-send persisted key overrides + macros so the
-                // physical keyboard follows the switch. Both no-op when no
-                // keyboard is connected.
-                var keebApplier = sp.GetRequiredService<KeebSettingsApplier>();
-                var keebProvider = sp.GetRequiredService<IKeebProvider>();
-                keebApplier.Apply();
-                keebProvider.ApplyPersistedAssignments();
-            }
+            // Keeb is profile-scoped via the Device sharing category;
+            // push the incoming profile's game mode/firmware lighting/
+            // rotary and re-send persisted key overrides + macros so the
+            // physical keyboard follows the switch. Both no-op when no
+            // keyboard is connected.
+            var keebApplier = sp.GetRequiredService<KeebSettingsApplier>();
+            var keebProvider = sp.GetRequiredService<IKeebProvider>();
+            keebApplier.Apply();
+            keebProvider.ApplyPersistedAssignments();
         }
         catch (Exception ex)
         {

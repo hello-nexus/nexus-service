@@ -40,7 +40,7 @@ public static class KeebRoutes
         {
             k.SetGameMode(body);
             return ApiResponse.Ok();
-        }).SupportChange();
+        }).SupportNever();
         app.MapGet("/keeb/macro/{index}", (int index, IKeebProvider k) =>
             index is < 0 or >= MacroSlotCount
                 ? Results.BadRequest(ApiResponse.Fail("macro index out of range"))

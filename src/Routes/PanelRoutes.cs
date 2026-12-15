@@ -402,7 +402,7 @@ public static class PanelRoutes
             Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordServed(ctx, sp);
             BroadcastDeviceChanged(hub, record.Id);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
-        }).AllowPanel().SupportChange();
+        }).AllowPanel().SupportNever();
 
         app.MapGet("/panel/devices/{id}", (string id, HttpContext ctx, PanelDeviceRegistry registry, IServiceProvider sp, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams) =>
         {
