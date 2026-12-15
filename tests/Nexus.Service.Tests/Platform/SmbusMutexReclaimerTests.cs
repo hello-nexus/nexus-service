@@ -131,4 +131,218 @@ public class SmbusMutexReclaimerTests
 
         Assert.Equal(SmbusMutexReclaimer.Outcome.Clean, outcome);
     }
+
+    [Fact]
+    public async Task RunUnderLock_acquires_mutex_on_dedicated_thread_holds_across_action_and_releases()
+    {
+        var name = UniqueName();
+        using var keep = new Mutex(false, name);
+        var callerTid = Environment.CurrentManagedThreadId;
+        var warns = new List<string>();
+        var actionRan = false;
+        var wasDedicatedThread = false;
+        var blockedOtherWhileRunning = false;
+
+        var acquired = SmbusMutexReclaimer.RunUnderLock(
+            name,
+            "MSI LED Keeper",
+            TimeSpan.FromSeconds(2),
+            () =>
+            {
+                actionRan = true;
+                wasDedicatedThread = Environment.CurrentManagedThreadId != callerTid
+                    && !Thread.CurrentThread.IsThreadPoolThread;
+                var got = false;
+                var probe = new Thread(() =>
+                {
+                    using var m = Mutex.OpenExisting(name);
+                    got = m.WaitOne(0);
+                    if (got)
+                    {
+                        m.ReleaseMutex();
+                    }
+                })
+                { IsBackground = true };
+                probe.Start();
+                probe.Join();
+                blockedOtherWhileRunning = !got;
+            },
+            warns.Add);
+
+        Assert.True(acquired);
+        Assert.True(actionRan);
+        Assert.True(wasDedicatedThread);
+        Assert.True(blockedOtherWhileRunning);
+        Assert.Empty(warns);
+
+        // Released after RunUnderLock returns: another thread acquires immediately.
+        var afterAcquired = await Task.Factory.StartNew(() =>
+        {
+            using var m = Mutex.OpenExisting(name);
+            var got = m.WaitOne(TimeSpan.FromMilliseconds(500));
+            if (got)
+            {
+                m.ReleaseMutex();
+            }
+            return got;
+        }, TaskCreationOptions.LongRunning);
+        Assert.True(afterAcquired);
+    }
+
+    [Fact]
+    public void RunUnderLock_when_mutex_held_past_bound_logs_warn_and_still_runs_action()
+    {
+        var name = UniqueName();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var keep = new Mutex(false, name);
+        var owner = new Thread(() =>
+        {
+            keep.WaitOne();
+            held.Set();
+            release.Wait();
+            keep.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+        };
+        owner.Start();
+        Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
+
+        var warns = new List<string>();
+        var actionRan = false;
+        var acquired = SmbusMutexReclaimer.RunUnderLock(
+            name,
+            "MSI LED Keeper",
+            TimeSpan.FromMilliseconds(100),
+            () => actionRan = true,
+            warns.Add);
+
+        release.Set();
+        owner.Join();
+
+        Assert.False(acquired);
+        Assert.True(actionRan);
+        var warn = Assert.Single(warns);
+        Assert.Contains("MSI LED Keeper", warn);
+        Assert.Contains("100ms", warn);
+    }
+
+    [Fact]
+    public void RunUnderLock_when_mutex_missing_runs_action_without_warn()
+    {
+        var warns = new List<string>();
+        var actionRan = false;
+
+        var acquired = SmbusMutexReclaimer.RunUnderLock(
+            UniqueName(),
+            "MSI LED Keeper",
+            TimeSpan.FromMilliseconds(100),
+            () => actionRan = true,
+            warns.Add);
+
+        Assert.False(acquired);
+        Assert.True(actionRan);
+        Assert.Empty(warns);
+    }
+
+    [Fact]
+    public async Task RunUnderLock_when_action_throws_still_releases_mutex_and_rethrows()
+    {
+        var name = UniqueName();
+        using var keep = new Mutex(false, name);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            SmbusMutexReclaimer.RunUnderLock(
+                name,
+                "MSI LED Keeper",
+                TimeSpan.FromSeconds(1),
+                () => throw new InvalidOperationException("kill failed")));
+
+        var afterAcquired = await Task.Factory.StartNew(() =>
+        {
+            using var m = Mutex.OpenExisting(name);
+            var got = m.WaitOne(TimeSpan.FromMilliseconds(500));
+            if (got)
+            {
+                m.ReleaseMutex();
+            }
+            return got;
+        }, TaskCreationOptions.LongRunning);
+        Assert.True(afterAcquired);
+    }
+
+    [Fact]
+    public async Task SmbusKillGate_blocks_sync_and_async_waiters_until_released_and_fast_paths_when_idle()
+    {
+        var gate = new SmbusKillGate();
+        Assert.False(gate.IsActive);
+        Assert.True(gate.WaitIfActiveAsync().IsCompletedSuccessfully);
+
+        var scope = gate.Enter();
+        Assert.True(gate.IsActive);
+
+        var syncWaiter = Task.Run(() => gate.WaitIfActive(TimeSpan.FromSeconds(5)));
+        var asyncWaiter = gate.WaitIfActiveAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotSame(syncWaiter, await Task.WhenAny(syncWaiter, Task.Delay(50)));
+        Assert.False(asyncWaiter.IsCompleted);
+
+        scope.Dispose();
+        Assert.False(gate.IsActive);
+        await Task.WhenAll(syncWaiter, asyncWaiter).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Theory]
+    [InlineData(SmbusMutexReclaimer.Outcome.Clean)]
+    [InlineData(SmbusMutexReclaimer.Outcome.NotPresent)]
+    [InlineData(SmbusMutexReclaimer.Outcome.Reclaimed)]
+    [InlineData(SmbusMutexReclaimer.Outcome.HeldByOther)]
+    [InlineData(SmbusMutexReclaimer.Outcome.Failed)]
+    internal void LogOutcome_with_summary_emits_one_info_line_per_outcome(SmbusMutexReclaimer.Outcome outcome)
+    {
+        var tracker = new SmbusHolderTracker(() => 1000);
+        var infos = new List<string>();
+        var warns = new List<string>();
+
+        SmbusMutexReclaimer.LogOutcome(
+            "after conflict kill (msi-led-keeper)",
+            outcome,
+            logSummary: true,
+            tracker,
+            infos.Add,
+            warns.Add);
+
+        var line = Assert.Single(infos);
+        Assert.StartsWith($"[smbus] after conflict kill (msi-led-keeper): {outcome}", line);
+        if (outcome == SmbusMutexReclaimer.Outcome.Reclaimed)
+        {
+            Assert.Single(warns);
+        }
+        else
+        {
+            Assert.Empty(warns);
+        }
+    }
+
+    [Theory]
+    [InlineData(SmbusMutexReclaimer.Outcome.Clean)]
+    [InlineData(SmbusMutexReclaimer.Outcome.NotPresent)]
+    internal void LogOutcome_without_summary_emits_no_log_lines_for_clean_boot_path(SmbusMutexReclaimer.Outcome outcome)
+    {
+        var tracker = new SmbusHolderTracker(() => 1000);
+        var infos = new List<string>();
+        var warns = new List<string>();
+
+        SmbusMutexReclaimer.LogOutcome(
+            "before OpenRGB spawn",
+            outcome,
+            logSummary: false,
+            tracker,
+            infos.Add,
+            warns.Add);
+
+        Assert.Empty(infos);
+        Assert.Empty(warns);
+    }
 }

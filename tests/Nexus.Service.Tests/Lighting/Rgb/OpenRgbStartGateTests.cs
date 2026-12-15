@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Nexus.Service.Lighting.Rgb;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Tests.Lighting.Rgb;
 
@@ -130,6 +131,79 @@ public class OpenRgbStartGateTests : IDisposable
         // A later Start with no intervening Stop proceeds normally.
         manager.Start();
         Assert.Equal(1, Volatile.Read(ref spawnCalls));
+        Assert.True(manager.IsRunning);
+    }
+
+    [Fact]
+    public async Task Start_waits_for_active_smbus_kill_gate_before_reclaim_and_spawn()
+    {
+        var fakeExe = Path.Combine(_dir, "openrgb-headless");
+        File.WriteAllText(fakeExe, "");
+
+        var gate = new SmbusKillGate();
+        var events = new List<string>();
+        var eventsLock = new object();
+        void Record(string e) { lock (eventsLock) { events.Add(e); } }
+
+        var strategy = new OpenRgbProcessManager.StartStrategy(
+            CleanupOrphans: () => Record("cleanup"),
+            ReclaimBeforeSpawn: () => Record("reclaim"),
+            Spawn: () =>
+            {
+                Record("spawn");
+                return SpawnDummyChild();
+            });
+
+        using var manager = new OpenRgbProcessManager(fakeExe, store: null, gate: null, giveUpOnLoaderFailures: null, testStartStrategy: strategy)
+        {
+            KillGate = gate,
+        };
+
+        var scope = gate.Enter();
+        var startTask = Task.Run(() => manager.Start());
+
+        Assert.NotSame(startTask, await Task.WhenAny(startTask, Task.Delay(50)));
+        lock (eventsLock)
+        {
+            Assert.Empty(events);
+        }
+
+        Record("kill-done");
+        scope.Dispose();
+
+        await startTask.WaitAsync(TimeSpan.FromSeconds(5));
+        lock (eventsLock)
+        {
+            Assert.Equal(new[] { "kill-done", "cleanup", "reclaim", "spawn" }, events);
+        }
+        Assert.True(manager.IsRunning);
+    }
+
+    [Fact]
+    public void Start_with_idle_smbus_kill_gate_runs_cleanup_reclaim_spawn_in_order()
+    {
+        var fakeExe = Path.Combine(_dir, "openrgb-headless");
+        File.WriteAllText(fakeExe, "");
+
+        var gate = new SmbusKillGate();
+        var events = new List<string>();
+        var strategy = new OpenRgbProcessManager.StartStrategy(
+            CleanupOrphans: () => events.Add("cleanup"),
+            ReclaimBeforeSpawn: () => events.Add("reclaim"),
+            Spawn: () =>
+            {
+                events.Add("spawn");
+                return SpawnDummyChild();
+            });
+
+        using var manager = new OpenRgbProcessManager(fakeExe, store: null, gate: null, giveUpOnLoaderFailures: null, testStartStrategy: strategy)
+        {
+            KillGate = gate,
+        };
+
+        manager.Start();
+
+        Assert.Equal(new[] { "cleanup", "reclaim", "spawn" }, events);
         Assert.True(manager.IsRunning);
     }
 }

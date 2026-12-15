@@ -96,6 +96,9 @@ public sealed class ConflictAppDefinition
 
     /// <summary>An OS setting rather than a process: detected by reading it, "ended" by turning it off, and it has no process or service names.</summary>
     public bool IsSetting { get; init; }
+
+    /// <summary>True for apps that touch the motherboard/DRAM SMBus (RGB or sensor polling) and must be hard-killed under the shared SMBus mutex.</summary>
+    public bool UsesSmbus { get; init; }
 }
 
 public static class ConflictAppCatalog
@@ -114,6 +117,7 @@ public static class ConflictAppCatalog
             Id = "hyte-nexus-2",
             AlwaysEnded = true,
             ClaimsAllRgb = true,
+            UsesSmbus = true,
             DisplayName = "HYTE Nexus 2",
             Category = "lighting",
             ProcessNames = new[] { "HYTE Nexus", "HYTE.Nexus.Service" },
@@ -147,6 +151,7 @@ public static class ConflictAppCatalog
         {
             Id = "nzxt-cam",
             DefaultWhitelisted = true,
+            UsesSmbus = true,
             Vendors = new[] { "NZXT" },
             DisplayName = "NZXT CAM",
             Category = "lighting",
@@ -186,6 +191,7 @@ public static class ConflictAppCatalog
         {
             Id = "signalrgb",
             ClaimsAllRgb = true,
+            UsesSmbus = true,
             DisplayName = "SignalRGB",
             Category = "lighting",
             ProcessNames = new[] { "SignalRgb", "SignalRgbLauncher", "SignalRgbService", "SignalRgb.Service" },
@@ -208,6 +214,7 @@ public static class ConflictAppCatalog
         {
             Id = "openrgb",
             ClaimsAllRgb = true,
+            UsesSmbus = true,
             DisplayName = "OpenRGB",
             Category = "lighting",
             // Nexus bundles its own headless OpenRGB subprocess (see nexus-rgb). A
@@ -221,6 +228,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "asus-ai-suite-3",
+            UsesSmbus = true,
             DisplayName = "ASUS AI Suite 3",
             Category = "cooling",
             // AISuite3 = real binary. AlSuite3 is a propagated typo from the
@@ -230,6 +238,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "armoury-crate",
+            UsesSmbus = true,
             Vendors = new[] { "ASUS" },
             DisplayName = "ASUS Armoury Crate",
             Category = "lighting",
@@ -240,6 +249,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "asus-lighting-service",
+            UsesSmbus = true,
             Vendors = new[] { "ASUS" },
             DisplayName = "ASUS Lighting Service",
             Category = "lighting",
@@ -248,6 +258,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "aura-sync",
+            UsesSmbus = true,
             Vendors = new[] { "ASUS" },
             DisplayName = "ASUS Aura Sync",
             Category = "lighting",
@@ -256,6 +267,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "asus-fan-xpert",
+            UsesSmbus = true,
             DisplayName = "ASUS Fan Xpert",
             Category = "cooling",
             ProcessNames = new[] { "FanXpert" },
@@ -265,6 +277,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "asrock-rgb-sync",
+            UsesSmbus = true,
             Vendors = new[] { "ASRock" },
             DisplayName = "ASRock RGB Sync",
             Category = "lighting",
@@ -273,6 +286,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "asrock-polychrome",
+            UsesSmbus = true,
             Vendors = new[] { "ASRock" },
             DisplayName = "ASRock Polychrome RGB",
             Category = "lighting",
@@ -291,6 +305,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "msi-mystic-light",
+            UsesSmbus = true,
             Vendors = new[] { "MSI" },
             DisplayName = "MSI Mystic Light",
             Category = "lighting",
@@ -299,6 +314,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "msi-center",
+            UsesSmbus = true,
             Vendors = new[] { "MSI" },
             DisplayName = "MSI Center",
             Category = "lighting",
@@ -308,6 +324,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "msi-control-center",
+            UsesSmbus = true,
             DisplayName = "MSI Control Center",
             Category = "monitoring",
             ProcessNames = new[] { "ControlCenter" },
@@ -316,6 +333,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "msi-led-keeper",
+            UsesSmbus = true,
             Vendors = new[] { "MSI" },
             DisplayName = "MSI LED Keeper",
             Category = "lighting",
@@ -350,6 +368,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "gigabyte-rgb-fusion",
+            UsesSmbus = true,
             Vendors = new[] { "Gigabyte" },
             DisplayName = "Gigabyte RGB Fusion",
             Category = "lighting",
@@ -359,6 +378,7 @@ public static class ConflictAppCatalog
         {
             // Id keeps its old MSI name: Ui.ConflictAutoKillExclusions persists it.
             Id = "msi-gaming-center",
+            UsesSmbus = true,
             Vendors = new[] { "Gigabyte" },
             DisplayName = "GIGABYTE Control Center",
             Category = "lighting",
@@ -368,6 +388,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "gigabyte-aorus",
+            UsesSmbus = true,
             DisplayName = "Gigabyte AORUS Engine",
             Category = "monitoring",
             ProcessNames = new[] { "AORUS" },
@@ -375,6 +396,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "gigabyte-smart-fan",
+            UsesSmbus = true,
             DisplayName = "Gigabyte Smart Fan",
             Category = "cooling",
             ProcessNames = new[] { "SmartFan" },
@@ -385,6 +407,7 @@ public static class ConflictAppCatalog
         {
             Id = "icue",
             DefaultWhitelisted = true,
+            UsesSmbus = true,
             Vendors = new[] { "Corsair" },
             DisplayName = "Corsair iCUE",
             Category = "lighting",
@@ -421,6 +444,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "corsair-link4",
+            UsesSmbus = true,
             DisplayName = "Corsair Link 4",
             Category = "cooling",
             ProcessNames = new[] { "CorsairLink4" },
@@ -605,6 +629,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "xpg-prime",
+            UsesSmbus = true,
             Vendors = new[] { "XPG", "ADATA" },
             DisplayName = "XPG Prime",
             Category = "lighting",
@@ -649,6 +674,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "thermaltake-rgb-plus",
+            UsesSmbus = true,
             Vendors = new[] { "Thermaltake" },
             DisplayName = "Thermaltake RGB Plus",
             Category = "lighting",
@@ -680,6 +706,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "fan-control",
+            UsesSmbus = true,
             DisplayName = "FanControl",
             Category = "cooling",
             ProcessNames = new[] { "FanControl" },
@@ -688,6 +715,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "speedfan",
+            UsesSmbus = true,
             DisplayName = "SpeedFan",
             Category = "cooling",
             ProcessNames = new[] { "speedfan" },
@@ -695,6 +723,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "argus-monitor",
+            UsesSmbus = true,
             DisplayName = "Argus Monitor",
             Category = "monitoring",
             ProcessNames = new[] { "ArgusMonitor" },
@@ -709,6 +738,7 @@ public static class ConflictAppCatalog
         new()
         {
             Id = "fanctrl",
+            UsesSmbus = true,
             DisplayName = "FanCtrl",
             Category = "cooling",
             ProcessNames = new[] { "FanCtrl" },

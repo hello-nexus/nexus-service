@@ -164,6 +164,8 @@ public sealed class RgbBridge : IDisposable
     private long _detectionActivityTicks;
     // 1 between a STARTED seen on this session and its COMPLETE.
     private int _detectionStartedSeen;
+    // 1 from daemon spawn until its initial detection completes (or times out), so late PROGRESS packets still promote the hold.
+    private int _initialDetectionPending;
     // When the outstanding re-detect was requested; 0 when none or once COMPLETE arrives. UtcNow ticks, Interlocked.
     private long _redetectRequestedTicks;
     // Addresses of the committed list, compared against the cheap poll. Guarded by _lock.
@@ -567,10 +569,13 @@ public sealed class RgbBridge : IDisposable
             // The list starts empty, so detection streams devices straight in;
             // this only drives the scanning spinner.
             Volatile.Write(ref _detectionStartedSeen, 0);
+            Volatile.Write(ref _initialDetectionPending, 1);
             MarkDetectionActivity();
 
             _proc.ResetLoaderFailures();
             _proc.Start();
+            // Refresh after Start so any time waiting on the SMBus kill gate does not eat into the quiet window.
+            MarkDetectionActivity();
             ArmExpectedFromDetectorMap("cold-boot");
 
             _ = Task.Run(EnsureConnectedAsync);
@@ -668,6 +673,11 @@ public sealed class RgbBridge : IDisposable
             _directModeApplied = new();
             _loggedDeviceSignatures.Clear();
             _loggedResizeOutcomes.Clear();
+            _deferredRedetectReason = null;
+            _deferredDetectorsChanged = false;
+            Volatile.Write(ref _detectionStartedSeen, 0);
+            Volatile.Write(ref _initialDetectionPending, 0);
+            Interlocked.Exchange(ref _detectionActivityTicks, 0);
         }
 
         if (frameHandler is not null)
@@ -1399,6 +1409,13 @@ public sealed class RgbBridge : IDisposable
         {
             try
             {
+                await WaitForSmbusKillGateAsync().ConfigureAwait(false);
+                if (!IsActive || OsShuttingDown())
+                {
+                    return;
+                }
+                MarkDetectionActivity();
+                Interlocked.Exchange(ref _redetectRequestedTicks, DateTime.UtcNow.Ticks);
                 if (detectorsChanged)
                 {
                     var detectors = _proc.RefreshDetectorOverrides();
@@ -1456,6 +1473,9 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Whether the OS is going down; replaceable so a test need not flip the process-wide flag.</summary>
     internal Func<bool> OsShuttingDown { get; set; } = () => Lifecycle.HostShutdown.IsOsShutdown;
 
+    /// <summary>Waits for any in-flight SMBus conflict kill to release the mutex before rescanning; replaceable in tests.</summary>
+    internal Func<Task> WaitForSmbusKillGateAsync { get; set; } = () => SmbusKillGate.Shared.WaitIfActiveAsync();
+
     /// <summary>Once the OS is going down, a daemon restart or rescan only competes with the lights-off.</summary>
     private bool RefuseRestartDuringShutdown(string reason)
     {
@@ -1469,6 +1489,7 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Volatile.Write(ref _detectionStartedSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 0);
         OpenRgbDetectorMap.EndHold();
         return true;
     }
@@ -1498,15 +1519,31 @@ public sealed class RgbBridge : IDisposable
         => sinceActivity < DetectionQuietWindow || (startedSeen && connected && sinceActivity < DetectionStallLimit);
 
     /// <summary>
-    /// Progress only extends a pass already under way. Hotplug runs a detector
-    /// for the arriving device with no STARTED around it, and holding the list
-    /// for that would keep the new device undriven for the whole window.
+    /// Progress extends a pass already under way and promotes a daemon's initial detection
+    /// (where STARTED may have fired before we connected) to the full hold until COMPLETE.
+    /// Hotplug after initial detection completes runs with no STARTED around it and is ignored
+    /// so the new device is not held undriven.
     /// </summary>
     private void OnDetectionProgress()
     {
         if (DetectionInProgress())
         {
+            Volatile.Write(ref _detectionStartedSeen, 1);
             MarkDetectionActivity();
+            return;
+        }
+        if (Volatile.Read(ref _initialDetectionPending) != 0)
+        {
+            var last = Interlocked.Read(ref _detectionActivityTicks);
+            if (last != 0 && NowTicks() - last < DetectionStallLimit.Ticks)
+            {
+                Volatile.Write(ref _detectionStartedSeen, 1);
+                MarkDetectionActivity();
+            }
+            else
+            {
+                Volatile.Write(ref _initialDetectionPending, 0);
+            }
         }
     }
 
@@ -1519,6 +1556,7 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         Volatile.Write(ref _detectionStartedSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 0);
         OpenRgbDetectorMap.EndHold();
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
@@ -1631,6 +1669,7 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Increment(ref _bounceCount);
         ServiceLog.Info($"[rgb-bridge] bouncing subprocess ({reason})");
         Volatile.Write(ref _detectionStartedSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 1);
         MarkDetectionActivity();
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
         Interlocked.Exchange(ref _daemonFailures, 0);
@@ -1646,6 +1685,7 @@ public sealed class RgbBridge : IDisposable
             await Task.Delay(500).ConfigureAwait(false);
             _proc.ResetLoaderFailures();
             _proc.Start();
+            MarkDetectionActivity();
             // The one deadline that notices a daemon which never lists its devices; the commit or a finished pass disarms it.
             if (Volatile.Read(ref _expectedDevices) > 0)
             {

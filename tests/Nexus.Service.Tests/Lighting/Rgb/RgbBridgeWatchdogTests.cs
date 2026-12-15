@@ -1,6 +1,7 @@
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Rgb;
+using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 using Nexus.Service.Tests.Common;
 
@@ -1362,5 +1363,92 @@ public class RgbBridgeWatchdogTests : IDisposable
         await _bridge.EvaluateSettleStallAsync();
         Assert.True(await WaitUntilAsync(() => _selfRestarts.Count == 1, TimeSpan.FromSeconds(5)));
         Assert.Contains("4 expected devices (conflict-exit)", _selfRestarts[0]);
+    }
+
+    [Fact]
+    public async Task Initial_detection_progress_promotes_hold_past_quiet_window_and_defers_conflict_exit_until_complete()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        // OpenRGB started initial detection before Nexus connected (no STARTED packet), then emitted PROGRESS.
+        _controller.RaiseProgress();
+
+        // Advance past the quiet window while detection is still running inside the stall limit.
+        Advance(TimeSpan.FromSeconds(15));
+        Assert.True(_bridge.IsRescanning);
+
+        // Conflict-exit recovery arriving mid-detection must be queued, not sent (OpenRGB drops rescans mid-pass).
+        _bridge.RecoverAfterConflictExit();
+        await Task.Delay(100);
+        Assert.Equal(0, _controller.Count("rescan"));
+
+        // Once initial detection completes, the queued conflict-exit rescan runs immediately.
+        _controller.CompleteDetection();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Initial_detection_late_progress_after_quiet_window_re_establishes_hold_and_defers_conflict_exit()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        // First slow detector goes past the quiet window with no progress packet yet.
+        Advance(TimeSpan.FromSeconds(10));
+        Assert.False(_bridge.IsRescanning);
+
+        // A late PROGRESS packet during the initial pass re-establishes the hold until COMPLETE.
+        _controller.RaiseProgress();
+        Assert.True(_bridge.IsRescanning);
+
+        _bridge.RecoverAfterConflictExit();
+        await Task.Delay(100);
+        Assert.Equal(0, _controller.Count("rescan"));
+
+        _controller.CompleteDetection();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Rescan_waits_for_active_smbus_kill_gate_before_calling_controller_rescan()
+    {
+        await ActivateAndSettleAsync();
+        var gate = new SmbusKillGate();
+        var enteredGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _bridge.WaitForSmbusKillGateAsync = () =>
+        {
+            enteredGate.TrySetResult();
+            return gate.WaitIfActiveAsync(TimeSpan.FromSeconds(5));
+        };
+
+        var scope = gate.Enter();
+        _bridge.RecoverAfterConflictExit();
+
+        await enteredGate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _controller.Count("rescan"));
+
+        scope.Dispose();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Clean_boot_without_conflicts_completes_detection_and_commits_with_no_rescan_or_bounce()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        _controller.RaiseProgress();
+        Assert.True(_bridge.IsRescanning);
+
+        _controller.CompleteDetection();
+        Assert.False(_bridge.IsRescanning);
+        Assert.True(await WaitUntilAsync(() => _bridge.Devices.Count == 1, TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, _controller.Count("rescan"));
+        Assert.Equal(0, _bridge.BounceCount);
+        Assert.False(SmbusKillGate.Shared.IsActive);
     }
 }

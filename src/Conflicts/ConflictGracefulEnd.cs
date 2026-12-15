@@ -67,7 +67,9 @@ public sealed class ConflictGracefulEnd
     private readonly bool _canSend;
     private readonly Func<IDisposable> _pauseSpd;
     private readonly Action _waitOutsideSmbus;
-    private readonly Action<string> _reclaimSmbus;
+    private readonly Action<string, bool> _reclaimSmbus;
+    private readonly Func<IDisposable> _enterSmbusKillGate;
+    private readonly Action<ConflictAppDefinition, Action> _runUnderSmbusKillLock;
 
     public ConflictGracefulEnd(IAppSessionEnder? ender, Action<string>? log = null)
         : this(
@@ -97,7 +99,9 @@ public sealed class ConflictGracefulEnd
         bool canSend = true,
         Func<IDisposable>? pauseSpd = null,
         Action? waitOutsideSmbus = null,
-        Action<string>? reclaimSmbus = null)
+        Action<string>? reclaimSmbus = null,
+        Func<IDisposable>? enterSmbusKillGate = null,
+        Action<ConflictAppDefinition, Action>? runUnderSmbusKillLock = null)
     {
         _findPids = findPids;
         _ageMs = ageMs;
@@ -111,7 +115,12 @@ public sealed class ConflictGracefulEnd
         _canSend = canSend;
         _pauseSpd = pauseSpd ?? (() => LhmWalkWatch.Shared.PauseSpd());
         _waitOutsideSmbus = waitOutsideSmbus ?? (() => LhmWalkWatch.Shared.WaitUntilOutsideSmbusItem(SmbusQuiesceWait));
-        _reclaimSmbus = reclaimSmbus ?? (reason => SmbusMutexReclaimer.Reclaim(reason));
+        _reclaimSmbus = reclaimSmbus is not null
+            ? (reason, _) => reclaimSmbus(reason)
+            : (reason, logSummary) => SmbusMutexReclaimer.Reclaim(reason, logSummary);
+        _enterSmbusKillGate = enterSmbusKillGate ?? (() => SmbusKillGate.Shared.Enter());
+        _runUnderSmbusKillLock = runUnderSmbusKillLock
+            ?? ((def, kill) => SmbusMutexReclaimer.RunUnderLock(def.DisplayName, SmbusMutexReclaimer.KillLockWait, kill));
     }
 
     // A broken helper pipe throws; that is the same as no helper, and the hard kill still follows.
@@ -220,17 +229,26 @@ public sealed class ConflictGracefulEnd
     }
 
     // Pause in-process DIMM reads across the kill and reclaim so an abandoned SMBus mutex is cleared before LHM can acquire it.
+    // For SMBus-using conflict apps, hold the shared SMBus mutex across the hard kill and gate OpenRGB start/rescan until release and reclaim finish.
     private void KillAndReclaim(ConflictAppDefinition def)
     {
         using var pause = _pauseSpd();
         _waitOutsideSmbus();
+        using var gate = def.UsesSmbus ? _enterSmbusKillGate() : null;
         try
         {
-            _hardKill(def);
+            if (def.UsesSmbus)
+            {
+                _runUnderSmbusKillLock(def, () => _hardKill(def));
+            }
+            else
+            {
+                _hardKill(def);
+            }
         }
         finally
         {
-            _reclaimSmbus($"after conflict kill ({def.Id})");
+            _reclaimSmbus($"after conflict kill ({def.Id})", true);
         }
     }
 
@@ -238,6 +256,6 @@ public sealed class ConflictGracefulEnd
     {
         using var pause = _pauseSpd();
         _waitOutsideSmbus();
-        _reclaimSmbus($"after conflict close ({def.Id})");
+        _reclaimSmbus($"after conflict close ({def.Id})", false);
     }
 }
