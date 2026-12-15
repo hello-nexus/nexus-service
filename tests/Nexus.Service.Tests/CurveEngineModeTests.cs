@@ -216,6 +216,58 @@ public class CurveEngineModeTests
     }
 
     [Fact]
+    public void Trigger_RetypedInPlace_ReinitializesFromCurrentTemperature()
+    {
+        var (engine, fans, store) = Build();
+        long now = 1000;
+        engine.Clock = () => now;
+        var triggerData = new TriggerCurveData { IdleTemp = 40, LoadTemp = 60, IdleSpeed = 25, LoadSpeed = 85, ResponseTime = 5 };
+        store.Update(s => s.Cooling.Curves.Add(new CurveDocument
+        {
+            Id = "trig",
+            Name = "trig",
+            Type = "Trigger",
+            Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+            Outputs = { new CurveOutputDocument { Id = "out", Type = "Fan" } },
+            Trigger = triggerData,
+        }));
+        fans.Present.Add("out");
+        fans.Temperature = 70f;
+
+        engine.Tick();
+        Assert.Equal(("out", 85), fans.Driven[^1]);
+
+        now += 1000;
+        store.Update(s =>
+        {
+            s.Cooling.Curves.Clear();
+            s.Cooling.Curves.Add(Flat("trig", "out", 50));
+        });
+        engine.Tick();
+        Assert.Equal(("out", 50), fans.Driven[^1]);
+
+        // Back to Trigger with temp in the deadband: the old load latch was
+        // pruned on the Flat tick, so it seeds idle (25) instead of 85.
+        now += 1000;
+        fans.Temperature = 50f;
+        store.Update(s =>
+        {
+            s.Cooling.Curves.Clear();
+            s.Cooling.Curves.Add(new CurveDocument
+            {
+                Id = "trig",
+                Name = "trig",
+                Type = "Trigger",
+                Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+                Outputs = { new CurveOutputDocument { Id = "out", Type = "Fan" } },
+                Trigger = triggerData,
+            });
+        });
+        engine.Tick();
+        Assert.Equal(("out", 25), fans.Driven[^1]);
+    }
+
+    [Fact]
     public void Auto_DrivesItsOutput()
     {
         var (engine, fans, store) = Build();
