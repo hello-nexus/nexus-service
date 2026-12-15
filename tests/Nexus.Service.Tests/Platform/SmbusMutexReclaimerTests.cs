@@ -229,6 +229,94 @@ public class SmbusMutexReclaimerTests
     }
 
     [Fact]
+    public void RunUnderLock_when_held_by_in_process_tracker_kills_immediately_without_waiting_or_warning()
+    {
+        var name = UniqueName();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var keep = new Mutex(false, name);
+        var owner = new Thread(() =>
+        {
+            keep.WaitOne();
+            held.Set();
+            release.Wait();
+            keep.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+        };
+        owner.Start();
+        Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
+
+        var tracker = new SmbusHolderTracker(() => 1000);
+        var warns = new List<string>();
+        var actionRan = false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool acquired;
+        using (tracker.Enter("lhm-open"))
+        {
+            acquired = SmbusMutexReclaimer.RunUnderLock(
+                name,
+                "MSI Center",
+                TimeSpan.FromSeconds(5),
+                () => actionRan = true,
+                warns.Add,
+                tracker);
+        }
+        sw.Stop();
+
+        release.Set();
+        owner.Join();
+
+        Assert.False(acquired);
+        Assert.True(actionRan);
+        Assert.Empty(warns);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected immediate kill without waiting, took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public void RunUnderLock_when_mutex_is_free_even_with_active_in_process_tracker_still_acquires_lock()
+    {
+        var name = UniqueName();
+        using var keep = new Mutex(false, name);
+        var tracker = new SmbusHolderTracker(() => 1000);
+        var warns = new List<string>();
+        var blockedOtherWhileRunning = false;
+
+        bool acquired;
+        using (tracker.Enter("lhm-open"))
+        {
+            acquired = SmbusMutexReclaimer.RunUnderLock(
+                name,
+                "MSI Center",
+                TimeSpan.FromSeconds(2),
+                () =>
+                {
+                    var got = false;
+                    var probe = new Thread(() =>
+                    {
+                        using var m = Mutex.OpenExisting(name);
+                        got = m.WaitOne(0);
+                        if (got)
+                        {
+                            m.ReleaseMutex();
+                        }
+                    })
+                    { IsBackground = true };
+                    probe.Start();
+                    probe.Join();
+                    blockedOtherWhileRunning = !got;
+                },
+                warns.Add,
+                tracker);
+        }
+
+        Assert.True(acquired);
+        Assert.True(blockedOtherWhileRunning);
+        Assert.Empty(warns);
+    }
+
+    [Fact]
     public void RunUnderLock_when_mutex_missing_runs_action_without_warn()
     {
         var warns = new List<string>();

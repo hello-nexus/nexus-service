@@ -105,7 +105,9 @@ internal static class SmbusMutexReclaimer
     /// <summary>
     /// Takes the shared SMBus mutex on a dedicated thread with a bounded wait, runs <paramref name="action"/>
     /// while holding it so a hard kill never lands mid-transaction, and releases it on the same thread.
-    /// If the lock cannot be taken within <paramref name="waitTimeout"/>, logs a WARN and runs <paramref name="action"/> anyway.
+    /// If our own process already holds the bus (tracked in <see cref="SmbusHolderTracker"/>), kills without
+    /// waiting or warning. If a foreign holder keeps the lock past <paramref name="waitTimeout"/>, logs a WARN
+    /// and runs <paramref name="action"/> anyway.
     /// </summary>
     public static void RunUnderLock(string appName, TimeSpan waitTimeout, Action action)
     {
@@ -114,7 +116,7 @@ internal static class SmbusMutexReclaimer
             action();
             return;
         }
-        RunUnderLock(MutexName, appName, waitTimeout, action, ServiceLog.Warn);
+        RunUnderLock(MutexName, appName, waitTimeout, action, ServiceLog.Warn, SmbusHolderTracker.Shared);
     }
 
     internal static bool RunUnderLock(
@@ -122,8 +124,10 @@ internal static class SmbusMutexReclaimer
         string appName,
         TimeSpan waitTimeout,
         Action action,
-        Action<string>? warnLog = null)
+        Action<string>? warnLog = null,
+        SmbusHolderTracker? tracker = null)
     {
+        var holderTracker = tracker ?? SmbusHolderTracker.Shared;
         var acquired = false;
         ExceptionDispatchInfo? captured = null;
         var worker = new Thread(() =>
@@ -135,17 +139,30 @@ internal static class SmbusMutexReclaimer
                 {
                     try
                     {
-                        acquired = mutex.WaitOne(waitTimeout);
+                        acquired = mutex.WaitOne(0);
                     }
                     catch (AbandonedMutexException)
                     {
                         acquired = true;
-                        SmbusHolderTracker.Shared.RecordAbandoned("smbus-kill-lock");
+                        holderTracker.RecordAbandoned("smbus-kill-lock");
                     }
-                    if (!acquired)
+
+                    if (!acquired && !holderTracker.HasActive)
                     {
-                        (warnLog ?? ServiceLog.Warn)(
-                            $"[smbus] could not acquire {name} within {(int)waitTimeout.TotalMilliseconds}ms before killing {appName}; killing anyway");
+                        try
+                        {
+                            acquired = mutex.WaitOne(waitTimeout);
+                        }
+                        catch (AbandonedMutexException)
+                        {
+                            acquired = true;
+                            holderTracker.RecordAbandoned("smbus-kill-lock");
+                        }
+                        if (!acquired && !holderTracker.HasActive)
+                        {
+                            (warnLog ?? ServiceLog.Warn)(
+                                $"[smbus] could not acquire {name} within {(int)waitTimeout.TotalMilliseconds}ms before killing {appName}; killing anyway");
+                        }
                     }
                 }
             }
@@ -159,7 +176,7 @@ internal static class SmbusMutexReclaimer
             {
                 if (acquired)
                 {
-                    using (SmbusHolderTracker.Shared.Enter("smbus-kill-lock"))
+                    using (holderTracker.Enter("smbus-kill-lock"))
                     {
                         action();
                     }
