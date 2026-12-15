@@ -1,5 +1,7 @@
 using System;
+using System.Linq;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -36,13 +38,12 @@ public sealed class SupportAuthPolicyTests
     [InlineData(SupportSessionState.Ended, SupportCapability.View, SupportAuthDecision.DenySessionInactive)]
     [InlineData(SupportSessionState.Ended, SupportCapability.Change, SupportAuthDecision.DenySessionInactive)]
     [InlineData(SupportSessionState.Ended, SupportCapability.Never, SupportAuthDecision.DenySessionInactive)]
-    [InlineData((SupportSessionState)99, SupportCapability.View, SupportAuthDecision.DenySessionInactive)]
     public void Evaluate_enforces_state_by_capability_matrix(
         SupportSessionState state,
         SupportCapability capability,
         SupportAuthDecision expected)
     {
-        var sessionState = new StubSupportSessionState(state, TestPrincipal.SessionId);
+        using var sessionState = CreateManagerInState(state, TestPrincipal.SessionId);
         var ctx = BuildContext("GET", "/cooling/status", MarkerFor(capability));
 
         var decision = SupportAuthPolicy.Evaluate(ctx, TestPrincipal, sessionState);
@@ -53,7 +54,7 @@ public sealed class SupportAuthPolicyTests
     [Fact]
     public void Evaluate_denies_when_session_id_does_not_match_active_session()
     {
-        var sessionState = new StubSupportSessionState(SupportSessionState.ActiveWriteGranted, "other-session");
+        using var sessionState = CreateManagerInState(SupportSessionState.ActiveWriteGranted, "other-session");
         var ctx = BuildContext("GET", "/cooling/status", SupportCapabilityAccess.View);
 
         Assert.Equal(
@@ -64,7 +65,7 @@ public sealed class SupportAuthPolicyTests
     [Fact]
     public void Evaluate_denies_unclassified_or_multi_classified_endpoints()
     {
-        var sessionState = new StubSupportSessionState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
+        using var sessionState = CreateManagerInState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
 
         var unmarked = BuildContext("GET", "/unmarked");
         Assert.Equal(SupportAuthDecision.DenyUnclassified, SupportAuthPolicy.Evaluate(unmarked, TestPrincipal, sessionState));
@@ -81,7 +82,7 @@ public sealed class SupportAuthPolicyTests
     [Fact]
     public void Evaluate_always_denies_RequireAdmin_and_non_exempt_LocalhostOnly_even_if_marked_View()
     {
-        var sessionState = new StubSupportSessionState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
+        using var sessionState = CreateManagerInState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
 
         var adminCtx = BuildContext("POST", "/service/stop", SupportCapabilityAccess.View, RequireAdminAccess.Instance);
         Assert.Equal(SupportAuthDecision.DenyAdminOrLocalhost, SupportAuthPolicy.Evaluate(adminCtx, TestPrincipal, sessionState));
@@ -93,9 +94,8 @@ public sealed class SupportAuthPolicyTests
     [Fact]
     public void Evaluate_allows_diagnostics_exports_up_to_two_each_per_session()
     {
-        var sessionState = new StubSupportSessionState(SupportSessionState.ActiveViewOnly, TestPrincipal.SessionId);
+        using var sessionState = CreateManagerInState(SupportSessionState.ActiveViewOnly, TestPrincipal.SessionId);
 
-        // Two support bundles allowed, third denied.
         for (int i = 0; i < ISupportSessionState.MaxBundlesPerSession; i++)
         {
             var ctx = BuildContext("GET", SupportAuthPolicy.SupportBundlePath,
@@ -106,7 +106,6 @@ public sealed class SupportAuthPolicyTests
             SupportCapabilityAccess.View, LocalhostOnlyAccess.Instance);
         Assert.Equal(SupportAuthDecision.DenyDownloadCapExceeded, SupportAuthPolicy.Evaluate(thirdBundle, TestPrincipal, sessionState));
 
-        // PDF report quota is independent: two allowed, third denied.
         for (int i = 0; i < ISupportSessionState.MaxReportsPerSession; i++)
         {
             var ctx = BuildContext("GET", SupportAuthPolicy.DiagnosticsReportPath,
@@ -119,13 +118,90 @@ public sealed class SupportAuthPolicyTests
     }
 
     [Fact]
+    public async Task Parallel_download_requests_enforce_exact_quota_caps_without_races()
+    {
+        using var manager = CreateManagerInState(SupportSessionState.ActiveViewOnly, TestPrincipal.SessionId);
+        const int workers = 16;
+
+        var bundleTasks = Enumerable.Range(0, workers).Select(_ => Task.Run(() =>
+        {
+            var ctx = BuildContext("GET", SupportAuthPolicy.SupportBundlePath,
+                SupportCapabilityAccess.View, LocalhostOnlyAccess.Instance);
+            return SupportAuthPolicy.Evaluate(ctx, TestPrincipal, manager);
+        })).ToArray();
+
+        var reportTasks = Enumerable.Range(0, workers).Select(_ => Task.Run(() =>
+        {
+            var ctx = BuildContext("GET", SupportAuthPolicy.DiagnosticsReportPath,
+                SupportCapabilityAccess.View, LocalhostOnlyAccess.Instance);
+            return SupportAuthPolicy.Evaluate(ctx, TestPrincipal, manager);
+        })).ToArray();
+
+        var bundleResults = await Task.WhenAll(bundleTasks);
+        var reportResults = await Task.WhenAll(reportTasks);
+
+        Assert.Equal(ISupportSessionState.MaxBundlesPerSession, bundleResults.Count(d => d == SupportAuthDecision.Allow));
+        Assert.Equal(workers - ISupportSessionState.MaxBundlesPerSession, bundleResults.Count(d => d == SupportAuthDecision.DenyDownloadCapExceeded));
+        Assert.Equal(ISupportSessionState.MaxReportsPerSession, reportResults.Count(d => d == SupportAuthDecision.Allow));
+        Assert.Equal(workers - ISupportSessionState.MaxReportsPerSession, reportResults.Count(d => d == SupportAuthDecision.DenyDownloadCapExceeded));
+    }
+
+    [Fact]
+    public void Write_grant_revocation_and_session_end_cancel_in_flight_tokens_and_invalidate_epoch()
+    {
+        using var manager = new SupportSessionManager();
+        manager.ActivateViewOnly(TestPrincipal.SessionId);
+        var epoch1 = manager.GrantWrite(TestPrincipal.SessionId);
+        Assert.Equal(1u, epoch1);
+
+        var viewAuth = manager.TryAuthorize(TestPrincipal.SessionId, SupportCapability.View);
+        var changeAuth = manager.TryAuthorize(TestPrincipal.SessionId, SupportCapability.Change, requiredGrantEpoch: epoch1);
+        Assert.Equal(SupportAuthDecision.Allow, viewAuth.Decision);
+        Assert.Equal(SupportAuthDecision.Allow, changeAuth.Decision);
+        Assert.True(manager.IsWriteGrantStillValid(TestPrincipal.SessionId, epoch1));
+        Assert.False(viewAuth.RequestCancellationToken.IsCancellationRequested);
+        Assert.False(changeAuth.RequestCancellationToken.IsCancellationRequested);
+
+        // Revoking write grant cancels Change token immediately, keeps View alive.
+        Assert.True(manager.RevokeWriteGrant(TestPrincipal.SessionId));
+        Assert.True(changeAuth.RequestCancellationToken.IsCancellationRequested);
+        Assert.False(viewAuth.RequestCancellationToken.IsCancellationRequested);
+        Assert.False(manager.IsWriteGrantStillValid(TestPrincipal.SessionId, epoch1));
+
+        // Re-granting increments monotonic grant epoch; old epoch stays rejected.
+        var epoch2 = manager.GrantWrite(TestPrincipal.SessionId);
+        Assert.Equal(2u, epoch2);
+        var staleEpochAuth = manager.TryAuthorize(TestPrincipal.SessionId, SupportCapability.Change, requiredGrantEpoch: epoch1);
+        Assert.Equal(SupportAuthDecision.DenyWriteGrantRequired, staleEpochAuth.Decision);
+
+        var freshChangeAuth = manager.TryAuthorize(TestPrincipal.SessionId, SupportCapability.Change, requiredGrantEpoch: epoch2);
+        Assert.Equal(SupportAuthDecision.Allow, freshChangeAuth.Decision);
+
+        // Ending the session cancels both View and Change tokens immediately.
+        manager.EndSession(TestPrincipal.SessionId);
+        Assert.True(viewAuth.RequestCancellationToken.IsCancellationRequested);
+        Assert.True(freshChangeAuth.RequestCancellationToken.IsCancellationRequested);
+        Assert.False(manager.IsWriteGrantStillValid(TestPrincipal.SessionId, epoch2));
+    }
+
+    [Fact]
+    public void Support_capability_extensions_reject_MapGroup_registration()
+    {
+        var builder = WebApplication.CreateBuilder();
+        using var app = builder.Build();
+        var group = app.MapGroup("/grouped");
+
+        Assert.Throws<InvalidOperationException>(() => group.SupportView());
+        Assert.Throws<InvalidOperationException>(() => group.SupportChange());
+        Assert.Throws<InvalidOperationException>(() => group.SupportNever());
+    }
+
+    [Fact]
     public async Task Support_principal_is_rejected_by_desktop_and_phone_lanes_even_with_valid_tokens()
     {
-        var sessionState = new StubSupportSessionState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
+        using var sessionState = CreateManagerInState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
         var (pipeline, tokens, pairing, services) = BuildAuthPipeline(sessionState);
 
-        // 1. Desktop lane rejection: valid loopback desktop bearer token + loopback IP + localhost Host,
-        //    but carrying a SupportSessionPrincipal on a SupportNever route.
         var desktopCtx = BuildContext("POST", "/system/power/shutdown", SupportCapabilityAccess.Never, AllowPanelAccess.Instance);
         desktopCtx.RequestServices = services;
         desktopCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -138,8 +214,6 @@ public sealed class SupportAuthPolicyTests
         Assert.False(desktopCtx.Items.ContainsKey(PathAuthMiddleware.DesktopCallerItem));
         Assert.Null(PathAuthMiddleware.GetDesktopCaller(desktopCtx));
 
-        // 2. Phone lane rejection: valid AllowPanel route + TrustedRelayDispatchKey,
-        //    but AttachPrincipal strips phone/relay markers and support lane rejects Never.
         var phoneCtx = BuildContext("POST", "/system/volume", SupportCapabilityAccess.Never, AllowPanelAccess.Instance);
         phoneCtx.RequestServices = services;
         phoneCtx.Items[RelayHttpDispatcher.TrustedRelayDispatchKey] = RelayHttpDispatcher.TrustedMarker;
@@ -151,8 +225,6 @@ public sealed class SupportAuthPolicyTests
         Assert.Equal(StatusCodes.Status403Forbidden, phoneCtx.Response.StatusCode);
         Assert.False(phoneCtx.Items.ContainsKey(PathAuthMiddleware.PhoneSessionIdItem));
 
-        // 3. AllowPublic bypass rejection: SupportNever route marked AllowPublic (like /pair)
-        //    still returns 403 to a support principal.
         var publicCtx = BuildContext("GET", "/pair", SupportCapabilityAccess.Never, AllowPublicAccess.Any);
         publicCtx.RequestServices = services;
         publicCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -161,7 +233,6 @@ public sealed class SupportAuthPolicyTests
         await pipeline(publicCtx);
         Assert.Equal(StatusCodes.Status403Forbidden, publicCtx.Response.StatusCode);
 
-        // 4. Active support principal succeeds on View without populating desktop or phone markers.
         var viewCtx = BuildContext("GET", "/cooling/status", SupportCapabilityAccess.View);
         viewCtx.RequestServices = services;
         SupportSessionContext.AttachPrincipal(viewCtx, TestPrincipal);
@@ -174,21 +245,64 @@ public sealed class SupportAuthPolicyTests
     }
 
     [Fact]
+    public async Task Partial_support_dispatch_marker_fails_closed_with_403_and_never_falls_through()
+    {
+        using var sessionState = CreateManagerInState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
+        var (pipeline, _, _, services) = BuildAuthPipeline(sessionState);
+
+        var ctx = BuildContext("GET", "/ping", SupportCapabilityAccess.View, AllowPublicAccess.Any);
+        ctx.RequestServices = services;
+        ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        ctx.Items[SupportSessionContext.DispatchMarkerItem] = SupportSessionContext.TrustedDispatchMarker;
+        // PrincipalItem deliberately omitted (L1).
+
+        await pipeline(ctx);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+    }
+
+    [Fact]
     public async Task Forged_support_principal_without_sentinel_does_not_enter_support_lane()
     {
-        var sessionState = new StubSupportSessionState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
+        using var sessionState = CreateManagerInState(SupportSessionState.ActiveWriteGranted, TestPrincipal.SessionId);
         var (pipeline, _, _, services) = BuildAuthPipeline(sessionState);
 
         var ctx = BuildContext("GET", "/cooling/status", SupportCapabilityAccess.View);
         ctx.RequestServices = services;
-        // Forged items without the internal TrustedDispatchMarker sentinel.
         ctx.Items[SupportSessionContext.PrincipalItem] = TestPrincipal;
         ctx.Items[SupportSessionContext.DispatchMarkerItem] = new object();
 
         await pipeline(ctx);
 
-        // Falls through to normal auth and gets 401 Unauthorized, never 200.
         Assert.Equal(StatusCodes.Status401Unauthorized, ctx.Response.StatusCode);
+    }
+
+    private static SupportSessionManager CreateManagerInState(SupportSessionState state, string sessionId)
+    {
+        var manager = new SupportSessionManager();
+        switch (state)
+        {
+            case SupportSessionState.Off:
+                break;
+            case SupportSessionState.OfferOpen:
+                manager.TransitionToOfferOpen(sessionId);
+                break;
+            case SupportSessionState.AwaitingIdentityApproval:
+                manager.TransitionToAwaitingApproval(sessionId);
+                break;
+            case SupportSessionState.ActiveViewOnly:
+                manager.ActivateViewOnly(sessionId);
+                break;
+            case SupportSessionState.ActiveWriteGranted:
+                manager.ActivateViewOnly(sessionId);
+                manager.GrantWrite(sessionId);
+                break;
+            case SupportSessionState.Ended:
+                manager.ActivateViewOnly(sessionId);
+                manager.EndSession(sessionId);
+                break;
+        }
+        return manager;
     }
 
     private static (RequestDelegate Pipeline, TokenService Tokens, PanelPhonePairingService Pairing, IServiceProvider Services)
@@ -232,38 +346,4 @@ public sealed class SupportAuthPolicyTests
         SupportCapability.Change => SupportCapabilityAccess.Change,
         _ => SupportCapabilityAccess.Never,
     };
-
-    private sealed class StubSupportSessionState : ISupportSessionState
-    {
-        private int _bundles;
-        private int _reports;
-
-        public StubSupportSessionState(SupportSessionState state, string? activeSessionId)
-        {
-            State = state;
-            ActiveSessionId = activeSessionId;
-        }
-
-        public SupportSessionState State { get; }
-        public string? ActiveSessionId { get; }
-
-        public bool TryConsumeDownloadQuota(string sessionId, SupportDownloadKind kind)
-        {
-            if (!string.Equals(sessionId, ActiveSessionId, StringComparison.Ordinal))
-                return false;
-
-            if (kind == SupportDownloadKind.SupportBundle)
-            {
-                if (_bundles >= ISupportSessionState.MaxBundlesPerSession)
-                    return false;
-                _bundles++;
-                return true;
-            }
-
-            if (_reports >= ISupportSessionState.MaxReportsPerSession)
-                return false;
-            _reports++;
-            return true;
-        }
-    }
 }

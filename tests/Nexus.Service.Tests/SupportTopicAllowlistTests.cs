@@ -25,9 +25,7 @@ public sealed class SupportTopicAllowlistTests
     [InlineData(PanelTopics.Displays)]
     [InlineData(PanelTopics.SensorAlerts)]
     [InlineData(PanelTopics.MonitoringHistoryTail)]
-    [InlineData(PanelTopics.MonitoringEvents)]
     [InlineData("devices")]
-    [InlineData("conflicts")]
     public void Allowlist_permits_view_safe_topics(string topic)
     {
         Assert.True(SupportTopicAllowlist.IsAllowed(topic));
@@ -62,6 +60,9 @@ public sealed class SupportTopicAllowlistTests
     [InlineData(PanelTopics.HomeAssistant)]
     [InlineData(PanelTopics.AiAssistant)]
     [InlineData(PanelTopics.MonitoringPrivacy)]
+    [InlineData(PanelTopics.MonitoringEvents)]
+    [InlineData(PanelTopics.LoadProblems)]
+    [InlineData("conflicts")]
     [InlineData("app-data:com.test.app:save")]
     [InlineData("twitch/chat/somechannel")]
     [InlineData("unknown-future-topic")]
