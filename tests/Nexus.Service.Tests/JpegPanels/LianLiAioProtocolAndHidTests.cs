@@ -90,11 +90,75 @@ public class LianLiAioProtocolAndHidTests
         Assert.Equal(2042, handshake.LastValidFrameAckMs);
         Assert.Equal(1, handshake.UnexpectedReplyCount);
 
-        // 4) Timeout (0 bytes) -> increments AckTimeoutCount, does NOT advance LastValidFrameAckMs.
+        // 4) ControlAck (Report 0x02, cmd 0x0C) -> updates LastValidControlAckMs ONLY, NOT LastValidFrameAckMs!
+        device.Enqueue(BResponse(0x0C));
+        Assert.True(handshake.BeforeFrame(device, ReportLength, 2100));
+        Assert.Equal(LianLiAioReplyKind.ControlAck, handshake.LastReplyKind);
+        Assert.Equal(2100, handshake.LastValidControlAckMs);
+        Assert.Equal(2042, handshake.LastValidFrameAckMs);
+
+        // 5) Timeout (0 bytes) -> increments AckTimeoutCount, does NOT advance LastValidFrameAckMs.
         Assert.True(handshake.BeforeFrame(device, ReportLength, 2126));
         Assert.Equal(LianLiAioReplyKind.None, handshake.LastReplyKind);
         Assert.Equal(1, handshake.AckTimeoutCount);
         Assert.Equal(2042, handshake.LastValidFrameAckMs);
+    }
+
+    [Fact]
+    public void Older_firmware_without_second_0x86_packet_still_attaches_cleanly()
+    {
+        long now = 1000;
+        var handshake = new LianLiAioHandshake("lianli-hydroshift-lcd", 24, referenceSession: true, (_, _) => { }, () => now);
+        var device = new QueuedReplyHidDevice();
+        // Only one 0x86 packet queued; 2nd drain read times out (0), then 0x81 succeeds.
+        device.Enqueue(AResponse(0x86, "N9,01,HS,SQ,HydroShift,V3.A.008,0.3"));
+
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        Assert.Equal("N9,01,HS,SQ,HydroShift,V3.A.008,0.3", handshake.FirmwareVersion);
+        Assert.Null(handshake.FirmwareDate);
+    }
+
+    [Fact]
+    public void Hid_io_trace_ring_latches_first_error_snapshot_against_subsequent_traffic()
+    {
+        var ring = new HidIoTraceRing(capacity: 8);
+        ring.Record(new HidIoTraceEntry
+        {
+            TimestampUs = 1000,
+            ThreadId = 4,
+            HandleGeneration = 1,
+            Op = HidIoOp.Write,
+            Phase = HidIoPhase.OverlappedError,
+            CancelReason = HidCancelReason.None,
+            ReportId = 0x02,
+            CommandByte = 0x0E,
+            LogicalLength = 1024,
+            ApiBufferLength = 1024,
+            TransferredBytes = 0,
+            Win32Error = 31,
+        });
+
+        Assert.NotNull(ring.FirstErrorSnapshot);
+        string latched = ring.FirstErrorSnapshot!;
+        Assert.Contains("err=31", latched);
+
+        // Flood 50 subsequent recovery records -> original error snapshot stays intact.
+        for (int i = 0; i < 50; i++)
+        {
+            ring.Record(new HidIoTraceEntry
+            {
+                TimestampUs = 2000 + i * 100,
+                ThreadId = 4,
+                HandleGeneration = 1,
+                Op = HidIoOp.Read,
+                Phase = HidIoPhase.TimeoutCancelled,
+                CancelReason = HidCancelReason.Timeout,
+                CancelWin32Error = 1168,
+            });
+        }
+
+        Assert.Equal(latched, ring.FirstErrorSnapshot);
+        Assert.Contains("cancel=Timeout(1168)", ring.FormatRecent(4));
     }
 
     [Fact]

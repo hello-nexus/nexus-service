@@ -277,6 +277,132 @@ public class LianLiAioSessionRecoveryTests
         Assert.Empty(device.Writes);
     }
 
+    [Fact]
+    public void First_mid_frame_1460_timeout_immediately_pauses_subsequent_frames()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+
+        // 4500B = 5 chunks; fail chunk 2 (mid-frame) with non-fatal ERROR_TIMEOUT (1460).
+        var frame = new byte[4500];
+        device.FailWriteAtCount = 2;
+        device.NextWriteError = 1460;
+
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+        Assert.Equal(LianLiSessionHealth.Degraded, handshake.SessionHealth);
+        int writesAtPause = device.Writes.Count;
+        Assert.Equal(3, writesAtPause);
+
+        // Next frame must NOT start from chunk 0 until recovery runs.
+        device.FailWriteAtCount = null;
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+        Assert.Equal(writesAtPause, device.Writes.Count);
+    }
+
+    [Fact]
+    public void Non_reference_galahad_session_never_latches_into_permanent_degraded_state()
+    {
+        long now = 1000;
+        var handshake = new LianLiAioHandshake("lianli-galahad2-lcd", 24, referenceSession: false, (_, _) => { }, () => now);
+        var model = JpegPanelModel.GalahadIiLcd with { Handshake = handshake };
+        using var hub = new JpegPanelHub(model) { Clock = () => now };
+        var device = new FaultInjectableHidDevice();
+        Assert.True(hub.Attach(device));
+        device.Writes.Clear();
+
+        var frame = new byte[2500];
+        device.FailWriteAtCount = 1;
+        device.NextWriteError = 31;
+
+        now += 42;
+        Assert.False(hub.SendFrame(frame));
+        Assert.Equal(LianLiSessionHealth.Healthy, handshake.SessionHealth);
+
+        // Because Galahad II has no periodic Tick(), it must remain able to send subsequent frames.
+        device.FailWriteAtCount = null;
+        now += 42;
+        Assert.True(hub.SendFrame(frame));
+        Assert.Equal(0, handshake.ConsecutiveFrameFailures);
+    }
+
+    [Fact]
+    public void Silent_0x17_during_degraded_recovery_is_not_treated_as_available()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+
+        var frame = new byte[1500];
+        device.FailWriteAtCount = 0;
+        device.NextWriteError = 31;
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+        Assert.Equal(LianLiSessionHealth.Degraded, handshake.SessionHealth);
+
+        // Control writes work, but device returns 0 (silence) to 0x17 -> must NOT count as soft-reclaim available!
+        device.FailWriteAtCount = null;
+        device.ReadResult = 0;
+        device.Writes.Clear();
+
+        advance(1000);
+        hub.Tick();
+
+        Assert.Equal(0, handshake.SoftReclaimAttempts);
+        Assert.Equal(1, handshake.ConsecutiveRecoveryAttempts);
+        Assert.Contains(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+    }
+
+    [Fact]
+    public void Dead_handle_detach_skips_local_ui_write()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+
+        var frame = new byte[1500];
+        device.FailAllWrites = true;
+        device.NextWriteError = 31;
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+
+        advance(1000);
+        hub.Tick();
+        Assert.False(hub.IsConnected);
+        Assert.Equal(LianLiSessionHealth.Dead, handshake.SessionHealth);
+
+        device.Writes.Clear();
+        hub.Detach();
+        Assert.Empty(device.Writes);
+    }
+
+    [Fact]
+    public void Soft_reclaim_budget_is_not_reset_by_single_frame_and_resets_after_30s_stability()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+        var frame = new byte[1500];
+
+        // Trigger 1st fault -> soft reclaim #1.
+        device.FailWriteAtCount = 0;
+        device.NextWriteError = 31;
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+        device.FailWriteAtCount = null;
+        advance(1000);
+        hub.Tick();
+        Assert.Equal(1, handshake.SoftReclaimAttempts);
+
+        // Single successful frame must NOT reset soft-reclaim budget.
+        advance(42);
+        Assert.True(hub.SendFrame(frame));
+        Assert.Equal(1, handshake.SoftReclaimAttempts);
+
+        // Sustained healthy streaming across 30s resets the recovery budget cleanly.
+        advance(LianLiAioHandshake.RecoveryBudgetResetMs);
+        Assert.True(hub.SendFrame(frame));
+        Assert.Equal(0, handshake.SoftReclaimAttempts);
+    }
+
     private static byte[] AResponse(byte cmd, string text)
     {
         var frame = new byte[64];

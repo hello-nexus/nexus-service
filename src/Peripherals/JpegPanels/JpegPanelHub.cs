@@ -275,7 +275,8 @@ public sealed class JpegPanelHub : IDisposable
         ServiceLog.Warn($"[{_model.HandlerId}] frame failed: {reason}; failures so far {FrameFailures}");
         if (_device is IHidDiagnosticTrace tracer)
         {
-            ServiceLog.Warn($"[{_model.HandlerId}] recent HID I/O trace: {tracer.FormatRecentIoTrace(16)}");
+            string trace = tracer.FirstErrorTraceSnapshot ?? tracer.FormatRecentIoTrace(24);
+            ServiceLog.Warn($"[{_model.HandlerId}] recent HID I/O trace: {trace}");
         }
     }
 
