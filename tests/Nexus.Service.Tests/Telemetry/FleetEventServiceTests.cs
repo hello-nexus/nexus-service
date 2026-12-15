@@ -1034,7 +1034,7 @@ public class FleetEventServiceTests
         var svc = MakeService(store, transport, sensors: sensors, openRgbSource: () =>
         {
             queried = true;
-            return new List<FleetEventOpenRgbController> { new() { Name = "ASUS Aura", Type = 0, Zones = 1, Leds = 10 } };
+            return new List<FleetEventOpenRgbController> { new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 1, Leds = 10 } };
         });
 
         await svc.RunPendingRetriesAsync(CancellationToken.None);
@@ -1054,8 +1054,8 @@ public class FleetEventServiceTests
         var currentVersion = "1.10.0";
         List<FleetEventOpenRgbController>? currentControllers = new()
         {
-            new() { Name = "ASUS Aura Motherboard", Type = 0, Zones = 2, Leds = 12 },
-            new() { Name = "Razer Basilisk V3", Detector = "Razer", Type = 6, VidPid = "1532:0099", Zones = 2, Leds = 11 },
+            new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 2, Leds = 12 },
+            new() { Detector = "Razer", Type = 6, VidPid = "1532:0099", Zones = 2, Leds = 11 },
         };
 
         var svc = MakeService(store, transport, sensors: sensors, clock: clock,
@@ -1076,7 +1076,7 @@ public class FleetEventServiceTests
         // Controller list changes (one controller dropped) -> 2 days have elapsed so sends immediately.
         currentControllers = new()
         {
-            new() { Name = "ASUS Aura Motherboard", Type = 0, Zones = 2, Leds = 12 },
+            new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 2, Leds = 12 },
         };
         await svc.RunPendingRetriesAsync(CancellationToken.None);
         Assert.Equal(2, transport.Sent.Count);
@@ -1124,7 +1124,7 @@ public class FleetEventServiceTests
 
         // Pass 2 (5 min later): OpenRGB finishes detecting -> sends immediately because rate limit wasn't consumed.
         clock.Advance(TimeSpan.FromMinutes(5));
-        currentControllers = new() { new() { Name = "Corsair RAM", Type = 1, Zones = 1, Leds = 10 } };
+        currentControllers = new() { new() { Detector = "Corsair Vengeance RGB", Type = 1, Zones = 1, Leds = 10 } };
         await svc.RunPendingRetriesAsync(CancellationToken.None);
         Assert.Equal(2, transport.Sent.Count);
         Assert.Single(transport.Sent[1].Specs!.OpenRgbControllers!);
@@ -1138,7 +1138,7 @@ public class FleetEventServiceTests
         var attempts = new List<bool>();
         var transport = new RejectOpenRgbTransport(attempts);
         var svc = MakeService(store, transport, sensors: sensors,
-            openRgbSource: () => new() { new() { Name = "ASUS Aura", Type = 0, Zones = 1, Leds = 10 } });
+            openRgbSource: () => new() { new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 1, Leds = 10 } });
 
         await svc.RunPendingRetriesAsync(CancellationToken.None);
 

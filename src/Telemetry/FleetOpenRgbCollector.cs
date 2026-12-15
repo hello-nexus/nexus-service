@@ -9,9 +9,10 @@ namespace Nexus.Service.Telemetry;
 
 /// <summary>
 /// Builds the minimal anonymous OpenRGB controller identity list for fleet
-/// specs telemetry. Reads only SDK controller identity (controller name,
-/// detector name, device type enum, VID:PID when present in HID location,
-/// zone/LED counts); never serials, user-typed names, device paths, or IPs.
+/// specs telemetry. Emits only static identifiers from our code (the compiled-in
+/// detector registry name, OpenRGB device type enum, strict VID:PID hex pair
+/// when present in HID location, and clamped zone/LED counts). Never emits
+/// RgbDevice.Name, serials, user-typed names, device paths, or IP addresses.
 /// </summary>
 internal static class FleetOpenRgbCollector
 {
@@ -22,9 +23,11 @@ internal static class FleetOpenRgbCollector
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Deduplicates identical controllers (e.g. multiple identical RAM sticks),
-    /// sorts deterministically so enumeration order never flips the specs hash,
-    /// and caps at <see cref="FleetEventOpenRgbController.MaxControllers"/>.
+    /// Resolves each device to its static detector registry name (skipping any
+    /// device without a registered detector so runtime/user-typed names can
+    /// never leak), clamps numeric fields to the server DTO ceilings,
+    /// deduplicates identical controllers, sorts deterministically, and caps at
+    /// <see cref="FleetEventOpenRgbController.MaxControllers"/>.
     /// </summary>
     public static List<FleetEventOpenRgbController> Collect(
         IReadOnlyList<RgbDevice> devices,
@@ -34,33 +37,31 @@ internal static class FleetOpenRgbCollector
             return new List<FleetEventOpenRgbController>();
 
         var lookup = detectorLookup ?? OpenRgbDetectorMap.DetectorFor;
-        var seen = new HashSet<(string Name, string? Detector, int Type, string? VidPid, int Zones, int Leds)>();
+        var seen = new HashSet<(string Detector, int Type, string? VidPid, int Zones, int Leds)>();
         var result = new List<FleetEventOpenRgbController>(devices.Count);
 
         foreach (var d in devices)
         {
-            var name = Trim(d.Name);
-            if (name.Length == 0)
+            if (string.IsNullOrWhiteSpace(d.Name))
                 continue;
 
-            var detectorRaw = Trim(lookup(d.Name));
-            // Omit detector when it equals name to keep the wire payload minimal;
-            // Grafana falls back to coalesce(detector, name).
-            var detector = detectorRaw.Length > 0 && !string.Equals(detectorRaw, name, StringComparison.Ordinal)
-                ? detectorRaw
-                : null;
-            var type = d.Type <= int.MaxValue ? (int)d.Type : 0;
-            var vidPid = TryExtractVidPid(d.Location);
-            var zones = Math.Max(0, d.Zones?.Count ?? 0);
-            var leds = Math.Max(0, d.LedCount);
+            // Only the static detector name from detector-map.json may leave the machine;
+            // never fall back to RgbDevice.Name (which can carry user-typed names or LAN IPs).
+            var detector = Trim(lookup(d.Name));
+            if (detector.Length == 0)
+                continue;
 
-            var key = (name, detector, type, vidPid, zones, leds);
+            var type = (int)Math.Min(d.Type, (uint)FleetEventOpenRgbController.MaxType);
+            var vidPid = TryExtractVidPid(d.Location);
+            var zones = Math.Clamp(d.Zones?.Count ?? 0, 0, FleetEventOpenRgbController.MaxZones);
+            var leds = Math.Clamp(d.LedCount, 0, FleetEventOpenRgbController.MaxLeds);
+
+            var key = (detector, type, vidPid, zones, leds);
             if (!seen.Add(key))
                 continue;
 
             result.Add(new FleetEventOpenRgbController
             {
-                Name = name,
                 Detector = detector,
                 Type = type,
                 VidPid = vidPid,
@@ -70,8 +71,7 @@ internal static class FleetOpenRgbCollector
         }
 
         return result
-            .OrderBy(c => c.Name, StringComparer.Ordinal)
-            .ThenBy(c => c.Detector ?? "", StringComparer.Ordinal)
+            .OrderBy(c => c.Detector, StringComparer.Ordinal)
             .ThenBy(c => c.Type)
             .ThenBy(c => c.VidPid ?? "", StringComparer.Ordinal)
             .ThenBy(c => c.Zones)
@@ -96,8 +96,7 @@ internal static class FleetOpenRgbCollector
 
     internal static string Signature(IReadOnlyList<FleetEventOpenRgbController> controllers) =>
         string.Join(';', controllers.Select(c => string.Join('|',
-            c.Name,
-            c.Detector ?? "",
+            c.Detector,
             c.Type.ToString(CultureInfo.InvariantCulture),
             c.VidPid ?? "",
             c.Zones.ToString(CultureInfo.InvariantCulture),
@@ -106,8 +105,8 @@ internal static class FleetOpenRgbCollector
     private static string Trim(string? value)
     {
         var v = (value ?? "").Trim();
-        return v.Length <= FleetEventOpenRgbController.MaxNameLength
+        return v.Length <= FleetEventOpenRgbController.MaxDetectorLength
             ? v
-            : v.Substring(0, FleetEventOpenRgbController.MaxNameLength);
+            : v.Substring(0, FleetEventOpenRgbController.MaxDetectorLength);
     }
 }

@@ -166,18 +166,20 @@ public sealed class FleetEventDevice
 
 /// <summary>
 /// One OpenRGB controller detected by the bundled daemon. Identity only:
-/// controller name, detector name (when different from Name), OpenRGB device
+/// static detector key from the compiled-in detector registry, OpenRGB device
 /// type enum, USB VID:PID when extractable from HID location, and zone/LED counts.
-/// No serials, user-typed names, bus/device paths, or IPs.
+/// Never carries RgbDevice.Name, serials, user-typed names, device paths, or IPs.
 /// </summary>
 public sealed class FleetEventOpenRgbController
 {
-    /// <summary>Bounds the specs event; nexus-api enforces the same cap.</summary>
+    /// <summary>Bounds the specs event; nexus-api enforces the same caps.</summary>
     internal const int MaxControllers = 32;
-    internal const int MaxNameLength = 64;
+    internal const int MaxDetectorLength = 64;
+    internal const int MaxType = 64;
+    internal const int MaxZones = 256;
+    internal const int MaxLeds = 65_535;
 
-    public string Name { get; set; } = "";
-    public string? Detector { get; set; }
+    public string Detector { get; set; } = "";
     public int Type { get; set; }
     public string? VidPid { get; set; }
     public int Zones { get; set; }
