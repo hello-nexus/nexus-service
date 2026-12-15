@@ -16,15 +16,15 @@ public static class WeatherRoutes
     {
         app.MapGet("/api/weather", async (double? lat, double? lon, string? label, string? cc, IWeatherProvider provider) =>
             await provider.GetCurrentAsync(lat, lon, label, cc))
-            .AllowPanel();
+            .AllowPanel().SupportNever();
 
         app.MapGet("/api/weather/geocode", async (string? q, string? language, IWeatherProvider provider) =>
         {
             var results = await provider.SearchLocationsAsync(q ?? "", language);
             return new WeatherGeocodeResponse { Results = results };
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
-        app.MapGet("/api/weather/locations", (IConfigStore store) => ToDto(store.Load().Weather)).AllowPanel();
+        app.MapGet("/api/weather/locations", (IConfigStore store) => ToDto(store.Load().Weather)).AllowPanel().SupportNever();
 
         app.MapPut("/api/weather/locations", (WeatherPrefsDto body, IConfigStore store) =>
         {
@@ -36,7 +36,7 @@ public static class WeatherRoutes
                 if (locations is not null) s.Weather.Locations = locations;
             });
             return ToDto(store.Load().Weather);
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
     }
 
     private static WeatherPrefsDto ToDto(WeatherSettings weather)

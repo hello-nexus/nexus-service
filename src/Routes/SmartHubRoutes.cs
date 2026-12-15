@@ -6,6 +6,7 @@ using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models;
 using Nexus.Service.Peripherals.Hyte.SmartHub;
 using Nexus.Service.Persistence;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -42,7 +43,7 @@ public static partial class DevicesRoutes
                 Serial = hub.State.Serial,
                 Fans = fans,
             });
-        });
+        }).SupportView();
 
         // Read the flash-persisted standalone setting (LED animation + colour
         // + brightness + the fan duty the watchdog holds when no host is
@@ -62,7 +63,7 @@ public static partial class DevicesRoutes
                 Brightness = s.Brightness,
                 FanPercent = s.FanPercent,
             });
-        });
+        }).SupportView();
 
         // Persist a new standalone setting to flash (FF CC 0C writes both the
         // flash defaults and the live MCU state, so strips/fans reflect it
@@ -86,7 +87,7 @@ public static partial class DevicesRoutes
             if (!ok)
                 return Results.Problem("Failed to write firmware setting to SmartHub.");
             return Results.Ok(ApiResponse.Ok());
-        });
+        }).SupportChange();
 
         // GET /devices/smarthub/composition - mirror state (no rings axis, ports fixed).
         app.MapGet("/devices/smarthub/composition", (SmartHubHub hub, IConfigStore store) =>
@@ -97,7 +98,7 @@ public static partial class DevicesRoutes
                 Mirror = SmartHubLightingDeviceProvider.ReadMirror(store.Load(), hub.DeviceId),
                 PortCount = SmartHubProtocol.ArgbPortCount,
             });
-        });
+        }).SupportView();
 
         // PUT /devices/smarthub/composition - toggle mirror. Collapsing the four
         // ports into one device (or back) drops the per-zone state of whichever
@@ -138,7 +139,7 @@ public static partial class DevicesRoutes
             bridge?.RequestTopologyRefresh();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Ok(ApiResponse.Ok());
-        });
+        }).SupportChange();
     }
 
     private static List<string> SmartHubZoneIds(NexusSettings settings, SmartHubHub hub)

@@ -861,7 +861,7 @@ Nexus.Service.Lifecycle.BootTimer.Mark("after route mapping");
 // Live OpenAPI document at /openapi/v1.json for local inspection. DEBUG-only:
 // a release/AOT build maps no endpoint, so production exposes nothing. The
 // committed docs/openapi.json is produced by the --emit-openapi path, not this.
-app.MapOpenApi();
+app.MapOpenApi().SupportNever();
 
 // --emit-openapi: the routes are now registered, so the OpenAPI document is
 // complete. Write it and exit before pairing/prime/hardware wiring runs.
@@ -896,14 +896,14 @@ Nexus.Service.Lifecycle.BootTimer.Mark("after pairing wire (resolves PanelPhoneP
 // (/store/com.hellonexus.aquarium). Map those explicitly rather than dropping
 // the constraint, so a genuinely missing asset still 404s instead of being
 // answered with the shell.
-app.MapFallbackToFile("store/{**appId}", "index.html");
+app.MapFallbackToFile("store/{**appId}", "index.html").SupportNever();
 // The default :nonfile fallback drops any /system path whose last segment has a
 // dot (SDK app:<id> pages, device/<key>); real /system/* endpoints are Order-0
 // routes matched before this catch-all at Order int.MaxValue.
-app.MapFallbackToFile("system/{**rest}", "index.html");
+app.MapFallbackToFile("system/{**rest}", "index.html").SupportNever();
 // Phone QR and pairing shells open without an Authorization header or Accept: text/html.
-app.MapFallbackToFile("panel/phone", "index.html").AllowPublic();
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("panel/phone", "index.html").AllowPublic().SupportNever();
+app.MapFallbackToFile("index.html").SupportNever();
 Nexus.Service.Lifecycle.BootTimer.Mark("after MapFallbackToFile");
 
 if (!testHost)

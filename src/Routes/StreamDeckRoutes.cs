@@ -81,7 +81,7 @@ public static class StreamDeckRoutes
                 response.Decks.Add(BuildOfflineSummary(worker, entry.Serial, model, record, warning, conflictAppId));
             }
             return response;
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/streamdeck/decks/{serial}", (
             string serial, UpdateStreamDeckBody body, StreamDeckConnectionWorker worker, IConfigStore store, MultiplexHub hub) =>
@@ -131,7 +131,7 @@ public static class StreamDeckRoutes
             }
             PanelTopics.BroadcastStreamDeck(hub, new StreamDeckChangedFrame { Kind = "decks", Serial = serial });
             return ApiResponse.Ok();
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // Mirror the desktop editor's navigation (page + folder) onto the deck.
         app.MapPost("/streamdeck/decks/{serial}/nav", (
@@ -140,7 +140,7 @@ public static class StreamDeckRoutes
             return worker.SetNav(serial, body.Page, body.FolderPath ?? new List<int>())
                 ? ApiResponse.Ok()
                 : ApiResponse.Fail("deck not found");
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // A blank-key hold-to-edit that fired while the app was closed lands
         // here on the freshly-opened dashboard, which navigates to the deck's
@@ -163,7 +163,7 @@ public static class StreamDeckRoutes
                 };
             }
             return Results.Json(response, AppJsonContext.Default.StreamDeckPendingEditResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/streamdeck/decks/{serial}/test-press/{slotPath}", (
             string serial, string slotPath, StreamDeckConnectionWorker worker, IConfigStore store) =>
@@ -192,7 +192,7 @@ public static class StreamDeckRoutes
             return worker.SimulatePress(serial, indices, config)
                 ? ApiResponse.Ok()
                 : ApiResponse.Fail("slot has no action");
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/streamdeck/decks/{serial}/test-pattern", (string serial, StreamDeckConnectionWorker worker) =>
         {
@@ -216,7 +216,7 @@ public static class StreamDeckRoutes
                 }
             }
             return ApiResponse.Ok();
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // Elgato Stream Deck profile import: read-only against the local
         // Elgato software's own store. Never persists anything - the caller
@@ -243,7 +243,7 @@ public static class StreamDeckRoutes
                 }
             }
             return Results.Json(response, AppJsonContext.Default.ElgatoProfilesResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/streamdeck/elgato/profiles/{id}/import", (
             string id, ElgatoProfileLocator locator, ElgatoProfileTranslator translator) =>
@@ -262,7 +262,7 @@ public static class StreamDeckRoutes
             return Results.Json(
                 new ImportElgatoProfileResponse { Config = config, Report = report },
                 AppJsonContext.Default.ImportElgatoProfileResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // Stream Deck simulator (in-memory fake deck, no HID hardware). Served
         // in every build, not compile-gated: the web enables the simulator UI
@@ -281,7 +281,7 @@ public static class StreamDeckRoutes
                 return ApiResponse.Ok();
             }
             return ApiResponse.Fail("simulator not available");
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
 #if DEV_TOOLS
         app.MapPost("/streamdeck/dev/inject-report", (StreamDeckInjectReportBody body, StreamDeckConnectionWorker worker) =>
@@ -290,7 +290,7 @@ public static class StreamDeckRoutes
             try { report = Convert.FromHexString((body.Hex ?? "").Replace(" ", "")); }
             catch (FormatException) { return ApiResponse.Fail("hex"); }
             return worker.InjectReport(body.Serial, report) ? ApiResponse.Ok() : ApiResponse.Fail("no deck or undecodable report");
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 #endif
 
         app.MapPost("/streamdeck/dev/sim-input", (StreamDeckSimInputBody body, StreamDeckConnectionWorker worker) =>
@@ -306,7 +306,7 @@ public static class StreamDeckRoutes
             }
             worker.DrainSimulatedInput();
             return ApiResponse.Ok();
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapGet("/streamdeck/dev/models", () =>
         {
@@ -326,7 +326,7 @@ public static class StreamDeckRoutes
                 });
             }
             return response;
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/streamdeck/dev/simulate", (
             StreamDeckSimulateBody body, StreamDeckConnectionWorker worker, IConfigStore store) =>
@@ -340,7 +340,7 @@ public static class StreamDeckRoutes
             return Results.Json(
                 BuildSummary(worker, surface, deck, warning: null, conflictAppId: null),
                 AppJsonContext.Default.StreamDeckSummaryDto);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapDelete("/streamdeck/dev/simulate", (
             StreamDeckConnectionWorker worker, IConfigStore store) =>
@@ -361,7 +361,7 @@ public static class StreamDeckRoutes
                 }
             });
             return ApiResponse.Ok();
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
     }
 
     private static StreamDeckSummaryDto BuildOfflineSummary(

@@ -74,7 +74,7 @@ public static class DeckImageRoutes
             }
 
             return (await StoreResultAsync(store, bytes, ct)).Result;
-        }).AllowPanel().DisableAntiforgery();
+        }).AllowPanel().DisableAntiforgery().SupportNever();
 
         // A Klipy pick is staged by POST /media/klipy/stage; this crops and transcodes the staged file into a deck icon.
         app.MapPost("/deck/images/stage/{stageId}", async (string stageId, HttpRequest req, MediaLibrary lib, DeckImageStore store, CancellationToken ct) =>
@@ -137,7 +137,7 @@ public static class DeckImageRoutes
                 lib.DeleteStage(stageId);
             }
             return stored.Result;
-        }).AllowPanel().DisableAntiforgery();
+        }).AllowPanel().DisableAntiforgery().SupportNever();
 
         app.MapGet("/deck/images/{id}", (string id, HttpContext ctx, DeckImageStore store) =>
         {
@@ -156,7 +156,7 @@ public static class DeckImageRoutes
             // Content-addressed: the id IS the hash, so it is a valid ETag with no extra hashing.
             ctx.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
             return Results.File(bytes, contentType, entityTag: new EntityTagHeaderValue($"\"{id}\""), enableRangeProcessing: true);
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
         // A panel has no route to the open internet, so the fetch has to happen
         // here even though the caller is a browser that could do it itself.
@@ -185,7 +185,7 @@ public static class DeckImageRoutes
             ctx.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
             ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
             return Results.File(bytes, contentType, entityTag: new EntityTagHeaderValue($"\"{hash}\""));
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
     }
 
     private static async Task<(byte[]? Bytes, string? Error)> TranscodeBytesAsync(byte[] bytes, string ext, DeckImageTranscoder.Kind kind, string cropRaw, CancellationToken ct)

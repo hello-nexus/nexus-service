@@ -29,7 +29,7 @@ public static class FpsRoutes
     public static void MapFpsEndpoints(this WebApplication app)
     {
         app.MapGet("/api/fps/tracking", (IConfigStore config) =>
-            new TrackingStatus { Enabled = config.Load().Fps?.TrackingEnabled ?? true });
+            new TrackingStatus { Enabled = config.Load().Fps?.TrackingEnabled ?? true }).SupportNever();
 
         app.MapPost("/api/fps/tracking", (SetTrackingBody body, IConfigStore config) =>
         {
@@ -39,7 +39,7 @@ public static class FpsRoutes
                 s.Fps.TrackingEnabled = body.Enabled;
             });
             return new TrackingStatus { Enabled = body.Enabled };
-        });
+        }).SupportNever();
 
         app.MapDelete("/api/fps/all", (BinaryFpsSessionStore store, IMetricsHistoryStore history, GameReportStore reports) =>
         {
@@ -47,7 +47,7 @@ public static class FpsRoutes
             history.BlankFpsSeries();
             reports.DeleteAll();
             return new DeleteResponse { Deleted = deleted };
-        });
+        }).SupportNever();
 
         app.MapDelete("/api/fps/range", (string from, string to, BinaryFpsSessionStore store) =>
         {
@@ -56,10 +56,10 @@ public static class FpsRoutes
                 return Results.BadRequest(ApiResponse.Fail("invalid date range"));
             }
             return Results.Ok(new DeleteResponse { Deleted = store.DeleteRange(f, t) });
-        });
+        }).SupportNever();
 
         app.MapGet("/api/fps/reports/enabled", (IConfigStore config) =>
-            new TrackingStatus { Enabled = config.Load().Fps?.SessionReportsEnabled ?? true });
+            new TrackingStatus { Enabled = config.Load().Fps?.SessionReportsEnabled ?? true }).SupportNever();
 
         app.MapPost("/api/fps/reports/enabled", (SetTrackingBody body, IConfigStore config) =>
         {
@@ -69,18 +69,18 @@ public static class FpsRoutes
                 s.Fps.SessionReportsEnabled = body.Enabled;
             });
             return new TrackingStatus { Enabled = body.Enabled };
-        });
+        }).SupportNever();
 
         app.MapGet("/api/fps/reports", (GameReportStore reports) =>
-            Results.Json(new GameReportList { Reports = reports.List() }, AppJsonContext.Default.GameReportList));
+            Results.Json(new GameReportList { Reports = reports.List() }, AppJsonContext.Default.GameReportList)).SupportNever();
 
         app.MapGet("/api/fps/reports/{id}", (string id, GameReportStore reports) =>
             reports.Get(id) is { } report
                 ? Results.Json(report, AppJsonContext.Default.GameReport)
-                : Results.NotFound(ApiResponse.Fail("report not found")));
+                : Results.NotFound(ApiResponse.Fail("report not found"))).SupportNever();
 
         app.MapDelete("/api/fps/reports/{id}", (string id, GameReportStore reports) =>
-            reports.Delete(id) ? Results.Ok(ApiResponse.Ok()) : Results.NotFound(ApiResponse.Fail("report not found")));
+            reports.Delete(id) ? Results.Ok(ApiResponse.Ok()) : Results.NotFound(ApiResponse.Fail("report not found"))).SupportNever();
 
         app.MapGet("/api/fps/games", (BinaryFpsSessionStore store) =>
         {
@@ -94,7 +94,7 @@ public static class FpsRoutes
                 .OrderByDescending(g => g.LastPlayedUtcMs)
                 .ToList();
             return new FpsGamesResponse { Supported = true, Games = games };
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
         app.MapGet("/api/fps/games/{gameKey}/sessions", (string gameKey, int? limit, BinaryFpsSessionStore store) =>
         {
@@ -103,7 +103,7 @@ public static class FpsRoutes
                 .Select(ToSessionDto)
                 .ToList();
             return new FpsSessionsResponse { Sessions = sessions };
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
         // Backs the monitoring page's fps overlay: which game was being
         // played across a time range; QuerySessionsByTimeRange scans only the overlapping month segments.
@@ -131,7 +131,7 @@ public static class FpsRoutes
                 sessions.Add(ToSessionOverviewDto(live));
             }
             return Results.Ok(new FpsSessionsOverviewResponse { Sessions = sessions });
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
         // iconOnly is the client's retry after a store url failed to load in the
         // browser: the legacy capsule path is a guess, and a 404 there must fall
@@ -147,7 +147,7 @@ public static class FpsRoutes
             if (resolved.Url.Length > 0) return Results.Redirect(resolved.Url);
             if (resolved.Bytes.Length > 0) return Results.File(resolved.Bytes, "image/png");
             return Results.NotFound();
-        }).AllowPanel().AllowQueryToken();
+        }).AllowPanel().AllowQueryToken().SupportNever();
 
         app.MapDelete("/api/fps/sessions/{id}", (string id, BinaryFpsSessionStore store) =>
         {
@@ -156,10 +156,10 @@ public static class FpsRoutes
                 return Results.BadRequest(ApiResponse.Fail("id must be a valid guid"));
             }
             return Results.Ok(new DeleteResponse { Deleted = store.DeleteSession(sessionId) });
-        });
+        }).SupportNever();
 
         app.MapDelete("/api/fps/games/{gameKey}", (string gameKey, BinaryFpsSessionStore store) =>
-            new DeleteResponse { Deleted = store.DeleteGame(Uri.UnescapeDataString(gameKey)) });
+            new DeleteResponse { Deleted = store.DeleteGame(Uri.UnescapeDataString(gameKey)) }).SupportNever();
     }
 
     internal static FpsGameDto ToGameDto(FpsGameSummary s) => new()

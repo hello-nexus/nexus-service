@@ -47,7 +47,7 @@ internal static class Nexus2MigrationRoutes
                 Running = result.Running,
                 Pending = pending,
             }, AppJsonContext.Default.Nexus2MigrationStatusDto);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/nexus2/dismiss", (IConfigStore store) =>
         {
@@ -55,7 +55,7 @@ internal static class Nexus2MigrationRoutes
             return Results.Json(
                 new Nexus2MigrationDismissResponse { Dismissed = true },
                 AppJsonContext.Default.Nexus2MigrationDismissResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/nexus2/disable-autostart", (INexus2Detector detector) =>
         {
@@ -63,7 +63,7 @@ internal static class Nexus2MigrationRoutes
                 ? ApiResponse.Ok("Nexus 2 autostart task disabled")
                 : ApiResponse.Fail("Could not disable the Nexus 2 autostart task");
             return Results.Json(response, AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/nexus2/close-app", async (INexus2Detector detector) =>
         {
@@ -71,7 +71,7 @@ internal static class Nexus2MigrationRoutes
                 ? ApiResponse.Ok("Nexus 2 closed")
                 : ApiResponse.Fail("Could not close Nexus 2");
             return Results.Json(response, AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/nexus2/uninstall", async (INexus2Detector detector) =>
         {
@@ -79,17 +79,17 @@ internal static class Nexus2MigrationRoutes
                 ? ApiResponse.Ok("Nexus 2 uninstalled")
                 : ApiResponse.Fail("Could not uninstall Nexus 2");
             return Results.Json(response, AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/nexus2/preview", (Nexus2MigrationService migration) =>
             Results.Json(migration.Preview(), AppJsonContext.Default.Nexus2PreviewResponse)
-        ).LocalhostOnly();
+        ).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/nexus2/apply", async (Nexus2ApplyRequest body, Nexus2MigrationService migration) =>
         {
             var result = await migration.ApplyAsync(body.Categories ?? new List<string>(), body.ReplaceCustomizedLayout);
             return Results.Json(result, AppJsonContext.Default.Nexus2ApplyResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
     }
 
     private static bool IsDeviceEligible(NexusSettings settings)

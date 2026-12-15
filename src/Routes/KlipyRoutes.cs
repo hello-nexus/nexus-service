@@ -12,7 +12,7 @@ public static class KlipyRoutes
         // Search and trending are one route: an empty q is the trending page,
         // which is what the picker shows before the user types.
         app.MapGet("/api/klipy/search", async (string? q, int? page, IKlipyCatalog catalog, HttpContext ctx) =>
-            await catalog.SearchAsync(q, page ?? 1, ctx.RequestAborted)).AllowPanel();
+            await catalog.SearchAsync(q, page ?? 1, ctx.RequestAborted)).AllowPanel().SupportNever();
 
         // Proxied so a Q-series panel (no IP route of its own) can render the
         // grid, and so the panel CSP needs no third-party image host.
@@ -25,6 +25,6 @@ public static class KlipyRoutes
             }
             // A slug's file is immutable, so the WebView can keep it.
             return Results.File(bytes, "image/webp", entityTag: new EntityTagHeaderValue($"\"{slug}\""));
-        }).AllowPanel().AllowQueryToken();
+        }).AllowPanel().AllowQueryToken().SupportNever();
     }
 }

@@ -9,6 +9,7 @@ using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sensors;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -74,7 +75,7 @@ public static class Slv3FlexLcdRoutes
     public static void MapSlv3FlexLcdEndpoints(this WebApplication app)
     {
         app.MapGet("/devices/lianli-wireless/flex-lcd", (Slv3Hub hub, IConfigStore store) =>
-            Results.Json(BuildResponse(hub.State, store.Load()), AppJsonContext.Default.Slv3FlexLcdResponse));
+            Results.Json(BuildResponse(hub.State, store.Load()), AppJsonContext.Default.Slv3FlexLcdResponse)).SupportView();
 
         app.MapPut("/devices/lianli-wireless/flex-lcd/{mac}", (string mac, Slv3FlexLcdRequest body, Slv3Hub hub, IConfigStore store, Nexus.Service.Sockets.MultiplexHub mux) =>
         {
@@ -86,7 +87,7 @@ public static class Slv3FlexLcdRoutes
             return status == 200
                 ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
                 : Results.Json(ApiResponse.Fail(error ?? ""), AppJsonContext.Default.ApiResponse, statusCode: status);
-        });
+        }).SupportChange();
     }
 
     /// <summary>Validates and stores one chain's patch; a rejected patch writes nothing. Reports whether the up/down swap changed.</summary>

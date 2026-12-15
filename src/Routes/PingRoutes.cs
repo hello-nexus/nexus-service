@@ -53,15 +53,15 @@ public static class PingRoutes
                 Platform = platform,
                 MachineName = isLoopback ? pairing.MachineName : null,
             };
-        }).AllowPublic();
+        }).AllowPublic().SupportView();
 
         // Read by the installer before it stops the service: it carries no token, so
         // this is loopback-only and exposes a single boolean.
-        app.MapGet("/service/flash-active", FlashActive).AllowPublic();
+        app.MapGet("/service/flash-active", FlashActive).AllowPublic().SupportNever();
 
         // Read by WindowsLauncher after starting a stopped service so it can show
         // the updater splash without reading protected %ProgramData%\Nexus files.
-        app.MapGet("/service/pending-update", PendingUpdate).AllowPublic();
+        app.MapGet("/service/pending-update", PendingUpdate).AllowPublic().SupportNever();
 
         // Bare-bones health and config endpoints for the HYTE OEM Q-series
         // launcher (`com.companyname.thiccapp`). Its RN bootstrap polls
@@ -77,7 +77,7 @@ public static class PingRoutes
                 ? Results.Content("{\"ready\":true}", "application/json")
                 : Results.NotFound())
             .LocalhostOnly()
-            .AllowPublic();
+            .AllowPublic().SupportNever();
         app.MapGet("/hardware/profile", (HttpContext ctx) =>
             Nexus.Service.Auth.AuthRequestPolicy.IsLoopbackRemote(ctx)
                 ? Results.Content(
@@ -85,6 +85,6 @@ public static class PingRoutes
                     "application/json")
                 : Results.NotFound())
             .LocalhostOnly()
-            .AllowPublic();
+            .AllowPublic().SupportNever();
     }
 }

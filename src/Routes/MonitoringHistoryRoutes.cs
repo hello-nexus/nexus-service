@@ -170,7 +170,7 @@ public static class MonitoringHistoryRoutes
                 ServiceLog.Warn($"[monitoring-history] query failed: {ex.Message}");
                 return Results.Ok(new MetricsHistoryResponse { Supported = false });
             }
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         app.MapGet("/monitoring/history/storage", (IMetricsHistoryStore store) =>
         {
@@ -190,14 +190,14 @@ public static class MonitoringHistoryRoutes
                 RetentionDays = MetricsHistory.RetentionDays,
                 Choices = choices.Select((d, i) => new HistoryStorageChoice { Days = d, EstimatedBytes = bytes[i] }).ToList(),
             });
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         // Resets every ring/segment store IMetricsHistoryStore owns (scalars
         // incl fps, gpu, fan, component temps, temp buckets, app usage).
         // Screen time and fps session history live in separate stores and
         // are untouched; recording continues on the next sampler tick.
         app.MapDelete("/monitoring/history", (IMetricsHistoryStore store) =>
-            Results.Ok(new DeleteResponse { Deleted = store.ResetAll() }));
+            Results.Ok(new DeleteResponse { Deleted = store.ResetAll() })).SupportNever();
 
         app.MapGet("/monitoring/privacy", (long? from, long? to, IPrivacySessionStore store) =>
         {
@@ -223,7 +223,7 @@ public static class MonitoringHistoryRoutes
                 ServiceLog.Warn($"[monitoring-privacy] query failed: {ex.Message}");
                 return Results.Ok(new PrivacyAccessResponse { Supported = false });
             }
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
         app.MapGet("/monitoring/events", (long? from, long? to, int? limit, IMonitoringEventStore store) =>
         {
@@ -242,7 +242,7 @@ public static class MonitoringHistoryRoutes
             var clampedLimit = Math.Clamp(limit ?? DefaultEventsLimit, MinEventsLimit, MaxEventsLimit);
             var events = store.Query(from.Value, toMs, clampedLimit);
             return Results.Ok(new MonitoringEventsResponse(events.Select(ToEventDto).ToList()));
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         app.MapPost("/monitoring/events", (MonitoringEventCreateRequest body, IMonitoringEventStore store) =>
         {
@@ -263,7 +263,7 @@ public static class MonitoringHistoryRoutes
                 new MonitoringEventCreateResponse(ToEventDto(created)),
                 AppJsonContext.Default.MonitoringEventCreateResponse,
                 statusCode: 201);
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         app.MapDelete("/monitoring/events/{id:long}", (long id, IMonitoringEventStore store) =>
         {
@@ -283,7 +283,7 @@ public static class MonitoringHistoryRoutes
 
             store.DeleteCustom(id);
             return Results.NoContent();
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         app.MapGet("/monitoring/history/apps", (
             long? from, long? to, string? series, string? process, int? maxApps, int? maxPoints,
@@ -412,7 +412,7 @@ public static class MonitoringHistoryRoutes
                 ServiceLog.Warn($"[monitoring-history-apps] query failed: {ex.Message}");
                 return Results.Ok(new AppUsageHistoryResponse { Supported = false });
             }
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
         app.MapGet("/monitoring/process-icon", (
             string? name, HttpContext ctx, ProcessMonitor processes,
@@ -462,7 +462,7 @@ public static class MonitoringHistoryRoutes
             var etag = new EntityTagHeaderValue($"\"{hash}\"");
             ctx.Response.Headers.CacheControl = "private, max-age=86400, immutable";
             return Results.File(bytes, "image/png", entityTag: etag);
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
     }
 
     // Ticks the metric was sampled across db+tail, ts-deduped so a tick

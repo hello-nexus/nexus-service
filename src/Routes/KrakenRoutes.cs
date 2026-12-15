@@ -10,6 +10,7 @@ using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -59,7 +60,7 @@ public static partial class DevicesRoutes
                     Channels = channels,
                 },
                 AppJsonContext.Default.KrakenStateResponse);
-        });
+        }).SupportView();
 
         // PUT /devices/nzxt-kraken/lcd - backlight, rotation and display mode.
         app.MapPut("/devices/nzxt-kraken/lcd", async (KrakenLcdRequest body, KrakenHub hub, Nexus.Service.Persistence.IConfigStore store, HttpContext ctx) =>
@@ -140,7 +141,7 @@ public static partial class DevicesRoutes
                 }
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // POST /devices/nzxt-kraken/lcd/image - raw RGBA body, exactly one LCD frame.
         app.MapPost("/devices/nzxt-kraken/lcd/image", async (HttpRequest request, KrakenHub hub) =>
@@ -180,7 +181,7 @@ public static partial class DevicesRoutes
             return hub.UploadLcdImage(buffer)
                 ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
                 : Results.BadRequest(ApiResponse.Fail("lcd upload rejected by device"));
-        });
+        }).SupportNever();
 
         // POST /devices/nzxt-kraken/lcd/gif - raw GIF (or any clip ffmpeg reads); fitted to the panel here.
         app.MapPost("/devices/nzxt-kraken/lcd/gif", async (HttpRequest request, KrakenHub hub) =>
@@ -218,7 +219,7 @@ public static partial class DevicesRoutes
                 try { File.Delete(source); }
                 catch { }
             }
-        });
+        }).SupportNever();
 
         // POST /devices/nzxt-kraken/lcd/klipy - { slug } from a Klipy search in this process.
         app.MapPost("/devices/nzxt-kraken/lcd/klipy", async (
@@ -248,7 +249,7 @@ public static partial class DevicesRoutes
                 try { File.Delete(source); }
                 catch { }
             }
-        });
+        }).SupportNever();
 
         // GET /devices/nzxt-kraken/firmware-lighting - the animations the cooler can play
         // on its own, plus what was last written to each channel. The cooler cannot be
@@ -298,7 +299,7 @@ public static partial class DevicesRoutes
                     Channels = channels,
                 },
                 AppJsonContext.Default.KrakenFirmwareLightingResponse);
-        });
+        }).SupportView();
 
         // PUT /devices/nzxt-kraken/firmware-lighting - write one channel's animation.
         app.MapPut("/devices/nzxt-kraken/firmware-lighting", (KrakenFirmwareLightingRequest body, KrakenHub hub, IConfigStore store) =>
@@ -362,7 +363,7 @@ public static partial class DevicesRoutes
             });
 
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 
     private static int IndexOfChannel(IReadOnlyList<KrakenLightingChannel> channels, string? zoneId)

@@ -19,7 +19,7 @@ public static class CalendarRoutes
     {
         app.MapGet("/api/calendar/calendars", (CalendarService calendar) =>
             Results.Json(new CalendarListResponse { Calendars = calendar.ListSources() }, AppJsonContext.Default.CalendarListResponse))
-            .AllowPanel();
+            .AllowPanel().SupportNever();
 
         app.MapPost("/api/calendar/calendars", async (HttpRequest req, CalendarService calendar, CancellationToken ct) =>
         {
@@ -32,7 +32,7 @@ public static class CalendarRoutes
             return result.Source is { } source
                 ? Results.Json(source, AppJsonContext.Default.CalendarSourceDto)
                 : BadRequest(result.Error ?? CalendarErrors.Unreachable);
-        });
+        }).SupportNever();
 
         app.MapPost("/api/calendar/probe", async (HttpRequest req, CalendarService calendar, CancellationToken ct) =>
         {
@@ -45,7 +45,7 @@ public static class CalendarRoutes
             return result.Response is { } probe
                 ? Results.Json(probe, AppJsonContext.Default.CalendarProbeResponse)
                 : BadRequest(result.Error ?? CalendarErrors.Unreachable);
-        });
+        }).SupportNever();
 
         app.MapPatch("/api/calendar/calendars/{id}", async (string id, HttpRequest req, CalendarService calendar, CancellationToken ct) =>
         {
@@ -57,14 +57,14 @@ public static class CalendarRoutes
             return calendar.Patch(id, body.Name, body.Color) is { } dto
                 ? Results.Json(dto, AppJsonContext.Default.CalendarSourceDto)
                 : Results.NotFound();
-        });
+        }).SupportNever();
 
         app.MapDelete("/api/calendar/calendars/{id}", (string id, CalendarService calendar) =>
-            calendar.Remove(id) ? Results.NoContent() : Results.NotFound());
+            calendar.Remove(id) ? Results.NoContent() : Results.NotFound()).SupportNever();
 
         app.MapGet("/api/calendar/settings", (CalendarService calendar) =>
             Results.Json(calendar.GetSettings(), AppJsonContext.Default.CalendarSettingsDto))
-            .AllowPanel();
+            .AllowPanel().SupportNever();
 
         app.MapPut("/api/calendar/settings", async (HttpRequest req, CalendarService calendar, CancellationToken ct) =>
         {
@@ -74,17 +74,17 @@ public static class CalendarRoutes
                 return BadRequest(CalendarErrors.InvalidRefresh);
             }
             return Results.Json(settings, AppJsonContext.Default.CalendarSettingsDto);
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
 
         app.MapPost("/api/calendar/refresh", (CalendarService calendar) =>
             Results.Json(new CalendarRefreshResponse { Started = calendar.TryStartRefreshAll() }, AppJsonContext.Default.CalendarRefreshResponse, statusCode: StatusCodes.Status202Accepted))
-            .AllowPanel();
+            .AllowPanel().SupportNever();
 
         app.MapPost("/api/calendar/calendars/{id}/sync", (string id, CalendarService calendar) =>
             calendar.TryStartSync(id) is { } started
                 ? Results.Json(new CalendarRefreshResponse { Started = started }, AppJsonContext.Default.CalendarRefreshResponse, statusCode: StatusCodes.Status202Accepted)
                 : Results.NotFound())
-            .AllowPanel();
+            .AllowPanel().SupportNever();
 
         app.MapGet("/api/calendar/events", (long? from, long? to, string? calendars, CalendarService calendar) =>
         {
@@ -96,7 +96,7 @@ public static class CalendarRoutes
             return response is null
                 ? BadRequest(CalendarErrors.InvalidRange)
                 : Results.Json(response, AppJsonContext.Default.CalendarEventsResponse);
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
     }
 
     internal static List<string>? ParseIds(string? csv)

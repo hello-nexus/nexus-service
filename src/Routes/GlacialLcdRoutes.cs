@@ -6,6 +6,7 @@ using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sensors;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -14,7 +15,7 @@ public static partial class DevicesRoutes
     private static void MapGlacialLcdEndpoints(WebApplication app)
     {
         app.MapGet("/devices/asus-glacial-lcd/state", (IConfigStore store, GlacialLcdWorker worker, ISensorProvider sensors, GlacialLcdLink link) =>
-            Results.Json(BuildGlacialState(ReadGlacial(store), worker.IsConnected, sensors, link.NexusPanelEnabled), AppJsonContext.Default.GlacialLcdStateResponse));
+            Results.Json(BuildGlacialState(ReadGlacial(store), worker.IsConnected, sensors, link.NexusPanelEnabled), AppJsonContext.Default.GlacialLcdStateResponse)).SupportView();
 
         app.MapPut("/devices/asus-glacial-lcd/settings", (GlacialLcdSettingsRequest body, IConfigStore store, GlacialLcdWorker worker, GlacialLcdLink link, IServiceProvider services) =>
         {
@@ -61,7 +62,7 @@ public static partial class DevicesRoutes
             }
             worker.RequestApply();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 
     /// <summary>Applies a settings request to the saved state; separate from the route so it can be tested.</summary>

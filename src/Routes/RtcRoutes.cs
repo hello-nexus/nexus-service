@@ -34,6 +34,6 @@ public static class RtcRoutes
             }
 
             return Results.Json(new RtcAnswerResponse { Sdp = result.Sdp }, AppJsonContext.Default.RtcAnswerResponse);
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
     }
 }

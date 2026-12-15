@@ -28,17 +28,17 @@ public static class EffectMarketRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/lighting/effect-market", (HttpRequest req, ICloudApiClient api, CancellationToken ct) =>
-            Anonymous(api, "/effects" + ListQuery(req), ct));
+            Anonymous(api, "/effects" + ListQuery(req), ct)).SupportView();
         // The signed-in account's downloads; a literal segment, so it never reaches the {id} route.
         app.MapGet("/lighting/effect-market/downloads", (ICloudApiClient api, CloudAccountService accounts, CancellationToken ct) =>
-            Account(api, accounts, HttpMethod.Get, "/effects/downloads", null, ct));
+            Account(api, accounts, HttpMethod.Get, "/effects/downloads", null, ct)).SupportNever();
         app.MapGet("/lighting/effect-market/{id}", (string id, ICloudApiClient api, CancellationToken ct) =>
-            WithId(id, guid => Anonymous(api, $"/effects/{guid}", ct)));
+            WithId(id, guid => Anonymous(api, $"/effects/{guid}", ct))).SupportView();
         app.MapPost("/lighting/effect-market", async (HttpRequest req, ICloudApiClient api, CloudAccountService accounts, CancellationToken ct) =>
         {
             var (body, tooLarge) = await ReadBodyAsync(req, ct).ConfigureAwait(false);
             return tooLarge ? TooLarge() : await Account(api, accounts, HttpMethod.Post, "/effects", body, ct).ConfigureAwait(false);
-        });
+        }).SupportNever();
         app.MapPut("/lighting/effect-market/{id}", async (string id, HttpRequest req, ICloudApiClient api, CloudAccountService accounts, CancellationToken ct) =>
         {
             if (!TryGuid(id, out var guid))
@@ -47,11 +47,11 @@ public static class EffectMarketRoutes
             }
             var (body, tooLarge) = await ReadBodyAsync(req, ct).ConfigureAwait(false);
             return tooLarge ? TooLarge() : await Account(api, accounts, HttpMethod.Put, $"/effects/{guid}", body, ct).ConfigureAwait(false);
-        });
+        }).SupportNever();
         app.MapDelete("/lighting/effect-market/{id}", (string id, ICloudApiClient api, CloudAccountService accounts, CancellationToken ct) =>
-            WithId(id, guid => Account(api, accounts, HttpMethod.Delete, $"/effects/{guid}", null, ct)));
+            WithId(id, guid => Account(api, accounts, HttpMethod.Delete, $"/effects/{guid}", null, ct))).SupportNever();
         app.MapPost("/lighting/effect-market/{id}/download", (string id, ICloudApiClient api, CloudAccountService accounts, CancellationToken ct) =>
-            WithId(id, guid => Account(api, accounts, HttpMethod.Post, $"/effects/{guid}/download", "", ct)));
+            WithId(id, guid => Account(api, accounts, HttpMethod.Post, $"/effects/{guid}/download", "", ct))).SupportNever();
     }
 
     private static bool TryGuid(string id, out string guid)
@@ -153,6 +153,7 @@ public static class EffectMarketRoutes
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(body);
+using Nexus.Service.Auth;
             return true;
         }
         catch (System.Text.Json.JsonException)

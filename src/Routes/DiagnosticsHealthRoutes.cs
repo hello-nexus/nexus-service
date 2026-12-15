@@ -65,13 +65,13 @@ public static class DiagnosticsHealthRoutes
         app.MapGet("/diagnostics/health", (string? refresh, DiagnosticsHealthModel model, FeatureGates gates) =>
             gates.Diagnostics
                 ? model.BuildHealth(IsRefresh(refresh))
-                : new DiagnosticsHealthResponse { Enabled = false }).AllowPanel();
+                : new DiagnosticsHealthResponse { Enabled = false }).AllowPanel().SupportView();
 
         // gpuDriver is excluded from the live feed (too noisy to act on) but
         // still collected internally and still shown in the support bundle's
         // ungrouped incidents.json.
         app.MapGet("/diagnostics/incidents", (int? days, EventLogMonitor events, SteamGameLibraryCache steamCache) =>
-            BuildIncidentsResponse(events, steamCache, Math.Clamp(days ?? MaxIncidentDays, 1, MaxIncidentDays), group: true, includeGpuDriver: false));
+            BuildIncidentsResponse(events, steamCache, Math.Clamp(days ?? MaxIncidentDays, 1, MaxIncidentDays), group: true, includeGpuDriver: false)).SupportView();
 
         app.MapGet("/diagnostics/smart", (string? refresh, SmartHealthMonitor smart) =>
         {
@@ -80,7 +80,7 @@ public static class DiagnosticsHealthRoutes
                 smart.ForceRefresh();
             }
             return smart.Snapshot();
-        });
+        }).SupportView();
 
         app.MapGet("/diagnostics/memory", (string? refresh, MemoryDiagnosticOrchestrator memDiag) =>
         {
@@ -89,7 +89,7 @@ public static class DiagnosticsHealthRoutes
                 memDiag.ForceRefresh();
             }
             return BuildMemoryResponse(memDiag);
-        });
+        }).SupportView();
 
         app.MapPost("/diagnostics/memory/test", (MemoryDiagnosticOrchestrator memDiag, FeatureGates gates) =>
         {
@@ -99,18 +99,18 @@ public static class DiagnosticsHealthRoutes
             }
             memDiag.Schedule();
             return Results.Ok(new MemoryTestScheduleResponse { Scheduled = memDiag.IsScheduled(), RequiresReboot = true });
-        });
+        }).SupportNever();
 
         app.MapDelete("/diagnostics/memory/test", (MemoryDiagnosticOrchestrator memDiag) =>
         {
             memDiag.Cancel();
             return new MemoryTestCancelResponse { Scheduled = memDiag.IsScheduled() };
-        });
+        }).SupportNever();
 
         app.MapGet("/diagnostics/gpu", (string? refresh, GpuHealthMonitor gpu, EventLogMonitor events) =>
-            BuildGpuResponse(gpu, events, IsRefresh(refresh)));
+            BuildGpuResponse(gpu, events, IsRefresh(refresh))).SupportView();
 
-        app.MapGet("/diagnostics/cooling", (CoolingStallDetector cooling) => cooling.Snapshot()).AllowPanel();
+        app.MapGet("/diagnostics/cooling", (CoolingStallDetector cooling) => cooling.Snapshot()).AllowPanel().SupportView();
 
         // date (yyyy-MM-dd, service host's local calendar day) takes priority
         // over hours when both are present.
@@ -121,7 +121,7 @@ public static class DiagnosticsHealthRoutes
                 return Results.BadRequest(ApiResponse.Fail(error!));
             }
             return QueryTemperatures(tempStore, fromUtcMs, toUtcMs, tierWidthMinutes, BuiltInLimits(store));
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         // App-usage overlay for the temperature chart: dominant foreground app
         // per tier-width slot on the same window grid. Default (dashboard-token)
@@ -134,10 +134,10 @@ public static class DiagnosticsHealthRoutes
                 return Results.BadRequest(ApiResponse.Fail(error!));
             }
             return Results.Ok(BuildTemperatureAppUsage(screenTime, fromUtcMs, toUtcMs, tierWidthMinutes));
-        });
+        }).SupportNever();
 
         app.MapGet("/diagnostics/system", (string? refresh, PnpProblemScanner pnp, EventLogMonitor events) =>
-            BuildSystemResponse(pnp, events, IsRefresh(refresh)));
+            BuildSystemResponse(pnp, events, IsRefresh(refresh))).SupportView();
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
         app.MapGet("/diagnostics/support-bundle/download", async (
@@ -261,7 +261,7 @@ public static class DiagnosticsHealthRoutes
             });
             var fileName = $"nexus-support-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportView();
 
         app.MapGet("/diagnostics/report.pdf", async (
             DiagnosticsHealthModel healthModel,
@@ -280,7 +280,7 @@ public static class DiagnosticsHealthRoutes
             var pdfBytes = DiagnosticsReportBuilder.Build(snapshot);
             var fileName = $"nexus-diagnostics-report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf";
             return Results.File(pdfBytes, "application/pdf", fileName);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportView();
 
         // Mirrors /diagnostics/open-logs: the service is LocalSystem in Session
         // 0 and cannot show eventvwr.msc itself, so it hands off to the
@@ -302,7 +302,7 @@ public static class DiagnosticsHealthRoutes
                 Console.Error.WriteLine($"[diagnostics] open-event-viewer failed: {ex.Message}");
                 return Results.Ok(new OpenEventViewerResponse { Opened = false, Error = ex.Message });
             }
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // Mirrors /diagnostics/events/open-viewer: hands off to the
         // user-session helper since the service cannot show devmgmt.msc
@@ -324,7 +324,7 @@ public static class DiagnosticsHealthRoutes
                 Console.Error.WriteLine($"[diagnostics] open-device-manager failed: {ex.Message}");
                 return Results.Ok(new OpenDeviceManagerResponse { Opened = false, Error = ex.Message });
             }
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // Destructive and desktop-only: wipes the System and Application event
         // logs via wevtutil, then resyncs EventLogMonitor's in-memory store so
@@ -350,7 +350,7 @@ public static class DiagnosticsHealthRoutes
                 SystemError = systemOk ? null : DescribeShellFailure(systemResult),
                 ApplicationError = appOk ? null : DescribeShellFailure(appResult),
             };
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
     }
 
     // Shared window resolution for the temperatures + app-usage endpoints so

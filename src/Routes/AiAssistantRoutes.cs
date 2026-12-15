@@ -7,6 +7,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -29,19 +30,19 @@ public static class AiAssistantRoutes
         {
             await runtime.RefreshAsync(ct);
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/ai/assistant/runtime/install", async (OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
         {
             _ = runtime.InstallRuntimeAsync(CancellationToken.None);
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/ai/assistant/runtime/remove", async (OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
         {
             await runtime.RemoveRuntimeAsync(deleteModels: true, CancellationToken.None);
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
+        }).SupportNever();
 
         // Opt-in to adopt an Ollama already listening on the default port. Off,
         // the service only ever talks to the runtime it downloaded and launched
@@ -56,7 +57,7 @@ public static class AiAssistantRoutes
                 await runtime.RefreshAsync(ct);
             }
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/ai/assistant/model/pull", async (AssistantModelPullRequest body, OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
         {
@@ -66,7 +67,7 @@ public static class AiAssistantRoutes
             }
             _ = runtime.PullModelAsync(body.Model, CancellationToken.None);
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/ai/assistant/model/remove", async (AssistantModelRemoveRequest body, OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
         {
@@ -80,7 +81,7 @@ public static class AiAssistantRoutes
                 store.Update(s => s.AiIntegration.AssistantActiveModel = "");
             }
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/ai/assistant/model/select", async (AssistantModelSelectRequest body, OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
         {
@@ -90,7 +91,7 @@ public static class AiAssistantRoutes
             }
             store.Update(s => s.AiIntegration.AssistantActiveModel = body.Model);
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/ai/assistant/query", async (AssistantQueryRequest body, LocalAssistant assistant, CancellationToken ct) =>
         {
@@ -100,7 +101,7 @@ public static class AiAssistantRoutes
                 return Results.Json(ApiResponse.Fail(outcome.RefusalReason ?? "Refused."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
             return Results.Json(outcome.Response, AppJsonContext.Default.AssistantQueryResponse);
-        });
+        }).SupportNever();
     }
 
     private static async Task<AssistantStatusResponse> BuildStatusAsync(OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct)

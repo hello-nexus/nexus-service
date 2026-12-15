@@ -37,7 +37,7 @@ public static partial class DevicesRoutes
                 };
             }
             return Results.Json(new NollieBoardsResponse { Boards = boards }, AppJsonContext.Default.NollieBoardsResponse);
-        });
+        }).SupportView();
 
         // PUT /devices/nollie/{id}/standalone - what the board runs once Nexus lets go.
         app.MapPut("/devices/nollie/{id}/standalone", (string id, NollieStandaloneRequest body, NollieHub hub, IConfigStore store) =>
@@ -69,7 +69,7 @@ public static partial class DevicesRoutes
             });
             NollieStandalone.Refresh(controller, store.Load());
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // Simulated board (no HID hardware). Served in every build, like the
         // Stream Deck simulator: the web shows the row only with dev tools on,
@@ -82,7 +82,7 @@ public static partial class DevicesRoutes
                 response.Models.Add(new NollieDevModelDto { Id = ModelId(d), Name = d.Name, Channels = d.Channels });
             }
             return Results.Json(response, AppJsonContext.Default.NollieDevModelsResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/devices/nollie/dev/simulate", (NollieSimulateBody body, NollieConnectionWorker worker) =>
         {
@@ -95,13 +95,13 @@ public static partial class DevicesRoutes
                 return Results.Json(ApiResponse.Fail("unknown model"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             worker.AttachSimulated(spec.VendorId, spec.ProductId);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapDelete("/devices/nollie/dev/simulate", (NollieConnectionWorker worker) =>
         {
             worker.DetachSimulated();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
     }
 
     private static string ModelId(NollieDevice d) => $"{d.VendorId:X4}:{d.ProductId:X4}";

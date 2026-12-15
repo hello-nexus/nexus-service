@@ -5,6 +5,7 @@ using Nexus.Service.Mcp;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Transfer;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -18,7 +19,7 @@ public static class AiRoutes
     public static void MapAiEndpoints(this WebApplication app)
     {
         app.MapGet("/ai/status", (IConfigStore store, McpServerHost host) =>
-            BuildStatus(store.Load().AiIntegration, host));
+            BuildStatus(store.Load().AiIntegration, host)).SupportNever();
 
         app.MapPost("/ai/config", async (AiConfigPatch body, IConfigStore store, McpServerHost host, IMcpAuditSink audit, TransferInbox notifier) =>
         {
@@ -81,14 +82,14 @@ public static class AiRoutes
                 await host.ApplyConfiguredStateAsync();
             }
             return BuildStatus(store.Load().AiIntegration, host);
-        });
+        }).SupportNever();
 
         app.MapPost("/ai/token/rotate", (IConfigStore store, McpServerHost host, IMcpAuditSink audit) =>
         {
             store.Update(s => s.AiIntegration.Token = MintToken());
             RecordLifecycleEvent(audit, "ai_token_rotated");
             return BuildStatus(store.Load().AiIntegration, host);
-        });
+        }).SupportNever();
     }
 
     // Any program on the PC can reach /ai/config through /pair, so a switch-on is surfaced to the user.

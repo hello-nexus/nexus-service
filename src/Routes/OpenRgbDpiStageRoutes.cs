@@ -4,6 +4,7 @@ using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -16,7 +17,7 @@ public static partial class DevicesRoutes
     private static void MapOpenRgbDpiStageEndpoints(WebApplication app)
     {
         app.MapGet("/devices/openrgb/{deviceId}/dpi-stages", async (string deviceId, MouseDpiStageService dpi, CancellationToken ct) =>
-            DpiResult(deviceId, await dpi.GetAsync(deviceId, ct).ConfigureAwait(false)));
+            DpiResult(deviceId, await dpi.GetAsync(deviceId, ct).ConfigureAwait(false))).SupportView();
 
         app.MapPut("/devices/openrgb/{deviceId}/dpi-stages", async (string deviceId, SetDpiStagesBody body, MouseDpiStageService dpi,
             Nexus.Service.Sockets.MultiplexHub hub, CancellationToken ct) =>
@@ -32,7 +33,7 @@ public static partial class DevicesRoutes
                 Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             }
             return DpiResult(deviceId, result);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/openrgb/{deviceId}/dpi-stages/reset", async (string deviceId, MouseDpiStageService dpi,
             Nexus.Service.Sockets.MultiplexHub hub, CancellationToken ct) =>
@@ -43,7 +44,7 @@ public static partial class DevicesRoutes
                 Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             }
             return DpiResult(deviceId, result);
-        });
+        }).SupportChange();
     }
 
     internal static (IReadOnlyList<DpiStage>? Stages, string? Error) ParseStages(SetDpiStagesBody? body)

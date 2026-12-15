@@ -13,6 +13,7 @@ using Nexus.Service.Peripherals.Ryujin;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -21,7 +22,7 @@ public static partial class DevicesRoutes
     private static void MapRyujinEndpoints(WebApplication app)
     {
         app.MapGet("/devices/asus-ryujin-extreme/display", (IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
-            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId), AppJsonContext.Default.RyujinDisplayStateResponse));
+            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId), AppJsonContext.Default.RyujinDisplayStateResponse)).SupportView();
 
         app.MapPut("/devices/asus-ryujin-extreme/display", (RyujinDisplayRequest body, IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
         {
@@ -41,7 +42,7 @@ public static partial class DevicesRoutes
             }
             hub.Wake.Release();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/asus-ryujin-extreme/display/media", async (HttpContext ctx, IConfigStore store, RyujinCoolingHub hub) =>
         {
@@ -143,7 +144,7 @@ public static partial class DevicesRoutes
             {
                 RyujinMediaGate.Release();
             }
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().SupportNever();
     }
 
     /// <summary>The message the picker maps to its own translated text when no cooler is attached.</summary>

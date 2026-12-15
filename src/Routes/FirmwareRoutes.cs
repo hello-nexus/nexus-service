@@ -8,6 +8,7 @@ using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -118,7 +119,7 @@ public static partial class DevicesRoutes
             Nexus.Service.Dev.DevSimEvents.Current?.ApplyFirmware(result);
 #endif
             return result;
-        });
+        }).SupportNever();
 
         // Start a flash (async). Body: { deviceType: <catalog key>, version }.
         // deviceType is the firmware-catalog key (the connected variant), i.e.
@@ -141,11 +142,11 @@ public static partial class DevicesRoutes
             }
             return Results.Json(new FlashStartResponse { Error = true, Msg = error, Started = false },
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
-        });
+        }).SupportNever();
 
         // The stranded-device row alone (0 or 1 items), cheap enough for banners to poll.
         app.MapGet("/devices/firmware/recovery", (DfuRecoveryMonitor recovery, BundledFirmwareCatalog catalog) =>
-            RecoveryItem(recovery, catalog) is { } item ? new List<FirmwareStatusItem> { item } : new List<FirmwareStatusItem>());
+            RecoveryItem(recovery, catalog) is { } item ? new List<FirmwareStatusItem> { item } : new List<FirmwareStatusItem>()).SupportNever();
 
         // Re-flash a device stuck in its bootloader. Body: { deviceType: <row FirmwareType>, version }.
         app.MapPost("/devices/firmware/recover", (FlashRequest body, FirmwareFlasher flasher) =>
@@ -156,7 +157,7 @@ public static partial class DevicesRoutes
             }
             return Results.Json(new FlashStartResponse { Error = true, Msg = error, Reason = reason, Started = false },
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
-        });
+        }).SupportNever();
 
         // After a choose-your-device recovery: put the other candidate on the board that now
         // runs the chosen image. Body: { deviceType: <a FirmwareStatusItem.RecoverAgain firmwareType>, version }.
@@ -168,12 +169,12 @@ public static partial class DevicesRoutes
             }
             return Results.Json(new FlashStartResponse { Error = true, Msg = error, Reason = reason, Started = false },
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
-        });
+        }).SupportNever();
 
         // Poll flash progress. Global server-side state, so it survives the UI
         // navigating between tabs. Both FirmwareFlasher and ApkFlasher write
         // to the same FlashGate.Status object, so this endpoint covers both.
-        app.MapGet("/devices/firmware/flash/status", (FirmwareFlasher flasher) => flasher.Status);
+        app.MapGet("/devices/firmware/flash/status", (FirmwareFlasher flasher) => flasher.Status).SupportNever();
     }
 
     private static List<RecoveryCandidate> ToCandidates(IEnumerable<DfuDeviceIdentity> identities, BundledFirmwareCatalog catalog) =>

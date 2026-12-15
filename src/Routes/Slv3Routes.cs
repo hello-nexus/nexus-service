@@ -7,6 +7,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -141,7 +142,7 @@ public static partial class Slv3Routes
     {
         // GET /devices/lianli-wireless/state - link + fan list.
         app.MapGet("/devices/lianli-wireless/state", (Slv3Hub hub) =>
-            Results.Json(hub.State, AppJsonContext.Default.Slv3State));
+            Results.Json(hub.State, AppJsonContext.Default.Slv3State)).SupportView();
 
         // GET /devices/lianli-wireless/aio-screen/{mac} - a HydroShift II screen's saved settings.
         app.MapGet("/devices/lianli-wireless/aio-screen/{mac}", (string mac, Slv3Hub hub, IConfigStore store) =>
@@ -156,7 +157,7 @@ public static partial class Slv3Routes
             }
             store.Load().Devices.LianLiWireless.AioScreens.TryGetValue(mac.ToUpperInvariant(), out var saved);
             return Results.Json(AioScreenDto(saved ?? new LianLiAioScreenSettings()), AppJsonContext.Default.Slv3AioScreenDto);
-        });
+        }).SupportView();
 
         // PUT /devices/lianli-wireless/aio-screen/{mac} - patch a HydroShift II screen.
         app.MapPut("/devices/lianli-wireless/aio-screen/{mac}", (string mac, Slv3AioScreenRequest body, Slv3Hub hub, IConfigStore store) =>
@@ -220,7 +221,7 @@ public static partial class Slv3Routes
                 };
             });
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // POST /devices/lianli-wireless/bind - request binding a discovered fan
         // to our master, into L-Connect's next unused slot. The connection worker's tick
@@ -232,7 +233,7 @@ public static partial class Slv3Routes
                 return Results.Json(ApiResponse.Fail(error), AppJsonContext.Default.ApiResponse);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // POST /devices/lianli-wireless/unbind - request releasing a fan from whichever master holds it.
         app.MapPost("/devices/lianli-wireless/unbind", (Slv3MacRequest body, Slv3Hub hub) =>
@@ -242,7 +243,7 @@ public static partial class Slv3Routes
                 return Results.Json(ApiResponse.Fail(error), AppJsonContext.Default.ApiResponse);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // PUT /devices/lianli-wireless/lock - persist the lock-bound-devices setting; no RF is sent.
         app.MapPut("/devices/lianli-wireless/lock", (Slv3LockRequest body, Slv3Hub hub, IConfigStore store) =>
@@ -254,7 +255,7 @@ public static partial class Slv3Routes
             store.Update(settings => settings.Devices.LianLiWireless.LockBoundDevices = enabled);
             hub.SetLockBoundDevices(enabled);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // POST /devices/lianli-wireless/identify - a chain the lighting writer renders flashes through its streamed frames
         // for a fixed time and then resumes its effect. Any other heard chain (unbound, on its motherboard input, lighting
@@ -266,7 +267,7 @@ public static partial class Slv3Routes
                 return Results.Json(ApiResponse.Fail("fan not found"), AppJsonContext.Default.ApiResponse);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // POST /devices/lianli-wireless/reset-chain - soft-reboot a chain
         // controller stuck reporting header-only records (0 fans, no RPM).
@@ -277,11 +278,11 @@ public static partial class Slv3Routes
                 return Results.Json(ApiResponse.Fail("fan not found"), AppJsonContext.Default.ApiResponse);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // GET /devices/lianli-wireless/lighting - each bound chain's animation catalog and lighting mode.
         app.MapGet("/devices/lianli-wireless/lighting", (Slv3Hub hub, IConfigStore store) =>
-            Results.Json(BuildLightingResponse(hub, store.Load()), AppJsonContext.Default.Slv3LightingResponse));
+            Results.Json(BuildLightingResponse(hub, store.Load()), AppJsonContext.Default.Slv3LightingResponse)).SupportView();
 
         // PUT /devices/lianli-wireless/lighting/{mac} - patch one bound chain's lighting mode.
         app.MapPut("/devices/lianli-wireless/lighting/{mac}", (
@@ -346,7 +347,7 @@ public static partial class Slv3Routes
             if (body.MotherboardArgb.HasValue) lighting.OnHubStateUpdated();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 
     private const string DefaultEffect = "rainbow";

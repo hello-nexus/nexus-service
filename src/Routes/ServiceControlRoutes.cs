@@ -50,7 +50,7 @@ internal static class ServiceControlRoutes
         app.MapGet("/service/startup-mode", (IStartupProvider startupProvider) => Results.Ok(new StartupModeDto
         {
             AutoStart = ReadAutoStart(startupProvider),
-        })).LocalhostOnly();
+        })).LocalhostOnly().SupportNever();
 
         app.MapPost("/service/startup-mode", (StartupModeBody body, IStartupProvider startupProvider) =>
         {
@@ -65,9 +65,9 @@ internal static class ServiceControlRoutes
 #endif
             return ok ? Results.Ok(new StartupModeDto { AutoStart = ReadAutoStart(startupProvider) })
                       : Results.Problem(failureDetail, statusCode: failureStatus);
-        }).LocalhostOnly().RequireAdmin();
+        }).LocalhostOnly().RequireAdmin().SupportNever();
 
-        app.MapGet("/service/fast-startup", () => Results.Ok(FastStartupDto.From(FastStartup.Read()))).LocalhostOnly();
+        app.MapGet("/service/fast-startup", () => Results.Ok(FastStartupDto.From(FastStartup.Read()))).LocalhostOnly().SupportNever();
 
         app.MapPost("/service/fast-startup", (FastStartupBody body) =>
         {
@@ -90,7 +90,7 @@ internal static class ServiceControlRoutes
             }
             ServiceLog.Info($"[service-control] fast startup set to {(body.Enabled ? "on" : "off")}");
             return Results.Ok(FastStartupDto.From(FastStartup.Read()));
-        }).LocalhostOnly().RequireAdmin();
+        }).LocalhostOnly().RequireAdmin().SupportNever();
 
         app.MapPost("/service/stop", (IHostApplicationLifetime lifetime,
             Nexus.Service.Devices.Firmware.FirmwareFlasher flasher) =>
@@ -117,7 +117,7 @@ internal static class ServiceControlRoutes
                 lifetime.StopApplication();
             });
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly().RequireAdmin();
+        }).LocalhostOnly().RequireAdmin().SupportNever();
 
         app.MapPost("/service/factory-reset", (IHostApplicationLifetime lifetime,
             Nexus.Service.Devices.Firmware.FirmwareFlasher flasher) =>
@@ -151,7 +151,7 @@ internal static class ServiceControlRoutes
                 lifetime.StopApplication();
             });
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly().RequireAdmin();
+        }).LocalhostOnly().RequireAdmin().SupportNever();
 
         // Plain restart (no data wipe). Applies restart-to-apply settings such as
         // the lighting render-GPU choice. Same detached finalizer as factory-reset
@@ -188,7 +188,7 @@ internal static class ServiceControlRoutes
                 lifetime.StopApplication();
             });
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly().RequireAdmin();
+        }).LocalhostOnly().RequireAdmin().SupportNever();
 
         app.MapPost("/service/open-app", (OpenAppBody? body, HttpContext ctx) =>
         {
@@ -218,7 +218,7 @@ internal static class ServiceControlRoutes
             Nexus.Service.Platform.Linux.LinuxBrowsers.OpenUrl(OpenAppRoute.LocalUrl(0, route));
 #endif
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
     }
 
 #if WINDOWS

@@ -13,6 +13,7 @@ using Nexus.Service.Diagnostics;
 using Nexus.Service.Models;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -45,7 +46,7 @@ public static class DevSimRoutes
 {
     public static void MapDevSimEndpoints(this WebApplication app)
     {
-        app.MapGet("/dev/sim/events", (DevSimEvents sim) => Results.Json(Describe(sim), AppJsonContext.Default.DevSimEventsResponse));
+        app.MapGet("/dev/sim/events", (DevSimEvents sim) => Results.Json(Describe(sim), AppJsonContext.Default.DevSimEventsResponse)).SupportNever();
 
         app.MapPost("/dev/sim/events/{id}", (string id, DevSimEvents sim, DiagnosticsAlertService alerts, Nexus.Service.Persistence.IConfigStore store) =>
         {
@@ -58,7 +59,7 @@ public static class DevSimRoutes
                 RaiseAlert(sim, alerts, id, store.Load().Diagnostics);
             }
             return Results.Json(Describe(sim), AppJsonContext.Default.DevSimEventsResponse);
-        });
+        }).SupportNever();
 
         app.MapDelete("/dev/sim/events/{id}", (string id, DevSimEvents sim) =>
         {
@@ -67,7 +68,7 @@ public static class DevSimRoutes
                 return Unknown(id);
             }
             return Results.Json(Describe(sim), AppJsonContext.Default.DevSimEventsResponse);
-        });
+        }).SupportNever();
 
         MapAstralSim(app);
         MapLogitechSpeakerSim(app);
@@ -78,13 +79,13 @@ public static class DevSimRoutes
             Nexus.Service.Lifecycle.RestrictedModePublisher.DevForce = on;
             restricted.Publish();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/dev/sim/clear", (DevSimEvents sim) =>
         {
             sim.Clear();
             return Results.Json(Describe(sim), AppJsonContext.Default.DevSimEventsResponse);
-        });
+        }).SupportNever();
     }
 
     /// <summary>Simulated Astral card; each change refreshes the Devices list so the entry appears and goes at once.</summary>
@@ -96,9 +97,9 @@ public static class DevSimRoutes
             return Results.Json(dto, AppJsonContext.Default.AstralSimDto);
         }
 
-        app.MapGet("/dev/sim/astral", (AstralSim sim) => Results.Json(sim.Get(), AppJsonContext.Default.AstralSimDto));
-        app.MapPost("/dev/sim/astral", (AstralSimRequest? body, AstralSim sim, IServiceProvider sp) => Reply(sim.Set(body ?? new AstralSimRequest()), sp));
-        app.MapDelete("/dev/sim/astral", (AstralSim sim, IServiceProvider sp) => Reply(sim.Stop(), sp));
+        app.MapGet("/dev/sim/astral", (AstralSim sim) => Results.Json(sim.Get(), AppJsonContext.Default.AstralSimDto)).SupportNever();
+        app.MapPost("/dev/sim/astral", (AstralSimRequest? body, AstralSim sim, IServiceProvider sp) => Reply(sim.Set(body ?? new AstralSimRequest()), sp)).SupportNever();
+        app.MapDelete("/dev/sim/astral", (AstralSim sim, IServiceProvider sp) => Reply(sim.Stop(), sp)).SupportNever();
     }
 
     /// <summary>Simulated Logitech G560; each change refreshes the Devices list so the entry appears and goes at once.</summary>
@@ -111,9 +112,9 @@ public static class DevSimRoutes
             return Results.Json(dto, AppJsonContext.Default.LogitechSpeakerSimDto);
         }
 
-        app.MapGet("/dev/sim/logitech-speaker", (LogitechSpeakerSim sim) => Results.Json(sim.Get(), AppJsonContext.Default.LogitechSpeakerSimDto));
-        app.MapPost("/dev/sim/logitech-speaker", (LogitechSpeakerSim sim, IServiceProvider sp) => Reply(sim.Start(), sp));
-        app.MapDelete("/dev/sim/logitech-speaker", (LogitechSpeakerSim sim, IServiceProvider sp) => Reply(sim.Stop(), sp));
+        app.MapGet("/dev/sim/logitech-speaker", (LogitechSpeakerSim sim) => Results.Json(sim.Get(), AppJsonContext.Default.LogitechSpeakerSimDto)).SupportNever();
+        app.MapPost("/dev/sim/logitech-speaker", (LogitechSpeakerSim sim, IServiceProvider sp) => Reply(sim.Start(), sp)).SupportNever();
+        app.MapDelete("/dev/sim/logitech-speaker", (LogitechSpeakerSim sim, IServiceProvider sp) => Reply(sim.Stop(), sp)).SupportNever();
     }
 
     internal static DevSimEventsResponse Describe(DevSimEvents sim) => new()

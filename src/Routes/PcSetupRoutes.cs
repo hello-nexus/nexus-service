@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Nexus.Service.Lighting.Scene;
 using Nexus.Service.Models.Lighting;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -27,7 +28,7 @@ public static class PcSetupRoutes
     public static void MapPcSetupEndpoints(this WebApplication app)
     {
         app.MapGet("/system/setup", (LightingSceneStore scene) =>
-            Results.Json(ToResponse(scene.Setup.Load()), AppJsonContext.Default.PcSetupResponse));
+            Results.Json(ToResponse(scene.Setup.Load()), AppJsonContext.Default.PcSetupResponse)).SupportView();
 
         app.MapPut("/system/setup", async (HttpContext ctx, LightingSceneStore scene) =>
         {
@@ -50,7 +51,7 @@ public static class PcSetupRoutes
                     ? Results.Json(new PcSetupRevResponse { Rev = current.Rev }, AppJsonContext.Default.PcSetupRevResponse)
                     : Conflict(current);
             }
-        });
+        }).SupportChange();
 
         app.MapPatch("/system/setup/placements", async (HttpContext ctx, LightingSceneStore scene) =>
         {
@@ -122,7 +123,7 @@ public static class PcSetupRoutes
                     ? Results.Json(new PcSetupRevResponse { Rev = saved.Rev }, AppJsonContext.Default.PcSetupRevResponse)
                     : Conflict(saved);
             }
-        });
+        }).SupportChange();
 
         app.MapPatch("/system/setup/radiator", async (HttpContext ctx, LightingSceneStore scene) =>
         {
@@ -160,7 +161,7 @@ public static class PcSetupRoutes
                     ? Results.Json(new PcSetupRevResponse { Rev = saved.Rev }, AppJsonContext.Default.PcSetupRevResponse)
                     : Conflict(saved);
             }
-        });
+        }).SupportChange();
     }
 
     /// <summary>Pings the <c>system/setup</c> topic after every save, whichever path made it (a route or a backup restore).</summary>

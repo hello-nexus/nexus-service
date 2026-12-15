@@ -52,11 +52,11 @@ internal static class FanControlMigrationRoutes
                 });
             }
             return Results.Json(dto, AppJsonContext.Default.FanControlStatusDto);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/fancontrol/preview", (FanControlPreviewRequest body, FanControlImportService import) =>
             Results.Json(import.Preview(body.ConfigPath), AppJsonContext.Default.FanControlPreviewResponse)
-        ).LocalhostOnly();
+        ).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/fancontrol/apply", (FanControlApplyRequest body, FanControlImportService import, Nexus.Service.Sockets.MultiplexHub hub) =>
         {
@@ -66,7 +66,7 @@ internal static class FanControlMigrationRoutes
                 Nexus.Service.Sockets.PanelTopics.BroadcastCooling(hub);
             }
             return Results.Json(result, AppJsonContext.Default.FanControlApplyResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/fancontrol/dismiss", (IConfigStore store) =>
         {
@@ -74,7 +74,7 @@ internal static class FanControlMigrationRoutes
             return Results.Json(
                 new FanControlDismissResponse { Dismissed = true },
                 AppJsonContext.Default.FanControlDismissResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/fancontrol/close-app", async (IFanControlDetector detector) =>
         {
@@ -82,7 +82,7 @@ internal static class FanControlMigrationRoutes
                 ? ApiResponse.Ok("FanControl closed")
                 : ApiResponse.Fail("Could not close FanControl");
             return Results.Json(response, AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/migration/fancontrol/disable-autostart", (IFanControlDetector detector) =>
         {
@@ -90,7 +90,7 @@ internal static class FanControlMigrationRoutes
                 ? ApiResponse.Ok("FanControl autostart disabled")
                 : ApiResponse.Fail("Could not disable FanControl autostart");
             return Results.Json(response, AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
     }
 }
 

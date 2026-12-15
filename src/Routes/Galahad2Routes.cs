@@ -6,6 +6,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Peripherals.Galahad2;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -28,7 +29,7 @@ public static partial class DevicesRoutes
                     PumpDuty    = snap.PumpDuty,
                 },
                 AppJsonContext.Default.Galahad2StateResponse);
-        });
+        }).SupportView();
 
         // GET /devices/lianli-aio/lighting
         app.MapGet("/devices/lianli-aio/lighting", (IConfigStore store) =>
@@ -64,7 +65,7 @@ public static partial class DevicesRoutes
                     Modes      = catalog,
                 },
                 AppJsonContext.Default.Galahad2LightingResponse);
-        });
+        }).SupportView();
 
         // PUT /devices/lianli-aio/lighting
         app.MapPut("/devices/lianli-aio/lighting", (
@@ -105,7 +106,7 @@ public static partial class DevicesRoutes
             });
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 }
 

@@ -6,6 +6,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Lighting;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -33,7 +34,7 @@ public static class KeyReactiveRoutes
                 });
             }
             return Results.Json(response, AppJsonContext.Default.KeyReactiveStateResponse);
-        });
+        }).SupportView();
 
         // Takes a card id and stores under its device, so every card of a board shares one config.
         app.MapPut("/lighting/key-reactive/{id}", (string id, KeyReaction body, KeyReactiveOverlay overlay, LightingEngine engine) =>
@@ -42,7 +43,7 @@ public static class KeyReactiveRoutes
             // A client does not set the fields kept for a newer build; the stored reaction's are carried over on save.
             body.ExtensionData = null;
             return Results.Json(overlay.Set(KeyReactiveOverlay.ConfigKey(frame), body), AppJsonContext.Default.KeyReaction);
-        });
+        }).SupportNever();
 
         app.MapPost("/lighting/key-reactive/{id}/press", (string id, KeyReactivePressBody? body, KeyReactiveOverlay overlay, LightingEngine engine) =>
         {
@@ -51,7 +52,7 @@ public static class KeyReactiveRoutes
             if (key is { Length: > MaxKeyLength }) return Results.BadRequest(ApiResponse.Fail("key too long"));
             overlay.PressOn(id, string.IsNullOrWhiteSpace(key) ? null : key, body?.Led);
             return Results.Ok(ApiResponse.Ok());
-        });
+        }).SupportNever();
 
         app.MapPost("/lighting/key-reactive/{id}/preview", (string id, KeyReaction body, LightingEngine engine) =>
         {
@@ -60,7 +61,7 @@ public static class KeyReactiveRoutes
                 return NotAKeyboard();
             }
             return Results.Json(KeyReactionPreview.Render(geo, body), AppJsonContext.Default.KeyReactivePreviewResponse);
-        });
+        }).SupportNever();
     }
 
     private static DeviceFrame? FindKeyboard(LightingEngine engine, string id)

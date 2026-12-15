@@ -2,6 +2,7 @@ using System.Threading;
 using Nexus.Service.Lighting.Smart;
 using Nexus.Service.Models;
 using Nexus.Service.Models.SmartLights;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -15,10 +16,10 @@ public static partial class DevicesRoutes
     /// </summary>
     private static void MapSmartLightsEndpoints(WebApplication app)
     {
-        app.MapGet("/smart-lights/all", async (SmartLightProvider p, CancellationToken ct) => await p.GetSmartLightDtosAsync(ct));
+        app.MapGet("/smart-lights/all", async (SmartLightProvider p, CancellationToken ct) => await p.GetSmartLightDtosAsync(ct)).SupportNever();
 
         app.MapPost("/smart-lights/discover", async (DiscoverSmartLightsBody body, SmartLightProvider p, CancellationToken ct)
-            => await p.DiscoverAsync(body.Brand, ct));
+            => await p.DiscoverAsync(body.Brand, ct)).SupportNever();
 
         // Scan + reconcile: prune this brand's unreachable lights (the way to drop a
         // removed light) and return discovery candidates for the pair UI. Broadcasts
@@ -28,7 +29,7 @@ public static partial class DevicesRoutes
             var result = await p.ScanBrandAsync(body.Brand, ct);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return result;
-        });
+        }).SupportNever();
 
         // Turn a whole brand on/off (default off). Off brands are not scanned, not
         // probed, and their lights leave the lighting canvas.
@@ -37,14 +38,14 @@ public static partial class DevicesRoutes
             p.SetBrandEnabled(body.Brand, body.Enabled);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        });
+        }).SupportNever();
 
         app.MapPost("/smart-lights/pair", async (PairSmartLightBody body, SmartLightProvider p, Nexus.Service.Sockets.MultiplexHub hub, CancellationToken ct) =>
         {
             var result = await p.PairAsync(body, ct);
             if (result.Ok) Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return result;
-        });
+        }).SupportNever();
 
         // Enable/disable a paired light without unpairing - it stays listed but
         // leaves the lighting canvas/effects when disabled.
@@ -53,6 +54,6 @@ public static partial class DevicesRoutes
             p.SetEnabled(body.Id, body.Enabled);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        });
+        }).SupportNever();
     }
 }

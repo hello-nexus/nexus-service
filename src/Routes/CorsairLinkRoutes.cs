@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
 using Nexus.Service.Peripherals.CorsairLink;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -28,7 +29,7 @@ public static partial class DevicesRoutes
                 Devices = first?.Devices ?? Array.Empty<CorsairDeviceDto>(),
                 Hubs = list.ToArray(),
             }, AppJsonContext.Default.CorsairStateResponse);
-        });
+        }).SupportView();
 
         // POST /devices/corsair/rescan {hubId?} - re-detect a hub's chain (all hubs
         // when hubId is omitted). 202 queued, 404 unknown hub, 409 not connected or
@@ -67,7 +68,7 @@ public static partial class DevicesRoutes
             return accepted
                 ? Results.Json(new CorsairRescanResponse { Accepted = true }, AppJsonContext.Default.CorsairRescanResponse, statusCode: StatusCodes.Status202Accepted)
                 : Results.Json(ApiResponse.Fail("hub not connected or already re-detecting"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
-        });
+        }).SupportChange();
     }
 
     private static CorsairHubDto ToDto(CorsairLinkHub hub)

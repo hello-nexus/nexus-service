@@ -42,7 +42,7 @@ public static class OverlayRoutes
             };
             state.Assignments.AddRange(DisplayRoutes.ComposeAssignments(registry, topology, streams));
             return Results.Json(state, AppJsonContext.Default.OverlayStateResponse);
-        });
+        }).SupportNever();
 
         // The Windows host numbers monitors in EnumDisplayMonitors order; only it can map the legacy
         // Overlay.Monitor index to a display id. Posted at boot and on every display change.
@@ -53,6 +53,6 @@ public static class OverlayRoutes
             map.Set(body.Monitors ?? new List<OverlayMonitorDto>());
             migration.Run();
             return Results.Ok(ApiResponse.Ok("ok"));
-        });
+        }).SupportNever();
     }
 }

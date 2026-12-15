@@ -189,7 +189,7 @@ public static class Slv3LcdRoutes
                 });
             }
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
-        });
+        }).SupportView();
 
         app.MapPost("/devices/lianli-wireless/screen/settings", (Slv3LcdSettingsRequest body, Slv3LcdHub hub, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
@@ -234,7 +234,7 @@ public static class Slv3LcdRoutes
             if (body.Rotation.HasValue) screenRotation.NotifyScreenRotated(Slv3LcdScreens.PanelFamilyId, body.Serial);
 
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         // GetPosIndex answers 0 for every screen on this firmware, so the saved
         // list order is what lines the tile numbers up with the physical fans.
@@ -259,7 +259,7 @@ public static class Slv3LcdRoutes
             });
 
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/lianli-wireless/screen/content", (Slv3LcdContentRequest body, IConfigStore store) =>
         {
@@ -278,7 +278,7 @@ public static class Slv3LcdRoutes
             });
 
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportNever();
 
         app.MapPost("/devices/lianli-wireless/media/import", async (HttpContext ctx, Slv3LcdMediaLibrary library) =>
         {
@@ -339,7 +339,7 @@ public static class Slv3LcdRoutes
             {
                 try { File.Delete(tempPath); } catch { }
             }
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().SupportNever();
 
         app.MapGet("/devices/lianli-wireless/media", (Slv3LcdMediaLibrary library) =>
         {
@@ -349,7 +349,7 @@ public static class Slv3LcdRoutes
                 response.Items.Add(new Slv3LcdMediaDto { Id = item.Id, Name = item.Name, Kind = item.Kind });
             }
             return Results.Json(response, AppJsonContext.Default.Slv3LcdMediaListResponse);
-        });
+        }).SupportNever();
 
         // First-frame thumbnail; auth via ?token= (AllowQueryToken) so
         // an <img src> can load it without a header.
@@ -370,7 +370,7 @@ public static class Slv3LcdRoutes
                 // check and the read.
                 return Results.NotFound();
             }
-        }).AllowQueryToken();
+        }).AllowQueryToken().SupportNever();
 
         app.MapDelete("/devices/lianli-wireless/media/{id}", (string id, Slv3LcdMediaLibrary library) =>
         {
@@ -380,7 +380,7 @@ public static class Slv3LcdRoutes
             }
             library.DeleteItem(id);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportNever();
     }
 
     /// <summary>The first problem with a content request, or null when it is valid.</summary>

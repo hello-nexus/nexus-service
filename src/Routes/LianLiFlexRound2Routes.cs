@@ -8,6 +8,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Peripherals.LianLiFlex;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -56,7 +57,7 @@ public static partial class LianLiFlexRoutes
     private static void MapRound2Endpoints(WebApplication app)
     {
         app.MapGet("/devices/lianli-flex/sync", (FlexGroupLighting group) =>
-            Results.Json(SyncDto(group), AppJsonContext.Default.LianLiFlexSyncDto));
+            Results.Json(SyncDto(group), AppJsonContext.Default.LianLiFlexSyncDto)).SupportView();
 
         app.MapPut("/devices/lianli-flex/sync", (
             LianLiFlexSyncPatch body, FlexGroupLighting group, Nexus.Service.Sockets.MultiplexHub mux) =>
@@ -77,7 +78,7 @@ public static partial class LianLiFlexRoutes
             }
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 
     private static LianLiFlexModeDto SyncMode(LianLiFlexModeDto m)

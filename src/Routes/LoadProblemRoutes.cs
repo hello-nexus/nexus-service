@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -13,12 +14,12 @@ public static class LoadProblemRoutes
     {
         app.MapGet("/system/load-problems", () => Results.Json(
             new LoadProblemsResponse { Problems = LoadProblems.Snapshot() },
-            AppJsonContext.Default.LoadProblemsResponse));
+            AppJsonContext.Default.LoadProblemsResponse)).SupportView();
 
         app.MapDelete("/system/load-problems/{id}", (string id) =>
         {
             LoadProblems.Dismiss(id);
             return Results.Ok(ApiResponse.Ok());
-        });
+        }).SupportChange();
     }
 }

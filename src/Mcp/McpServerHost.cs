@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Auth;
 using Nexus.Service.Persistence;
 using Nexus.Service.Security;
 
@@ -134,9 +135,9 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             });
 
             app = builder.Build();
-            app.MapPost("/mcp", HandlePostAsync);
+            app.MapPost("/mcp", HandlePostAsync).SupportNever();
             app.MapMethods("/mcp", new[] { "GET", "DELETE" },
-                () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed));
+                () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed)).SupportNever();
 
             await app.StartAsync(ct).ConfigureAwait(false);
 

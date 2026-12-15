@@ -5,6 +5,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Focus;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sockets;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -28,7 +29,7 @@ public static class FocusRoutes
     public static void MapFocusEndpoints(this WebApplication app)
     {
         app.MapGet("/api/focus", (FocusModeState state, IConfigStore config) =>
-            BuildStatus(state, config));
+            BuildStatus(state, config)).SupportNever();
 
         app.MapPost("/api/focus/active", (SetFocusActiveBody body, FocusModeState state, IConfigStore config, MultiplexHub hub) =>
         {
@@ -46,7 +47,7 @@ public static class FocusRoutes
             }
             PanelTopics.BroadcastFocus(hub);
             return Results.Ok(BuildStatus(state, config));
-        });
+        }).SupportNever();
 
         app.MapPost("/api/focus/modes", (CreateFocusModeBody body, FocusModeState state, IConfigStore config, MultiplexHub hub) =>
         {
@@ -72,7 +73,7 @@ public static class FocusRoutes
 
             PanelTopics.BroadcastFocus(hub);
             return Results.Ok(BuildStatus(state, config));
-        });
+        }).SupportNever();
 
         app.MapPatch("/api/focus/modes/{id}", (string id, UpdateFocusModeBody body, FocusModeState state, IConfigStore config, MultiplexHub hub) =>
         {
@@ -99,7 +100,7 @@ public static class FocusRoutes
             state.ReapplyEffects();
             PanelTopics.BroadcastFocus(hub);
             return Results.Ok(BuildStatus(state, config));
-        });
+        }).SupportNever();
 
         app.MapDelete("/api/focus/modes/{id}", (string id, FocusModeState state, IConfigStore config, MultiplexHub hub) =>
         {
@@ -120,7 +121,7 @@ public static class FocusRoutes
             state.ReapplyEffects();
             PanelTopics.BroadcastFocus(hub);
             return Results.Ok(BuildStatus(state, config));
-        });
+        }).SupportNever();
 
         // Restores the stock pair, dropping user modes: "defaults" means the
         // list a fresh install has, not a merge.
@@ -131,7 +132,7 @@ public static class FocusRoutes
             state.ReapplyEffects();
             PanelTopics.BroadcastFocus(hub);
             return BuildStatus(state, config);
-        });
+        }).SupportNever();
 
         // Order is precedence: the first eligible mode wins when two triggers fire.
         app.MapPost("/api/focus/modes/order", (ReorderFocusModesBody body, FocusModeState state, IConfigStore config, MultiplexHub hub) =>
@@ -155,7 +156,7 @@ public static class FocusRoutes
             state.ReapplyEffects();
             PanelTopics.BroadcastFocus(hub);
             return BuildStatus(state, config);
-        });
+        }).SupportNever();
     }
 
     private static string Clean(string? value, int maxLength)

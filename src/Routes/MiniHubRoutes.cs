@@ -2,6 +2,7 @@ using System;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
 using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -32,7 +33,7 @@ public static partial class DevicesRoutes
             // flip the hub back to Software on the next curve write.
             hub.SetDesiredFanControlMode((byte)body.Mode);
             return Results.Ok(ApiResponse.Ok());
-        });
+        }).SupportChange();
     }
 }
 

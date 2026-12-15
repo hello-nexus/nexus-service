@@ -370,7 +370,7 @@ public static partial class DevicesRoutes
                 worker.ClearProgress();
                 worker.UploadGate.Release();
             }
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().SupportNever();
 
         // Selecting a picture streams it into the picture slot; a GIF the screen holds is picked by the source command alone, as in the screen's own software.
         app.MapPost("/devices/deepcool-mystique/media/{id}/show", async (string id, HttpContext ctx, IConfigStore store, MystiqueWorker worker) =>
@@ -444,13 +444,13 @@ public static partial class DevicesRoutes
                 worker.ClearProgress();
                 worker.UploadGate.Release();
             }
-        });
+        }).SupportNever();
 
         app.MapGet("/devices/deepcool-mystique/media/progress", (MystiqueWorker worker) =>
         {
             var (phase, percent) = worker.Progress;
             return Results.Json(new DeepCoolMystiqueProgressResponse { Phase = phase, Percent = percent }, AppJsonContext.Default.DeepCoolMystiqueProgressResponse);
-        });
+        }).SupportNever();
 
         app.MapDelete("/devices/deepcool-mystique/media/{id}", async (string id, HttpContext ctx, IConfigStore store, MystiqueWorker worker) =>
         {
@@ -462,7 +462,7 @@ public static partial class DevicesRoutes
             return removed < 0 ? MystiqueMediaFailure("The screen is busy")
                 : removed > 0 ? Results.Json(new DeepCoolMystiqueMediaResponse { Id = id }, AppJsonContext.Default.DeepCoolMystiqueMediaResponse)
                 : Results.NotFound();
-        });
+        }).SupportNever();
 
         // The screen's own format command, so unlike a single removal this erases the screen too.
         app.MapDelete("/devices/deepcool-mystique/media", async (HttpContext ctx, IConfigStore store, MystiqueWorker worker) =>
@@ -505,7 +505,7 @@ public static partial class DevicesRoutes
             {
                 worker.UploadGate.Release();
             }
-        });
+        }).SupportNever();
 
         app.MapGet("/devices/deepcool-mystique/media/{id}/source", (string id, IConfigStore store) =>
         {
@@ -521,7 +521,7 @@ public static partial class DevicesRoutes
             }
             var path = MystiqueSourcePath(item.Id, item.Ext);
             return Results.File(path, MediaKinds.ContentTypeFor(path));
-        }).AllowQueryToken();
+        }).AllowQueryToken().SupportNever();
 
         app.MapGet("/devices/deepcool-mystique/media/{id}/thumb", (string id) =>
         {
@@ -531,7 +531,7 @@ public static partial class DevicesRoutes
             }
             var path = Path.Combine(MystiqueMediaDir(), id + ".jpg");
             return File.Exists(path) ? Results.File(path, "image/jpeg") : Results.NotFound();
-        }).AllowQueryToken();
+        }).AllowQueryToken().SupportNever();
     }
 
     /// <summary>

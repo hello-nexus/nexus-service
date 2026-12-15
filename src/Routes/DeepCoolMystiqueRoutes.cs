@@ -7,6 +7,7 @@ using Nexus.Service.Peripherals.DeepCool;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sensors;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -19,7 +20,7 @@ public static partial class DevicesRoutes
             DeepCoolMystiqueSettings copy = new();
             store.Read(s => copy = s.Devices.DeepCoolMystique.Copy());
             return Results.Json(BuildMystiqueState(copy, worker.IsConnected, sensors, MystiqueSensors.FanNames(store, fans), fans), AppJsonContext.Default.DeepCoolMystiqueStateResponse);
-        });
+        }).SupportView();
 
         app.MapPut("/devices/deepcool-mystique/settings", (DeepCoolMystiqueSettingsRequest body, IConfigStore store, MystiqueWorker worker, ISensorProvider sensors, Nexus.Service.Cooling.IFanControlProvider? fans) =>
         {
@@ -74,7 +75,7 @@ public static partial class DevicesRoutes
             store.Update(s => ApplyMystiqueRequest(s.Devices.DeepCoolMystique, body));
             worker.RequestApply();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 
     /// <summary>

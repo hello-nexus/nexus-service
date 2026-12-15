@@ -62,14 +62,14 @@ internal static class DiagnosticsRoutes
                 Console.Error.WriteLine($"[diagnostics] open-logs failed: {ex.Message}");
                 return Results.Problem(ex.Message);
             }
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         app.MapPost("/diagnostics/client-mem", (ClientMemBody body) =>
         {
             var line = FormatClientMem(body);
             if (IsWarn(body)) ServiceLog.Warn(line); else ServiceLog.Info(line);
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
     }
 
     private static bool IsWarn(ClientMemBody b) =>

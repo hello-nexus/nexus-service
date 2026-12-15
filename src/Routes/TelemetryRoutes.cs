@@ -30,7 +30,7 @@ internal static class TelemetryRoutes
     {
         app.MapGet("/telemetry/consent", (IConfigStore store) =>
             Results.Ok(new TelemetryConsentDto { Enabled = store.Load().Telemetry.CollectAnonymousData }))
-            .LocalhostOnly();
+            .LocalhostOnly().SupportNever();
 
         app.MapPost("/telemetry/consent", (TelemetryConsentBody body, IConfigStore store, FleetEventService fleet) =>
         {
@@ -63,7 +63,7 @@ internal static class TelemetryRoutes
             {
                 Enabled = store.Load().Telemetry.CollectAnonymousData,
             });
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // Dashboard-only: the SPA reports which page is open; AppUsageTracker dedupes to once per page per UTC day and consent gates the capture.
         app.MapPost("/telemetry/page-viewed/{page}", (string page, AppUsageTracker usage) =>
@@ -72,7 +72,7 @@ internal static class TelemetryRoutes
                 return Results.Json(ApiResponse.Fail("invalid page"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             usage.NotePage(page);
             return Results.NoContent();
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 
         // nexus-web (dashboard and paired panels/phones) relays browser errors here; the same opt-out, scrubbing and caps as service errors apply.
         app.MapPost("/telemetry/client-errors", async (HttpContext ctx, ErrorReporter reporter) =>
@@ -112,7 +112,7 @@ internal static class TelemetryRoutes
                 reporter.ReportClient(e.Kind, e.Fingerprint, e.Type ?? "", e.Message ?? "", e.Stack ?? "", e.Context, Math.Clamp(e.Count, 1, ErrorReporter.MaxCount));
             }
             return Results.NoContent();
-        }).AllowPanel();
+        }).AllowPanel().SupportNever();
     }
 
     private static readonly System.Text.RegularExpressions.Regex PageSlug = new(

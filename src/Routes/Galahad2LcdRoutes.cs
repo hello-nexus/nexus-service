@@ -6,6 +6,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Peripherals.JpegPanels;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -38,7 +39,7 @@ public static partial class DevicesRoutes
                     Effects = effects,
                 },
                 AppJsonContext.Default.Galahad2LcdRingEffectResponse);
-        });
+        }).SupportView();
 
         // PUT /devices/lianli-galahad2-lcd/ring-effect - play one animation on the ring.
         app.MapPut("/devices/lianli-galahad2-lcd/ring-effect", (Galahad2LcdRingEffectRequest body, Galahad2LcdAio aio, IConfigStore store) =>
@@ -83,7 +84,7 @@ public static partial class DevicesRoutes
                 };
             });
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 }
 

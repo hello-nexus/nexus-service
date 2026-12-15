@@ -1,5 +1,6 @@
 using Nexus.Service.Devices;
 using Nexus.Service.Models.Devices;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -15,10 +16,10 @@ public static partial class DevicesRoutes
             Nexus.Service.Dev.DevSimEvents.Current?.ApplyDevices(devices);
 #endif
             return devices;
-        });
+        }).SupportView();
 
         // Raw USB device list - every device the OS reports, with full details
-        app.MapGet("/devices/usb/all", (DeviceManager dm) => dm.GetUsbDevices());
+        app.MapGet("/devices/usb/all", (DeviceManager dm) => dm.GetUsbDevices()).SupportView();
 
         // Toggle Nexus Control for one handler id. Off keeps the device detectable
         // (USB enumeration still sees it) but stops Nexus from claiming its port.
@@ -34,6 +35,6 @@ public static partial class DevicesRoutes
             // The flip can move the device's competing app on or off the conflict whitelist.
             Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub);
             return dm.GetAll();
-        });
+        }).SupportChange();
     }
 }

@@ -89,7 +89,7 @@ public static class DisplayRoutes
 #if DEV_TOOLS
         app.MapGet("/displays/dev/panel-variant", () => Results.Json(
             new DevPanelVariantDto { Variant = DevPanelVariantOverride.Variant, Options = Y70DisplayProtocol.DdcOnlyVariantKeys },
-            AppJsonContext.Default.DevPanelVariantDto)).LocalhostOnly();
+            AppJsonContext.Default.DevPanelVariantDto)).LocalhostOnly().SupportNever();
         app.MapPut("/displays/dev/panel-variant", (DevPanelVariantDto body) =>
         {
             var variant = body.Variant ?? "";
@@ -97,14 +97,14 @@ public static class DisplayRoutes
                 return Results.Json(ApiResponse.Fail("unknown variant"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             DevPanelVariantOverride.Variant = variant;
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly();
+        }).LocalhostOnly().SupportNever();
 #endif
         // Y70
         app.MapGet("/y70/rotation", (IY70Provider y) => new Y70RotationParams
         {
             Orientation = y.GetOrientation(),
             ForceOrientation = y.GetForceOrientation(),
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
         app.MapPost("/y70/rotation", (Y70RotationParams body, IY70Provider y) =>
         {
             var changed = false;
@@ -112,47 +112,47 @@ public static class DisplayRoutes
             if (body.ForceOrientation is not null) { y.SetForceOrientation(body.ForceOrientation.Value); changed = true; }
             if (changed) y.ApplyEffectiveOrientation();
             return ApiResponse.Ok();
-        }).AllowPanel();
-        app.MapGet("/y70/brightness", (IY70Provider y) => new Y70BrightnessResponse { Brightness = y.GetBrightness() }).AllowPanel();
+        }).AllowPanel().SupportChange();
+        app.MapGet("/y70/brightness", (IY70Provider y) => new Y70BrightnessResponse { Brightness = y.GetBrightness() }).AllowPanel().SupportView();
         app.MapPost("/y70/brightness", (Y70BrightnessParams body, IY70Provider y) =>
         {
             y.SetBrightness(body.Brightness);
             return new Y70BrightnessResponse { Brightness = body.Brightness };
-        }).AllowPanel();
-        app.MapGet("/y70/toggle", (IY70Provider y) => new Y70ToggleScreenResponse { Toggle = y.GetToggle() }).AllowPanel();
+        }).AllowPanel().SupportChange();
+        app.MapGet("/y70/toggle", (IY70Provider y) => new Y70ToggleScreenResponse { Toggle = y.GetToggle() }).AllowPanel().SupportView();
         app.MapPost("/y70/toggle", (Y70ToggleScreenParams body, IY70Provider y) =>
         {
             y.SetToggle(body.Toggle);
             return new Y70BrightnessResponse { Brightness = 20 };
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
         // Stored only: the store change nudges nexus-overlay, which rebuilds
         // the panel kiosk when /overlay/state reports a different value.
         app.MapGet("/y70/compatibility-rendering", (IConfigStore store) => new Y70CompatibilityRenderingParams
         {
             Enabled = store.Load().Y70.CompatibilityRendering,
             Supported = OperatingSystem.IsWindows(),
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
         app.MapPost("/y70/compatibility-rendering", (Y70CompatibilityRenderingParams body, IConfigStore store) =>
         {
             store.Update(s => s.Y70.CompatibilityRendering = body.Enabled);
             return ApiResponse.Ok();
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
         app.MapGet("/y70/keep-cursor-off", (IConfigStore store) => new Y70KeepCursorOffParams
         {
             Enabled = store.Load().Y70.KeepCursorOff,
             Supported = OperatingSystem.IsWindows(),
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
         app.MapPost("/y70/keep-cursor-off", (Y70KeepCursorOffParams body, IConfigStore store) =>
         {
             store.Update(s => s.Y70.KeepCursorOff = body.Enabled);
             return ApiResponse.Ok();
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         // Q-series (Q60/Q80) - 180 degree flip only, no landscape.
         app.MapGet("/qseries/rotation", (IConfigStore store) => new QSeriesRotationParams
         {
             Orientation = store.Load().QSeries.Orientation,
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
         app.MapPost("/qseries/rotation", (QSeriesRotationParams body, IConfigStore store, IServiceProvider sp) =>
         {
             if (body.Orientation is null)
@@ -164,7 +164,7 @@ public static class DisplayRoutes
             // null off Windows; the setting still persists there.
             sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>()?.AnnounceDisplayChange();
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         app.MapGet("/qseries/display", (IConfigStore store) =>
         {
@@ -176,7 +176,7 @@ public static class DisplayRoutes
                 SleepWithHost = qseries.SleepWithHost,
                 SleepWhenLocked = qseries.SleepWhenLocked,
             };
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
         app.MapPost("/qseries/display", (QSeriesDisplayParams body, IConfigStore store, IServiceProvider sp) =>
         {
             if (body.Brightness is int brightness && (brightness < 0 || brightness > 100))
@@ -196,7 +196,7 @@ public static class DisplayRoutes
             });
             sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>()?.AnnounceDisplayChange();
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         // Panel link health: no panel on USB, on USB but its adbd is not
         // answering, or recovery blocked until the host restarts.
@@ -207,7 +207,7 @@ public static class DisplayRoutes
             // with no panel attached, and the UI must not read it as one.
             return watcher?.GetLinkStatus()
                 ?? new QSeriesLinkStatus { Error = true, Msg = "q-series watcher unavailable" };
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         // Runs the USB reset now instead of on the recovery cadence. Fire and
         // forget: the reset happens on the tick thread that owns the transport,
@@ -221,7 +221,7 @@ public static class DisplayRoutes
             return watcher.RequestLinkRepair()
                 ? Results.Ok(ApiResponse.Ok())
                 : Results.Ok(ApiResponse.Fail("a repair is already in flight"));
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         // System monitors (external DDC/CI + internal panels)
         app.MapGet("/displays", (DisplayBrightnessController d, DisplayTopologyService topology) =>
@@ -232,10 +232,10 @@ public static class DisplayRoutes
                 if (topology.DevicePanelNameFor(display.Id) is { } deviceName) display.Name = deviceName;
             }
             return list;
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         // OS monitor topology (positions, modes, scale) merged with panel state.
-        app.MapGet("/displays/topology", (DisplayTopologyService topology) => topology.GetTopology()).AllowPanel();
+        app.MapGet("/displays/topology", (DisplayTopologyService topology) => topology.GetTopology()).AllowPanel().SupportView();
 
         // displayId -> panelDeviceId bindings; the overlay reconciles its
         // kiosk windows against this on every prefs poll / push.
@@ -246,7 +246,7 @@ public static class DisplayRoutes
             var response = new DisplayAssignmentsResponse { PanelBackdrop = registry.GetY70Backdrop() };
             response.Assignments.AddRange(ComposeAssignments(registry, topology, streams));
             return Results.Json(response, AppJsonContext.Default.DisplayAssignmentsResponse);
-        });
+        }).SupportView();
 
         // Promote a monitor to a Nexus panel: allocates the panel device
         // record that becomes the kiosk's identity (/panel/{recordId}).
@@ -287,7 +287,7 @@ public static class DisplayRoutes
             PanelTopics.BroadcastPanelDevice(hub, record.Id);
             PanelTopics.BroadcastDisplays(hub);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
-        });
+        }).SupportChange();
 
         // Turn the panel OFF: the record (layout/theme/settings) persists so
         // turning it back on restores the panel exactly; assignments stop
@@ -309,7 +309,7 @@ public static class DisplayRoutes
             PanelTopics.BroadcastPanelDevice(hub, record.Id);
             PanelTopics.BroadcastDisplays(hub);
             return Results.Ok(ApiResponse.Ok("panel turned off"));
-        });
+        }).SupportChange();
 
         // Rotate any monitor by stable display id (promoted-panel settings).
         // Windows runs it through the user-session helper, macOS through the
@@ -344,14 +344,14 @@ public static class DisplayRoutes
                 PanelTopics.BroadcastPanelDevice(hub, record.Id);
             }
             return Results.Ok(ApiResponse.Ok("rotated"));
-        });
+        }).SupportChange();
 
         // Flashes each listed display's label on the real screen for a few seconds, panel or not.
         app.MapPost("/displays/identify", (IdentifyDisplaysBody body, DisplayIdentifyService identify) =>
         {
             identify.Begin(body.Displays);
             return Results.NoContent();
-        });
+        }).SupportChange();
 
         // The macOS overlay helper reports whether its touchscreen event tap is
         // live; a refused tap (no Privacy grant) surfaces as a panel warning.
@@ -374,7 +374,7 @@ public static class DisplayRoutes
                     PanelTopics.BroadcastPanelDevice(hub, record.Id);
             }
             return Results.Ok(ApiResponse.Ok());
-        });
+        }).SupportChange();
 
         // Opens System Settings on the Privacy page that holds the touch
         // router's grant ("Device Control and Data Access" on macOS 26+).
@@ -395,7 +395,7 @@ public static class DisplayRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail($"could not open System Settings: {ex.Message}"));
             }
-        });
+        }).SupportNever();
 
         // Per-display DDC/CI opt-out. Off means Nexus sends this monitor no
         // DDC at all - the capability probe included - which is the escape
@@ -412,7 +412,7 @@ public static class DisplayRoutes
             }
             PanelTopics.BroadcastDisplays(hub);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapGet("/displays/{id}/brightness", (string id, DisplayBrightnessController d) =>
         {
@@ -427,7 +427,7 @@ public static class DisplayRoutes
                     Status = DisplayBrightnessWriteStatuses.Applied,
                 })
                 : Results.NotFound();
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         app.MapPost("/displays/{id}/brightness", async (
             string id,
@@ -439,7 +439,7 @@ public static class DisplayRoutes
             return result.Status == DisplayBrightnessWriteStatuses.Applied
                 ? Results.Ok(result)
                 : Results.BadRequest(result);
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         // Corsair Xeneon Edge native settings (brightness/backlight/contrast/
         // RGB) over its vendor HID channel. Replaces the generic DDC path
@@ -479,7 +479,7 @@ public static class DisplayRoutes
             registry.UpdateXeneonEdgeSettings(id, dto);
             PanelTopics.BroadcastPanelDevice(hub, record.Id);
             return Results.Json(dto, AppJsonContext.Default.XeneonEdgeSettingsDto);
-        }).AllowPanel();
+        }).AllowPanel().SupportView();
 
         app.MapPost("/displays/{id}/xeneon-settings", async (
             string id,
@@ -564,7 +564,7 @@ public static class DisplayRoutes
             registry.UpdateXeneonEdgeSettings(id, applied);
             PanelTopics.BroadcastPanelDevice(hub, record.Id);
             return Results.Json(applied, AppJsonContext.Default.XeneonEdgeSettingsDto);
-        }).AllowPanel();
+        }).AllowPanel().SupportChange();
 
         // Touch-mapping guard: runs a detect-and-repair pass synchronously.
         // Also the manual entry point the auto-repair guard's background
@@ -584,7 +584,7 @@ public static class DisplayRoutes
             return Results.Json(
                 new TouchMappingRepairResponse { Status = status, Detail = outcome.Detail },
                 AppJsonContext.Default.TouchMappingRepairResponse);
-        });
+        }).SupportChange();
 
         // Manual fallback: launches the OS wizard (Control Panel > Tablet PC
         // Settings > Setup, now only reachable via MultiDigiMon.exe -touch on
@@ -646,7 +646,7 @@ public static class DisplayRoutes
 #else
             return Results.UnprocessableEntity(ApiResponse.Fail("touch setup is only available on Windows"));
 #endif
-        });
+        }).SupportNever();
     }
 }
 

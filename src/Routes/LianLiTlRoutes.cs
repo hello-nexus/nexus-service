@@ -5,6 +5,7 @@ using Nexus.Service.Peripherals.LianLiTl;
 using Nexus.Service.Models;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -70,7 +71,7 @@ public static partial class DevicesRoutes
             return Results.Json(
                 new LianLiTlStateResponse { IsConnected = hub.IsConnected, Fans = fans },
                 AppJsonContext.Default.LianLiTlStateResponse);
-        });
+        }).SupportView();
 
         // GET /devices/lianli-tl/lighting - saved look plus the modes this controller renders.
         app.MapGet("/devices/lianli-tl/lighting", (IConfigStore store, TlFanHub tlHub, Nexus.Service.Lighting.Zones.ZoneTopology topology) =>
@@ -98,7 +99,7 @@ public static partial class DevicesRoutes
                     topology, "", Nexus.Service.Peripherals.LianLiTl.TlFanProtocol.LedsPerFan,
                     Nexus.Service.Lighting.TlArgbSyncSizer.LongestPortFans(tlHub.Snapshot.PortFanCounts)),
             }, AppJsonContext.Default.LianLiTlLightingResponse);
-        });
+        }).SupportView();
 
         // PUT /devices/lianli-tl/lighting - patch the look; the writer commits it.
         app.MapPut("/devices/lianli-tl/lighting", (
@@ -176,7 +177,7 @@ public static partial class DevicesRoutes
                 Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
     }
 }
 

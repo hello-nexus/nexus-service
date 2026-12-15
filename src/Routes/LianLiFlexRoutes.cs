@@ -10,6 +10,7 @@ using Nexus.Service.Peripherals.LianLiFlex;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -157,10 +158,10 @@ public static partial class LianLiFlexRoutes
         MapRound2Endpoints(app);
 
         app.MapGet("/devices/lianli-flex/state", (FlexHub hub, FlexScreens screens, FlexLcdHub lcd, Slv3Hub radio, IConfigStore store, Nexus.Service.Lighting.FlexLightingFrameWriter writer) =>
-            Results.Json(BuildState(hub, store.Load(), screens, writer.IsIdentifying, lcd, mac => RadioFanOf(radio, mac) is not null, mac => RadioFanOf(radio, mac)?.FanCount ?? 0), AppJsonContext.Default.LianLiFlexStateResponse));
+            Results.Json(BuildState(hub, store.Load(), screens, writer.IsIdentifying, lcd, mac => RadioFanOf(radio, mac) is not null, mac => RadioFanOf(radio, mac)?.FanCount ?? 0), AppJsonContext.Default.LianLiFlexStateResponse)).SupportView();
 
         app.MapGet("/devices/lianli-flex/lighting", (FlexHub hub, IConfigStore store) =>
-            Results.Json(BuildLighting(hub, store.Load()), AppJsonContext.Default.LianLiFlexLightingResponse));
+            Results.Json(BuildLighting(hub, store.Load()), AppJsonContext.Default.LianLiFlexLightingResponse)).SupportView();
 
         app.MapPut("/devices/lianli-flex/lighting/{mac}", (
             string mac, LianLiFlexChainLightingRequest body, FlexHub hub, IConfigStore store, Nexus.Service.Sockets.MultiplexHub mux) =>
@@ -200,7 +201,7 @@ public static partial class LianLiFlexRoutes
             });
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/lianli-flex/reset-lighting", (Slv3MacRequest body, FlexHub hub, IConfigStore store, Nexus.Service.Sockets.MultiplexHub mux) =>
         {
@@ -225,7 +226,7 @@ public static partial class LianLiFlexRoutes
             });
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/lianli-flex/restart-lcd", (Slv3MacRequest body, FlexScreens screens, FlexHub hub) =>
         {
@@ -242,7 +243,7 @@ public static partial class LianLiFlexRoutes
                 return Results.Json(ApiResponse.Fail("no screen to restart"), AppJsonContext.Default.ApiResponse, statusCode: 409);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/lianli-flex/identify", (Slv3MacRequest body, Nexus.Service.Lighting.FlexLightingFrameWriter writer, FlexHub hub, IConfigStore store) =>
         {
@@ -256,7 +257,7 @@ public static partial class LianLiFlexRoutes
             }
             writer.Identify(unit!.Mac);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapGet("/devices/lianli-flex/screens", (FlexHub hub, FlexLcdHub lcd, FlexScreens screens, IConfigStore store, StreamedPanelStore panelStore) =>
         {
@@ -299,7 +300,7 @@ public static partial class LianLiFlexRoutes
                 });
             }
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
-        });
+        }).SupportView();
 
         app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
@@ -361,7 +362,7 @@ public static partial class LianLiFlexRoutes
                 screenRotation.NotifyScreenRotated(FlexScreens.PanelFamilyId, body.Serial);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/lianli-flex/screens/order", (Slv3LcdOrderRequest body, FlexHub hub, FlexLcdHub lcd, IConfigStore store) =>
         {
@@ -382,7 +383,7 @@ public static partial class LianLiFlexRoutes
                 }
             });
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportChange();
 
         app.MapPost("/devices/lianli-flex/screen/content", (Slv3LcdContentRequest body, FlexHub hub, FlexLcdHub lcd, IConfigStore store) =>
         {
@@ -396,7 +397,7 @@ public static partial class LianLiFlexRoutes
             }
             store.Update(s => Slv3LcdRoutes.ApplyContent(ScreenOf(s.Devices, body.Serial), body));
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        });
+        }).SupportNever();
     }
 
     /// <summary>Why Identify is refused for a unit (404 unknown, 409 not ours or on the board input), or null when it may flash.</summary>

@@ -10,6 +10,7 @@ using Nexus.Service.Lighting.Scene;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -21,7 +22,7 @@ public static class CoolingLayoutRoutes
     public static void MapCoolingLayoutEndpoints(this WebApplication app)
     {
         app.MapGet("/cooling/layout", (LightingSceneStore scene) =>
-            Results.Json(ToResponse(scene.Cooling.Load()), AppJsonContext.Default.CoolingLayoutResponse));
+            Results.Json(ToResponse(scene.Cooling.Load()), AppJsonContext.Default.CoolingLayoutResponse)).SupportView();
 
         app.MapPut("/cooling/layout", async (HttpContext ctx, LightingSceneStore scene) =>
         {
@@ -44,7 +45,7 @@ public static class CoolingLayoutRoutes
                     ? Results.Json(new CoolingLayoutRevResponse { Rev = current.Rev }, AppJsonContext.Default.CoolingLayoutRevResponse)
                     : Results.Json(ToResponse(current), AppJsonContext.Default.CoolingLayoutResponse, statusCode: StatusCodes.Status409Conflict);
             }
-        });
+        }).SupportChange();
     }
 
     /// <summary>Pings the <c>cooling/layout</c> topic after every save.</summary>
