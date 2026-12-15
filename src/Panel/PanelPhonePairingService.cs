@@ -926,8 +926,8 @@ public sealed class PanelPhonePairingService
                 CreatedAt = now,
                 LastSeenAt = now,
                 ClaimedOverHttps = effectiveHttps,
-                AllowPower = preservedAllowPower ?? false,
-                AllowScreenCapture = preservedAllowScreenCapture ?? false,
+                AllowPower = preservedAllowPower ?? true,
+                AllowScreenCapture = preservedAllowScreenCapture ?? true,
             });
             NormalizeSessionList(s.Auth.PanelPhoneSessions, now);
         });
@@ -1202,6 +1202,90 @@ public sealed class PanelPhonePairingService
     {
         var auth = _store.Load().Auth;
         return auth?.RemoteControlEnabled ?? true;
+    }
+
+    /// <summary>
+    /// Whether Nexus is reachable from the local subnet on Windows networks
+    /// marked as Public. Defaults to <c>true</c> so existing installs upgrade
+    /// with it enabled.
+    /// </summary>
+    public bool GetPublicNetworkAllowed()
+    {
+        var auth = _store.Load().Auth;
+        return auth?.AllowPublicNetworkLocalSubnet ?? true;
+    }
+
+    /// <summary>
+    /// Test seam for applying the Windows Firewall rule change when
+    /// <see cref="UpdatePublicNetworkAllowed"/> is invoked.
+    /// </summary>
+    internal Func<bool, bool>? ApplyPublicNetworkFirewall { get; set; }
+
+    private readonly object _publicNetworkLock = new();
+
+    /// <summary>
+    /// Persists the Public-network setting and immediately updates the Windows
+    /// Firewall rules without a reinstall. Serialized so concurrent toggles
+    /// cannot interleave firewall mutations and settings persistence. Fails
+    /// closed on unsupported platforms (macOS/Linux) without mutating settings.
+    /// </summary>
+    public PublicNetworkStateResponse UpdatePublicNetworkAllowed(bool enabled)
+    {
+        lock (_publicNetworkLock)
+        {
+            var supported = OperatingSystem.IsWindows();
+            var previous = GetPublicNetworkAllowed();
+
+            if (!supported && ApplyPublicNetworkFirewall is null)
+            {
+                return new PublicNetworkStateResponse
+                {
+                    Enabled = previous,
+                    Supported = false,
+                    Applied = false,
+                    Error = "unsupported",
+                };
+            }
+
+            var applied = true;
+            if (ApplyPublicNetworkFirewall is not null)
+            {
+                applied = ApplyPublicNetworkFirewall(enabled);
+            }
+#if WINDOWS
+            else if (supported)
+            {
+                applied = Nexus.Service.Lifecycle.WindowsServiceInstaller.ApplyPublicNetworkSetting(
+                    enabled,
+                    Environment.ProcessPath,
+                    msg => Nexus.Service.Platform.ServiceLog.Warn($"[firewall] {msg}"));
+            }
+#endif
+
+            if (!applied)
+            {
+                return new PublicNetworkStateResponse
+                {
+                    Enabled = previous,
+                    Supported = supported,
+                    Applied = false,
+                    Error = "firewall-update-failed",
+                };
+            }
+
+            _store.Update(s =>
+            {
+                s.Auth ??= new AuthSettings();
+                s.Auth.AllowPublicNetworkLocalSubnet = enabled;
+            });
+
+            return new PublicNetworkStateResponse
+            {
+                Enabled = enabled,
+                Supported = supported,
+                Applied = true,
+            };
+        }
     }
 
     /// <summary>
@@ -2435,8 +2519,8 @@ public sealed class PanelPhonePairingService
                 CreatedAt = nowMs,
                 LastSeenAt = nowMs,
                 ClaimedOverHttps = claimedOverHttps,
-                AllowPower = false,
-                AllowScreenCapture = false,
+                AllowPower = true,
+                AllowScreenCapture = true,
             });
             NormalizeSessionList(s.Auth.PanelPhoneSessions, nowMs);
         });

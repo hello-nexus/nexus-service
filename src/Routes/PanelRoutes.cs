@@ -191,6 +191,43 @@ public static class PanelRoutes
                 AppJsonContext.Default.RelayStateResponse);
         });
 
+        // Windows Public-network firewall toggle (LocalSubnet-scoped when on,
+        // blocked on Public when off; Private and Domain always stay allowed).
+        // Loopback + desktop-token only; POST also requires machine control
+        // (.RequireAdmin()) so non-admin secondary sessions cannot mutate host
+        // firewall rules.
+        app.MapGet("/panel/phone/public-network", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            return Results.Json(
+                new PublicNetworkStateResponse
+                {
+                    Enabled = pairing.GetPublicNetworkAllowed(),
+                    Supported = OperatingSystem.IsWindows(),
+                    Applied = true,
+                },
+                AppJsonContext.Default.PublicNetworkStateResponse);
+        }).LocalhostOnly();
+
+        app.MapPost("/panel/phone/public-network", (PublicNetworkToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            var result = pairing.UpdatePublicNetworkAllowed(body.Enabled);
+            var statusCode = result.Applied
+                ? StatusCodes.Status200OK
+                : string.Equals(result.Error, "unsupported", StringComparison.Ordinal)
+                    ? StatusCodes.Status404NotFound
+                    : StatusCodes.Status500InternalServerError;
+            return Results.Json(
+                result,
+                AppJsonContext.Default.PublicNetworkStateResponse,
+                statusCode: statusCode);
+        }).LocalhostOnly().RequireAdmin();
+
         // Wi-Fi (mDNS) discoverability preference. Public read; desktop-token write.
         app.MapGet("/panel/phone/pair-broadcast", (PanelPhonePairingService pairing) =>
         {

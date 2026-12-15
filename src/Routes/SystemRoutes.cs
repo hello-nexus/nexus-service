@@ -305,8 +305,8 @@ public static class SystemRoutes
             .RequirePhonePermission(PhoneSessionPermission.ScreenCapture);
 
         // ── Power / session. All five are panel-reachable: the deck widget's
-        // power keys run on a paired panel session (new phone sessions must be
-        // explicitly granted Power permission per device on the PC). ──
+        // power keys run on a paired panel session (enabled by default; can be
+        // restricted per device on the PC). ──
         app.MapPost("/system/power/lock", (Nexus.Service.Actions.SystemActions actions) => actions.Lock() ? ApiResponse.Ok() : ApiResponse.Fail("lock failed"))
             .AllowPanel()
             .RequirePhonePermission(PhoneSessionPermission.Power);

@@ -57,10 +57,11 @@ public class H7M3NetworkAndPairingTests
     // ── H7: Firewall profile policy & upgrade repair ────────────────────
 
     [Fact]
-    public void FirewallRulePolicy_DropsPublicProfile()
+    public void FirewallRulePolicy_KeepsPrivateDomainAndScopesPublicToLocalSubnet()
     {
-        Assert.Equal("private,domain", FirewallRulePolicy.AllowedProfiles);
-        Assert.DoesNotContain("public", FirewallRulePolicy.AllowedProfiles, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("private,domain", FirewallRulePolicy.PrivateDomainProfiles);
+        Assert.Equal("public", FirewallRulePolicy.PublicProfile);
+        Assert.Equal("localsubnet", FirewallRulePolicy.PublicRemoteIp);
     }
 
     [Theory]
@@ -68,19 +69,122 @@ public class H7M3NetworkAndPairingTests
     [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|LPort=9443|Name=NexusService|")]
     // Windows omits |Profile=| entirely when a rule applies to all profiles (observed live on Windows 11).
     [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=9400|LPort=9443|LPort=9420|App=C:\\Program Files\\Nexus\\Nexus.exe|Name=NexusService|")]
-    public void FirewallRulePolicy_FlagsLegacyPublicRulesForUpgradeRepair(string legacyRule)
+    // Private+Domain only without the LocalSubnet Public rule also needs repair so Public stays reachable on LocalSubnet.
+    [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Domain|LPort=9400|LPort=9443|LPort=9420|App=C:\\Program Files\\Nexus\\Nexus.exe|Name=NexusService|")]
+    public void FirewallRulePolicy_FlagsLegacyOrIncompleteRulesForUpgradeRepair(string legacyRule)
     {
-        Assert.True(FirewallRulePolicy.NeedsProfileRepair(legacyRule));
+        Assert.True(FirewallRulePolicy.NeedsRepair(new[] { legacyRule }));
+    }
+
+    [Fact]
+    public void FirewallRulePolicy_AcceptsRepairedTwoRuleLayoutWithoutRepair()
+    {
+        var rules = new[]
+        {
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Domain|LPort=9400|LPort=9443|LPort=9420|App=C:\\Program Files\\Nexus\\Nexus.exe|Name=NexusService|",
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|RA4=LocalSubnet|RA6=LocalSubnet|LPort=9400|LPort=9443|LPort=9420|App=C:\\Program Files\\Nexus\\Nexus.exe|Name=NexusServicePublic|",
+        };
+        Assert.False(FirewallRulePolicy.NeedsRepair(rules));
     }
 
     [Theory]
-    [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Domain|LPort=9400|LPort=9443|LPort=9420|App=C:\\Program Files\\Nexus\\Nexus.exe|Name=NexusService|")]
-    [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|LPort=9443|Name=NexusService|")]
+    // Public rule missing RA6=LocalSubnet or missing LocalSubnet altogether must be repaired.
+    [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|RA4=LocalSubnet|LPort=9400|Name=NexusServicePublic|")]
+    [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|LPort=9400|Name=NexusServicePublic|")]
+    // Public rule with an extra off-subnet remote address must be repaired.
+    [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|RA4=LocalSubnet|RA6=LocalSubnet|RA4=0.0.0.0-255.255.255.255|Name=NexusServicePublic|")]
+    public void FirewallRulePolicy_FlagsUnscopedPublicRuleForRepair(string badPublicRule)
+    {
+        var rules = new[]
+        {
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Domain|LPort=9400|LPort=9443|LPort=9420|Name=NexusService|",
+            badPublicRule,
+        };
+        Assert.True(FirewallRulePolicy.NeedsRepair(rules));
+    }
+
+    [Theory]
     [InlineData("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|Name=Some Other App|")]
     [InlineData("")]
-    public void FirewallRulePolicy_LeavesRepairedAndForeignRulesAlone(string rule)
+    public void FirewallRulePolicy_LeavesForeignAndEmptyRuleSetsAlone(string rule)
     {
-        Assert.False(FirewallRulePolicy.NeedsProfileRepair(rule));
+        Assert.False(FirewallRulePolicy.NeedsRepair(new[] { rule }));
+    }
+
+    [Fact]
+    public void FirewallRulePolicy_WhenPublicDisabled_FlagsPublicRuleForRemovalAndAcceptsPrivateDomainOnly()
+    {
+        var mainOnly = new[]
+        {
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Domain|LPort=9400|LPort=9443|LPort=9420|Name=NexusService|",
+        };
+        var bothRules = new[]
+        {
+            mainOnly[0],
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|RA4=LocalSubnet|RA6=LocalSubnet|LPort=9400|LPort=9443|LPort=9420|Name=NexusServicePublic|",
+        };
+
+        Assert.False(FirewallRulePolicy.NeedsRepair(mainOnly, allowPublicLocalSubnet: false));
+        Assert.True(FirewallRulePolicy.NeedsRepair(bothRules, allowPublicLocalSubnet: false));
+        Assert.False(FirewallRulePolicy.NeedsMainRuleRepair(mainOnly));
+        Assert.False(FirewallRulePolicy.NeedsMainRuleRepair(bothRules));
+    }
+
+    [Fact]
+    public void FirewallRulePolicy_IgnoresOutboundRules()
+    {
+        var outboundOnly = new[]
+        {
+            "v2.33|Action=Allow|Active=TRUE|Dir=Out|Protocol=6|Profile=Public|LPort=9400|Name=NexusService|",
+        };
+        Assert.False(FirewallRulePolicy.NeedsRepair(outboundOnly, allowPublicLocalSubnet: true));
+        Assert.True(FirewallRulePolicy.NeedsMainRuleRepair(outboundOnly));
+    }
+
+    [Fact]
+    public void PublicNetworkSetting_OffWindowsWithoutSeam_FailsClosedWithoutMutatingSettings()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var pairing = NewPairing();
+        Assert.True(pairing.GetPublicNetworkAllowed());
+
+        var res = pairing.UpdatePublicNetworkAllowed(false);
+        Assert.False(res.Applied);
+        Assert.False(res.Supported);
+        Assert.Equal("unsupported", res.Error);
+        Assert.True(pairing.GetPublicNetworkAllowed());
+    }
+
+    [Fact]
+    public void PublicNetworkSetting_DefaultsOn_AppliesLiveAndRollsBackOnFirewallFailure()
+    {
+        var pairing = NewPairing();
+        var calls = new List<bool>();
+        pairing.ApplyPublicNetworkFirewall = allow =>
+        {
+            calls.Add(allow);
+            return true;
+        };
+
+        // Default ON for fresh and upgraded installs.
+        Assert.True(pairing.GetPublicNetworkAllowed());
+
+        // Turn OFF -> firewall applier runs immediately and setting persists.
+        var off = pairing.UpdatePublicNetworkAllowed(false);
+        Assert.True(off.Applied);
+        Assert.False(off.Enabled);
+        Assert.False(pairing.GetPublicNetworkAllowed());
+        Assert.Equal(new[] { false }, calls);
+
+        // Simulated firewall failure when turning back ON -> setting stays OFF.
+        pairing.ApplyPublicNetworkFirewall = _ => false;
+        var failed = pairing.UpdatePublicNetworkAllowed(true);
+        Assert.False(failed.Applied);
+        Assert.False(failed.Enabled);
+        Assert.Equal("firewall-update-failed", failed.Error);
+        Assert.False(pairing.GetPublicNetworkAllowed());
     }
 
     // ── H7: Host header allowlist (DNS-rebinding defense) ───────────────
@@ -270,7 +374,7 @@ public class H7M3NetworkAndPairingTests
     // ── M3: Per-device Power & ScreenCapture permissions ────────────────
 
     [Fact]
-    public void NewPairedSession_StartsWithoutPowerOrScreenCapture_UntilEnabledPerDevice()
+    public void NewPairedSession_DefaultsPowerAndScreenCaptureOn_AndSupportsPerDeviceRevocation()
     {
         var pairing = NewPairing();
         pairing.ArmWifiPairing();
@@ -282,21 +386,22 @@ public class H7M3NetworkAndPairingTests
         Assert.Equal("approved", confirmed.Status);
 
         Assert.True(pairing.TryValidateSessionToken(confirmed.Token, lanHttps, out var sessionId));
-        Assert.False(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.Power));
-        Assert.False(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.ScreenCapture));
+        // Owner decision: newly paired phones keep power & screen capture ON by default.
+        Assert.True(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.Power));
+        Assert.True(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.ScreenCapture));
 
         var dto = Assert.Single(pairing.GetSessions(0).Sessions);
-        Assert.False(dto.AllowPower);
-        Assert.False(dto.AllowScreenCapture);
+        Assert.True(dto.AllowPower);
+        Assert.True(dto.AllowScreenCapture);
 
-        // Enable Power only: Power allowed, ScreenCapture still denied.
-        Assert.True(pairing.SetSessionPermissions(sessionId, allowPower: true, allowScreenCapture: null));
-        Assert.True(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.Power));
-        Assert.False(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.ScreenCapture));
-
-        // Enable ScreenCapture too.
-        Assert.True(pairing.SetSessionPermissions(sessionId, allowPower: null, allowScreenCapture: true));
+        // Revoking Power only denies Power while keeping ScreenCapture enabled.
+        Assert.True(pairing.SetSessionPermissions(sessionId, allowPower: false, allowScreenCapture: null));
+        Assert.False(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.Power));
         Assert.True(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.ScreenCapture));
+
+        // Revoking ScreenCapture too.
+        Assert.True(pairing.SetSessionPermissions(sessionId, allowPower: null, allowScreenCapture: false));
+        Assert.False(pairing.HasSessionPermission(sessionId, PhoneSessionPermission.ScreenCapture));
     }
 
     [Fact]
@@ -375,18 +480,18 @@ public class H7M3NetworkAndPairingTests
             return ctx.Response.StatusCode;
         }
 
-        // Denied by default over both LAN and relay.
-        Assert.Equal(403, await Invoke("/system/power/lock", PhoneSessionPermission.Power, viaRelay: false));
-        Assert.Equal(403, await Invoke("/system/power/lock", PhoneSessionPermission.Power, viaRelay: true));
-        Assert.Equal(403, await Invoke("/system/screen-capture", PhoneSessionPermission.ScreenCapture, viaRelay: false));
-        Assert.Equal(403, await Invoke("/system/screen-capture", PhoneSessionPermission.ScreenCapture, viaRelay: true));
-
-        // Granted per device -> 200 OK.
-        pairing.SetSessionPermissions(sessionId, allowPower: true, allowScreenCapture: true);
+        // Allowed by default over both LAN and relay.
         Assert.Equal(200, await Invoke("/system/power/lock", PhoneSessionPermission.Power, viaRelay: false));
         Assert.Equal(200, await Invoke("/system/power/lock", PhoneSessionPermission.Power, viaRelay: true));
         Assert.Equal(200, await Invoke("/system/screen-capture", PhoneSessionPermission.ScreenCapture, viaRelay: false));
         Assert.Equal(200, await Invoke("/system/screen-capture", PhoneSessionPermission.ScreenCapture, viaRelay: true));
+
+        // Revoked per device -> 403 Forbidden.
+        pairing.SetSessionPermissions(sessionId, allowPower: false, allowScreenCapture: false);
+        Assert.Equal(403, await Invoke("/system/power/lock", PhoneSessionPermission.Power, viaRelay: false));
+        Assert.Equal(403, await Invoke("/system/power/lock", PhoneSessionPermission.Power, viaRelay: true));
+        Assert.Equal(403, await Invoke("/system/screen-capture", PhoneSessionPermission.ScreenCapture, viaRelay: false));
+        Assert.Equal(403, await Invoke("/system/screen-capture", PhoneSessionPermission.ScreenCapture, viaRelay: true));
     }
 
     [Fact]
@@ -425,7 +530,7 @@ public class H7M3NetworkAndPairingTests
     [InlineData("v2.33|Action=Allow|Active=FALSE|Dir=In|Protocol=6|Profile=Public|Name=NexusService|", false)]
     public void FirewallRulePolicy_TokenParsing_HandlesMissingTrailingPipeAndPreservesBlockRules(string rule, bool expectedRepair)
     {
-        Assert.Equal(expectedRepair, FirewallRulePolicy.NeedsProfileRepair(rule));
+        Assert.Equal(expectedRepair, FirewallRulePolicy.NeedsRepair(new[] { rule }));
     }
 
     [Fact]
@@ -495,13 +600,15 @@ public class H7M3NetworkAndPairingTests
         Assert.True(pairing.TryValidateSessionToken(vDone.Token, victimCtx, out var victimSessionId));
         pairing.SetSessionPermissions(victimSessionId, allowPower: true, allowScreenCapture: true);
 
-        // Pair attacker device (unprivileged: AllowPower=false, AllowScreenCapture=false).
+        // Pair attacker device and explicitly restrict its permissions (AllowPower=false, AllowScreenCapture=false).
         var attackerTokenQr = ExtractPairToken(pairing.CreatePairQr().Url);
         var attackerCtx = MakeCtx("192.168.1.60", "192.168.1.10:9443", isHttps: true);
         var ac = pairing.Claim(attackerTokenQr, "attacker-dev", "Attacker", attackerCtx, supportsSasApproval: true);
         pairing.HostDecisionPairCode(ac.RequestId!, true);
         var aDone = pairing.ConfirmPairCode(ac.RequestId!, true, attackerCtx);
         var attackerSessionToken = aDone.Token!;
+        Assert.True(pairing.TryValidateSessionToken(attackerSessionToken, attackerCtx, out var attackerSessionId));
+        pairing.SetSessionPermissions(attackerSessionId, allowPower: false, allowScreenCapture: false);
 
         // Attacker attempts to claim a fresh QR while presenting its own valid
         // session token AND supplying victim's deviceId.

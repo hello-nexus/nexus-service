@@ -216,18 +216,6 @@ if (serviceMode && !testHost && OperatingSystem.IsWindows())
         singleInstance.Dispose();
         singleInstance = null;
     }
-#if WINDOWS
-    else
-    {
-        // Upgrade existing installs whose firewall rule still opens the Public
-        // profile. Runs only in the primary Windows Service instance after
-        // acquiring the singleton mutex so a secondary/temporary executable can
-        // never overwrite the installed service's firewall program= path.
-        Nexus.Service.Lifecycle.WindowsServiceInstaller.RepairFirewallRuleIfNeeded(
-            Environment.ProcessPath,
-            msg => Nexus.Service.Platform.ServiceLog.Warn($"[firewall] {msg}"));
-    }
-#endif
 }
 else if (!serviceMode && !testHost)
 {
@@ -593,6 +581,22 @@ if (!testHost)
 {
     Nexus.Service.Deck.DeckDefaultPresets.SeedOnce(
         app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+#if WINDOWS
+    if (serviceMode && singleInstance is not null)
+    {
+        // Upgrade existing installs whose firewall rules do not match the
+        // persisted AllowPublicNetworkLocalSubnet setting (default true).
+        // Runs only in the primary Windows Service instance after acquiring
+        // Global\NexusServiceMutex.
+        var allowPublicLocalSubnet = app.Services
+            .GetRequiredService<Nexus.Service.Persistence.IConfigStore>()
+            .Load().Auth?.AllowPublicNetworkLocalSubnet ?? true;
+        Nexus.Service.Lifecycle.WindowsServiceInstaller.RepairFirewallRuleIfNeeded(
+            allowPublicLocalSubnet,
+            Environment.ProcessPath,
+            msg => Nexus.Service.Platform.ServiceLog.Warn($"[firewall] {msg}"));
+    }
+#endif
 }
 
 if (!testHost)

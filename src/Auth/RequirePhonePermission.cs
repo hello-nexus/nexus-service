@@ -3,10 +3,9 @@ using Microsoft.AspNetCore.Builder;
 namespace Nexus.Service.Auth;
 
 /// <summary>
-/// High-impact capabilities on a paired phone session that start disabled on
-/// newly paired devices and must be explicitly enabled per device from the PC.
-/// Legacy sessions persisted before these flags existed keep them enabled so
-/// upgrades require no re-pairing or user action.
+/// High-impact capabilities on a paired phone session that default to enabled
+/// (<c>true</c>) for both newly paired and legacy sessions, and can be revoked
+/// per device from the PC via <c>POST /panel/phone/sessions/{id}/permissions</c>.
 /// </summary>
 public enum PhoneSessionPermission
 {

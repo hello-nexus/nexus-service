@@ -149,6 +149,19 @@ public sealed class RemoteControlToggleRequest
     public bool Enabled { get; set; }
 }
 
+public sealed class PublicNetworkStateResponse
+{
+    public bool Enabled { get; set; }
+    public bool Supported { get; set; }
+    public bool Applied { get; set; } = true;
+    public string? Error { get; set; }
+}
+
+public sealed class PublicNetworkToggleRequest
+{
+    public bool Enabled { get; set; }
+}
+
 /// <summary>Cloud-relay transport opt-in state (GET /panel/phone/relay).</summary>
 public sealed class RelayStateResponse
 {

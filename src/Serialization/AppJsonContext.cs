@@ -338,6 +338,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelStatusResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RemoteControlStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RemoteControlToggleRequest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PublicNetworkStateResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PublicNetworkToggleRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RelayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RelayToggleRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RelayHostHello))]

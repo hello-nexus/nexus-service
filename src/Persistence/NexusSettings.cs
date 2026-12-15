@@ -3352,6 +3352,14 @@ public sealed class AuthSettings
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     public string Token { get; set; } = "";
+    /// <summary>
+    /// Whether Nexus is reachable from the local subnet on Windows networks
+    /// marked as Public. True by default (existing installs upgrade with it on).
+    /// When true, Windows Firewall keeps Private+Domain unrestricted and adds a
+    /// LocalSubnet-scoped rule for Public; when false, the Public rule is removed.
+    /// </summary>
+    public bool AllowPublicNetworkLocalSubnet { get; set; } = true;
+
     public List<PanelPhoneSessionToken> PanelPhoneSessions { get; set; } = new();
     /// <summary>
     /// Master killswitch for the Pair Remote feature. When false, any
@@ -3561,17 +3569,17 @@ public sealed class PanelPhoneSessionToken
 
     /// <summary>
     /// Per-device permission for power actions (lock/sleep/shutdown/restart/logout).
-    /// Newly paired sessions start <c>false</c>; <c>null</c> means a legacy session
-    /// persisted before this field existed and is treated as allowed so upgrades
-    /// require no re-pairing or user action.
+    /// Defaults to <c>true</c> for newly paired sessions; <c>null</c> means a legacy
+    /// session persisted before this field existed and is also treated as allowed.
+    /// Can be revoked per device via <c>POST /panel/phone/sessions/{id}/permissions</c>.
     /// </summary>
     public bool? AllowPower { get; set; }
 
     /// <summary>
     /// Per-device permission for OS screen capture / screen record triggers.
-    /// Newly paired sessions start <c>false</c>; <c>null</c> means a legacy session
-    /// persisted before this field existed and is treated as allowed so upgrades
-    /// require no re-pairing or user action.
+    /// Defaults to <c>true</c> for newly paired sessions; <c>null</c> means a legacy
+    /// session persisted before this field existed and is also treated as allowed.
+    /// Can be revoked per device via <c>POST /panel/phone/sessions/{id}/permissions</c>.
     /// </summary>
     public bool? AllowScreenCapture { get; set; }
 
