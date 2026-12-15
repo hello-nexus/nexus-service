@@ -645,6 +645,26 @@ public sealed class RgbBridge : IDisposable
     }
 
     /// <summary>
+    /// Fast-teardown daemon stop for Windows service stop, tray quit in service mode, and OS shutdown.
+    /// Uses what remains of the teardown cap; falls back to an immediate kill only when too little
+    /// budget remains for a graceful exit plus its kill tail. Full release runs only when an uninstall
+    /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
+    /// without releasing other controllers.
+    /// </summary>
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
+        bool osShutdown,
+        TimeSpan elapsed,
+        Func<bool>? consumeReleaseMarker = null)
+    {
+        var cap = osShutdown
+            ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
+            : Lifecycle.HostShutdown.FastTeardownBudget;
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline);
+        var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
+        return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
+    }
+
+    /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the
     /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller
     /// that needs the devices dark awaits <see cref="BlackoutAsync"/> first.
