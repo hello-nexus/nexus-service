@@ -168,6 +168,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 return;
             }
         }
+        else if (!profile.HasDisplay)
+        {
+            ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}");
+            _appliedMode = ModeDefault;
+        }
         else
         {
             if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), display.Rotation, display.Brightness, _appliedCount)))
@@ -433,8 +438,13 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// </summary>
     private bool ApplyScreenMode(CancellationToken ct)
     {
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        if (!profile.HasDisplay)
+        {
+            return false;
+        }
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        if (profile.IsWhite)
         {
             return ApplyWhiteScreenMode(wanted, ct);
         }
@@ -717,8 +727,13 @@ public sealed class RyujinCoolingWorker : BackgroundService
     {
         // Taken before the settings are read: a request is noted after its setting is stored.
         bool requested = _hub.TakeBrightnessRequest();
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        if (!profile.HasDisplay)
+        {
+            return false;
+        }
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        if (profile.IsWhite)
         {
             ApplyWhiteBrightness(wanted, requested);
             return false;
@@ -787,6 +802,17 @@ public sealed class RyujinCoolingWorker : BackgroundService
     }
 
     private bool _skippedLogged;
+    private bool _ryujin2MismatchLogged;
+
+    internal static bool IsRyujin2HidInterface(HidDeviceInfo info)
+    {
+        if (info.UsagePage != RyujinCoolingProtocol.Ryujin2UsagePage || info.Usage != RyujinCoolingProtocol.Ryujin2Usage)
+        {
+            return false;
+        }
+        int mi = BulkPanels.DesktopModeExit.InterfaceOf(info.Path);
+        return mi < 0 || mi == RyujinCoolingProtocol.Ryujin2Interface;
+    }
 
     private IHidDevice? FindAndOpen(out int productId)
     {
@@ -795,9 +821,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
         foreach (int pid in RyujinCoolingProtocol.ProductIds)
         {
             HidDeviceInfo? best = null;
+            bool sawAny = false;
             foreach (var info in _hid.Find(RyujinCoolingProtocol.VendorId, pid))
             {
+                sawAny = true;
                 if (info.OutputReportByteLength < RyujinCoolingProtocol.ReportLength || info.InputReportByteLength <= 0)
+                {
+                    continue;
+                }
+                if (pid == RyujinCoolingProtocol.ProductIdRyujin2 && !IsRyujin2HidInterface(info))
                 {
                     continue;
                 }
@@ -808,6 +840,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             if (best is null)
             {
+                if (sawAny && pid == RyujinCoolingProtocol.ProductIdRyujin2 && !_ryujin2MismatchLogged)
+                {
+                    _ryujin2MismatchLogged = true;
+                    ServiceLog.Warn("[asus-ryujin-cooling] ROG Ryujin II HID collection MI_01 (up=FF72 u=00A1) not found; skipping");
+                }
                 continue;
             }
             if (opened is not null)
@@ -824,6 +861,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             if (opened is not null)
             {
                 productId = pid;
+                if (pid == RyujinCoolingProtocol.ProductIdRyujin2)
+                {
+                    _ryujin2MismatchLogged = false;
+                }
             }
         }
         return opened;

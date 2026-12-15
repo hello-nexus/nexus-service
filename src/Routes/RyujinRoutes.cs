@@ -151,9 +151,11 @@ public static partial class DevicesRoutes
 
     /// <summary>A pick is encoded for the attached model, so none can be taken without one.</summary>
     internal static IResult? RefuseMediaPick(RyujinCoolingHub hub) =>
-        hub.IsConnected
-            ? null
-            : Results.Json(ApiResponse.Fail(NoCoolerCode), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+        !hub.IsConnected
+            ? Results.Json(ApiResponse.Fail(NoCoolerCode), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict)
+            : !RyujinDisplayProfile.For(hub.ProductId).HasDisplay
+                ? Results.BadRequest(ApiResponse.Fail("this model's screen is not supported"))
+                : null;
 
     private const string ReasonWrongCooler = "wrongCooler";
     private const long RyujinMediaBodyLimit = 50L * 1024 * 1024;
@@ -192,6 +194,10 @@ public static partial class DevicesRoutes
     internal static string? ValidateRyujinDisplay(RyujinDisplayRequest body, RyujinDisplayProfile? profile = null)
     {
         profile ??= RyujinDisplayProfile.Extreme;
+        if (!profile.HasDisplay)
+        {
+            return "this model's screen is not supported";
+        }
         if (!profile.HasHardwareMonitor)
         {
             if (body.Rotation is not null || body.SensorCount is not null || body.Slots is not null)

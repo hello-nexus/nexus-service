@@ -53,6 +53,7 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public const string KeepaliveReason = "keepalive";
 
+    internal Action<string> Debug { get; set; } = ServiceLog.Debug;
     internal Action<string> Info { get; set; } = ServiceLog.Info;
     internal Action<string> Warn { get; set; } = ServiceLog.Warn;
 
@@ -318,6 +319,7 @@ public sealed class RyujinCoolingHub : IDisposable
     private bool FlushCore()
     {
         IHidDevice? device;
+        int productId;
         int pump;
         int fan;
         int? oldPump;
@@ -347,11 +349,12 @@ public sealed class RyujinCoolingHub : IDisposable
             oldFan = snap.FanDuty >= 0 ? snap.FanDuty : null;
             reason = _wantReason ?? KeepaliveReason;
             device = _device;
+            productId = _productId;
             _wantPump = null;
             _wantFan = null;
             _wantReason = null;
         }
-        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan)))
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan, productId)))
         {
             LastFailure = $"duty write failed (write error {device.LastWriteError})";
             lock (_stateLock)
@@ -371,6 +374,10 @@ public sealed class RyujinCoolingHub : IDisposable
         if (oldPump != pump || oldFan != fan)
         {
             Info($"[asus-ryujin-cooling] duty pump {Show(oldPump)} -> {pump}, fan {Show(oldFan)} -> {fan} ({reason})");
+        }
+        else if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
+        {
+            Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pump}% fan={fan}% ({reason})");
         }
         return true;
     }
@@ -513,7 +520,7 @@ public sealed class RyujinCoolingHub : IDisposable
                 }
                 continue;
             }
-            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan))
+            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan, _productId))
             {
                 bool first;
                 lock (_stateLock)
