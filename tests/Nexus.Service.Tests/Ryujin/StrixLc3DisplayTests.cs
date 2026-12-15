@@ -176,12 +176,56 @@ public class StrixLc3DisplayTests
         Assert.Contains(link.HidWrites, w => w[1] == 0x51 && w[2] == 0x11 && w[3] == 0x01);
     }
 
+    [Fact]
+    public void PlayDefault_ec11_acked_but_ec5d_timeout_does_not_mark_left_built_in()
+    {
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, dropCmd: 0x5D);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3)
+        {
+            ReplyTimeoutMs = 20,
+            NowClock = () => new DateTime(2026, 12, 15, 21, 38, 03),
+        };
+
+        var result = display.Upload(new byte[128], slot: 1, nexusStoredKb: 0, progress: null, CancellationToken.None);
+        Assert.False(result.Ok);
+        Assert.False(display.LeftBuiltIn);
+        Assert.Contains(link.HidWrites, w => w[1] == 0x11);
+        Assert.Contains(link.HidWrites, w => w[1] == 0x5D);
+    }
+
+    [Fact]
+    public void Cooling_provider_ignores_duty_writes_without_mutating_state_for_strix_lc3()
+    {
+        var hid = new RecordingHidDevice();
+        var hub = new RyujinCoolingHub();
+        hub.Attach(hid, RyujinCoolingProtocol.ProductIdStrixLc3);
+        var provider = new RyujinCoolingProvider(hub);
+
+        provider.SetFanSpeed(RyujinCoolingProtocol.ChannelPrefix + ":pump", 75);
+        provider.DriveFanSpeed(RyujinCoolingProtocol.ChannelPrefix + ":fan", 60);
+        Assert.True(hub.Flush());
+        Assert.Empty(hid.Writes);
+
+        // Switching to a cooling-capable model must not emit stale duties from the ignored writes.
+        hub.Detach();
+        hub.Attach(hid, RyujinCoolingProtocol.ProductId);
+        provider.ReassertControl();
+        Assert.True(hub.Flush());
+        Assert.Empty(hid.Writes);
+    }
+
     private sealed class FakeStrixLc3Link : IRyujinUploadLink
     {
         private readonly Queue<byte[]> _replies = new();
+        private readonly byte? _dropCmd;
         private byte _currentMode;
 
-        public FakeStrixLc3Link(byte initialMode) => _currentMode = initialMode;
+        public FakeStrixLc3Link(byte initialMode, byte? dropCmd = null)
+        {
+            _currentMode = initialMode;
+            _dropCmd = dropCmd;
+        }
 
         public List<byte[]> HidWrites { get; } = new();
         public List<byte[]> BulkChunks { get; } = new();
@@ -193,6 +237,10 @@ public class StrixLc3DisplayTests
         {
             HidWrites.Add(report.ToArray());
             byte cmd = report[1];
+            if (_dropCmd == cmd)
+            {
+                return true;
+            }
             switch (cmd)
             {
                 case 0xD0:
@@ -245,6 +293,25 @@ public class StrixLc3DisplayTests
         }
 
         public void Pause(int ms) { }
+    }
+
+    private sealed class RecordingHidDevice : IHidDevice
+    {
+        public List<byte[]> Writes { get; } = new();
+        public string Path => "fake://strix-lc3";
+        public string? Serial => "205C32573633";
+        public int VendorId => RyujinCoolingProtocol.VendorId;
+        public int ProductId => RyujinCoolingProtocol.ProductIdStrixLc3;
+        public int UsagePage => RyujinCoolingProtocol.Ryujin2UsagePage;
+        public int Usage => RyujinCoolingProtocol.Ryujin2Usage;
+        public int LastWriteError => 0;
+        public bool Write(ReadOnlySpan<byte> report) { Writes.Add(report.ToArray()); return true; }
+        public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public bool SetFeature(ReadOnlySpan<byte> report) => true;
+        public bool GetFeature(Span<byte> buffer) => false;
+        public bool GetInputReport(Span<byte> buffer) => false;
+        public bool SetOutputReport(ReadOnlySpan<byte> report) => true;
+        public void Dispose() { }
     }
 
     private sealed class NoOpHidDevice : IHidDevice

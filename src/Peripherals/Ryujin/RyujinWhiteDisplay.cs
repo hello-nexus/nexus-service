@@ -205,6 +205,7 @@ internal sealed class RyujinWhiteDisplay
     {
         Drain();
         _listAcked = false;
+        bool hasListFrame = Array.Exists(frames, f => f.Length > 1 && f[1] == 0x5D);
         foreach (var frame in frames)
         {
             if (!Send(frame))
@@ -217,7 +218,10 @@ internal sealed class RyujinWhiteDisplay
                 Fail($"EC {cmd:X2} for {what} got no reply");
                 return false;
             }
-            _listAcked = true;
+            if (!hasListFrame || cmd == 0x5D)
+            {
+                _listAcked = true;
+            }
         }
         _info($"[asus-ryujin-cooling] display mode set to {what}");
         return true;

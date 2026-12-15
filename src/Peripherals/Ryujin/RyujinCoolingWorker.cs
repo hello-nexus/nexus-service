@@ -257,15 +257,16 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             else if (!ok)
             {
+                string failure = profile.HasCooling ? _hub.LastFailure : "display status read (EC DC) failed";
                 long now = Environment.TickCount64;
                 if (failingSince < 0)
                 {
                     failingSince = now;
-                    ServiceLog.Warn($"[asus-ryujin-cooling] exchange failed: {_hub.LastFailure}");
+                    ServiceLog.Warn($"[asus-ryujin-cooling] exchange failed: {failure}");
                 }
                 if (SessionLost(failingSince, now, CoolerOnUsb()) is { } why)
                 {
-                    ServiceLog.Warn($"[asus-ryujin-cooling] session ends: {why}; last failure: {_hub.LastFailure}");
+                    ServiceLog.Warn($"[asus-ryujin-cooling] session ends: {why}; last failure: {failure}");
                     return;
                 }
             }

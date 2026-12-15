@@ -4,9 +4,8 @@ using Nexus.Service.Persistence;
 namespace Nexus.Service.Peripherals.Ryujin;
 
 /// <summary>
-/// What differs per model on the screen side: frame size, stored-file container, the bulk pipes the
-/// upload uses and whether the Extreme's hardware-monitor frames apply. Pump, fan and sensors are
-/// shared, so only display code reads this.
+/// Per-model capabilities and wire parameters: frame size, stored-file container, bulk pipes,
+/// hardware-monitor support, brightness support, and whether USB pump/fan cooling is present.
 /// </summary>
 internal sealed record RyujinDisplayProfile(
     string Key,
