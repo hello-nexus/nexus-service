@@ -301,11 +301,18 @@ public static class LightingRoutes
             }
             return ApiResponse.Ok();
         }).LocalhostOnly().SupportNever();
-        app.MapGet("/lighting/shaders/{name}", (string name, Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
+        app.MapGet("/lighting/shaders/{name}", (string name, HttpContext ctx, Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
         {
             name = name.ToLowerInvariant();
             if (ShaderLibrary.IsCustomKey(name))
             {
+                if (SupportSessionContext.TryGetPrincipal(ctx, out _))
+                {
+                    return Results.Json(
+                        ApiResponse.Fail("Custom shaders are not accessible in a support session."),
+                        AppJsonContext.Default.ApiResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
                 // Read through the store so the first request after a boot sees the persisted source.
                 var entry = custom.Get(name[ShaderLibrary.CustomPrefix.Length..]);
                 return entry is null
@@ -394,13 +401,20 @@ public static class LightingRoutes
         // Time-of-day cap on master brightness. Read live by every frame writer
         // through MasterBrightness.Effective, so a POST lands on the next push.
         // AllowPanel like the slider: a paired phone toggles it from bed.
-        app.MapGet("/lighting/brightness-schedule", (Nexus.Service.Persistence.IConfigStore store,
+        app.MapGet("/lighting/brightness-schedule", (HttpContext ctx, Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver) =>
-            BuildBrightnessScheduleBody(store.Load().Lighting.BrightnessSchedule ?? new(), sunResolver)).AllowPanel().SupportView();
-        app.MapPost("/lighting/brightness-schedule", (Models.Lighting.BrightnessScheduleBody body,
+            SupportResponseRedactor.Redact(ctx, BuildBrightnessScheduleBody(store.Load().Lighting.BrightnessSchedule ?? new(), sunResolver))).AllowPanel().SupportView();
+        app.MapPost("/lighting/brightness-schedule", (HttpContext ctx, Models.Lighting.BrightnessScheduleBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub,
             Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver) =>
         {
+            if (SupportSessionContext.TryGetPrincipal(ctx, out _) && body.LocationSpecified)
+            {
+                return Results.Json(
+                    ApiResponse.Fail("Location cannot be modified in a support session."),
+                    AppJsonContext.Default.ApiResponse,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
             // Below the editor's floor there is no curve to interpolate. Values
             // are clamped rather than refused so an out-of-range hand edit still
             // saves. One point per hour, the last sent winning, so the writers
@@ -500,7 +514,7 @@ public static class LightingRoutes
             }
             var saved = store.Load().Lighting.BrightnessSchedule;
             PanelTopics.BroadcastLighting(hub);
-            return Results.Ok(BuildBrightnessScheduleBody(saved, sunResolver, forceResolve: changed));
+            return Results.Ok(SupportResponseRedactor.Redact(ctx, BuildBrightnessScheduleBody(saved, sunResolver, forceResolve: changed)));
         }).AllowPanel().SupportChange();
         // Which devices follow the schedule, with the cap each wears now. A
         // device follows only once the user opted it in (the default is off);
@@ -751,7 +765,7 @@ public static class LightingRoutes
     private static void MapCustomEffects(WebApplication app)
     {
         app.MapGet("/lighting/custom-effects", (Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
-            Results.Json(custom.List().Select(ToResponse).ToList(), AppJsonContext.Default.ListCustomEffectResponse)).AllowPanel().SupportView();
+            Results.Json(custom.List().Select(ToResponse).ToList(), AppJsonContext.Default.ListCustomEffectResponse)).AllowPanel().SupportNever();
         app.MapPut("/lighting/custom-effects/{id}", (string id, Nexus.Service.Models.Lighting.CustomEffectPutBody? body,
             Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom,
             Nexus.Service.Lighting.CustomEffects.CustomFragCompiler compile,

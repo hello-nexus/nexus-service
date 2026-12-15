@@ -53,7 +53,13 @@ public sealed partial class ProfileManager : IDisposable
     private bool _bootSeedsDeferred;
     // True when profiles.json could not be opened: the list in memory is a rebuild, and writing it would replace a file never seen.
     private bool _manifestUnreadable;
+    // True when the current active profile was loaded via a support-session switch without applying Never-class categories (Device/Dashboard).
+    // Prevents subsequent flushes from overwriting the target profile's saved Never-class data on disk.
+    private bool _skipNeverCategoriesOnFlush;
     private JitteredPeriodicTimer? _flushTimer;
+
+    /// <summary>True when the most recent profile switch intentionally skipped Never-class categories (Device/Dashboard) for a support session.</summary>
+    public bool LastSwitchSkippedNeverClass { get; private set; }
 
     public event Action? OnProfileSwitched;
 
@@ -744,7 +750,7 @@ public sealed partial class ProfileManager : IDisposable
     internal static string FormatBootLine(string? name, string? id, int count, string lighting, string notes) =>
         $"[profiles] boot active={LogName(name)} ({id ?? "none"}) profiles={count} lighting={lighting}{notes}";
 
-    public void SwitchProfile(string profileId, string source = "unspecified")
+    public void SwitchProfile(string profileId, string source = "unspecified", bool applyNeverClassSettings = true)
     {
         lock (_lock)
         {
@@ -765,7 +771,9 @@ public sealed partial class ProfileManager : IDisposable
 
             var from = ActiveEntryForLog();
             FlushActiveProfile();
-            LoadProfileIntoSettings(profileId);
+            _skipNeverCategoriesOnFlush = !applyNeverClassSettings;
+            LastSwitchSkippedNeverClass = !applyNeverClassSettings;
+            LoadProfileIntoSettings(profileId, applyNeverClassSettings: applyNeverClassSettings);
 
             _manifest.ActiveProfileId = profileId;
             LogSwitch(from, entry, source);
@@ -1889,7 +1897,10 @@ public sealed partial class ProfileManager : IDisposable
         // stay in sync. No routing layer on load - whatever's on disk is
         // the truth for every profile.
         var settings = _store.Load();
-        if (settings.SharedCategories.Count > 0)
+        var sharedToPropagate = _skipNeverCategoriesOnFlush
+            ? settings.SharedCategories.Where(c => !ProfileSharing.SupportNeverCategories.Contains(c)).ToList()
+            : settings.SharedCategories;
+        if (sharedToPropagate.Count > 0)
         {
             foreach (var entry in _manifest.Profiles)
             {
@@ -1897,7 +1908,7 @@ public sealed partial class ProfileManager : IDisposable
                 {
                     continue;
                 }
-                UpdateProfileFile(entry.Id, settings.SharedCategories, settings);
+                UpdateProfileFile(entry.Id, sharedToPropagate, settings);
             }
         }
 
@@ -1958,11 +1969,16 @@ public sealed partial class ProfileManager : IDisposable
         // Eager-copy model: every profile's JSON holds the full state. Shared
         // sections happen to be identical across profiles because the flush +
         // propagate step keeps them in sync, but each file is a complete
-        // standalone snapshot.
-        UpdateProfileFile(profileId, ProfileSharing.All, _store.Load());
+        // standalone snapshot. When a support switch skipped Never-class
+        // categories, write only the loaded Change categories so we never
+        // overwrite the target profile's saved Device/Dashboard on disk.
+        var categories = _skipNeverCategoriesOnFlush
+            ? ProfileSharing.SupportChangeCategories
+            : ProfileSharing.All;
+        UpdateProfileFile(profileId, categories, _store.Load());
     }
 
-    private void LoadProfileIntoSettings(string profileId, NexusSettings? preRead = null)
+    private void LoadProfileIntoSettings(string profileId, NexusSettings? preRead = null, bool applyNeverClassSettings = true)
     {
         // Profile JSONs only carry per-profile data (Lighting, Cooling,
         // Device, Theme, Dashboard and Panels). Hardware-bound state (Y70,
@@ -2001,17 +2017,27 @@ public sealed partial class ProfileManager : IDisposable
             Nexus.Service.Lighting.LayoutRotationMigration.Apply(s.Lighting);
             Nexus.Service.Lighting.RemovedSyncModes.Apply(s.Lighting);
             Nexus.Service.Lighting.SimplePatternMigration.Apply(s.Lighting, shiftSlots: false);
-            s.Cooling = data.Cooling ?? new CoolingSettings();
+            if (applyNeverClassSettings)
+            {
+                s.Cooling = data.Cooling ?? new CoolingSettings();
+            }
+            else
+            {
+                ProfileSharing.ApplyCategory(s, data, ProfileSharing.Cooling);
+            }
 
             // Theme + Dashboard categories now live in dedicated top-level
             // blocks (Theme, Monitoring, Overlay, Panel.DashboardLayout +
             // Panel.DashboardGaugeGradient) - no
             // need to gate on `data.Ui` since that block is now reduced to
-            // residual flags. Always copy both categories.
+            // residual flags.
             ProfileSharing.ApplyCategory(s, data, ProfileSharing.Theme);
-            ProfileSharing.ApplyCategory(s, data, ProfileSharing.Dashboard);
-            Nexus.Service.Panel.DesktopWidgetsMigration.MarkLaterProfile(s, overlayWasMigrated);
-            ProfileSharing.ApplyCategory(s, data, ProfileSharing.Device);
+            if (applyNeverClassSettings)
+            {
+                ProfileSharing.ApplyCategory(s, data, ProfileSharing.Dashboard);
+                Nexus.Service.Panel.DesktopWidgetsMigration.MarkLaterProfile(s, overlayWasMigrated);
+                ProfileSharing.ApplyCategory(s, data, ProfileSharing.Device);
+            }
             // Panels copies looks onto the matching LIVE panel records only, never
             // adding or removing one, so the file's stripped entries cannot replace
             // identity or hardware settings. Before the layout migrations below, so
@@ -2023,12 +2049,15 @@ public sealed partial class ProfileManager : IDisposable
             // applied layout keeps resolving (idempotent).
             Nexus.Service.Widgets.AppPrefixMigration.Apply(s);
 
-            // Profile files never pass through JsonConfigStore.Migrate either
-            // (see the LayoutRotationMigration call above): a pre-v18 profile's
-            // Device category carries per-serial LegacyDeck/LegacyPresets, and
-            // its Dashboard category can carry deck widgets with inline
-            // config.deck. Idempotent - a no-op on an already-migrated profile.
-            Nexus.Service.Deck.DeckModesMigration.Apply(s);
+            if (applyNeverClassSettings)
+            {
+                // Profile files never pass through JsonConfigStore.Migrate either
+                // (see the LayoutRotationMigration call above): a pre-v18 profile's
+                // Device category carries per-serial LegacyDeck/LegacyPresets, and
+                // its Dashboard category can carry deck widgets with inline
+                // config.deck. Idempotent - a no-op on an already-migrated profile.
+                Nexus.Service.Deck.DeckModesMigration.Apply(s);
+            }
         });
         ProfileLoaded?.Invoke();
     }
@@ -2500,7 +2529,7 @@ public sealed partial class ProfileManager : IDisposable
     }
 
     /// <summary>Reset the per-profile (non-shared) categories on the named profile. Shared categories are identical across every profile under the eager-copy model and are NOT touched by this operation - if the user wants to reset a shared category they use the per-category reset on the Categories list, which clears it everywhere.</summary>
-    public void ResetProfile(string profileId)
+    public void ResetProfile(string profileId, IReadOnlySet<string>? excludedCategories = null)
     {
         var panelsReset = false;
         lock (_lock)
@@ -2515,7 +2544,8 @@ public sealed partial class ProfileManager : IDisposable
 
             var settings = _store.Load();
             var perProfileCats = ProfileSharing.All
-                .Where(c => !settings.SharedCategories.Contains(c))
+                .Where(c => !settings.SharedCategories.Contains(c)
+                    && (excludedCategories is null || !excludedCategories.Contains(c)))
                 .ToList();
 
             if (perProfileCats.Count == 0)

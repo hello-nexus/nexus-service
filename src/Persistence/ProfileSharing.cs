@@ -36,6 +36,19 @@ public static class ProfileSharing
         Lighting, Cooling, Theme, Dashboard, Device, Panels,
     };
 
+    /// <summary>Categories carrying Never-class personalization (Stream Deck bindings, keyboard macros/firmware lighting, desktop Deck layouts, conflict auto-kill).</summary>
+    public static readonly IReadOnlySet<string> SupportNeverCategories = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Device,
+        Dashboard,
+    };
+
+    /// <summary>Categories safe to switch or reset from a Remote Assist support session.</summary>
+    public static readonly IReadOnlyList<string> SupportChangeCategories = new[]
+    {
+        Lighting, Cooling, Theme, Panels,
+    };
+
     /// <summary>The recognized categories of <paramref name="ids"/> in <see cref="All"/> order. Dashboard writes Cooling fields, so it must follow Cooling whatever order the user shared them in.</summary>
     public static List<string> InAllOrder(IEnumerable<string> ids)
     {

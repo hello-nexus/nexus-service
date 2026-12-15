@@ -246,7 +246,7 @@ public static class DisplayRoutes
             var response = new DisplayAssignmentsResponse { PanelBackdrop = registry.GetY70Backdrop() };
             response.Assignments.AddRange(ComposeAssignments(registry, topology, streams));
             return Results.Json(response, AppJsonContext.Default.DisplayAssignmentsResponse);
-        }).SupportView();
+        }).SupportNever();
 
         // Promote a monitor to a Nexus panel: allocates the panel device
         // record that becomes the kiosk's identity (/panel/{recordId}).
@@ -287,7 +287,7 @@ public static class DisplayRoutes
             PanelTopics.BroadcastPanelDevice(hub, record.Id);
             PanelTopics.BroadcastDisplays(hub);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
-        }).SupportChange();
+        }).SupportNever();
 
         // Turn the panel OFF: the record (layout/theme/settings) persists so
         // turning it back on restores the panel exactly; assignments stop
@@ -309,7 +309,7 @@ public static class DisplayRoutes
             PanelTopics.BroadcastPanelDevice(hub, record.Id);
             PanelTopics.BroadcastDisplays(hub);
             return Results.Ok(ApiResponse.Ok("panel turned off"));
-        }).SupportChange();
+        }).SupportNever();
 
         // Rotate any monitor by stable display id (promoted-panel settings).
         // Windows runs it through the user-session helper, macOS through the
@@ -344,7 +344,7 @@ public static class DisplayRoutes
                 PanelTopics.BroadcastPanelDevice(hub, record.Id);
             }
             return Results.Ok(ApiResponse.Ok("rotated"));
-        }).SupportChange();
+        }).SupportNever();
 
         // Flashes each listed display's label on the real screen for a few seconds, panel or not.
         app.MapPost("/displays/identify", (IdentifyDisplaysBody body, DisplayIdentifyService identify) =>
@@ -374,7 +374,7 @@ public static class DisplayRoutes
                     PanelTopics.BroadcastPanelDevice(hub, record.Id);
             }
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        }).SupportNever();
 
         // Opens System Settings on the Privacy page that holds the touch
         // router's grant ("Device Control and Data Access" on macOS 26+).

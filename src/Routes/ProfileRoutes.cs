@@ -57,12 +57,7 @@ public static class ProfileRoutes
         {
             var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
             var list = BuildList(pm, assignments, isDesktop, store);
-            if (SupportSessionContext.TryGetPrincipal(ctx, out _))
-            {
-                list.ForAccountId = null;
-                list.LibraryDecisionAccountId = null;
-            }
-            return list;
+            return SupportResponseRedactor.Redact(ctx, list);
         }).SupportView();
 
         app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto()).SupportNever();
@@ -143,26 +138,27 @@ public static class ProfileRoutes
             }
         }).SupportChange();
 
-        app.MapPost("/profiles/{id}/switch", (string id, ProfileManager pm, IConfigStore store, MultiplexHub hub, ProfileSwitchGuard guard) =>
+        app.MapPost("/profiles/{id}/switch", (string id, HttpContext ctx, ProfileManager pm, IConfigStore store, MultiplexHub hub, ProfileSwitchGuard guard) =>
         {
             try
             {
+                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
                 // Before the guard: a hidden library must not even say whose profile an id is.
                 pm.EnsureNotHeld();
                 var decision = guard.Authorize(id);
                 if (!decision.Allowed)
                 {
                     return Results.Json(
-                        new ProfileAssignedToOtherResponse
+                        SupportResponseRedactor.Redact(ctx, new ProfileAssignedToOtherResponse
                         {
                             Error = true,
                             Msg = "profile_assigned_to_other",
                             AssignedTo = new AssignedToDto { UserId = decision.Owner!.UserId, DisplayName = decision.Owner.DisplayName },
-                        },
+                        }),
                         AppJsonContext.Default.ProfileAssignedToOtherResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
-                pm.SwitchProfile(id, "route");
+                pm.SwitchProfile(id, "route", applyNeverClassSettings: !isSupport);
                 var s = store.Load();
                 var prefs = new Preferences
                 {
@@ -190,7 +186,7 @@ public static class ProfileRoutes
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);
-                return Results.Ok(new SwitchProfileResponse { Switched = id, Prefs = prefs });
+                return Results.Ok(SupportResponseRedactor.Redact(ctx, new SwitchProfileResponse { Switched = id, Prefs = prefs }));
             }
             catch (KeyNotFoundException)
             {
@@ -471,10 +467,11 @@ public static class ProfileRoutes
         // Shared categories are untouched. If the named profile is the active
         // one, in-memory state is updated and a broadcast fires; otherwise the
         // reset only touches that profile's JSON on disk.
-        app.MapPost("/profiles/{id}/reset", (string id, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
+        app.MapPost("/profiles/{id}/reset", (string id, HttpContext ctx, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
         {
             try
             {
+                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
                 // A refused reset must not stop the engine first.
                 pm.EnsureNotHeld();
                 // Halt the live lighting engine when the reset clears in-memory
@@ -493,7 +490,7 @@ public static class ProfileRoutes
                     catch { }
                 }
                 var coolingShared = settings.SharedCategories.Contains(ProfileSharing.Cooling);
-                pm.ResetProfile(id);
+                pm.ResetProfile(id, excludedCategories: isSupport ? ProfileSharing.SupportNeverCategories : null);
                 // Re-engage engines from the freshly-defaulted settings so the
                 // "on by default" cooling preset + lighting sync mode run
                 // instead of leaving the engines idle.
@@ -526,12 +523,21 @@ public static class ProfileRoutes
         // redirected to the Primary's data and affects every profile. If the
         // category is per-profile, only the named profile's JSON is touched
         // (and in-memory state if the named profile is active).
-        app.MapPost("/profiles/{id}/reset/{category}", (string id, string category, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
+        app.MapPost("/profiles/{id}/reset/{category}", (string id, string category, HttpContext ctx, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
         {
             try
             {
                 pm.EnsureNotHeld();
                 var normalized = ProfileSharing.Normalize(category);
+                if (SupportSessionContext.TryGetPrincipal(ctx, out _)
+                    && normalized is not null
+                    && ProfileSharing.SupportNeverCategories.Contains(normalized))
+                {
+                    return Results.Json(
+                        ApiResponse.Fail("This category cannot be reset in a support session."),
+                        AppJsonContext.Default.ApiResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
                 var settings = store.Load();
                 var isActive = id == pm.GetManifest().ActiveProfileId;
                 // Capture the shared flag for the reset category BEFORE the
