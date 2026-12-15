@@ -25,14 +25,19 @@ internal sealed class SmbusHolderTracker
     internal SmbusHolderTracker(Func<long>? nowMs = null) =>
         _nowMs = nowMs ?? (() => Environment.TickCount64);
 
-    internal bool HasActive
+    internal bool TryDescribeActive(out string detail)
     {
-        get
+        lock (_gate)
         {
-            lock (_gate)
+            if (_active.Count == 0)
             {
-                return _active.Count > 0;
+                detail = "";
+                return false;
             }
+            var sb = new StringBuilder();
+            AppendActiveLocked(sb, _nowMs());
+            detail = sb.ToString();
+            return true;
         }
     }
 
@@ -135,27 +140,32 @@ internal sealed class SmbusHolderTracker
         return sb.ToString();
     }
 
+    private void AppendActiveLocked(StringBuilder sb, long now)
+    {
+        sb.Append("in-process active=");
+        for (var i = 0; i < _active.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append(", ");
+            }
+            var a = _active[i];
+            var heldMs = Math.Max(0, now - a.AcquiredAtMs);
+            sb.Append(a.User).Append(" (tid=").Append(a.ThreadId);
+            if (!string.IsNullOrEmpty(a.ThreadName))
+            {
+                sb.Append(" name=").Append(a.ThreadName);
+            }
+            sb.Append(" held=").Append(heldMs).Append("ms)");
+        }
+    }
+
     private string DescribeLocked(long now)
     {
         var sb = new StringBuilder();
         if (_active.Count > 0)
         {
-            sb.Append("in-process active=");
-            for (var i = 0; i < _active.Count; i++)
-            {
-                if (i > 0)
-                {
-                    sb.Append(", ");
-                }
-                var a = _active[i];
-                var heldMs = Math.Max(0, now - a.AcquiredAtMs);
-                sb.Append(a.User).Append(" (tid=").Append(a.ThreadId);
-                if (!string.IsNullOrEmpty(a.ThreadName))
-                {
-                    sb.Append(" name=").Append(a.ThreadName);
-                }
-                sb.Append(" held=").Append(heldMs).Append("ms)");
-            }
+            AppendActiveLocked(sb, now);
         }
         else
         {

@@ -118,21 +118,31 @@ public class SmbusHolderTrackerTests
     }
 
     [Fact]
-    public void HasActive_reflects_active_scopes_across_overlapping_enters_and_exits()
+    public void TryDescribeActive_reports_active_scopes_and_false_when_idle()
     {
-        var tracker = new SmbusHolderTracker(() => 1_000);
-        Assert.False(tracker.HasActive);
+        var now = 1_000L;
+        var tracker = new SmbusHolderTracker(() => Volatile.Read(ref now));
+        Assert.False(tracker.TryDescribeActive(out var idle));
+        Assert.Equal("", idle);
 
         using (tracker.Enter("lhm-open"))
         {
-            Assert.True(tracker.HasActive);
+            now = 1_150;
+            Assert.True(tracker.TryDescribeActive(out var single));
+            Assert.Contains("in-process active=lhm-open", single);
+            Assert.Contains("held=150ms", single);
+
             using (tracker.Enter("smbus-probe"))
             {
-                Assert.True(tracker.HasActive);
+                Assert.True(tracker.TryDescribeActive(out var nested));
+                Assert.Contains("lhm-open", nested);
+                Assert.Contains("smbus-probe", nested);
             }
-            Assert.True(tracker.HasActive);
+            Assert.True(tracker.TryDescribeActive(out var outer));
+            Assert.Contains("lhm-open", outer);
+            Assert.DoesNotContain("smbus-probe", outer);
         }
 
-        Assert.False(tracker.HasActive);
+        Assert.False(tracker.TryDescribeActive(out _));
     }
 }
