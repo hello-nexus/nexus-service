@@ -32,17 +32,20 @@ public sealed class UmbraConnectionWorker : BackgroundService
     private readonly HardwarePresence _presence;
     private readonly IConfigStore _store;
     private readonly FeatureGates _gates;
+    private readonly Action<string> _infoLog;
     // Set once a pillar was on during this connection, so HandBack only releases what Nexus may have touched.
     private bool _lightingTouched;
     private bool _coolingTouched;
     // True while the fan mode and duty are under Nexus: set by the connect-time apply, cleared on a Cooling switch-off.
     private bool _coolingApplied;
+    private string? _lastOpenFailure;
     // Released on a control change for this handler so a release stops the stream at once, not on the next poll.
     private readonly SemaphoreSlim _gateChanged = new(0);
 
-    public UmbraConnectionWorker(IHidEnumerator hid, UmbraHub hub, AsiahorseUmbraLightingDeviceProvider lighting, AsiahorseUmbraCoolingProvider cooling, DeviceControlGate gate, HardwarePresence presence, IConfigStore store, FeatureGates? gates = null)
+    public UmbraConnectionWorker(IHidEnumerator hid, UmbraHub hub, AsiahorseUmbraLightingDeviceProvider lighting, AsiahorseUmbraCoolingProvider cooling, DeviceControlGate gate, HardwarePresence presence, IConfigStore store, FeatureGates? gates = null, Action<string>? infoLog = null)
     {
         _gates = gates ?? FeatureGates.AllEnabled;
+        _infoLog = infoLog ?? ServiceLog.Info;
         _hid = hid;
         _hub = hub;
         _lighting = lighting;
@@ -65,20 +68,20 @@ public sealed class UmbraConnectionWorker : BackgroundService
         {
             try
             {
-                if (!_gate.IsEnabled(HandlerId) || !_presence.UsbPresent(UmbraProtocol.VendorId, UmbraProtocol.ProductId))
+                if (!_gate.IsEnabled(HandlerId) || !IsUsbPresent())
                 {
                     await WaitAsync(RetryMs(), stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
-                var device = FindAndOpen();
-                if (device is null)
+                var opened = FindAndOpen();
+                if (opened is null)
                 {
                     await WaitAsync(RetryMs(), stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
-                _hub.Attach(device);
+                _hub.Attach(opened.Value.Device, opened.Value.ProductId);
                 var started = false;
                 var reachable = true;
                 try
@@ -86,10 +89,9 @@ public sealed class UmbraConnectionWorker : BackgroundService
                     if (_hub.Connect())
                     {
                         started = true;
-                        ServiceLog.Info("[asiahorse-umbra] connected");
                         _coolingApplied = false;
                         HandBackStalePillars();
-                        if (_gates.Cooling)
+                        if (_gates.Cooling && _hub.SupportsCooling)
                         {
                             _coolingTouched = true;
                             _coolingApplied = true;
@@ -152,8 +154,13 @@ public sealed class UmbraConnectionWorker : BackgroundService
             {
                 failures = 0;
                 if (_gates.Lighting) _lightingTouched = true;
-                // Cooling off: no fan mode or duty writes. The switch-off edge hands the fans back to the PWM header; a later switch-on applies the persisted fan mode again.
-                if (!_gates.Cooling)
+                // Cooling off or unsupported: no fan mode or duty writes. The switch-off edge hands the fans back to the PWM header; a later switch-on applies the persisted fan mode again.
+                if (!_hub.SupportsCooling)
+                {
+                    _coolingApplied = false;
+                    _coolingTouched = false;
+                }
+                else if (!_gates.Cooling)
                 {
                     if (_coolingApplied)
                     {
@@ -211,7 +218,7 @@ public sealed class UmbraConnectionWorker : BackgroundService
             frames.AddRange(UmbraLightingPlan.Build(plan, _hub.Snapshot.Ports, master.Level, settings.Devices.LightingDevicePrefs, master.Scales));
         }
         // Fans stop following the software duty and go back to the PWM input header.
-        if (cooling && !ls.FanSyncMb)
+        if (cooling && _hub.SupportsCooling && !ls.FanSyncMb)
         {
             frames.Add(UmbraProtocol.EncodeFanSync(true));
         }
@@ -223,7 +230,7 @@ public sealed class UmbraConnectionWorker : BackgroundService
     {
         try
         {
-            if (!_hub.ReleaseWithHandBack(HandBackFrames(_lightingTouched || _gates.Lighting, _coolingTouched || _gates.Cooling)))
+            if (!_hub.ReleaseWithHandBack(HandBackFrames(_lightingTouched || _gates.Lighting, (_coolingTouched || _gates.Cooling) && _hub.SupportsCooling)))
             {
                 ServiceLog.Warn("[asiahorse-umbra] hand-back write failed; the next connect retries");
                 return false;
@@ -245,7 +252,7 @@ public sealed class UmbraConnectionWorker : BackgroundService
     internal void HandBackStalePillars()
     {
         var lighting = _lightingTouched && !_gates.Lighting;
-        var cooling = _coolingTouched && !_gates.Cooling;
+        var cooling = _coolingTouched && !_gates.Cooling && _hub.SupportsCooling;
         if (!lighting && !cooling)
         {
             return;
@@ -266,21 +273,63 @@ public sealed class UmbraConnectionWorker : BackgroundService
         }
     }
 
-    private IHidDevice? FindAndOpen()
+    private bool IsUsbPresent()
     {
-        HidDeviceInfo? best = null;
-        foreach (var info in _hid.Find(UmbraProtocol.VendorId, UmbraProtocol.ProductId))
+        foreach (var pid in UmbraProtocol.ProductIds)
         {
-            if (info.OutputReportByteLength < UmbraProtocol.FrameLength || info.InputReportByteLength <= 0)
+            if (_presence.UsbPresent(UmbraProtocol.VendorId, pid))
             {
-                continue;
-            }
-            if (best is null || info.InputReportByteLength > best.InputReportByteLength)
-            {
-                best = info;
+                return true;
             }
         }
+        return false;
+    }
+
+    private (IHidDevice Device, int ProductId)? FindAndOpen()
+    {
+        HidDeviceInfo? best = null;
+        List<string>? skipped = null;
+        foreach (var pid in UmbraProtocol.ProductIds)
+        {
+            foreach (var info in _hid.Find(UmbraProtocol.VendorId, pid))
+            {
+                if (info.OutputReportByteLength < UmbraProtocol.FrameLength || info.InputReportByteLength <= 0)
+                {
+                    skipped ??= new List<string>();
+                    skipped.Add($"pid=0x{info.ProductId:X4} in={info.InputReportByteLength} out={info.OutputReportByteLength}");
+                    continue;
+                }
+                if (best is null || info.InputReportByteLength > best.InputReportByteLength)
+                {
+                    best = info;
+                }
+            }
+        }
+        if (best is null)
+        {
+            var detail = skipped is not null ? string.Join(", ", skipped) : "candidates=none";
+            LogOpenFailure("find-hid", detail);
+            return null;
+        }
         // forInput=true for overlapped I/O so Read honors its timeout on Windows.
-        return best is null ? null : _hid.Open(best.Path, forInput: true);
+        var device = _hid.Open(best.Path, forInput: true);
+        if (device is null)
+        {
+            LogOpenFailure("open-hid", $"pid=0x{best.ProductId:X4} in={best.InputReportByteLength} out={best.OutputReportByteLength}");
+            return null;
+        }
+        _lastOpenFailure = null;
+        return (device, best.ProductId);
+    }
+
+    private void LogOpenFailure(string step, string detail)
+    {
+        var msg = $"[asiahorse-umbra] connect failed step={step} {detail}";
+        if (_lastOpenFailure == msg)
+        {
+            return;
+        }
+        _lastOpenFailure = msg;
+        _infoLog(msg);
     }
 }

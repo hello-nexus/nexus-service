@@ -207,14 +207,43 @@ public class ConflictExitRecoveryTickTests
     private sealed class FakeDetector : IConflictDetector
     {
         public IReadOnlyList<DetectedConflict> Conflicts = Array.Empty<DetectedConflict>();
+        public IReadOnlyList<DetectedConflict>? AllRunning;
         public bool IsAppRunning(string appId) => false;
         public IReadOnlyList<DetectedConflict> GetConflicts() => Conflicts;
+        public IReadOnlyList<DetectedConflict> GetAllRunning() => AllRunning ?? Conflicts;
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
     }
 
     private static readonly long Debounce = (long)ConflictExitTracker.Debounce.TotalMilliseconds;
 
     private static DetectedConflict App(string id) => new() { Id = id, DisplayName = id, Pid = 100 };
+
+    [Fact]
+    public void DroppingOutOfVisibleConflictsWhileStillRunning_DoesNotRestartDaemon()
+    {
+        var umbra = App("asiahorse-umbra");
+        var detector = new FakeDetector
+        {
+            Conflicts = new[] { umbra },
+            AllRunning = new[] { umbra },
+        };
+        var restarts = 0;
+        var recovery = new ConflictExitRecovery(detector, () => true, () => restarts++);
+
+        recovery.Tick(0);
+        // Hub unplugged: gone from GetConflicts, still running in GetAllRunning.
+        detector.Conflicts = Array.Empty<DetectedConflict>();
+        recovery.Tick(1_000);
+        recovery.Tick(1_000 + Debounce * 2);
+        Assert.Equal(0, restarts);
+
+        // Actual process exit still triggers recovery.
+        detector.AllRunning = Array.Empty<DetectedConflict>();
+        recovery.Tick(2_000 + Debounce * 2);
+        recovery.Tick(2_000 + Debounce * 3);
+        Assert.Equal(1, restarts);
+    }
 
     [Fact]
     public void AnExitWhileTheBridgeIsActiveRestartsTheDaemon()

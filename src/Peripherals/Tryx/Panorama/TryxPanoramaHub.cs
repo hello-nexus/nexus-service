@@ -85,6 +85,13 @@ public sealed class TryxPanoramaHub : IDisposable
         _overlay.Size = saved.OverlaySize;
         State.CurrentMedia = saved.CurrentMedia;
         State.CurrentMediaIsCustom = saved.CurrentMediaIsCustom;
+        _lastPresetMedia = saved.LastPresetMedia;
+        _lastCustomMedia = saved.LastCustomMedia;
+        if (saved.CurrentMedia.Length > 0)
+        {
+            if (saved.CurrentMediaIsCustom) _lastCustomMedia = saved.CurrentMedia;
+            else _lastPresetMedia = saved.CurrentMedia;
+        }
         _split = NormalizeSplit(saved.Split);
         ConfigureSplitShows(_split);
         _playMode = PlayModeFromName(saved.PlayMode);
@@ -452,6 +459,23 @@ public sealed class TryxPanoramaHub : IDisposable
 
     public bool IsConnected => _transport is { IsOpen: true };
 
+    private long _linkDroppedMs = long.MinValue;
+    private const long LinkDropGraceMs = 30_000;
+
+    /// <summary>The panel is connected, or its link has just dropped. The panel re-enumerates on its own and every write
+    /// reopens the link, so a panel in that gap is still there for a caller that is about to write; unlike a discovery
+    /// pass, asking costs no device I/O.</summary>
+    public bool PanelPresent
+    {
+        get
+        {
+            // Lock-free: the connect path holds _lock across discovery and writes, and this is only a hint.
+            if (Volatile.Read(ref _transport) is not null) return true;
+            var dropped = Interlocked.Read(ref _linkDroppedMs);
+            return dropped != long.MinValue && NowMs() - dropped < LinkDropGraceMs;
+        }
+    }
+
     public TryxOverlayConfig Overlay => _overlay;
 
     public TryxSlideshowConfig Slideshow => _slideshow.Config;
@@ -515,10 +539,19 @@ public sealed class TryxPanoramaHub : IDisposable
         => name.StartsWith("download_", StringComparison.Ordinal)
            && name.Length > 9 && char.IsAsciiDigit(name[9]);
 
+    // A built-in preset on screen holds the slideshow: it only moves on once a clip is picked. The one exception is
+    // the user turning the slideshow on while a preset shows, which starts the cycle on the next tick. Nothing else
+    // is stored: after a restart the saved current media says whether a preset is showing, and the kick is not.
+    private volatile bool _startFromPreset;
+
+    private bool PresetHoldsSlideshow => !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 && !_startFromPreset;
+
     public void SetSlideshow(TryxSlideshowConfig config)
     {
+        var wasEnabled = _slideshow.Config.Enabled;
         _slideshow.Configure(config, State.CurrentMedia, ListCustomMedia(), NowMs());
         var applied = _slideshow.Config;
+        _startFromPreset = applied.Enabled && !wasEnabled && !State.CurrentMediaIsCustom;
         if (applied.Enabled && State.CurrentMediaIsCustom) QueueDuration(State.CurrentMedia);
         _configStore.Update(s =>
         {
@@ -950,6 +983,10 @@ public sealed class TryxPanoramaHub : IDisposable
                 {
                     var t = _transportFactory(port);
                     _transport = t;
+                    // File-list versions count from zero on every transport, so what was tracked against the old
+                    // one means nothing now; until this connection's first report the saved record covers installs.
+                    _installedThisRun.Clear();
+                    _prunedCloudListVersion = 0;
                     State.Serial = port.Serial;
                     State.AdbSerial = port.AdbSerial;
                     State.PortName = port.PortName;
@@ -1039,6 +1076,7 @@ public sealed class TryxPanoramaHub : IDisposable
         lock (_deletedAtVersion) _deletedAtVersion.Clear();
         lock (_lock)
         {
+            if (_transport is not null) Interlocked.Exchange(ref _linkDroppedMs, NowMs());
             try { _transport?.Dispose(); } catch { /* best effort */ }
             _transport = null;
         }
@@ -1060,6 +1098,7 @@ public sealed class TryxPanoramaHub : IDisposable
             if (!_importInProgress)
             {
                 SendStateAll();
+                PruneInstalledCloudIds();
                 AdvanceSlideshowIfDue();
                 AdvanceSplitSlideshowIfDue();
             }
@@ -1095,12 +1134,15 @@ public sealed class TryxPanoramaHub : IDisposable
     private void AdvanceSlideshowIfDue()
     {
         if (!State.ScreenEnabled || _lockDimmed || FadeActive || _split.Enabled || _playMode != TryxRkProtocol.PlayModeSingle) return;
+        if (PresetHoldsSlideshow) return;
         var next = _slideshow.Tick(ListCustomMedia, NowMs());
         if (next is null) return;
         if (!SelectCustomMedia(next))
         {
             ServiceLog.Warn($"[tryx] slideshow: select {next} failed");
+            return;
         }
+        _startFromPreset = false;
     }
 
     // Runs on the heartbeat under _txGate. Both areas are ticked first and their picks go out as one
@@ -1175,6 +1217,7 @@ public sealed class TryxPanoramaHub : IDisposable
         lock (_txGate)
         {
             CancelFade();
+            var wasOn = State.ScreenEnabled;
             var ok = SendReliable(TryxRkProtocol.BuildConfig(Wire(enable), State.Brightness));
             if (ok)
             {
@@ -1183,6 +1226,21 @@ public sealed class TryxPanoramaHub : IDisposable
                 // The clip that comes back with the screen gets a full hold.
                 if (enable)
                 {
+                    // The panel drops its wallpaper while it is off, so the screen-on config alone brings it back
+                    // black. Select what was showing again, as a reconnect does, and push the overlay with it. A
+                    // screen that was already on has nothing to bring back.
+                    var reselect = !wasOn
+                        && (SplitActive || State.CurrentMedia.Length > 0)
+                        && !(State.CurrentMediaIsCustom && MediaListReceived && !AvailableCustomMediaFilenames.Contains(State.CurrentMedia));
+                    // The screen is on once the config went out; a refused select is logged, not reported as a failed toggle.
+                    if (reselect && !SendReliable(PresetFrame(State.CurrentMedia, Wire(true))))
+                    {
+                        ServiceLog.Warn($"[tryx] screen on: selecting {State.CurrentMedia} failed");
+                    }
+                    if (!wasOn && (OverlayActive || SplitActive))
+                    {
+                        SendOnly(OverlayFrame());
+                    }
                     _slideshow.Rearm(State.CurrentMedia, NowMs());
                     RearmSplitShows();
                 }
@@ -1237,6 +1295,8 @@ public sealed class TryxPanoramaHub : IDisposable
             {
                 State.CurrentMedia = wallpaperMedia;
                 State.CurrentMediaIsCustom = false;
+                RememberCurrent();
+                _startFromPreset = false;
                 _configStore.Update(s =>
                 {
                     s.Tryx.CurrentMedia = wallpaperMedia;
@@ -1727,6 +1787,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 State.CurrentMedia = deviceFileName;
                 State.CurrentMediaIsCustom = true;
                 State.ScreenEnabled = true;
+                RememberCurrent();
                 _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = true; });
                 return true;
             },
@@ -1890,6 +1951,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 return (false, InsufficientSpaceMsg);
             }
             if (!await InstallEncryptedPresetAsync(tmp, installName, wrappedKey, ct)) return (false, "install failed");
+            RecordInstalledThisRun(id, installName);
             _configStore.Update(s =>
             {
                 if (!s.Tryx.InstalledCloudIds.Contains(id)) s.Tryx.InstalledCloudIds.Add(id);
@@ -1909,14 +1971,48 @@ public sealed class TryxPanoramaHub : IDisposable
     /// <summary>Whether cloud material <paramref name="id"/> is on the panel. The panel is the
     /// source of truth when it has reported its media list (a "download_{id}." file); otherwise
     /// falls back to our persisted record, so a fresh install self-heals once the panel lists it.</summary>
-    public bool IsCloudInstalled(int id)
+    public bool IsCloudInstalled(int id) => CloudThemeFile(id) is not null;
+
+    /// <summary>The wallpaper file a cloud theme has on the panel, or null when it is not there. Once the panel has
+    /// reported its files they are the only truth; the saved record stands in only until then, with the usual name.</summary>
+    private string? CloudThemeFile(int id)
     {
         var prefix = $"download_{id}.";
         foreach (var name in AvailableMediaFilenames)
         {
-            if (name.StartsWith(prefix, StringComparison.Ordinal)) return true;
+            if (name.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                _installedThisRun.TryRemove(id, out _);
+                return name;
+            }
         }
-        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id);
+        // An install made this run is on the panel before any file report can show it. A report newer than the install
+        // that still lacks it means the theme is gone again (deleted, or a factory reset), so the panel's list rules.
+        if (_installedThisRun.TryGetValue(id, out var installed))
+        {
+            if ((_transport?.MediaListVersion ?? 0) <= installed.ListVersion) return installed.File;
+            _installedThisRun.TryRemove(id, out _);
+        }
+        if (MediaListReceived) return null;
+        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id) ? TryxRkProtocol.PresetMediaFile($"download_{id}") : null;
+    }
+
+    // Cloud themes installed since the service started, until a file report from the panel names them.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string File, int ListVersion)> _installedThisRun = new();
+
+    internal void RecordInstalledThisRun(int id, string file)
+        => _installedThisRun[id] = (file, _transport?.MediaListVersion ?? 0);
+
+    // Themes deleted on the panel, or lost to a factory reset, leave the saved record once a report shows them gone.
+    private int _prunedCloudListVersion;
+
+    private void PruneInstalledCloudIds()
+    {
+        var version = _transport?.MediaListVersion ?? 0;
+        if (version == 0 || version == _prunedCloudListVersion) return;
+        _prunedCloudListVersion = version;
+        var gone = _configStore.Load().Tryx.InstalledCloudIds.Where(id => CloudThemeFile(id) is null).ToList();
+        if (gone.Count > 0) _configStore.Update(s => s.Tryx.InstalledCloudIds.RemoveAll(id => gone.Contains(id)));
     }
 
     public Task<System.IO.Stream?> OpenCloudCoverAsync(int id, CancellationToken ct)
@@ -1985,6 +2081,8 @@ public sealed class TryxPanoramaHub : IDisposable
             if (!SendReliable(PresetFrame(deviceFileName, Wire(State.ScreenEnabled)))) return false;
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = false;
+            _startFromPreset = false;
+            RememberCurrent();
             _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = false; });
             _slideshow.Rearm(deviceFileName, NowMs());
         }
@@ -2194,11 +2292,85 @@ public sealed class TryxPanoramaHub : IDisposable
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = true;
             State.ScreenEnabled = true;
+            RememberCurrent();
             _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = true; });
             _slideshow.Rearm(deviceFileName, NowMs());
         }
         QueueDuration(deviceFileName);
         return true;
+    }
+
+    // The last clip and built-in wallpaper put on the panel, so a Deck key can return to either; seeded from the
+    // saved settings, then the first in the list when none was ever shown.
+    private volatile string _lastCustomMedia = "";
+    private volatile string _lastPresetMedia = "";
+
+    // Whatever puts media on screen (device page, route, Deck, cloud install, an upload) calls this, so the Deck source
+    // key's "last used" does not depend on which path was taken. Saved with the Tryx settings, so a restart keeps it.
+    private void RememberCurrent()
+    {
+        var media = State.CurrentMedia;
+        if (media.Length == 0) return;
+        if (State.CurrentMediaIsCustom)
+        {
+            if (_lastCustomMedia == media) return;
+            _lastCustomMedia = media;
+            _configStore.Update(s => s.Tryx.LastCustomMedia = media);
+        }
+        else
+        {
+            if (_lastPresetMedia == media) return;
+            _lastPresetMedia = media;
+            _configStore.Update(s => s.Tryx.LastPresetMedia = media);
+        }
+    }
+
+    /// <summary>Deck "source" key: target is gallery, presets or toggle (flips on the current kind).
+    /// <paramref name="itemId"/> is a clip name or preset id; absent or unknown falls back to the last one
+    /// shown, then the first in the list. False when no panel is connected or the target list is empty.</summary>
+    public bool ApplyDeckSource(string? target, string? itemId)
+    {
+        if (!IsConnected) return false;
+        var gallery = target switch
+        {
+            "gallery" => true,
+            "presets" => false,
+            _ => !State.CurrentMediaIsCustom,
+        };
+        if (gallery)
+        {
+            var clips = ListCustomMedia();
+            var name = !string.IsNullOrEmpty(itemId) && clips.Contains(itemId) ? itemId
+                : State.CurrentMediaIsCustom && clips.Contains(State.CurrentMedia) ? State.CurrentMedia
+                : clips.Contains(_lastCustomMedia) ? _lastCustomMedia
+                : clips.Count > 0 ? clips[0] : "";
+            return name.Length > 0 && SelectCustomMedia(name);
+        }
+        var presets = TryxPresetCatalog.Resolve(AvailableMediaIds);
+        var remembered = !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 ? State.CurrentMedia : _lastPresetMedia;
+        // The device page's Presets section lists the built-in wallpapers and the installed cloud themes, so a key can
+        // name either; a name the panel does not hold falls back to the one last shown, then the first built-in.
+        var file = DeckPresetFile(itemId, presets)
+            ?? DeckPresetFile(IdOfMedia(remembered), presets)
+            ?? (presets.Count > 0 ? TryxRkProtocol.PresetMediaFile(presets[0].Id) : null);
+        return file is not null && SetPreset(file);
+    }
+
+    private string? DeckPresetFile(string? id, List<(string Id, string Name)> presets)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        if (presets.Any(p => p.Id == id)) return TryxRkProtocol.PresetMediaFile(id);
+        return IsCloudDownload(id) && TryxThumbnailCache.IsSafeDeviceName(id)
+            && int.TryParse(id.AsSpan(9), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var material)
+                ? CloudThemeFile(material)
+                : null;
+    }
+
+    // The id a wallpaper file is named by: everything before the first dot.
+    private static string IdOfMedia(string media)
+    {
+        var cut = media.IndexOf('.');
+        return cut > 0 ? media[..cut] : media;
     }
 
     public void Dispose()

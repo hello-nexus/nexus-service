@@ -49,6 +49,8 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private readonly AudioFilePlayer _audioPlayer;
     private readonly MediaLibrary _mediaLibrary;
     private readonly Nexus.Service.Panel.PanelDeviceRegistry _panels;
+    private readonly Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? _tryx;
+    private readonly Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService? _deviceSettings;
     // The three ActivateLayoutPreset needs beyond what this class already
     // holds. RgbBridge is registered on the desktop platforms only, so it is
     // nullable here exactly as it is at the route and in AppPresetSwitcher.
@@ -86,8 +88,12 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         Nexus.Service.Lighting.Engine.LightingEngine engine,
         Nexus.Service.Panel.PanelDeviceRegistry panels,
         FeatureGates? gates = null,
-        Nexus.Service.Soundpad.SoundpadService? soundpad = null)
+        Nexus.Service.Soundpad.SoundpadService? soundpad = null,
+        Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? tryx = null,
+        Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService? deviceSettings = null)
     {
+        _tryx = tryx;
+        _deviceSettings = deviceSettings;
         _system = system;
         _lightingDevices = lightingDevices;
         _lighting = lighting;
@@ -206,7 +212,11 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return DispatchOutcome.Ok;
             case "nexus":
-                if (action.NexusAction is not null)
+                if (action.NexusAction is { Op: "deviceSetting" } setting)
+                {
+                    await DispatchDeviceSettingAsync(setting, ct).ConfigureAwait(false);
+                }
+                else if (action.NexusAction is not null)
                 {
                     DispatchNexus(action.NexusAction);
                 }
@@ -522,6 +532,40 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         }
     }
 
+    private async Task DispatchDeviceSettingAsync(DeckNexusAction na, CancellationToken ct)
+    {
+        var result = await ExecuteNexusWithResultAsync(na, ct).ConfigureAwait(false);
+        if (result.Error is not null)
+        {
+            ServiceLog.Warn($"[streamdeck] device setting {na.DeviceId}/{na.SettingId}: {result.Error}");
+        }
+    }
+
+    /// <summary>
+    /// Runs a device setting or Tryx source press and reports how it ended, for the dashboard route that has to
+    /// answer the caller. The physical key and panel dispatch path use the same call and only log the failure.
+    /// </summary>
+    internal async Task<DeckDeviceSettingResult> ExecuteNexusWithResultAsync(DeckNexusAction na, CancellationToken ct)
+    {
+        switch (na.Op)
+        {
+            case "deviceSetting":
+                return _deviceSettings is null
+                    ? new(DeckDeviceSettingFailure.Unavailable, "Device settings are not available.")
+                    : await DeckDeviceSetting.RunWithResultAsync(_deviceSettings, na, ct).ConfigureAwait(false);
+            case "tryxSource":
+                if (_tryx is not { IsConnected: true })
+                {
+                    return new(DeckDeviceSettingFailure.Unavailable, "No Tryx Panorama is connected.");
+                }
+                return _tryx.ApplyDeckSource(na.Mode, na.Item)
+                    ? new(DeckDeviceSettingFailure.None, null)
+                    : new(DeckDeviceSettingFailure.WriteFailed, "The panel did not switch source: the library is empty or the panel refused it.");
+            default:
+                return new(DeckDeviceSettingFailure.Rejected, "op not supported here");
+        }
+    }
+
     private void DispatchNexus(DeckNexusAction na)
     {
         switch (na.Op)
@@ -601,6 +645,9 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "perfOverlayNextPreset":
                 _store.Update(s => s.PerfOverlay = Nexus.Service.Routes.PerfOverlayRoutes.NextPreset(s.PerfOverlay));
                 PanelTopics.BroadcastPrefs(_hub);
+                return;
+            case "tryxSource":
+                _tryx?.ApplyDeckSource(na.Mode, na.Item);
                 return;
             case "y70Power":
                 _y70.SetToggle(!(na.On ?? true));

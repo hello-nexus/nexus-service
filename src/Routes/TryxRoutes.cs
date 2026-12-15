@@ -181,20 +181,6 @@ public sealed class TryxOverlayRequest
 /// </summary>
 public static class TryxRoutes
 {
-    // The Panorama's factory wallpapers: Kanali's RK PresetDefaultSet nameEn values
-    // for the 2240x1080 panel. Kanali ships a second PresetDefaultSet with 21
-    // "default_NN.mp4.h264_640x480" entries (Sally, Lazybara, ...) - that is a
-    // different product's screen; those names do not apply to the Panorama.
-    private static readonly (string Id, string Name)[] KnownPresets =
-    {
-        ("default_01", "Cooling delivery"),
-        ("default_02", "Migration"),
-        ("default_03", "Exo-Ecologie"),
-        ("default_04", "Cyber Bunker"),
-        ("default_05", "Edge of Dream"),
-        ("default_06", "Thermal Energy - Prohibited"),
-    };
-
     public static void MapTryxEndpoints(this WebApplication app)
     {
         app.MapGet("/tryx/status", (TryxPanoramaHub hub) =>
@@ -628,51 +614,10 @@ public static class TryxRoutes
     private static int ParseInt(string raw, int fallback)
         => int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : fallback;
 
-    // The RK panel's stored-media list arrives asynchronously (pushed on connect,
-    // parsed by the transport's drain loop); before it arrives, or on a transport
-    // that never reports one, fall back to the panel's minimum factory set so the
-    // picker is never empty and never offers a cloud-only preset the panel lacks.
-    private const int FallbackPresetCount = 6;
-
     internal static List<TryxPresetItem> ResolveAvailablePresets(IReadOnlyList<string> availableMediaIds)
-    {
-        var items = new List<TryxPresetItem>();
-        if (availableMediaIds.Count == 0)
-        {
-            for (var i = 0; i < KnownPresets.Length && i < FallbackPresetCount; i++)
-            {
-                var (id, name) = KnownPresets[i];
-                items.Add(new TryxPresetItem { Id = id, Name = name, Thumb = TryxPresetThumbs.DataUrl(id) });
-            }
-            return items;
-        }
-
-        var available = new HashSet<string>(availableMediaIds, StringComparer.Ordinal);
-        foreach (var (id, name) in KnownPresets)
-        {
-            if (available.Remove(id))
-            {
-                items.Add(new TryxPresetItem { Id = id, Name = name, Thumb = TryxPresetThumbs.DataUrl(id) });
-            }
-        }
-        // A panel-reported default_NN without a catalog name (added by a firmware or
-        // cloud update) stays selectable under its raw id rather than disappearing;
-        // non-wallpaper entries (start, screensaver) stay hidden.
-        var unnamed = new List<string>();
-        foreach (var id in available)
-        {
-            if (id.StartsWith("default_", StringComparison.Ordinal))
-            {
-                unnamed.Add(id);
-            }
-        }
-        unnamed.Sort(StringComparer.Ordinal);
-        foreach (var id in unnamed)
-        {
-            items.Add(new TryxPresetItem { Id = id, Name = id, Thumb = TryxPresetThumbs.DataUrl(id) });
-        }
-        return items;
-    }
+        => TryxPresetCatalog.Resolve(availableMediaIds)
+            .Select(p => new TryxPresetItem { Id = p.Id, Name = p.Name, Thumb = TryxPresetThumbs.DataUrl(p.Id) })
+            .ToList();
 
     private static List<string> ListMediaFiles(TryxPanoramaHub hub)
     {

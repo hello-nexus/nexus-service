@@ -139,6 +139,13 @@ public static class DeckIconDefaults
                     "y70Brightness" => "Monitor",
                     "y70Rotation" => "Monitor",
                     "perfOverlayNextPreset" => "Layers",
+                    "deviceSetting" => "Sliders",
+                    "tryxSource" => action.NexusAction?.Mode switch
+                    {
+                        "presets" => "LayoutGrid",
+                        "toggle" => "ArrowLeftRight",
+                        _ => "Images",
+                    },
                     _ => "Zap",
                 };
             case "monitoring": return "Activity";

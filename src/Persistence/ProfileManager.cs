@@ -1984,6 +1984,8 @@ public sealed partial class ProfileManager : IDisposable
             var overlayWasMigrated = s.Overlay.MigratedRecordId is not null;
             Nexus.Service.Lighting.PinMigration.Apply(data);
             s.Lighting = data.Lighting ?? new LightingSettings { FreeRotationLayouts = true };
+            Nexus.Service.Lighting.Rgb.Msi761JafRemovedMigration.ApplyLightingForMigratedDevices(
+                s.Lighting, s.Devices.Msi761JafRemovedRemapped);
             // Pre-v10 profile files (local, imported, or cloud-synced) carry
             // fully materialized template dicts and dense activation states;
             // re-prune both on apply so they don't re-inflate settings.json
@@ -2411,6 +2413,11 @@ public sealed partial class ProfileManager : IDisposable
                         _store.Update(s =>
                         {
                             ProfileSharing.ApplyCategory(s, primaryData, normalized);
+                            if (normalized == ProfileSharing.Lighting)
+                            {
+                                Nexus.Service.Lighting.Rgb.Msi761JafRemovedMigration.ApplyLightingForMigratedDevices(
+                                    s.Lighting, s.Devices.Msi761JafRemovedRemapped);
+                            }
                             Nexus.Service.Lighting.RemovedSyncModes.Apply(s.Lighting);
                             Nexus.Service.Lighting.SimplePatternMigration.Apply(s.Lighting, shiftSlots: false);
                             // ReadProfileFile bypasses JsonConfigStore.Migrate, so a
