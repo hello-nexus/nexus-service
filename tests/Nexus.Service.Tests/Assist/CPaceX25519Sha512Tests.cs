@@ -347,6 +347,25 @@ public class CPaceX25519Sha512Tests
     }
 
     [Fact]
+    public void Party_FreshInstances_GenerateDistinctCsprngPublicShares()
+    {
+        var prs = "907315"u8.ToArray();
+        var ci = "nexus-assist-csprng-ci"u8.ToArray();
+        var sid = FromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+
+        var shares = new System.Collections.Generic.HashSet<string>();
+        for (var i = 0; i < 16; i++)
+        {
+            using var initiator = CPaceX25519Sha512.Party.CreateInitiator(prs, ci, sid, "ADa"u8);
+            using var responder = CPaceX25519Sha512.Party.CreateResponder(prs, ci, sid, "ADb"u8);
+            Assert.True(shares.Add(Hex(initiator.PublicShare)));
+            Assert.True(shares.Add(Hex(responder.PublicShare)));
+        }
+
+        Assert.Equal(32, shares.Count);
+    }
+
+    [Fact]
     public async Task Party_ConcurrentFinishAndDispose_SingleOwnerSafety()
     {
         var prs = "907315"u8.ToArray();

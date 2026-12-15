@@ -102,6 +102,37 @@ public sealed class SupportAeadChannel : IDisposable
         }
     }
 
+    /// <summary>
+    /// True when the channel can seal a plaintext of <paramref name="plaintextLength"/> bytes
+    /// without exceeding per-key frame or byte limits (respecting REST rekey headroom unless
+    /// <paramref name="isRekeySignal"/> is true).
+    /// </summary>
+    public bool CanSeal(int plaintextLength, bool isRekeySignal = false)
+    {
+        if (plaintextLength < 0 || plaintextLength > MaxFramePlaintextBytes)
+            return false;
+        if (isRekeySignal && _leg != SupportLeg.Rest)
+            return false;
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _failed) != 0)
+            return false;
+
+        lock (_sendLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _failed) != 0)
+                return false;
+
+            var maxFrames = (_leg == SupportLeg.Rest && !isRekeySignal)
+                ? MaxFramesPerKey - RekeyHeadroomFrames
+                : MaxFramesPerKey;
+            var maxBytes = (_leg == SupportLeg.Rest && !isRekeySignal)
+                ? MaxBytesPerKey - RekeyHeadroomBytes
+                : MaxBytesPerKey;
+
+            var ptLen = (ulong)plaintextLength;
+            return _sendCounter < maxFrames && ptLen <= maxBytes && _bytesSent <= maxBytes - ptLen;
+        }
+    }
+
     public SupportAeadChannel(
         ReadOnlySpan<byte> sendKey,
         ReadOnlySpan<byte> recvKey,
@@ -227,7 +258,7 @@ public sealed class SupportAeadChannel : IDisposable
             {
                 _sendAead.Encrypt(nonce, plaintext, ciphertext, tag, _sendAad);
             }
-            catch (Exception ex) when (ex is CryptographicException)
+            catch
             {
                 CryptographicOperations.ZeroMemory(frame);
                 Volatile.Write(ref _failed, 1);
@@ -249,7 +280,8 @@ public sealed class SupportAeadChannel : IDisposable
             if (frame.Length < FrameOverhead || frame.Length > MaxFrameBytes)
                 throw FailClosed($"Invalid AEAD frame length {frame.Length}.");
 
-            var nonce = frame.Slice(0, NonceLength);
+            Span<byte> nonce = stackalloc byte[NonceLength];
+            frame.Slice(0, NonceLength).CopyTo(nonce);
             if (nonce[0] != (byte)_recvDir)
                 throw FailClosed("AEAD frame direction mismatch.");
 
@@ -278,7 +310,7 @@ public sealed class SupportAeadChannel : IDisposable
             {
                 _recvAead.Decrypt(nonce, ciphertext, tag, plaintext, _recvAad);
             }
-            catch (CryptographicException)
+            catch
             {
                 CryptographicOperations.ZeroMemory(plaintext);
                 Volatile.Write(ref _failed, 1);

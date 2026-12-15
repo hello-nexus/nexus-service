@@ -10,6 +10,7 @@ namespace Nexus.Service.Assist.Crypto;
 /// </summary>
 public sealed class AssistEpochKeys : IDisposable
 {
+    private readonly Lock _lock = new();
     private readonly byte[] _kcKeyA;
     private readonly byte[] _kcKeyB;
     private readonly byte[] _restClientToHost;
@@ -18,8 +19,8 @@ public sealed class AssistEpochKeys : IDisposable
     private readonly byte[] _liveHostToClient;
     private readonly byte[] _resumeAuthKey;
     private readonly byte[] _resumptionSecret;
-    private int _kcCleared;
-    private int _disposed;
+    private bool _kcCleared;
+    private bool _disposed;
 
     public uint Epoch { get; }
 
@@ -45,61 +46,215 @@ public sealed class AssistEpochKeys : IDisposable
         _resumptionSecret = resumptionSecret;
     }
 
-    public ReadOnlySpan<byte> KcKeyA
+    public void CopyKcKeyA(Span<byte> destination) => CopyKcKey(_kcKeyA, destination);
+    public void CopyKcKeyB(Span<byte> destination) => CopyKcKey(_kcKeyB, destination);
+    public void CopyRestClientToHost(Span<byte> destination) => CopyKey(_restClientToHost, destination);
+    public void CopyRestHostToClient(Span<byte> destination) => CopyKey(_restHostToClient, destination);
+    public void CopyLiveClientToHost(Span<byte> destination) => CopyKey(_liveClientToHost, destination);
+    public void CopyLiveHostToClient(Span<byte> destination) => CopyKey(_liveHostToClient, destination);
+    public void CopyResumeAuthKey(Span<byte> destination) => CopyKey(_resumeAuthKey, destination);
+    public void CopyResumptionSecret(Span<byte> destination) => CopyKey(_resumptionSecret, destination);
+
+    public byte[] ComputeKcA(ReadOnlySpan<byte> transcriptHash)
     {
-        get
+        lock (_lock)
         {
-            ThrowIfDisposed();
-            if (Volatile.Read(ref _kcCleared) != 0)
-                throw new InvalidOperationException("Key confirmation keys have already been cleared.");
-            return _kcKeyA;
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.ComputeKcA(_kcKeyA, transcriptHash);
         }
     }
 
-    public ReadOnlySpan<byte> KcKeyB
+    public byte[] ComputeKcB(ReadOnlySpan<byte> transcriptHash)
     {
-        get
+        lock (_lock)
         {
-            ThrowIfDisposed();
-            if (Volatile.Read(ref _kcCleared) != 0)
-                throw new InvalidOperationException("Key confirmation keys have already been cleared.");
-            return _kcKeyB;
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.ComputeKcB(_kcKeyB, transcriptHash);
         }
     }
 
-    public ReadOnlySpan<byte> RestClientToHost { get { ThrowIfDisposed(); return _restClientToHost; } }
-    public ReadOnlySpan<byte> RestHostToClient { get { ThrowIfDisposed(); return _restHostToClient; } }
-    public ReadOnlySpan<byte> LiveClientToHost { get { ThrowIfDisposed(); return _liveClientToHost; } }
-    public ReadOnlySpan<byte> LiveHostToClient { get { ThrowIfDisposed(); return _liveHostToClient; } }
-    public ReadOnlySpan<byte> ResumeAuthKey { get { ThrowIfDisposed(); return _resumeAuthKey; } }
-    public ReadOnlySpan<byte> ResumptionSecret { get { ThrowIfDisposed(); return _resumptionSecret; } }
+    public bool VerifyKcA(ReadOnlySpan<byte> transcriptHash, ReadOnlySpan<byte> tag)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.VerifyKcA(_kcKeyA, transcriptHash, tag);
+        }
+    }
+
+    public bool VerifyKcB(ReadOnlySpan<byte> transcriptHash, ReadOnlySpan<byte> tag)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.VerifyKcB(_kcKeyB, transcriptHash, tag);
+        }
+    }
+
+    public byte[] ComputeResumeKcA(ReadOnlySpan<byte> resumptionHash)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.ComputeResumeKcA(_kcKeyA, resumptionHash);
+        }
+    }
+
+    public byte[] ComputeResumeKcB(ReadOnlySpan<byte> resumptionHash)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.ComputeResumeKcB(_kcKeyB, resumptionHash);
+        }
+    }
+
+    public bool VerifyResumeKcA(ReadOnlySpan<byte> resumptionHash, ReadOnlySpan<byte> tag)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.VerifyResumeKcA(_kcKeyA, resumptionHash, tag);
+        }
+    }
+
+    public bool VerifyResumeKcB(ReadOnlySpan<byte> resumptionHash, ReadOnlySpan<byte> tag)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedOrKcClearedLocked();
+            return AssistKeySchedule.VerifyResumeKcB(_kcKeyB, resumptionHash, tag);
+        }
+    }
+
+    public SupportAeadChannel CreateChannel(string sessionId, SupportLeg leg, SupportDirection sendDir)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedLocked();
+            var (sendKey, recvKey) = (leg, sendDir) switch
+            {
+                (SupportLeg.Rest, SupportDirection.HostToClient) => (_restHostToClient, _restClientToHost),
+                (SupportLeg.Rest, SupportDirection.ClientToHost) => (_restClientToHost, _restHostToClient),
+                (SupportLeg.Live, SupportDirection.HostToClient) => (_liveHostToClient, _liveClientToHost),
+                (SupportLeg.Live, SupportDirection.ClientToHost) => (_liveClientToHost, _liveHostToClient),
+                _ => throw new ArgumentOutOfRangeException(nameof(leg), "Unknown support leg or direction."),
+            };
+            return new SupportAeadChannel(sendKey, recvKey, sessionId, leg, sendDir, Epoch);
+        }
+    }
+
+    public byte[] ComputeResumptionInitMac(
+        string sessionId,
+        uint nextEpoch,
+        ReadOnlySpan<byte> clientNonce,
+        ReadOnlySpan<byte> clientEphemeralPub,
+        ReadOnlySpan<byte> leaseEnvelopeBytes)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedLocked();
+            return AssistTranscript.ComputeResumptionInitMac(
+                _resumeAuthKey, sessionId, nextEpoch, clientNonce, clientEphemeralPub, leaseEnvelopeBytes);
+        }
+    }
+
+    public bool VerifyResumptionInitMac(
+        string sessionId,
+        uint nextEpoch,
+        ReadOnlySpan<byte> clientNonce,
+        ReadOnlySpan<byte> clientEphemeralPub,
+        ReadOnlySpan<byte> leaseEnvelopeBytes,
+        ReadOnlySpan<byte> mac)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedLocked();
+            return AssistTranscript.VerifyResumptionInitMac(
+                _resumeAuthKey, sessionId, nextEpoch, clientNonce, clientEphemeralPub, leaseEnvelopeBytes, mac);
+        }
+    }
+
+    public AssistEpochKeys DeriveNextResumptionKeysWithX25519(
+        uint nextEpoch,
+        ReadOnlySpan<byte> localEphemeralScalar,
+        ReadOnlySpan<byte> peerEphemeralPublic,
+        ReadOnlySpan<byte> resumptionHash)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposedLocked();
+            return AssistKeySchedule.DeriveResumptionKeysWithX25519(
+                nextEpoch, _resumptionSecret, localEphemeralScalar, peerEphemeralPublic, resumptionHash);
+        }
+    }
 
     public void ClearKeyConfirmationKeys()
     {
-        if (Interlocked.Exchange(ref _kcCleared, 1) == 0)
+        lock (_lock)
         {
-            CryptographicOperations.ZeroMemory(_kcKeyA);
-            CryptographicOperations.ZeroMemory(_kcKeyB);
+            if (!_kcCleared)
+            {
+                _kcCleared = true;
+                CryptographicOperations.ZeroMemory(_kcKeyA);
+                CryptographicOperations.ZeroMemory(_kcKeyB);
+            }
         }
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        lock (_lock)
+        {
+            if (_disposed)
+                return;
 
-        ClearKeyConfirmationKeys();
-        CryptographicOperations.ZeroMemory(_restClientToHost);
-        CryptographicOperations.ZeroMemory(_restHostToClient);
-        CryptographicOperations.ZeroMemory(_liveClientToHost);
-        CryptographicOperations.ZeroMemory(_liveHostToClient);
-        CryptographicOperations.ZeroMemory(_resumeAuthKey);
-        CryptographicOperations.ZeroMemory(_resumptionSecret);
+            _disposed = true;
+            if (!_kcCleared)
+            {
+                _kcCleared = true;
+                CryptographicOperations.ZeroMemory(_kcKeyA);
+                CryptographicOperations.ZeroMemory(_kcKeyB);
+            }
+            CryptographicOperations.ZeroMemory(_restClientToHost);
+            CryptographicOperations.ZeroMemory(_restHostToClient);
+            CryptographicOperations.ZeroMemory(_liveClientToHost);
+            CryptographicOperations.ZeroMemory(_liveHostToClient);
+            CryptographicOperations.ZeroMemory(_resumeAuthKey);
+            CryptographicOperations.ZeroMemory(_resumptionSecret);
+        }
     }
 
-    private void ThrowIfDisposed()
+    private void CopyKey(byte[] source, Span<byte> destination)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        AssistWireEncoding.ValidateLength(destination, AssistKeySchedule.KeyLength, nameof(destination));
+        lock (_lock)
+        {
+            ThrowIfDisposedLocked();
+            source.CopyTo(destination);
+        }
+    }
+
+    private void CopyKcKey(byte[] source, Span<byte> destination)
+    {
+        AssistWireEncoding.ValidateLength(destination, AssistKeySchedule.KeyLength, nameof(destination));
+        lock (_lock)
+        {
+            ThrowIfDisposedOrKcClearedLocked();
+            source.CopyTo(destination);
+        }
+    }
+
+    private void ThrowIfDisposedLocked()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    private void ThrowIfDisposedOrKcClearedLocked()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_kcCleared)
+            throw new InvalidOperationException("Key confirmation keys have already been cleared.");
     }
 }
 
@@ -214,7 +369,7 @@ public static class AssistKeySchedule
         }
     }
 
-    public static AssistEpochKeys DeriveResumptionKeys(
+    internal static AssistEpochKeys DeriveResumptionKeys(
         uint epoch,
         ReadOnlySpan<byte> previousResumptionSecret,
         ReadOnlySpan<byte> dhShared,

@@ -1,231 +1,430 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
 using Nexus.Service.Assist.Crypto;
 
 namespace Nexus.Service.Tests.Assist;
 
 public class AssistSessionCryptoTests
 {
+    private const string ExpectedVectorsSha256 = "34464b2675f9d1e1a8cecb11d17abb570f4a8a252adfe0142ea9a46a1e07c0a5";
     private const string SessionId = "0195a3d4-7c2e-7b80-a910-3f4e5d6c7b8a";
-    private const string BrandId = "ibuypower";
-    private const string Locator4 = "4821";
-    private const string ServiceVersion = "2.4.0";
-    private const string WebCommit = "0123456789abcdef0123456789abcdef01234567";
+
+    private static string VectorsFixturePath =>
+        Path.Combine(AppContext.BaseDirectory, "Fixtures", "Assist", "assist-v3-vectors.json");
 
     private static byte[] FromHex(string hex) => Convert.FromHexString(hex);
     private static string Hex(ReadOnlySpan<byte> data) => Convert.ToHexStringLower(data);
 
-    [Fact]
-    public void FullHandshake_KeySchedule_Signatures_AndClientFinishAck_EndToEndKat()
+    private static JsonDocument LoadVectors() =>
+        JsonDocument.Parse(File.ReadAllBytes(VectorsFixturePath));
+
+    private static string CopyHex(Action<Span<byte>> copyAction)
     {
+        var buf = new byte[AssistKeySchedule.KeyLength];
+        try
+        {
+            copyAction(buf);
+            return Hex(buf);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buf);
+        }
+    }
+
+    private static void AssertEpochKeysMatchVector(AssistEpochKeys keys, JsonElement expectedKeys)
+    {
+        Assert.Equal(expectedKeys.GetProperty("kc_key_a").GetString(), CopyHex(keys.CopyKcKeyA));
+        Assert.Equal(expectedKeys.GetProperty("kc_key_b").GetString(), CopyHex(keys.CopyKcKeyB));
+        Assert.Equal(expectedKeys.GetProperty("k_rest_c2h").GetString(), CopyHex(keys.CopyRestClientToHost));
+        Assert.Equal(expectedKeys.GetProperty("k_rest_h2c").GetString(), CopyHex(keys.CopyRestHostToClient));
+        Assert.Equal(expectedKeys.GetProperty("k_live_c2h").GetString(), CopyHex(keys.CopyLiveClientToHost));
+        Assert.Equal(expectedKeys.GetProperty("k_live_h2c").GetString(), CopyHex(keys.CopyLiveHostToClient));
+        Assert.Equal(expectedKeys.GetProperty("resume_auth_key").GetString(), CopyHex(keys.CopyResumeAuthKey));
+        Assert.Equal(expectedKeys.GetProperty("resumption_secret").GetString(), CopyHex(keys.CopyResumptionSecret));
+    }
+
+    private static void AssertAeadFramesMatchVector(
+        AssistEpochKeys keys,
+        string sessionId,
+        uint epoch,
+        JsonElement framesJson)
+    {
+        using var hostRest = keys.CreateChannel(sessionId, SupportLeg.Rest, SupportDirection.HostToClient);
+        using var clientRest = keys.CreateChannel(sessionId, SupportLeg.Rest, SupportDirection.ClientToHost);
+        using var hostLive = keys.CreateChannel(sessionId, SupportLeg.Live, SupportDirection.HostToClient);
+        using var clientLive = keys.CreateChannel(sessionId, SupportLeg.Live, SupportDirection.ClientToHost);
+
+        foreach (var frameVec in framesJson.EnumerateArray())
+        {
+            var leg = (SupportLeg)frameVec.GetProperty("leg").GetByte();
+            var dir = (SupportDirection)frameVec.GetProperty("dir").GetByte();
+            var vecEpoch = frameVec.GetProperty("epoch").GetUInt32();
+            var vecCounter = frameVec.GetProperty("counter").GetUInt64();
+            var plaintext = FromHex(frameVec.GetProperty("plaintext_hex").GetString()!);
+            Assert.Equal(epoch, vecEpoch);
+            Assert.Equal(frameVec.GetProperty("plaintext_utf8").GetString(), Encoding.UTF8.GetString(plaintext));
+
+            var actualAad = SupportAeadChannel.BuildAad(sessionId, leg, dir, vecEpoch);
+            Assert.Equal(frameVec.GetProperty("aad_hex").GetString(), Hex(actualAad));
+
+            var (sender, receiver) = (leg, dir) switch
+            {
+                (SupportLeg.Rest, SupportDirection.HostToClient) => (hostRest, clientRest),
+                (SupportLeg.Rest, SupportDirection.ClientToHost) => (clientRest, hostRest),
+                (SupportLeg.Live, SupportDirection.HostToClient) => (hostLive, clientLive),
+                (SupportLeg.Live, SupportDirection.ClientToHost) => (clientLive, hostLive),
+                _ => throw new InvalidOperationException($"Unexpected leg/dir {leg}/{dir}."),
+            };
+
+            Assert.Equal(vecCounter, sender.SendCounter);
+            var sealedFrame = sender.Seal(plaintext);
+
+            Assert.Equal(frameVec.GetProperty("frame_hex").GetString(), Hex(sealedFrame));
+            Assert.Equal(frameVec.GetProperty("nonce_hex").GetString(), Hex(sealedFrame.AsSpan(0, SupportAeadChannel.NonceLength)));
+            Assert.Equal(
+                frameVec.GetProperty("ciphertext_hex").GetString(),
+                Hex(sealedFrame.AsSpan(SupportAeadChannel.NonceLength, plaintext.Length)));
+            Assert.Equal(
+                frameVec.GetProperty("tag_hex").GetString(),
+                Hex(sealedFrame.AsSpan(SupportAeadChannel.NonceLength + plaintext.Length, SupportAeadChannel.TagLength)));
+
+            var opened = receiver.Open(sealedFrame);
+            Assert.Equal(plaintext, opened);
+        }
+    }
+
+    [Fact]
+    public void VectorsFixture_Sha256MatchesSpecRepoHash()
+    {
+        var bytes = File.ReadAllBytes(VectorsFixturePath);
+        Assert.Equal(ExpectedVectorsSha256, Hex(SHA256.HashData(bytes)));
+    }
+
+    [Fact]
+    public void CpaceInteropV0_MatchesIndependentReferenceVector()
+    {
+        using var doc = LoadVectors();
+        var vec = doc.RootElement.GetProperty("cpace_interop_v0");
+        var expected = vec.GetProperty("expected");
+
+        var prs = FromHex(vec.GetProperty("prs_hex").GetString()!);
+        var ci = FromHex(vec.GetProperty("ci_hex").GetString()!);
+        var sid = FromHex(vec.GetProperty("sid_hex").GetString()!);
+        var adA = FromHex(vec.GetProperty("ada_hex").GetString()!);
+        var adB = FromHex(vec.GetProperty("adb_hex").GetString()!);
+        var ya = FromHex(vec.GetProperty("ya_hex").GetString()!);
+        var yb = FromHex(vec.GetProperty("yb_hex").GetString()!);
+
+        Assert.Equal(expected.GetProperty("g_hex").GetString(), Hex(CPaceX25519Sha512.CalculateGenerator(prs, ci, sid)));
+
+        using var initiator = CPaceX25519Sha512.Party.CreateInitiatorForTesting(prs, ci, sid, adA, ya);
+        using var responder = CPaceX25519Sha512.Party.CreateResponderForTesting(prs, ci, sid, adB, yb);
+
+        Assert.Equal(expected.GetProperty("ya_pub_hex").GetString(), Hex(initiator.PublicShare));
+        Assert.Equal(expected.GetProperty("yb_pub_hex").GetString(), Hex(responder.PublicShare));
+        Assert.Equal(expected.GetProperty("k_hex").GetString(), Hex(X25519.ScalarMultVfy(ya, responder.PublicShare)));
+
+        var expectedIsk = expected.GetProperty("isk_hex").GetString();
+        Assert.Equal(expectedIsk, Hex(initiator.Finish(responder.PublicShare, adB)));
+        Assert.Equal(expectedIsk, Hex(responder.Finish(initiator.PublicShare, adA)));
+    }
+
+    [Fact]
+    public void FullHandshake_KeySchedule_Signatures_AndAeadFrames_MatchIndependentVectors()
+    {
+        using var doc = LoadVectors();
+        var hs = doc.RootElement.GetProperty("handshake_v3");
+        var inputs = hs.GetProperty("inputs");
+        var outputs = hs.GetProperty("outputs");
+
+        var sessionId = inputs.GetProperty("session_id").GetString()!;
+        var brandId = inputs.GetProperty("brand_id").GetString()!;
+        var locator4 = inputs.GetProperty("locator_4").GetString()!;
+        var serviceVersion = inputs.GetProperty("service_version").GetString()!;
+        var webCommit = inputs.GetProperty("web_commit").GetString()!;
+        var deviceSpki = FromHex(inputs.GetProperty("device_key_spki_der_hex").GetString()!);
+        var consoleSpki = FromHex(inputs.GetProperty("console_key_spki_der_hex").GetString()!);
+        var deviceKeyFp = FromHex(inputs.GetProperty("device_key_fp_hex").GetString()!);
+        var consoleKeyFp = FromHex(inputs.GetProperty("console_key_fp_hex").GetString()!);
+        var repCredHash = FromHex(inputs.GetProperty("rep_cred_hash_hex").GetString()!);
+        var leaseHash = FromHex(inputs.GetProperty("lease_hash_hex").GetString()!);
+        var cNonce = FromHex(inputs.GetProperty("c_nonce_hex").GetString()!);
+        var sNonce = FromHex(inputs.GetProperty("s_nonce_hex").GetString()!);
+        var clientInitBytes = FromHex(inputs.GetProperty("client_init_bytes_hex").GetString()!);
+        var yaPub = FromHex(inputs.GetProperty("ya_pub_hex").GetString()!);
+        var ybPub = FromHex(inputs.GetProperty("yb_pub_hex").GetString()!);
+        var isk = FromHex(inputs.GetProperty("isk_hex").GetString()!);
+
+        Assert.Equal(inputs.GetProperty("device_key_fp_hex").GetString(), Hex(SHA256.HashData(deviceSpki)));
+        Assert.Equal(inputs.GetProperty("console_key_fp_hex").GetString(), Hex(SHA256.HashData(consoleSpki)));
+        Assert.Equal(inputs.GetProperty("client_init_hash_hex").GetString(), Hex(SHA256.HashData(clientInitBytes)));
+
+        var sid = AssistTranscript.BuildSid(cNonce, sNonce);
+        Assert.Equal(inputs.GetProperty("sid_hex").GetString(), Hex(sid));
+
+        var ci = AssistTranscript.BuildChannelIdentifier(brandId, locator4, deviceKeyFp, consoleKeyFp);
+        Assert.Equal(outputs.GetProperty("ci_hex").GetString(), Hex(ci));
+
+        var adA = AssistTranscript.BuildInitiatorAd(
+            sessionId, brandId, deviceKeyFp, deviceSpki, consoleKeyFp, serviceVersion, webCommit, repCredHash, leaseHash);
+        Assert.Equal(outputs.GetProperty("ada_hex").GetString(), Hex(adA));
+
+        var adB = AssistTranscript.BuildResponderAd(
+            sessionId, brandId, deviceKeyFp, consoleKeyFp, webCommit, repCredHash, leaseHash);
+        Assert.Equal(outputs.GetProperty("adb_hex").GetString(), Hex(adB));
+
+        var tInitHash = AssistTranscript.ComputeInitTranscriptHash(ci, sid, yaPub, adA, clientInitBytes);
+        Assert.Equal(outputs.GetProperty("t_init_hash_hex").GetString(), Hex(tInitHash));
+
+        var tHash = AssistTranscript.ComputeTranscriptHash(ci, sid, yaPub, adA, ybPub, adB);
+        Assert.Equal(outputs.GetProperty("t_hash_hex").GetString(), Hex(tHash));
+
+        // Signature preimages against independent vector + P-256 sign/verify with the right keys
+        var sigPreimages = outputs.GetProperty("signature_preimages");
         using var deviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var consoleKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 
-        var deviceSpki = deviceKey.ExportSubjectPublicKeyInfo();
-        var consoleSpki = consoleKey.ExportSubjectPublicKeyInfo();
-        var deviceKeyFp = SHA256.HashData(deviceSpki);
-        var consoleKeyFp = SHA256.HashData(consoleSpki);
-
-        var repCredEnvelope = Encoding.UTF8.GetBytes("{\"v\":3,\"type\":\"rep_cred\"}");
-        var leaseEnvelope = Encoding.UTF8.GetBytes("{\"v\":3,\"type\":\"lease\",\"seq\":1}");
-        var repCredHash = SHA256.HashData(repCredEnvelope);
-        var leaseHash = SHA256.HashData(leaseEnvelope);
-
-        var cNonce = FromHex("000102030405060708090a0b0c0d0e0f");
-        var sNonce = FromHex("101112131415161718191a1b1c1d1e1f");
-        var sid = AssistTranscript.BuildSid(cNonce, sNonce);
-
-        // ClientInit signature
         var initSigInput = AssistTranscript.BuildClientInitSigInput(cNonce, repCredHash, leaseHash);
-        var initSig = deviceKey.SignData(initSigInput, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        Assert.Equal(sigPreimages.GetProperty("init_sig_msg_hex").GetString(), Hex(initSigInput));
+        var initSig = consoleKey.SignData(initSigInput, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         Assert.Equal(64, initSig.Length);
-        Assert.True(deviceKey.VerifyData(initSigInput, initSig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+        Assert.True(consoleKey.VerifyData(initSigInput, initSig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
 
-        // Realistic CI, ADa, ADb
-        var ci = AssistTranscript.BuildChannelIdentifier(BrandId, Locator4, deviceKeyFp, consoleKeyFp);
-        var adA = AssistTranscript.BuildInitiatorAd(
-            SessionId, BrandId, deviceKeyFp, deviceSpki, consoleKeyFp, ServiceVersion, WebCommit, repCredHash, leaseHash);
-        var adB = AssistTranscript.BuildResponderAd(
-            SessionId, BrandId, deviceKeyFp, consoleKeyFp, WebCommit, repCredHash, leaseHash);
-
-        var prs = "907315"u8.ToArray();
-        var ya = Enumerable.Repeat((byte)0x11, 32).ToArray();
-        var yb = Enumerable.Repeat((byte)0x22, 32).ToArray();
-
-        using var pcParty = CPaceX25519Sha512.Party.CreateInitiatorForTesting(prs, ci, sid, adA, ya);
-        using var consoleParty = CPaceX25519Sha512.Party.CreateResponderForTesting(prs, ci, sid, adB, yb);
-
-        // T_init_hash + server_init_sig
-        var clientInitBytes = Encoding.UTF8.GetBytes("client-init-frame-bytes");
-        var tInitHashPc = AssistTranscript.ComputeInitTranscriptHash(ci, sid, pcParty.PublicShare, adA, clientInitBytes);
-        var tInitHashConsole = AssistTranscript.ComputeInitTranscriptHash(ci, sid, pcParty.PublicShare, adA, clientInitBytes);
-        Assert.Equal(tInitHashPc, tInitHashConsole);
-
-        var serverInitSigInput = AssistTranscript.BuildServerCPaceSigInput(tInitHashPc);
+        var serverInitSigInput = AssistTranscript.BuildServerCPaceSigInput(tInitHash);
+        Assert.Equal(sigPreimages.GetProperty("server_init_sig_msg_hex").GetString(), Hex(serverInitSigInput));
         var serverInitSig = deviceKey.SignData(serverInitSigInput, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         Assert.True(deviceKey.VerifyData(serverInitSigInput, serverInitSig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
 
-        // CPace finish + T_hash
-        var iskPc = pcParty.Finish(consoleParty.PublicShare, adB);
-        var iskConsole = consoleParty.Finish(pcParty.PublicShare, adA);
-        Assert.Equal(iskPc, iskConsole);
-
-        var tHash = AssistTranscript.ComputeTranscriptHash(ci, sid, pcParty.PublicShare, adA, consoleParty.PublicShare, adB);
-        Assert.Equal(32, tHash.Length);
-
-        using var pcKeys = AssistKeySchedule.DeriveInitialKeys(iskPc, tHash);
-        using var consoleKeys = AssistKeySchedule.DeriveInitialKeys(iskConsole, tHash);
-
-        // All 8 derived keys match across both sides and are pairwise distinct
-        Assert.Equal(pcKeys.KcKeyA.ToArray(), consoleKeys.KcKeyA.ToArray());
-        Assert.Equal(pcKeys.KcKeyB.ToArray(), consoleKeys.KcKeyB.ToArray());
-        Assert.Equal(pcKeys.RestClientToHost.ToArray(), consoleKeys.RestClientToHost.ToArray());
-        Assert.Equal(pcKeys.RestHostToClient.ToArray(), consoleKeys.RestHostToClient.ToArray());
-        Assert.Equal(pcKeys.LiveClientToHost.ToArray(), consoleKeys.LiveClientToHost.ToArray());
-        Assert.Equal(pcKeys.LiveHostToClient.ToArray(), consoleKeys.LiveHostToClient.ToArray());
-        Assert.Equal(pcKeys.ResumeAuthKey.ToArray(), consoleKeys.ResumeAuthKey.ToArray());
-        Assert.Equal(pcKeys.ResumptionSecret.ToArray(), consoleKeys.ResumptionSecret.ToArray());
-
-        string[] distinctKeys =
-        [
-            Hex(pcKeys.KcKeyA),
-            Hex(pcKeys.KcKeyB),
-            Hex(pcKeys.RestClientToHost),
-            Hex(pcKeys.RestHostToClient),
-            Hex(pcKeys.LiveClientToHost),
-            Hex(pcKeys.LiveHostToClient),
-            Hex(pcKeys.ResumeAuthKey),
-            Hex(pcKeys.ResumptionSecret),
-        ];
-        Assert.Equal(8, distinctKeys.Distinct().Count());
+        // Epoch 0 derived keys
+        using var epoch0Keys = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
+        Assert.Equal(0u, epoch0Keys.Epoch);
+        AssertEpochKeysMatchVector(epoch0Keys, outputs.GetProperty("keys"));
 
         // Key confirmation tags + console_sig + dev_sig
-        var kcB = AssistKeySchedule.ComputeKcB(consoleKeys.KcKeyB, tHash);
-        Assert.True(AssistKeySchedule.VerifyKcB(pcKeys.KcKeyB, tHash, kcB));
-        Assert.False(AssistKeySchedule.VerifyKcB(pcKeys.KcKeyA, tHash, kcB));
+        var kcB = epoch0Keys.ComputeKcB(tHash);
+        Assert.Equal(outputs.GetProperty("kc_b_hex").GetString(), Hex(kcB));
+        Assert.True(epoch0Keys.VerifyKcB(tHash, kcB));
+        Assert.False(epoch0Keys.VerifyKcA(tHash, kcB));
 
         var consoleSigInput = AssistTranscript.BuildConsoleSigInput(tHash, kcB);
+        Assert.Equal(sigPreimages.GetProperty("console_sig_msg_hex").GetString(), Hex(consoleSigInput));
         var consoleSig = consoleKey.SignData(consoleSigInput, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         Assert.True(consoleKey.VerifyData(consoleSigInput, consoleSig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
 
-        var kcA = AssistKeySchedule.ComputeKcA(pcKeys.KcKeyA, tHash);
-        Assert.True(AssistKeySchedule.VerifyKcA(consoleKeys.KcKeyA, tHash, kcA));
-        Assert.False(AssistKeySchedule.VerifyKcA(consoleKeys.KcKeyB, tHash, kcA));
+        var kcA = epoch0Keys.ComputeKcA(tHash);
+        Assert.Equal(outputs.GetProperty("kc_a_hex").GetString(), Hex(kcA));
+        Assert.True(epoch0Keys.VerifyKcA(tHash, kcA));
+        Assert.False(epoch0Keys.VerifyKcB(tHash, kcA));
 
         var devSigInput = AssistTranscript.BuildDeviceSigInput(tHash);
+        Assert.Equal(sigPreimages.GetProperty("dev_sig_msg_hex").GetString(), Hex(devSigInput));
         var devSig = deviceKey.SignData(devSigInput, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         Assert.True(deviceKey.VerifyData(devSigInput, devSig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
 
         // Clear KC keys immediately after confirmation
-        pcKeys.ClearKeyConfirmationKeys();
-        Assert.Throws<InvalidOperationException>(() => pcKeys.KcKeyA.ToArray());
-        Assert.Throws<InvalidOperationException>(() => pcKeys.KcKeyB.ToArray());
+        epoch0Keys.ClearKeyConfirmationKeys();
+        Assert.Throws<InvalidOperationException>(() => epoch0Keys.CopyKcKeyA(new byte[32]));
+        Assert.Throws<InvalidOperationException>(() => epoch0Keys.CopyKcKeyB(new byte[32]));
+        Assert.Throws<InvalidOperationException>(() => epoch0Keys.ComputeKcA(tHash));
+        Assert.Throws<InvalidOperationException>(() => epoch0Keys.ComputeKcB(tHash));
 
-        // Sealed ClientFinishAck at counter 0 on rid_rest
-        using var consoleRest = new SupportAeadChannel(
-            consoleKeys.RestClientToHost, consoleKeys.RestHostToClient, SessionId, SupportLeg.Rest, SupportDirection.ClientToHost, epoch: 0);
-        using var pcRest = new SupportAeadChannel(
-            pcKeys.RestHostToClient, pcKeys.RestClientToHost, SessionId, SupportLeg.Rest, SupportDirection.HostToClient, epoch: 0);
-
-        var ackPlaintext = "{\"t\":\"client_ready\",\"epoch\":0}"u8.ToArray();
-        var ackFrame = consoleRest.Seal(ackPlaintext);
-        Assert.Equal(ackPlaintext, pcRest.Open(ackFrame));
-        Assert.Equal(1UL, consoleRest.SendCounter);
-        Assert.Equal(1UL, pcRest.ExpectedReceiveCounter);
+        // All 5 epoch 0 AEAD frames (REST C2H counter 0 & 1, REST H2C counter 0, LIVE C2H & H2C counter 0)
+        AssertAeadFramesMatchVector(epoch0Keys, sessionId, 0u, outputs.GetProperty("aead_frames"));
     }
 
     [Fact]
-    public void ResumptionKeySchedule_Epoch1And2_RatchetingAndLowOrderRejection()
+    public void ResumptionKeySchedule_Epoch1And2_MatchIndependentVectorsAndRejectLowOrder()
+    {
+        using var doc = LoadVectors();
+        var hs = doc.RootElement.GetProperty("handshake_v3");
+        var hsInputs = hs.GetProperty("inputs");
+        var hsOutputs = hs.GetProperty("outputs");
+
+        var isk = FromHex(hsInputs.GetProperty("isk_hex").GetString()!);
+        var tHash = FromHex(hsOutputs.GetProperty("t_hash_hex").GetString()!);
+
+        AssistEpochKeys prevKeys = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
+        try
+        {
+            var epochEntries = doc.RootElement.GetProperty("resumption_epochs").EnumerateArray().ToArray();
+            Assert.Equal(2, epochEntries.Length);
+
+            foreach (var entry in epochEntries)
+            {
+                var epoch = entry.GetProperty("epoch").GetUInt32();
+                var inputs = entry.GetProperty("inputs");
+                var outputs = entry.GetProperty("outputs");
+
+                var sessionId = inputs.GetProperty("session_id").GetString()!;
+                var cNonce = FromHex(inputs.GetProperty("c_nonce_hex").GetString()!);
+                var sNonce = FromHex(inputs.GetProperty("s_nonce_hex").GetString()!);
+                var eClientPriv = FromHex(inputs.GetProperty("e_c_priv_hex").GetString()!);
+                var eServerPriv = FromHex(inputs.GetProperty("e_s_priv_hex").GetString()!);
+                var expectedLeaseHashHex = inputs.GetProperty("lease_hash_hex").GetString()!;
+
+                // Deterministic preimage used by gen_vectors.py; assert its SHA-256 equals the fixture's lease_hash_hex.
+                var leaseEnvelope = Encoding.UTF8.GetBytes($"nexus-assist-v3-vector-lease-envelope-epoch-{epoch}");
+                Assert.Equal(expectedLeaseHashHex, Hex(SHA256.HashData(leaseEnvelope)));
+
+                var eClientPub = X25519.DerivePublicKey(eClientPriv);
+                var eServerPub = X25519.DerivePublicKey(eServerPriv);
+                Assert.Equal(inputs.GetProperty("e_c_pub_hex").GetString(), Hex(eClientPub));
+                Assert.Equal(inputs.GetProperty("e_s_pub_hex").GetString(), Hex(eServerPub));
+
+                var dhClient = X25519.ScalarMultVfy(eClientPriv, eServerPub);
+                var dhServer = X25519.ScalarMultVfy(eServerPriv, eClientPub);
+                Assert.Equal(outputs.GetProperty("dh_shared_hex").GetString(), Hex(dhClient));
+                Assert.Equal(outputs.GetProperty("dh_shared_hex").GetString(), Hex(dhServer));
+
+                // MAC_R1 + forged MAC_R1 rejection
+                var macR1 = prevKeys.ComputeResumptionInitMac(sessionId, epoch, cNonce, eClientPub, leaseEnvelope);
+                Assert.Equal(outputs.GetProperty("mac_r1_hex").GetString(), Hex(macR1));
+                Assert.True(prevKeys.VerifyResumptionInitMac(sessionId, epoch, cNonce, eClientPub, leaseEnvelope, macR1));
+
+                var forgedMac = (byte[])macR1.Clone();
+                forgedMac[0] ^= 0x01;
+                Assert.False(prevKeys.VerifyResumptionInitMac(sessionId, epoch, cNonce, eClientPub, leaseEnvelope, forgedMac));
+
+                // R_hash and psk_salt
+                var rHash = AssistTranscript.ComputeResumptionHash(
+                    sessionId, epoch, tHash, cNonce, sNonce, eClientPub, eServerPub, leaseEnvelope);
+                Assert.Equal(outputs.GetProperty("r_hash_hex").GetString(), Hex(rHash));
+
+                var prevResumptionSecret = new byte[AssistKeySchedule.KeyLength];
+                var actualPskSalt = new byte[AssistKeySchedule.KeyLength];
+                try
+                {
+                    prevKeys.CopyResumptionSecret(prevResumptionSecret);
+                    AssistKeySchedule.DerivePskSalt(prevResumptionSecret, rHash, actualPskSalt);
+                    Assert.Equal(outputs.GetProperty("psk_salt_hex").GetString(), Hex(actualPskSalt));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(prevResumptionSecret);
+                    CryptographicOperations.ZeroMemory(actualPskSalt);
+                }
+
+                // Derive epoch N keys on both PC and Console sides
+                var nextPc = prevKeys.DeriveNextResumptionKeysWithX25519(epoch, eServerPriv, eClientPub, rHash);
+                using var nextConsole = prevKeys.DeriveNextResumptionKeysWithX25519(epoch, eClientPriv, eServerPub, rHash);
+
+                Assert.Equal(epoch, nextPc.Epoch);
+                AssertEpochKeysMatchVector(nextPc, outputs.GetProperty("keys"));
+                AssertEpochKeysMatchVector(nextConsole, outputs.GetProperty("keys"));
+
+                // KC_A_N and KC_B_N
+                var kcA = nextPc.ComputeResumeKcA(rHash);
+                var kcB = nextConsole.ComputeResumeKcB(rHash);
+                Assert.Equal(outputs.GetProperty("kc_a_hex").GetString(), Hex(kcA));
+                Assert.Equal(outputs.GetProperty("kc_b_hex").GetString(), Hex(kcB));
+                Assert.True(nextConsole.VerifyResumeKcA(rHash, kcA));
+                Assert.True(nextPc.VerifyResumeKcB(rHash, kcB));
+                Assert.False(nextConsole.VerifyResumeKcB(rHash, kcA));
+                Assert.False(nextPc.VerifyResumeKcA(rHash, kcB));
+
+                // All 4 AEAD frames for this epoch
+                AssertAeadFramesMatchVector(nextPc, sessionId, epoch, outputs.GetProperty("aead_frames"));
+
+                if (epoch == 1)
+                {
+                    // Low-order ephemeral peer share aborts resumption
+                    var lowOrderZero = new byte[32];
+                    var lowOrderBit255 = FromHex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+                    Assert.Throws<CryptographicException>(() =>
+                        prevKeys.DeriveNextResumptionKeysWithX25519(1, eServerPriv, lowOrderZero, rHash));
+                    Assert.Throws<CryptographicException>(() =>
+                        prevKeys.DeriveNextResumptionKeysWithX25519(1, eServerPriv, lowOrderBit255, rHash));
+
+                    // Epoch 0 rejected in resumption helpers
+                    Assert.Throws<ArgumentOutOfRangeException>(() =>
+                        prevKeys.DeriveNextResumptionKeysWithX25519(0, eServerPriv, eClientPub, rHash));
+                    Assert.Throws<ArgumentOutOfRangeException>(() =>
+                        prevKeys.ComputeResumptionInitMac(sessionId, 0, cNonce, eClientPub, leaseEnvelope));
+                }
+
+                prevKeys.Dispose();
+                prevKeys = nextPc;
+            }
+        }
+        finally
+        {
+            prevKeys.Dispose();
+        }
+    }
+
+    [Fact]
+    public void EpochKeys_Dispose_ZeroizesThrowsObjectDisposed_AndEnforcesSafeApiSurface()
     {
         var isk = Enumerable.Range(0, 64).Select(i => (byte)(i + 1)).ToArray();
-        var tHash = SHA256.HashData("transcript-0"u8);
-
-        using var epoch0 = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
-
-        // Epoch 1
-        var cNonce1 = FromHex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf");
-        var sNonce1 = FromHex("b0b1b2b3b4b5b6b7b8b9babbbcbdbebf");
-        var eClientScalar1 = Enumerable.Repeat((byte)0x33, 32).ToArray();
-        var eServerScalar1 = Enumerable.Repeat((byte)0x44, 32).ToArray();
-        var eClientPub1 = X25519.DerivePublicKey(eClientScalar1);
-        var eServerPub1 = X25519.DerivePublicKey(eServerScalar1);
-        var lease1 = Encoding.UTF8.GetBytes("{\"v\":3,\"seq\":2}");
-
-        var macR1 = AssistTranscript.ComputeResumptionInitMac(epoch0.ResumeAuthKey, SessionId, 1, cNonce1, eClientPub1, lease1);
-        Assert.True(AssistTranscript.VerifyResumptionInitMac(epoch0.ResumeAuthKey, SessionId, 1, cNonce1, eClientPub1, lease1, macR1));
-
-        // Forged MAC_R1 fails without mutating epoch0 secrets
-        var forgedMac = (byte[])macR1.Clone();
-        forgedMac[0] ^= 0x01;
-        Assert.False(AssistTranscript.VerifyResumptionInitMac(epoch0.ResumeAuthKey, SessionId, 1, cNonce1, eClientPub1, lease1, forgedMac));
-
-        var rHash1 = AssistTranscript.ComputeResumptionHash(SessionId, 1, tHash, cNonce1, sNonce1, eClientPub1, eServerPub1, lease1);
-
-        using var epoch1Pc = AssistKeySchedule.DeriveResumptionKeysWithX25519(1, epoch0.ResumptionSecret, eServerScalar1, eClientPub1, rHash1);
-        using var epoch1Console = AssistKeySchedule.DeriveResumptionKeysWithX25519(1, epoch0.ResumptionSecret, eClientScalar1, eServerPub1, rHash1);
-
-        Assert.Equal(epoch1Pc.KcKeyA.ToArray(), epoch1Console.KcKeyA.ToArray());
-        Assert.Equal(epoch1Pc.KcKeyB.ToArray(), epoch1Console.KcKeyB.ToArray());
-        Assert.Equal(epoch1Pc.RestClientToHost.ToArray(), epoch1Console.RestClientToHost.ToArray());
-        Assert.Equal(epoch1Pc.RestHostToClient.ToArray(), epoch1Console.RestHostToClient.ToArray());
-        Assert.Equal(epoch1Pc.LiveClientToHost.ToArray(), epoch1Console.LiveClientToHost.ToArray());
-        Assert.Equal(epoch1Pc.LiveHostToClient.ToArray(), epoch1Console.LiveHostToClient.ToArray());
-        Assert.Equal(epoch1Pc.ResumeAuthKey.ToArray(), epoch1Console.ResumeAuthKey.ToArray());
-        Assert.Equal(epoch1Pc.ResumptionSecret.ToArray(), epoch1Console.ResumptionSecret.ToArray());
-        Assert.NotEqual(epoch0.ResumptionSecret.ToArray(), epoch1Pc.ResumptionSecret.ToArray());
-
-        var kcA1 = AssistKeySchedule.ComputeResumeKcA(epoch1Pc.KcKeyA, rHash1);
-        var kcB1 = AssistKeySchedule.ComputeResumeKcB(epoch1Console.KcKeyB, rHash1);
-        Assert.True(AssistKeySchedule.VerifyResumeKcA(epoch1Console.KcKeyA, rHash1, kcA1));
-        Assert.True(AssistKeySchedule.VerifyResumeKcB(epoch1Pc.KcKeyB, rHash1, kcB1));
-
-        // Epoch 2 ratcheting from epoch 1
-        var cNonce2 = FromHex("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf");
-        var sNonce2 = FromHex("d0d1d2d3d4d5d6d7d8d9dadbdcdddedf");
-        var eClientScalar2 = Enumerable.Repeat((byte)0x55, 32).ToArray();
-        var eServerScalar2 = Enumerable.Repeat((byte)0x66, 32).ToArray();
-        var eClientPub2 = X25519.DerivePublicKey(eClientScalar2);
-        var eServerPub2 = X25519.DerivePublicKey(eServerScalar2);
-        var lease2 = Encoding.UTF8.GetBytes("{\"v\":3,\"seq\":3}");
-
-        var rHash2 = AssistTranscript.ComputeResumptionHash(SessionId, 2, tHash, cNonce2, sNonce2, eClientPub2, eServerPub2, lease2);
-        using var epoch2Pc = AssistKeySchedule.DeriveResumptionKeysWithX25519(2, epoch1Pc.ResumptionSecret, eServerScalar2, eClientPub2, rHash2);
-        using var epoch2Console = AssistKeySchedule.DeriveResumptionKeysWithX25519(2, epoch1Console.ResumptionSecret, eClientScalar2, eServerPub2, rHash2);
-        Assert.Equal(epoch2Pc.RestHostToClient.ToArray(), epoch2Console.RestHostToClient.ToArray());
-        Assert.NotEqual(epoch1Pc.RestHostToClient.ToArray(), epoch2Pc.RestHostToClient.ToArray());
-
-        // Low-order ephemeral peer share aborts resumption
-        var lowOrderZero = new byte[32];
-        var lowOrderBit255 = FromHex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-        Assert.Throws<CryptographicException>(() =>
-            AssistKeySchedule.DeriveResumptionKeysWithX25519(1, epoch0.ResumptionSecret, eServerScalar1, lowOrderZero, rHash1));
-        Assert.Throws<CryptographicException>(() =>
-            AssistKeySchedule.DeriveResumptionKeysWithX25519(1, epoch0.ResumptionSecret, eServerScalar1, lowOrderBit255, rHash1));
-
-        // Epoch 0 rejected in resumption helpers
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            AssistKeySchedule.DeriveResumptionKeysWithX25519(0, epoch0.ResumptionSecret, eServerScalar1, eClientPub1, rHash1));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            AssistTranscript.ComputeResumptionInitMac(epoch0.ResumeAuthKey, SessionId, 0, cNonce1, eClientPub1, lease1));
-    }
-
-    [Fact]
-    public void EpochKeys_Dispose_ZeroizesAndThrowsObjectDisposed()
-    {
-        var isk = Enumerable.Repeat((byte)0xAB, 64).ToArray();
         var tHash = SHA256.HashData("dispose-test"u8);
         var keys = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
         keys.Dispose();
 
-        Assert.Throws<ObjectDisposedException>(() => keys.RestClientToHost.ToArray());
-        Assert.Throws<ObjectDisposedException>(() => keys.RestHostToClient.ToArray());
-        Assert.Throws<ObjectDisposedException>(() => keys.LiveClientToHost.ToArray());
-        Assert.Throws<ObjectDisposedException>(() => keys.LiveHostToClient.ToArray());
-        Assert.Throws<ObjectDisposedException>(() => keys.ResumeAuthKey.ToArray());
-        Assert.Throws<ObjectDisposedException>(() => keys.ResumptionSecret.ToArray());
+        var buf = new byte[AssistKeySchedule.KeyLength];
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyKcKeyA(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyKcKeyB(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyRestClientToHost(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyRestHostToClient(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyLiveClientToHost(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyLiveHostToClient(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyResumeAuthKey(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CopyResumptionSecret(buf));
+        Assert.Throws<ObjectDisposedException>(() => keys.CreateChannel(SessionId, SupportLeg.Rest, SupportDirection.HostToClient));
+
+        // API surface checks from security review:
+        // - AssistEpochKeys must not expose ReadOnlySpan<byte> properties pointing to internal buffers
+        var spanProps = typeof(AssistEpochKeys)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.PropertyType == typeof(ReadOnlySpan<byte>))
+            .ToArray();
+        Assert.Empty(spanProps);
+
+        // - DeriveResumptionKeys (raw dhShared) must not be public; only DeriveResumptionKeysWithX25519 is public
+        Assert.Null(typeof(AssistKeySchedule).GetMethod("DeriveResumptionKeys", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(typeof(AssistKeySchedule).GetMethod("DeriveResumptionKeysWithX25519", BindingFlags.Public | BindingFlags.Static));
+    }
+
+    [Fact]
+    public async Task EpochKeys_ConcurrentAccessAndDispose_NeverExposesZeroizedKeyMaterial()
+    {
+        var isk = Enumerable.Repeat((byte)0xCD, 64).ToArray();
+        var tHash = SHA256.HashData("concurrent-dispose-test"u8);
+        var expectedKey = new byte[AssistKeySchedule.KeyLength];
+        using (var baseline = AssistKeySchedule.DeriveInitialKeys(isk, tHash))
+        {
+            baseline.CopyRestHostToClient(expectedKey);
+        }
+
+        for (var i = 0; i < 64; i++)
+        {
+            var keys = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
+            var tRead = Task.Run(() =>
+            {
+                var copy = new byte[AssistKeySchedule.KeyLength];
+                try
+                {
+                    keys.CopyRestHostToClient(copy);
+                    Assert.Equal(expectedKey, copy);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected if Dispose won the lock first
+                }
+            });
+            var tDispose = Task.Run(() => keys.Dispose());
+
+            await Task.WhenAll(tRead, tDispose);
+        }
     }
 
     [Theory]
@@ -233,7 +432,7 @@ public class AssistSessionCryptoTests
     [InlineData(SupportLeg.Rest, 1u)]
     [InlineData(SupportLeg.Live, 0u)]
     [InlineData(SupportLeg.Live, 1u)]
-    public void AeadChannel_RoundTrip_BothLegsBothDirectionsAndEpochs(SupportLeg leg, uint epoch)
+    public void AeadChannel_RoundTrip_EdgePayloadSizes_BothLegsBothDirectionsAndEpochs(SupportLeg leg, uint epoch)
     {
         var h2c = SHA256.HashData("key-h2c"u8);
         var c2h = SHA256.HashData("key-c2h"u8);
@@ -264,6 +463,37 @@ public class AssistSessionCryptoTests
     }
 
     [Fact]
+    public async Task AeadChannel_ConcurrentSealAndOpen_PreservesIntegrityAndSequentialCounters()
+    {
+        var h2c = SHA256.HashData("key-h2c-conc"u8);
+        var c2h = SHA256.HashData("key-c2h-conc"u8);
+
+        using var host = new SupportAeadChannel(h2c, c2h, SessionId, SupportLeg.Live, SupportDirection.HostToClient, 0);
+        using var client = new SupportAeadChannel(c2h, h2c, SessionId, SupportLeg.Live, SupportDirection.ClientToHost, 0);
+
+        const int totalFrames = 128;
+        var sealedByCounter = new ConcurrentDictionary<ulong, (byte[] Frame, byte[] Plaintext)>();
+
+        await Task.WhenAll(Enumerable.Range(0, totalFrames).Select(i => Task.Run(() =>
+        {
+            var pt = Encoding.UTF8.GetBytes($"frame-{i}");
+            var frame = host.Seal(pt);
+            var ctr = BinaryPrimitives.ReadUInt64BigEndian(frame.AsSpan(1, 8));
+            Assert.True(sealedByCounter.TryAdd(ctr, (frame, pt)));
+        })));
+
+        Assert.Equal((ulong)totalFrames, host.SendCounter);
+        Assert.Equal(totalFrames, sealedByCounter.Count);
+
+        for (ulong c = 0; c < totalFrames; c++)
+        {
+            var (frame, expectedPt) = sealedByCounter[c];
+            Assert.Equal(expectedPt, client.Open(frame));
+        }
+        Assert.Equal((ulong)totalFrames, client.ExpectedReceiveCounter);
+    }
+
+    [Fact]
     public void AeadChannel_Misuse_WrongDirection_WrongAad_Replay_Skip_BadNonce_AndFailClosed()
     {
         var h2c = SHA256.HashData("key-h2c-neg"u8);
@@ -275,6 +505,7 @@ public class AssistSessionCryptoTests
             var f = host.Seal("msg"u8);
             Assert.Throws<CryptographicException>(() => host.Open(f));
             Assert.True(host.IsFailed);
+            Assert.False(host.CanSeal(1));
             // Fail-closed: subsequent Seal also rejected
             Assert.Throws<CryptographicException>(() => host.Seal("after-fail"u8));
         }
@@ -353,6 +584,8 @@ public class AssistSessionCryptoTests
         // Oversize plaintext (> 262,116 bytes) and undersize/oversize frames
         using (var ch = new SupportAeadChannel(h2c, c2h, SessionId, SupportLeg.Rest, SupportDirection.HostToClient, 0))
         {
+            Assert.False(ch.CanSeal(SupportAeadChannel.MaxFramePlaintextBytes + 1));
+            Assert.False(ch.CanSeal(-1));
             Assert.Throws<CryptographicException>(() => ch.Seal(new byte[SupportAeadChannel.MaxFramePlaintextBytes + 1]));
         }
 
@@ -369,12 +602,13 @@ public class AssistSessionCryptoTests
         // Use after Dispose
         var disposed = new SupportAeadChannel(h2c, c2h, SessionId, SupportLeg.Rest, SupportDirection.HostToClient, 0);
         disposed.Dispose();
+        Assert.False(disposed.CanSeal(1));
         Assert.Throws<ObjectDisposedException>(() => disposed.Seal("x"u8));
         Assert.Throws<ObjectDisposedException>(() => disposed.Open(new byte[SupportAeadChannel.FrameOverhead]));
     }
 
     [Fact]
-    public void AeadChannel_PerKeyFrameAndByteLimits_WithRestRekeyHeadroom()
+    public void AeadChannel_PerKeyFrameAndByteLimits_WithRestRekeyHeadroomAndCanSealLookahead()
     {
         var h2c = SHA256.HashData("key-h2c-lim"u8);
         var c2h = SHA256.HashData("key-c2h-lim"u8);
@@ -388,9 +622,12 @@ public class AssistSessionCryptoTests
             initialBytesReceived: 0))
         {
             Assert.True(ch.NeedsRekey);
+            Assert.False(ch.CanSeal(1));
+            Assert.True(ch.CanSeal(32, isRekeySignal: true));
             var rekeyFrame = ch.Seal("{\"t\":\"rekey_required\"}"u8, isRekeySignal: true);
             Assert.Equal(SupportAeadChannel.MaxFramesPerKey, ch.SendCounter);
             Assert.True(rekeyFrame.Length > SupportAeadChannel.FrameOverhead);
+            Assert.False(ch.CanSeal(1, isRekeySignal: true));
             Assert.Throws<CryptographicException>(() => ch.Seal("over"u8, isRekeySignal: true));
         }
 
@@ -404,16 +641,23 @@ public class AssistSessionCryptoTests
             Assert.Throws<CryptographicException>(() => ch.Seal("normal-blocked-by-headroom"u8));
         }
 
-        // REST byte headroom: stops normal traffic above MaxBytesPerKey - 256, allows rekey signal within 256 bytes
+        // REST byte headroom lookahead: CanSeal catches crossing MaxBytesPerKey - 256 without failing the channel,
+        // so the caller can send rekey_required on the reserved headroom.
         using (var ch = new SupportAeadChannel(
             h2c, c2h, SessionId, SupportLeg.Rest, SupportDirection.HostToClient, 0,
             initialSendCounter: 0,
-            initialBytesSent: SupportAeadChannel.MaxBytesPerKey - SupportAeadChannel.RekeyHeadroomBytes,
+            initialBytesSent: SupportAeadChannel.MaxBytesPerKey - SupportAeadChannel.RekeyHeadroomBytes - 10,
             initialRecvCounter: 0,
             initialBytesReceived: 0))
         {
-            Assert.True(ch.NeedsRekey);
-            var rekey = ch.Seal("{\"t\":\"rekey_required\",\"reason\":\"key_limit\"}"u8, isRekeySignal: true);
+            Assert.False(ch.NeedsRekey);
+            Assert.True(ch.CanSeal(10));
+            Assert.False(ch.CanSeal(11));
+            Assert.False(ch.IsFailed);
+
+            var rekeyPayload = "{\"t\":\"rekey_required\",\"reason\":\"key_limit\"}"u8;
+            Assert.True(ch.CanSeal(rekeyPayload.Length, isRekeySignal: true));
+            var rekey = ch.Seal(rekeyPayload, isRekeySignal: true);
             Assert.True(rekey.Length > SupportAeadChannel.FrameOverhead);
         }
 
@@ -430,5 +674,21 @@ public class AssistSessionCryptoTests
             Assert.Throws<CryptographicException>(() => receiver.Open(frame));
             Assert.True(receiver.IsFailed);
         }
+    }
+
+    [Fact]
+    public void WireEncoding_RejectsUnpairedSurrogatesAndLeadingBom()
+    {
+        var unpairedHigh = "abc\uD800def";
+        var unpairedLow = "abc\uDC00def";
+        var leadingBom = "\uFEFF" + SessionId;
+
+        Assert.Throws<ArgumentException>(() => SupportAeadChannel.BuildAad(unpairedHigh, SupportLeg.Rest, SupportDirection.HostToClient, 0));
+        Assert.Throws<ArgumentException>(() => SupportAeadChannel.BuildAad(unpairedLow, SupportLeg.Rest, SupportDirection.HostToClient, 0));
+        Assert.Throws<ArgumentException>(() => SupportAeadChannel.BuildAad(leadingBom, SupportLeg.Rest, SupportDirection.HostToClient, 0));
+
+        var fp = new byte[32];
+        Assert.Throws<ArgumentException>(() => AssistTranscript.BuildChannelIdentifier(unpairedHigh, "4821", fp, fp));
+        Assert.Throws<ArgumentException>(() => AssistTranscript.BuildChannelIdentifier(leadingBom, "4821", fp, fp));
     }
 }

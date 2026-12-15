@@ -12,13 +12,24 @@ internal static class AssistWireEncoding
 {
     public const ushort ProtocolVersion = 0x0003;
 
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     public static byte[] EncodeUtf8NoNul(string value, string paramName)
     {
         ArgumentNullException.ThrowIfNull(value, paramName);
         if (value.Contains('\0'))
             throw new ArgumentException("String must not contain NUL bytes.", paramName);
+        if (value.StartsWith('\uFEFF'))
+            throw new ArgumentException("String must not start with a UTF-8 BOM (U+FEFF).", paramName);
 
-        return Encoding.UTF8.GetBytes(value);
+        try
+        {
+            return StrictUtf8.GetBytes(value);
+        }
+        catch (EncoderFallbackException ex)
+        {
+            throw new ArgumentException("String contains invalid UTF-16 surrogate code units.", paramName, ex);
+        }
     }
 
     public static byte[] EncodeAsciiNoNul(string value, string paramName)
