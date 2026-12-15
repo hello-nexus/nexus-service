@@ -119,7 +119,12 @@ public sealed record JpegPanelModel(
         ReportLength: 1024,
         HeaderStyle: JpegPanelHeaderStyle.CorsairChunked,
         Selector: 0x1F,
-        Surface: Models.Panel.PanelSurfaces.LcdRound);
+        Surface: Models.Panel.PanelSurfaces.LcdRound)
+    {
+        // Same firmware fallback as the Capellix: a static page leaves the stock Corsair screen
+        // showing between frames.
+        RepeatLastFrameMs = 1000,
+    };
 
     public static readonly JpegPanelModel CorsairCapellix = new(
         HandlerId: "corsair-capellix-lcd",
