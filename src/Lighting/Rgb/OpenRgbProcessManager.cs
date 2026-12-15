@@ -123,6 +123,9 @@ public sealed class OpenRgbProcessManager : IDisposable
         catch { }
     }
 
+    /// <summary>Gate blocking daemon spawn while an SMBus-using conflict app is being hard-killed; replaceable in tests.</summary>
+    internal SmbusKillGate KillGate { get; set; } = SmbusKillGate.Shared;
+
     public bool IsRunning
     {
         get
@@ -697,6 +700,7 @@ public sealed class OpenRgbProcessManager : IDisposable
 
             // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
             // _startGate serializes overlapping Start() calls so a second caller cannot sweep a daemon the first just spawned.
+            KillGate.WaitIfActive();
             if (_testStartStrategy is not null)
             {
                 _testStartStrategy.CleanupOrphans();

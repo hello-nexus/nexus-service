@@ -492,6 +492,122 @@ public class ConflictGracefulEndTests
         Assert.Equal(new[] { "kill:windows-dynamic-lighting" }, events);
     }
 
+    [Fact]
+    public void Smbus_conflict_hard_kill_holds_kill_gate_and_lock_around_kill_under_spd_pause()
+    {
+        var smbusApp = new ConflictAppDefinition
+        {
+            Id = "msi-led-keeper",
+            DisplayName = "MSI LED Keeper",
+            ProcessNames = new[] { "LEDKeeper2" },
+            UsesSmbus = true,
+        };
+        var events = new List<string>();
+        var ender = new ConflictGracefulEnd(
+            _ => Array.Empty<int>(),
+            _ => 0,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => false,
+            _ => false,
+            def => events.Add($"kill:{def.Id}"),
+            () => 0,
+            _ => { },
+            canSend: true,
+            pauseSpd: () =>
+            {
+                events.Add("pause");
+                return new ActionDisposable(() => events.Add("unpause"));
+            },
+            waitOutsideSmbus: () => events.Add("wait"),
+            reclaimSmbus: reason => events.Add($"reclaim:{reason}"),
+            enterSmbusKillGate: () =>
+            {
+                events.Add("gate:enter");
+                return new ActionDisposable(() => events.Add("gate:exit"));
+            },
+            runUnderSmbusKillLock: (def, kill) =>
+            {
+                events.Add($"lock:enter:{def.Id}");
+                try { kill(); }
+                finally { events.Add($"lock:exit:{def.Id}"); }
+            });
+
+        ender.End(smbusApp);
+
+        Assert.Equal(
+            new[]
+            {
+                "pause",
+                "wait",
+                "gate:enter",
+                "lock:enter:msi-led-keeper",
+                "kill:msi-led-keeper",
+                "lock:exit:msi-led-keeper",
+                "reclaim:after conflict kill (msi-led-keeper)",
+                "gate:exit",
+                "unpause",
+            },
+            events);
+    }
+
+    [Fact]
+    public void Non_smbus_conflict_hard_kill_skips_smbus_kill_lock_and_gate()
+    {
+        var events = new List<string>();
+        var ender = new ConflictGracefulEnd(
+            _ => Array.Empty<int>(),
+            _ => 0,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => false,
+            _ => false,
+            def => events.Add($"kill:{def.Id}"),
+            () => 0,
+            _ => { },
+            canSend: true,
+            pauseSpd: () =>
+            {
+                events.Add("pause");
+                return new ActionDisposable(() => events.Add("unpause"));
+            },
+            waitOutsideSmbus: () => events.Add("wait"),
+            reclaimSmbus: reason => events.Add($"reclaim:{reason}"),
+            enterSmbusKillGate: () =>
+            {
+                events.Add("gate:enter");
+                return new ActionDisposable(() => events.Add("gate:exit"));
+            },
+            runUnderSmbusKillLock: (def, kill) =>
+            {
+                events.Add($"lock:enter:{def.Id}");
+                kill();
+            });
+
+        ender.End(Plain);
+
+        Assert.Equal(
+            new[] { "pause", "wait", "kill:plain", "reclaim:after conflict kill (plain)", "unpause" },
+            events);
+    }
+
+    [Fact]
+    public void Catalog_marks_smbus_conflict_apps()
+    {
+        var byId = ConflictAppCatalog.All.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
+
+        Assert.True(byId["msi-center"].UsesSmbus);
+        Assert.True(byId["msi-led-keeper"].UsesSmbus);
+        Assert.True(byId["msi-mystic-light"].UsesSmbus);
+        Assert.True(byId["icue"].UsesSmbus);
+        Assert.True(byId["signalrgb"].UsesSmbus);
+        Assert.True(byId["armoury-crate"].UsesSmbus);
+        Assert.True(byId["gigabyte-rgb-fusion"].UsesSmbus);
+        Assert.True(byId["fan-control"].UsesSmbus);
+
+        Assert.False(byId["windows-dynamic-lighting"].UsesSmbus);
+        Assert.False(byId["logitech-ghub"].UsesSmbus);
+        Assert.False(byId["elgato-stream-deck"].UsesSmbus);
+    }
+
     private sealed class ActionDisposable(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();

@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 
 namespace Nexus.Service.Platform;
@@ -14,6 +15,7 @@ internal static class SmbusMutexReclaimer
 
     internal static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(250);
     internal static readonly TimeSpan DefaultBackoffBudget = TimeSpan.FromMilliseconds(1500);
+    internal static readonly TimeSpan KillLockWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan JoinMargin = TimeSpan.FromMilliseconds(750);
 
     internal enum Outcome
@@ -27,15 +29,15 @@ internal static class SmbusMutexReclaimer
     }
 
     /// <summary>Windows only: the mutex belongs to the Windows SMBus driver stack.</summary>
-    public static Outcome Reclaim(string reason) =>
-        ReclaimWithBackoff(reason, maxTotalWait: TimeSpan.Zero);
+    public static Outcome Reclaim(string reason, bool logSummary = false) =>
+        ReclaimWithBackoff(reason, maxTotalWait: TimeSpan.Zero, logSummary: logSummary);
 
     /// <summary>
     /// Waits up to <paramref name="maxTotalWait"/> in a single WaitOne (at least <see cref="WaitTimeout"/>)
     /// so resume/spawn waits cleanly for an active SMBus user to release without sleeping between probes
     /// or overshooting the budget. Pass TimeSpan.Zero on shutdown paths.
     /// </summary>
-    public static Outcome ReclaimWithBackoff(string reason, TimeSpan? maxTotalWait = null)
+    public static Outcome ReclaimWithBackoff(string reason, TimeSpan? maxTotalWait = null, bool logSummary = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -43,28 +45,158 @@ internal static class SmbusMutexReclaimer
         }
         var budget = maxTotalWait ?? DefaultBackoffBudget;
         var outcome = ReclaimWithBackoff(wait => Reclaim(MutexName, wait), budget);
+        LogOutcome(reason, outcome, logSummary, SmbusHolderTracker.Shared, ServiceLog.Info, ServiceLog.Warn);
+        return outcome;
+    }
+
+    internal static void LogOutcome(
+        string reason,
+        Outcome outcome,
+        bool logSummary,
+        SmbusHolderTracker tracker,
+        Action<string> infoLog,
+        Action<string> warnLog)
+    {
+        if (logSummary)
+        {
+            if (outcome == Outcome.HeldByOther)
+            {
+                var detail = tracker.TryDescribeHeldOnChange(out var d) ? $"; {d}" : "";
+                infoLog($"[smbus] {reason}: {outcome}{detail}");
+                return;
+            }
+            if (outcome == Outcome.Reclaimed)
+            {
+                tracker.ObserveNonHeld();
+                warnLog($"[smbus] reclaimed an abandoned SMBus mutex ({reason})");
+                infoLog($"[smbus] {reason}: {outcome}");
+                return;
+            }
+            if (outcome != Outcome.Failed)
+            {
+                tracker.ObserveNonHeld();
+            }
+            infoLog($"[smbus] {reason}: {outcome}");
+            return;
+        }
 
         if (outcome == Outcome.Reclaimed)
         {
-            SmbusHolderTracker.Shared.ObserveNonHeld();
-            ServiceLog.Warn($"[smbus] reclaimed an abandoned SMBus mutex ({reason})");
+            tracker.ObserveNonHeld();
+            warnLog($"[smbus] reclaimed an abandoned SMBus mutex ({reason})");
         }
         else if (outcome == Outcome.HeldByOther)
         {
-            if (SmbusHolderTracker.Shared.TryDescribeHeldOnChange(out var detail))
+            if (tracker.TryDescribeHeldOnChange(out var detail))
             {
-                ServiceLog.Info($"[smbus] mutex not reclaimed ({reason}): {outcome}; {detail}");
+                infoLog($"[smbus] mutex not reclaimed ({reason}): {outcome}; {detail}");
             }
         }
         else if (outcome == Outcome.Failed)
         {
-            ServiceLog.Info($"[smbus] mutex not reclaimed ({reason}): {outcome}");
+            infoLog($"[smbus] mutex not reclaimed ({reason}): {outcome}");
         }
         else
         {
-            SmbusHolderTracker.Shared.ObserveNonHeld();
+            tracker.ObserveNonHeld();
         }
-        return outcome;
+    }
+
+    /// <summary>
+    /// Takes the shared SMBus mutex on a dedicated thread with a bounded wait, runs <paramref name="action"/>
+    /// while holding it so a hard kill never lands mid-transaction, and releases it on the same thread.
+    /// If the lock cannot be taken within <paramref name="waitTimeout"/>, logs a WARN and runs <paramref name="action"/> anyway.
+    /// </summary>
+    public static void RunUnderLock(string appName, TimeSpan waitTimeout, Action action)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            action();
+            return;
+        }
+        RunUnderLock(MutexName, appName, waitTimeout, action, ServiceLog.Warn);
+    }
+
+    internal static bool RunUnderLock(
+        string name,
+        string appName,
+        TimeSpan waitTimeout,
+        Action action,
+        Action<string>? warnLog = null)
+    {
+        var acquired = false;
+        ExceptionDispatchInfo? captured = null;
+        var worker = new Thread(() =>
+        {
+            Mutex? mutex = null;
+            try
+            {
+                if (Mutex.TryOpenExisting(name, out mutex))
+                {
+                    try
+                    {
+                        acquired = mutex.WaitOne(waitTimeout);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        acquired = true;
+                        SmbusHolderTracker.Shared.RecordAbandoned("smbus-kill-lock");
+                    }
+                    if (!acquired)
+                    {
+                        (warnLog ?? ServiceLog.Warn)(
+                            $"[smbus] could not acquire {name} within {(int)waitTimeout.TotalMilliseconds}ms before killing {appName}; killing anyway");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                (warnLog ?? ServiceLog.Warn)(
+                    $"[smbus] failed to acquire {name} before killing {appName}: {ex.GetType().Name}: {ex.Message}; killing anyway");
+            }
+
+            try
+            {
+                if (acquired)
+                {
+                    using (SmbusHolderTracker.Shared.Enter("smbus-kill-lock"))
+                    {
+                        action();
+                    }
+                }
+                else
+                {
+                    action();
+                }
+            }
+            catch (Exception ex)
+            {
+                captured = ExceptionDispatchInfo.Capture(ex);
+            }
+            finally
+            {
+                if (acquired && mutex is not null)
+                {
+                    try
+                    {
+                        mutex.ReleaseMutex();
+                    }
+                    catch (ApplicationException ex)
+                    {
+                        (warnLog ?? ServiceLog.Warn)($"[smbus] mutex release failed after killing {appName}: {ex.Message}");
+                    }
+                }
+                mutex?.Dispose();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "smbus-kill-lock",
+        };
+        worker.Start();
+        worker.Join();
+        captured?.Throw();
+        return acquired;
     }
 
     internal static Outcome ReclaimWithBackoff(Func<TimeSpan, Outcome> waitForBudget, TimeSpan maxTotalWait)
