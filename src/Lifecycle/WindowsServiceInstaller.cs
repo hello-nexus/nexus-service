@@ -1068,7 +1068,9 @@ internal static class WindowsServiceInstaller
             if (rules is null
                 || !(Nexus.Service.Security.FirewallRulePolicy.NeedsRepair(rules, allowPublicLocalSubnet)
                     || Nexus.Service.Security.FirewallRulePolicy.NeedsGoveeRepair(rules, allowPublicLocalSubnet)))
+            {
                 return false;
+            }
 
             log?.Invoke(allowPublicLocalSubnet
                 ? "repairing firewall rules: Private+Domain unrestricted, Public scoped to LocalSubnet"
