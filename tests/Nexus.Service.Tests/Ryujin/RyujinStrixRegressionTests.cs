@@ -268,6 +268,40 @@ public class RyujinStrixRegressionTests
         }
     }
 
+    [Theory]
+    [InlineData(RyujinCoolingProtocol.ProductId)]
+    [InlineData(RyujinCoolingProtocol.ProductIdWhite)]
+    [InlineData(RyujinCoolingProtocol.ProductIdRyujin2)]
+    public async Task Worker_keeps_periodic_cooling_keepalive_for_existing_models(int pid)
+    {
+        var fake = new ResponderHidDevice(pid);
+        var hid = new SingleDeviceEnumerator(fake, pid, useRyujin2Interface: pid == RyujinCoolingProtocol.ProductIdRyujin2);
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new OnlyPidUsb(pid)), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 4, 5000));
+            await worker.StopAsync(CancellationToken.None);
+
+            Assert.True(fake.Writes.Count(w => w[1] == 0x99) >= 3, "expected periodic EC 99 status keepalive");
+            Assert.True(fake.Writes.Count(w => w[1] == 0x9A) >= 3, "expected periodic EC 9A duty keepalive");
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
     [Fact]
     public void White_display_with_explicit_white_profile_preserves_wire_bytes_and_free_space_check()
     {

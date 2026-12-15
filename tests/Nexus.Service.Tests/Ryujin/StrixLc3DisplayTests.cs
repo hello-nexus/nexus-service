@@ -2,12 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Ryujin;
 using Nexus.Service.Persistence;
 using Nexus.Service.Routes;
+using Nexus.Service.Tests.Integration;
 using Xunit;
 
 namespace Nexus.Service.Tests.Ryujin;
@@ -215,6 +218,66 @@ public class StrixLc3DisplayTests
         Assert.Empty(hid.Writes);
     }
 
+    [Fact]
+    public async Task Worker_skips_idle_ec_dc_keepalive_for_strix_lc3_and_disconnects_on_usb_loss()
+    {
+        var hidDevice = new StrixResponderHidDevice();
+        var hid = new StrixEnumerator(hidDevice);
+        var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductIdStrixLc3);
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(usb), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 1, 5000));
+
+            int cyclesAfterConnect = worker.Cycles;
+            int writesAfterConnect = hidDevice.SnapshotWrites().Count;
+            Assert.Equal(1, hidDevice.SnapshotWrites().Count(w => w[1] == 0xDC));
+
+            // Let several idle keepalive ticks run; no EC DC or other HID writes may go out.
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cyclesAfterConnect + 5, 5000));
+            Assert.Equal(writesAfterConnect, hidDevice.SnapshotWrites().Count);
+
+            // When Nexus actually has a mode change to send, the worker wakes and talks to the device.
+            store.Update(s =>
+            {
+                var d = s.Devices.RyujinDisplay;
+                d.ScreenMode = RyujinCoolingWorker.ModeImage;
+                d.MediaSha = "AABB";
+                d.UploadedSha = "AABB";
+                d.MediaPid = RyujinCoolingProtocol.ProductIdStrixLc3;
+            });
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hidDevice.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
+
+            // Still no idle EC DC after the mode change completes.
+            int cyclesAfterPlay = worker.Cycles;
+            int dcCountAfterPlay = hidDevice.SnapshotWrites().Count(w => w[1] == 0xDC);
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cyclesAfterPlay + 4, 5000));
+            Assert.Equal(dcCountAfterPlay, hidDevice.SnapshotWrites().Count(w => w[1] == 0xDC));
+
+            // Leaving USB ends the session without issuing an HID poll.
+            usb.Present = false;
+            Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, 5000));
+            Assert.Equal(dcCountAfterPlay, hidDevice.SnapshotWrites().Count(w => w[1] == 0xDC));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Detach();
+        }
+    }
+
     private sealed class FakeStrixLc3Link : IRyujinUploadLink
     {
         private readonly Queue<byte[]> _replies = new();
@@ -307,6 +370,107 @@ public class StrixLc3DisplayTests
         public int LastWriteError => 0;
         public bool Write(ReadOnlySpan<byte> report) { Writes.Add(report.ToArray()); return true; }
         public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public bool SetFeature(ReadOnlySpan<byte> report) => true;
+        public bool GetFeature(Span<byte> buffer) => false;
+        public bool GetInputReport(Span<byte> buffer) => false;
+        public bool SetOutputReport(ReadOnlySpan<byte> report) => true;
+        public void Dispose() { }
+    }
+
+    private sealed class ToggleUsbEnumerator : IUsbEnumerator
+    {
+        private readonly int _pid;
+        public volatile bool Present = true;
+        public ToggleUsbEnumerator(int pid) => _pid = pid;
+        public List<UsbDeviceEntry> Enumerate() => Present
+            ? new() { new UsbDeviceEntry { VendorId = RyujinCoolingProtocol.VendorId, ProductId = _pid } }
+            : new();
+    }
+
+    private sealed class StrixEnumerator : IHidEnumerator
+    {
+        private readonly IHidDevice _device;
+        public StrixEnumerator(IHidDevice device) => _device = device;
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => productId != RyujinCoolingProtocol.ProductIdStrixLc3
+            ? Array.Empty<HidDeviceInfo>()
+            : new[]
+            {
+                new HidDeviceInfo
+                {
+                    VendorId = vendorId,
+                    ProductId = productId,
+                    Path = @"\\?\hid#vid_0b05&pid_1b4f&mi_01#fake",
+                    UsagePage = RyujinCoolingProtocol.Ryujin2UsagePage,
+                    Usage = RyujinCoolingProtocol.Ryujin2Usage,
+                    InputReportByteLength = 65,
+                    OutputReportByteLength = 65,
+                },
+            };
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductIdStrixLc3);
+        public IHidDevice? Open(string path, bool forInput = false) => _device;
+    }
+
+    private sealed class StrixResponderHidDevice : IHidDevice
+    {
+        private readonly Queue<byte[]> _replies = new();
+        private readonly List<byte[]> _writes = new();
+        private readonly object _lock = new();
+
+        public List<byte[]> SnapshotWrites()
+        {
+            lock (_lock)
+            {
+                return new List<byte[]>(_writes);
+            }
+        }
+
+        public string Path => "fake://strix-lc3";
+        public string? Serial => "205C32573633";
+        public int VendorId => RyujinCoolingProtocol.VendorId;
+        public int ProductId => RyujinCoolingProtocol.ProductIdStrixLc3;
+        public int UsagePage => RyujinCoolingProtocol.Ryujin2UsagePage;
+        public int Usage => RyujinCoolingProtocol.Ryujin2Usage;
+        public int LastWriteError => 0;
+
+        public bool Write(ReadOnlySpan<byte> report)
+        {
+            var copy = report.ToArray();
+            lock (_lock)
+            {
+                _writes.Add(copy);
+                switch (copy[1])
+                {
+                    case 0xDC:
+                        _replies.Enqueue(Report("EC 5C 00 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14"));
+                        break;
+                    case 0xD0:
+                        _replies.Enqueue(Report("EC 50 00 01 31 14 00 00 01 30 31 30 33"));
+                        break;
+                    case 0x82:
+                        _replies.Enqueue(Report("EC 02 00 41 58 4C 43 32 2D 53 35 46 39 2D 30 31 30 35"));
+                        break;
+                    default:
+                        _replies.Enqueue(Report($"EC {copy[1]:X2} 00"));
+                        break;
+                }
+            }
+            return true;
+        }
+
+        public int Read(Span<byte> buffer, int timeoutMs)
+        {
+            lock (_lock)
+            {
+                if (_replies.Count == 0)
+                {
+                    return 0;
+                }
+                var next = _replies.Dequeue();
+                next.CopyTo(buffer);
+                return next.Length;
+            }
+        }
+
         public bool SetFeature(ReadOnlySpan<byte> report) => true;
         public bool GetFeature(Span<byte> buffer) => false;
         public bool GetInputReport(Span<byte> buffer) => false;

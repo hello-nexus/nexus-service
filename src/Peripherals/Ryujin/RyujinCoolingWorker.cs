@@ -70,6 +70,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private int _cycles;
 
+    /// <summary>Overrides <see cref="RyujinCoolingProtocol.KeepaliveMs"/>; a test shortens it to exercise multiple ticks.</summary>
+    internal int KeepaliveIntervalMs { get; set; } = RyujinCoolingProtocol.KeepaliveMs;
+
     internal Func<DateTime> Now { get; set; } = () => DateTime.Now;
 
     public RyujinCoolingWorker(
@@ -225,11 +228,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 if (keepalive)
                 {
-                    nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
-                    lock (_hub.Io)
-                    {
-                        ok = _whiteHid?.ReadStatus() is not null;
-                    }
+                    nextCycle = Environment.TickCount64 + KeepaliveIntervalMs;
+                    ok = CoolerOnUsb();
                 }
                 else
                 {
@@ -239,7 +239,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             else if (keepalive)
             {
                 _cooling.ReassertControl();
-                nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
+                nextCycle = Environment.TickCount64 + KeepaliveIntervalMs;
                 ok = _hub.Flush() && _hub.Poll(BuildSensorFrames);
             }
             else
@@ -257,7 +257,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             else if (!ok)
             {
-                string failure = profile.HasCooling ? _hub.LastFailure : "display status read (EC DC) failed";
+                string failure = profile.HasCooling ? _hub.LastFailure : "the cooler left the USB bus";
                 long now = Environment.TickCount64;
                 if (failingSince < 0)
                 {
