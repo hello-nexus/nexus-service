@@ -268,11 +268,15 @@ public sealed class JpegPanelHub : IDisposable
     private void NoteFailureLocked(string reason)
     {
         Interlocked.Increment(ref _frameFailures);
-        if (!TryClaimFailureLog(Environment.TickCount64))
+        if (!TryClaimFailureLog(Clock()))
         {
             return;
         }
         ServiceLog.Warn($"[{_model.HandlerId}] frame failed: {reason}; failures so far {FrameFailures}");
+        if (_device is IHidDiagnosticTrace tracer)
+        {
+            ServiceLog.Warn($"[{_model.HandlerId}] recent HID I/O trace: {tracer.FormatRecentIoTrace(16)}");
+        }
     }
 
     /// <summary>Best-effort last write on the handle as it detaches, under the hub lock with the report buffer.</summary>

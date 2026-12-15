@@ -7,6 +7,23 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.JpegPanels;
 
 /// <summary>
+/// Classification of incoming HID IN reports from a Lian Li AIO panel so control replies
+/// and stale status packets are not blindly mistaken for frame acknowledgements.
+/// </summary>
+public enum LianLiAioReplyKind
+{
+    None = 0,
+    TransportError = 1,
+    FrameAck = 2,
+    ControlAck = 3,
+    Status = 4,
+    Firmware = 5,
+    LcdAvailable = 6,
+    ResetAck = 7,
+    Unknown = 8,
+}
+
+/// <summary>
 /// Session transport health for a Lian Li AIO LCD.
 /// </summary>
 public enum LianLiSessionHealth
@@ -62,8 +79,16 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>A silent panel does not fail the attach; the frame path does not need the firmware.</summary>
     private const int FirmwareTimeoutMs = 1000;
 
+    /// <summary>Short drain timeout for the second 0x86 firmware build-date packet sent by FW 1.3.</summary>
+    private const int FirmwareDateDrainTimeoutMs = 100;
+
     /// <summary>Matches the reference driver's per-frame ack read; the ack is normally already queued.</summary>
     private const int AckTimeoutMs = 20;
+
+    private const byte CmdFrameH264 = 0x0D;
+    private const byte CmdFrameJpeg = 0x0E;
+    private const byte ReportIdA = 0x01;
+    private const byte ReportIdC = 0x03;
 
     /// <summary>A-command status poll; the reference driver's background reader also uses it as the keepalive.</summary>
     private const byte CmdHandshake = 0x81;
@@ -148,6 +173,12 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     private int _consecutiveRecoveryAttempts;
     private int _unavailableCount;
     private LianLiSessionHealth _sessionHealth = LianLiSessionHealth.Healthy;
+    private long _validFrameAckCount;
+    private long _ackTimeoutCount;
+    private long _unexpectedReplyCount;
+    private LianLiAioReplyKind _lastReplyKind = LianLiAioReplyKind.None;
+    private string? _firmwareVersion;
+    private string? _firmwareDate;
 
     public LianLiSessionHealth SessionHealth => _sessionHealth;
     public long LastFrameAttemptMs => _lastFrameAttemptMs;
@@ -156,6 +187,19 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     public long LastSuccessfulControlExchangeMs => _lastSuccessfulControlExchangeMs;
     public int ConsecutiveFrameFailures => _consecutiveFrameFailures;
     public int LastFrameWriteError => _lastFrameWriteError;
+    public long ValidFrameAckCount => _validFrameAckCount;
+    public long AckTimeoutCount => _ackTimeoutCount;
+    public long UnexpectedReplyCount => _unexpectedReplyCount;
+    public LianLiAioReplyKind LastReplyKind => _lastReplyKind;
+    public string? FirmwareVersion => _firmwareVersion;
+    public string? FirmwareDate => _firmwareDate;
+
+    /// <summary>
+    /// When true, drains and classifies the frame ACK immediately AFTER sending chunks
+    /// (matching L-Connect's post-frame read) instead of before the next frame.
+    /// Defaults to false to preserve existing pre-frame behavior unless enabled for testing.
+    /// </summary>
+    public bool PostFrameAckDrain { get; set; }
 
     // The panel forgets the backlight across a power cycle; holding it here is what lets
     // the attach packet carry it back.
@@ -330,11 +374,16 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         {
             return false;
         }
-        Span<byte> ack = stackalloc byte[64];
+        if (PostFrameAckDrain)
+        {
+            _lastFrameAttemptMs = nowMs;
+            return true;
+        }
+        Span<byte> ack = stackalloc byte[InputBufferLength];
         // Negative is a dead handle, distinct from 0 for "no ack queued"; writing a frame
         // into it would burn the write timeout per chunk.
-        int read = device.Read(ack, AckTimeoutMs);
-        if (read < 0)
+        LianLiAioReplyKind kind = ReadAndClassifyReply(device, ack, AckTimeoutMs, nowMs);
+        if (kind == LianLiAioReplyKind.TransportError)
         {
             _consecutiveFrameFailures++;
             _sessionHealth = LianLiSessionHealth.Degraded;
@@ -351,6 +400,89 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         _lastFrameWriteError = 0;
         _consecutiveRecoveryAttempts = 0;
         _sessionHealth = LianLiSessionHealth.Healthy;
+
+        if (PostFrameAckDrain)
+        {
+            Span<byte> ack = stackalloc byte[InputBufferLength];
+            LianLiAioReplyKind kind = ReadAndClassifyReply(device, ack, AckTimeoutMs, nowMs);
+            if (kind == LianLiAioReplyKind.TransportError)
+            {
+                _consecutiveFrameFailures++;
+                _sessionHealth = LianLiSessionHealth.Degraded;
+            }
+        }
+    }
+
+    internal static LianLiAioReplyKind ClassifyReply(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length < 2)
+        {
+            return LianLiAioReplyKind.None;
+        }
+        byte reportId = packet[0];
+        byte cmd = packet[1];
+        if (reportId == ReportIdA)
+        {
+            return cmd switch
+            {
+                CmdHandshake => LianLiAioReplyKind.Status,
+                CmdGetFirmware => LianLiAioReplyKind.Firmware,
+                CmdResetDevice => LianLiAioReplyKind.ResetAck,
+                _ => LianLiAioReplyKind.Unknown,
+            };
+        }
+        if (reportId == ReportIdB || reportId == ReportIdC)
+        {
+            return cmd switch
+            {
+                CmdFrameJpeg or CmdFrameH264 => LianLiAioReplyKind.FrameAck,
+                CmdLcdControl => LianLiAioReplyKind.ControlAck,
+                CmdLcdAvailable => LianLiAioReplyKind.LcdAvailable,
+                _ => LianLiAioReplyKind.Unknown,
+            };
+        }
+        return LianLiAioReplyKind.Unknown;
+    }
+
+    private LianLiAioReplyKind ReadAndClassifyReply(IHidDevice device, Span<byte> buffer, int timeoutMs, long nowMs)
+    {
+        buffer.Clear();
+        int read = device.Read(buffer, timeoutMs);
+        if (read < 0)
+        {
+            _lastReplyKind = LianLiAioReplyKind.TransportError;
+            return LianLiAioReplyKind.TransportError;
+        }
+        if (read == 0)
+        {
+            _ackTimeoutCount++;
+            _lastReplyKind = LianLiAioReplyKind.None;
+            return LianLiAioReplyKind.None;
+        }
+        var kind = ClassifyReply(buffer[..read]);
+        _lastReplyKind = kind;
+        switch (kind)
+        {
+            case LianLiAioReplyKind.FrameAck:
+                _validFrameAckCount++;
+                _lastValidFrameAckMs = nowMs;
+                break;
+            case LianLiAioReplyKind.ControlAck:
+                _lastValidFrameAckMs = nowMs;
+                _lastSuccessfulControlExchangeMs = nowMs;
+                break;
+            case LianLiAioReplyKind.Status:
+            case LianLiAioReplyKind.Firmware:
+            case LianLiAioReplyKind.LcdAvailable:
+            case LianLiAioReplyKind.ResetAck:
+                _lastSuccessfulControlExchangeMs = nowMs;
+                _unexpectedReplyCount++;
+                break;
+            default:
+                _unexpectedReplyCount++;
+                break;
+        }
+        return kind;
     }
 
     public void OnFrameFailed(IHidDevice device, int reportLength, long nowMs, int failedChunkIndex, int writeError)
@@ -388,8 +520,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         }
         // The frame path drains one ack per frame, so a control write must drain its own or
         // the IN endpoint backs up until the panel stops taking output reports.
-        Span<byte> ack = stackalloc byte[64];
-        device.Read(ack, AckTimeoutMs);
+        Span<byte> ack = stackalloc byte[InputBufferLength];
+        ReadAndClassifyReply(device, ack, AckTimeoutMs, _clock());
         return true;
     }
 
@@ -671,7 +803,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         {
             return false;
         }
-        Span<byte> reply = stackalloc byte[64];
+        Span<byte> reply = stackalloc byte[InputBufferLength];
         if (!readReply)
         {
             // Keepalive: the reply is only drained, so the IN endpoint cannot back up.
@@ -702,7 +834,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         {
             return false;
         }
-        Span<byte> reply = stackalloc byte[64];
+        Span<byte> reply = stackalloc byte[InputBufferLength];
         for (int i = 0; i < ObservedMaxReads; i++)
         {
             reply.Clear();
@@ -722,13 +854,15 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
 
     private static void DrainAck(IHidDevice device)
     {
-        Span<byte> ack = stackalloc byte[64];
+        Span<byte> ack = stackalloc byte[InputBufferLength];
         device.Read(ack, AckTimeoutMs);
     }
 
     /// <summary>
     /// Writes the firmware A-command and reads until the matching response arrives, since
     /// a stale reply from a previous session can still be queued. Returns null on timeout.
+    /// In reference sessions (HydroShift LCD), drains the second 0x86 date/time packet that
+    /// FW 1.3 always emits after the version string so it does not linger in the IN queue.
     /// </summary>
     private string? ReadFirmware(IHidDevice device, byte[] report)
     {
@@ -738,7 +872,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             return null;
         }
 
-        Span<byte> reply = stackalloc byte[64];
+        Span<byte> reply = stackalloc byte[InputBufferLength];
         for (int attempt = 0; attempt < 4; attempt++)
         {
             reply.Clear();
@@ -756,7 +890,25 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             {
                 return null;
             }
-            return Encoding.ASCII.GetString(reply.Slice(LianLiAioProtocol.AHeaderLength, length)).TrimEnd('\0').Trim();
+            string version = Encoding.ASCII.GetString(reply.Slice(LianLiAioProtocol.AHeaderLength, length)).TrimEnd('\0').Trim();
+            _firmwareVersion = version;
+
+            if (_referenceSession)
+            {
+                // HydroShift FW 1.3 emits two 0x86 replies: version string, then build date/time.
+                // Draining the second packet keeps the IN ring buffer aligned for the status handshake.
+                reply.Clear();
+                int dateRead = device.Read(reply, FirmwareDateDrainTimeoutMs);
+                if (dateRead > LianLiAioProtocol.AHeaderLength && reply[0] == ReportIdA && reply[1] == CmdGetFirmware)
+                {
+                    int dateLen = Math.Min((int)reply[5], AMaxPayload);
+                    if (dateLen > 0)
+                    {
+                        _firmwareDate = Encoding.ASCII.GetString(reply.Slice(LianLiAioProtocol.AHeaderLength, dateLen)).TrimEnd('\0').Trim();
+                    }
+                }
+            }
+            return version;
         }
         return null;
     }
