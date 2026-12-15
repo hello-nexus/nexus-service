@@ -80,3 +80,15 @@ public interface IJpegPanelFrameObserver
 {
     void OnFrameSent(int jpegBytes, int chunks);
 }
+
+/// <summary>
+/// Optional transport-outcome hook for session handshakes that need to distinguish successful
+/// frames from failed attempts and fatal HID write errors (e.g. Win32 error 31/995) so they can
+/// pause frame pushing and run bounded recovery instead of flooding a wedged panel.
+/// Called under the hub's lock.
+/// </summary>
+public interface IJpegPanelFrameOutcomeObserver
+{
+    void OnFrameSucceeded(IHidDevice device, int reportLength, long nowMs, int frameBytes, int chunks);
+    void OnFrameFailed(IHidDevice device, int reportLength, long nowMs, int failedChunkIndex, int writeError);
+}
