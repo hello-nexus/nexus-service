@@ -412,19 +412,13 @@ public static class DeckRoutes
 
             // Cheap pre-check so a rejected import writes no assets; the Update below re-checks atomically.
             var precheckCapped = false;
-            var precheckNameTaken = false;
             store.Read(s =>
             {
                 precheckCapped = s.StreamDeck.Presets.Count >= PresetCap;
-                precheckNameTaken = s.StreamDeck.Presets.Any(p => string.Equals(p.Name, trimmedName, System.StringComparison.OrdinalIgnoreCase));
             });
             if (precheckCapped)
             {
                 return Results.Json(ApiResponse.Fail("Deck preset cap of 50 reached"), AppJsonContext.Default.ApiResponse, statusCode: 400);
-            }
-            if (precheckNameTaken)
-            {
-                return Results.Json(ApiResponse.Fail("preset_name_taken"), AppJsonContext.Default.ApiResponse, statusCode: 409);
             }
 
             // Assets before the commit: a preset must never be saved while its images are still missing.
@@ -434,7 +428,6 @@ public static class DeckRoutes
             }
 
             var capped = false;
-            var nameTaken = false;
             DeckPreset? created = null;
             var isBundledTemplate = catalog.Open(manifest.Id) is not null;
             store.Update(s =>
@@ -444,17 +437,16 @@ public static class DeckRoutes
                     capped = true;
                     return;
                 }
-                if (s.StreamDeck.Presets.Any(p => string.Equals(p.Name, trimmedName, System.StringComparison.OrdinalIgnoreCase)))
-                {
-                    nameTaken = true;
-                    return;
-                }
+                var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                    trimmedName,
+                    s.StreamDeck.Presets.Select(p => p.Name),
+                    maxLength: 20);
                 var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
                 DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
                 created = new DeckPreset
                 {
                     Id = DeckModesMigration.NewPresetId(),
-                    Name = trimmedName,
+                    Name = uniqueName,
                     Cols = System.Math.Clamp(manifest.Cols, 1, 8),
                     Rows = System.Math.Clamp(manifest.Rows, 1, 8),
                     Deck = deck,
@@ -469,10 +461,6 @@ public static class DeckRoutes
             if (capped)
             {
                 return Results.Json(ApiResponse.Fail("Deck preset cap of 50 reached"), AppJsonContext.Default.ApiResponse, statusCode: 400);
-            }
-            if (nameTaken)
-            {
-                return Results.Json(ApiResponse.Fail("preset_name_taken"), AppJsonContext.Default.ApiResponse, statusCode: 409);
             }
 
             BroadcastPresetsChanged(hub, store);

@@ -67,13 +67,17 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
 
     private string BuildSignature()
     {
-        if (!_hub.IsConnected)
+        var snap = _hub.Snapshot;
+        if (!_hub.IsConnected || snap.ProductId == 0)
         {
             return "none";
         }
         // The source takes part: a source change flips the cards' device page reason.
-        var sb = new StringBuilder(UmbraLightingPlan.SourceOf(_store.Load().Devices.AsiahorseUmbra)).Append(':');
-        foreach (var p in _hub.Snapshot.Ports)
+        var sb = new StringBuilder(UmbraLightingPlan.SourceOf(_store.Load().Devices.AsiahorseUmbra))
+            .Append(':')
+            .Append(snap.ProductId)
+            .Append(':');
+        foreach (var p in snap.Ports)
         {
             sb.Append(p.LedCount).Append(',');
         }
@@ -88,7 +92,8 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
     public GetLightingDevicesResponse GetAll()
     {
         var resp = new GetLightingDevicesResponse { IsInit = true };
-        if (!_hub.IsConnected)
+        var snap = _hub.Snapshot;
+        if (!_hub.IsConnected || snap.ProductId == 0)
         {
             return resp;
         }
@@ -98,13 +103,13 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
         var reason = source == UmbraLightingPlan.SourceNexus ? null
             : source == UmbraLightingPlan.SourceArgbInput ? LightingDevice.ReasonArgbInput
             : LightingDevice.ReasonFirmware;
-        var ports = _hub.Snapshot.Ports;
+        var ports = snap.Ports;
         var slot = 0;
         for (var p = 0; p < ports.Length; p++)
         {
             if (ports[p].LedCount > 0)
             {
-                resp.Devices.Add(BuildCard(BuildPortStructure(p, ports[p].LedCount), slot++, settings, reason));
+                resp.Devices.Add(BuildCard(BuildPortStructure(p, ports[p].LedCount, snap.ProductId), slot++, settings, reason));
             }
         }
         return resp;
@@ -204,29 +209,30 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
 
     public IReadOnlyList<DeviceStructure> GetStructures()
     {
-        if (!PublishesZones(_store.Load()))
+        var snap = _hub.Snapshot;
+        if (!PublishesZones(_store.Load()) || snap.ProductId == 0)
         {
             return Array.Empty<DeviceStructure>();
         }
         var structures = new List<DeviceStructure>();
-        var ports = _hub.Snapshot.Ports;
+        var ports = snap.Ports;
         for (var p = 0; p < ports.Length; p++)
         {
             if (ports[p].LedCount > 0)
             {
-                structures.Add(BuildPortStructure(p, ports[p].LedCount));
+                structures.Add(BuildPortStructure(p, ports[p].LedCount, snap.ProductId));
             }
         }
         return structures;
     }
 
-    internal static DeviceStructure BuildPortStructure(int portIndex, int ledCount)
+    internal static DeviceStructure BuildPortStructure(int portIndex, int ledCount, int productId = UmbraProtocol.ProductIdV2)
     {
         var id = PortId(portIndex);
         var number = portIndex + 1;
-        var name = $"Asiahorse Umbra V2 Port {number}";
+        var name = $"{UmbraProtocol.ModelNameFor(productId)} Port {number}";
         var rawName = $"Port {number}";
-        var key = DeviceKeyComputer.ForFirstParty(UmbraProtocol.VendorId, UmbraProtocol.ProductId, $"port{number}");
+        var key = DeviceKeyComputer.ForFirstParty(UmbraProtocol.VendorId, productId, $"port{number}");
         var structure = new DeviceStructure { DeviceId = id, Name = name, DeviceKey = key, Partitionable = false };
         structure.Segments.Add(new StructureSegment
         {

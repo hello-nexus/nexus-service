@@ -259,7 +259,7 @@ public sealed class DeckTemplatesRoutesTests : IClassFixture<DeckTemplatesHostFa
     }
 
     [Fact]
-    public async Task Import_NameCollision_Returns409()
+    public async Task Import_NameCollision_RenamesOnClash()
     {
         var (factory, client) = Boot();
         using (factory)
@@ -275,7 +275,11 @@ public sealed class DeckTemplatesRoutesTests : IClassFixture<DeckTemplatesHostFa
             {
                 Headers = { ContentType = new MediaTypeHeaderValue("application/zip") },
             });
-            Assert.Equal(HttpStatusCode.Conflict, importRes.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, importRes.StatusCode);
+            using var importDoc = JsonDocument.Parse(await importRes.Content.ReadAsStringAsync());
+            var imported = importDoc.RootElement.GetProperty("preset");
+            Assert.Equal("Dup (2)", imported.GetProperty("name").GetString());
+            Assert.NotEqual(id, imported.GetProperty("id").GetString());
         }
     }
 
