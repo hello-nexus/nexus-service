@@ -211,6 +211,11 @@ public sealed class SupportRouteCapabilityCoverageTests : IClassFixture<NexusApp
             ("DELETE", "/displays/{id}/panel"),
             ("POST", "/displays/{id}/rotation"),
             ("POST", "/displays/touch-routing"),
+
+            // Write-side profile safety: full profile reset, keeb game-mode, panel allocation
+            ("POST", "/profiles/{id}/reset"),
+            ("POST", "/keeb/game-mode"),
+            ("POST", "/panel/devices"),
         };
 
         var violations = new List<string>();

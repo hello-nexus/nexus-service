@@ -324,9 +324,9 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
         Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
     }
 
-    // R2-H2: POST /profiles/{id}/switch stays Change, redacts Prefs & AssignedTo, and never applies Never-class settings.
+    // R2-H2: POST /profiles/{id}/switch performs a normal full switch (restoring customer's saved profile) while redacting Prefs in the support response.
     [Fact]
-    public async Task R2_H2_profile_switch_redacts_response_and_skips_never_class_settings()
+    public async Task R2_H2_profile_switch_restores_full_profile_and_redacts_response()
     {
         var store = _factory.Services.GetRequiredService<IConfigStore>();
         var pm = _factory.Services.GetRequiredService<ProfileManager>();
@@ -337,7 +337,7 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
 
         try
         {
-            // Ensure device and dashboard are per-profile so a normal switch would copy them.
+            // Ensure device and dashboard are per-profile so a normal switch copies them.
             store.Update(s =>
             {
                 s.SharedCategories.Remove(ProfileSharing.Device);
@@ -369,13 +369,13 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
                 s.Ui.AutoKillConflictsAtStartup = false;
             });
 
-            // Now switch via real pipeline as a support session with write grant.
+            // Switch via real pipeline as a support session with write grant.
             _manager.ActivateViewOnly(TestPrincipal.SessionId);
             var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
 
-            ProfileSwitchEventArgs? capturedSwitchArgs = null;
-            void CaptureSwitch(ProfileSwitchEventArgs args) => capturedSwitchArgs = args;
-            pm.ProfileSwitched += CaptureSwitch;
+            var switchedFired = false;
+            void CaptureSwitch() => switchedFired = true;
+            pm.OnProfileSwitched += CaptureSwitch;
             HttpContext ctx;
             try
             {
@@ -383,7 +383,7 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
             }
             finally
             {
-                pm.ProfileSwitched -= CaptureSwitch;
+                pm.OnProfileSwitched -= CaptureSwitch;
             }
             Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
 
@@ -401,17 +401,16 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
                 }
             }
 
-            // Change-class Lighting WAS switched, while Never-class Device/Dashboard were NOT applied.
+            // Full switch: live settings equal the customer's saved target profile.
             var live = store.Load();
             Assert.Equal(0.42f, live.Lighting.GlobalBrightness);
-            Assert.False(live.Keeb.GameMode.AltF4);
-            Assert.Equal("orig-rotary", live.Keeb.RotaryLeft);
-            Assert.DoesNotContain("deck-secret", live.StreamDeck.Decks.Keys);
-            Assert.Contains("deck-orig", live.StreamDeck.Decks.Keys);
-            Assert.Equal(1, live.Panel.DashboardLayout?.LayoutSchemaVersion);
-            Assert.False(live.Ui.AutoKillConflictsAtStartup);
-            Assert.NotNull(capturedSwitchArgs);
-            Assert.False(capturedSwitchArgs!.Value.ApplyDeviceHardware);
+            Assert.True(live.Keeb.GameMode.AltF4);
+            Assert.Equal("secret-macro", live.Keeb.RotaryLeft);
+            Assert.Contains("deck-secret", live.StreamDeck.Decks.Keys);
+            Assert.DoesNotContain("deck-orig", live.StreamDeck.Decks.Keys);
+            Assert.Equal(99, live.Panel.DashboardLayout?.LayoutSchemaVersion);
+            Assert.True(live.Ui.AutoKillConflictsAtStartup);
+            Assert.True(switchedFired);
         }
         finally
         {
@@ -520,7 +519,7 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
         }
     }
 
-    // R2-M4: Profile reset rejects Never-class categories (device/dashboard) and excludes them from full reset.
+    // R2-M4: Full profile reset is Never for support; per-category reset rejects Never-class categories (device/dashboard) and allows Change-class categories.
     [Fact]
     public async Task R2_M4_profile_reset_protects_never_class_device_and_dashboard_settings()
     {
@@ -552,6 +551,10 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
             _manager.ActivateViewOnly(TestPrincipal.SessionId);
             var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
 
+            // Full profile reset is Never (403) so it can never destroy Never-class customer data.
+            var fullResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset", "{}", epoch);
+            Assert.Equal(StatusCodes.Status403Forbidden, fullResetCtx.Response.StatusCode);
+
             // Direct reset of device or dashboard is forbidden (403).
             var deviceResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset/device", "{}", epoch);
             Assert.Equal(StatusCodes.Status403Forbidden, deviceResetCtx.Response.StatusCode);
@@ -559,9 +562,9 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
             var dashboardResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset/dashboard", "{}", epoch);
             Assert.Equal(StatusCodes.Status403Forbidden, dashboardResetCtx.Response.StatusCode);
 
-            // Full profile reset succeeds for Change categories (Lighting) while preserving Device and Dashboard.
-            var fullResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset", "{}", epoch);
-            Assert.Equal(StatusCodes.Status200OK, fullResetCtx.Response.StatusCode);
+            // Single-category reset of Change-class Lighting succeeds while preserving Device and Dashboard.
+            var lightingResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset/lighting", "{}", epoch);
+            Assert.Equal(StatusCodes.Status200OK, lightingResetCtx.Response.StatusCode);
 
             var live = store.Load();
             Assert.Equal(1.0f, live.Lighting.GlobalBrightness);
@@ -684,10 +687,10 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
             Assert.Equal("secondary-rotary", exportedSecondary!.Keeb.RotaryLeft);
             Assert.Equal(20, exportedSecondary.Panel.DashboardLayout?.LayoutSchemaVersion);
 
-            // Change-class Lighting sharing succeeds without applying device hardware.
-            ProfileSwitchEventArgs? switchArgs = null;
-            void Capture(ProfileSwitchEventArgs args) => switchArgs = args;
-            pm.ProfileSwitched += Capture;
+            // Change-class Lighting sharing succeeds without disturbing Device or Dashboard.
+            var switchedFired = false;
+            void Capture() => switchedFired = true;
+            pm.OnProfileSwitched += Capture;
             HttpContext okCtx;
             try
             {
@@ -699,11 +702,10 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
             }
             finally
             {
-                pm.ProfileSwitched -= Capture;
+                pm.OnProfileSwitched -= Capture;
             }
             Assert.Equal(StatusCodes.Status200OK, okCtx.Response.StatusCode);
-            Assert.NotNull(switchArgs);
-            Assert.False(switchArgs!.Value.ApplyDeviceHardware);
+            Assert.True(switchedFired);
             Assert.Contains(ProfileSharing.Lighting, store.Load().SharedCategories);
             Assert.Equal(0.25f, store.Load().Lighting.GlobalBrightness);
             Assert.Equal("secondary-rotary", store.Load().Keeb.RotaryLeft);
@@ -806,7 +808,7 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
         }
     }
 
-    // R2-F2 (part 2): A support switch running concurrently with a normal save never drops the normal save.
+    // R2-F2 (part 2): A profile switch running concurrently with a normal save never drops the normal save.
     [Fact]
     public async Task R2_F2_support_switch_during_concurrent_normal_save_does_not_drop_normal_save()
     {
@@ -828,12 +830,8 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
             var profileB = pm.CreateProfile("RaceB").Id;
             pm.SwitchProfile(profileA, "test-seed");
 
-            var switchFlags = new List<bool>();
-            var flagsLock = new object();
-            pm.ProfileSwitched += args =>
-            {
-                lock (flagsLock) { switchFlags.Add(args.ApplyDeviceHardware); }
-            };
+            var switchCount = 0;
+            pm.OnProfileSwitched += () => Interlocked.Increment(ref switchCount);
 
             const int rounds = 12;
             for (var i = 0; i < rounds; i++)
@@ -854,13 +852,13 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
                     barrier.SignalAndWait();
                     pm.SaveActiveProfile();
                 });
-                var supportSwitchTask = Task.Run(() =>
+                var switchTask = Task.Run(() =>
                 {
                     barrier.SignalAndWait();
-                    pm.SwitchProfile(target, "route", applyNeverClassSettings: false);
+                    pm.SwitchProfile(target, "route");
                 });
 
-                await Task.WhenAll(normalSaveTask, supportSwitchTask);
+                await Task.WhenAll(normalSaveTask, switchTask);
 
                 // Whichever order the lock was acquired, the profile saved by normalSaveTask
                 // must hold expectedRotary and expectedLayoutVersion on disk.
@@ -868,21 +866,242 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
                 var savedB = pm.ExportProfile(profileB);
                 var persisted = (savedA?.Keeb.RotaryLeft == expectedRotary && savedA.Panel.DashboardLayout?.LayoutSchemaVersion == expectedLayoutVersion)
                     || (savedB?.Keeb.RotaryLeft == expectedRotary && savedB.Panel.DashboardLayout?.LayoutSchemaVersion == expectedLayoutVersion);
-                Assert.True(persisted, $"Round {i}: normal save was dropped during concurrent support switch.");
+                Assert.True(persisted, $"Round {i}: normal save was dropped during concurrent switch.");
             }
 
-            // Every support switch emitted ApplyDeviceHardware == false, and a subsequent normal switch emits true.
-            Assert.Equal(rounds, switchFlags.Count);
-            Assert.All(switchFlags, flag => Assert.False(flag));
-
-            var finalTarget = pm.ActiveProfileId == profileA ? profileB : profileA;
-            pm.SwitchProfile(finalTarget, "normal-verify", applyNeverClassSettings: true);
-            Assert.True(switchFlags[^1]);
+            Assert.Equal(rounds, switchCount);
         }
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    // End-to-end invariant: support switch to B, lighting edit, FlushIfDirty, Dispose, normal switch back to A
+    // leaves both A's and B's saved Device and Dashboard sections on disk byte-identical to before.
+    [Fact]
+    public async Task Support_switch_lighting_edit_flush_dispose_and_switch_back_preserves_device_and_dashboard_byte_identically()
+    {
+        using var factory = new NexusAppFactory();
+        var store = factory.Services.GetRequiredService<IConfigStore>();
+        var pm = factory.Services.GetRequiredService<ProfileManager>();
+        var manager = factory.Services.GetRequiredService<SupportSessionManager>();
+        pm.Initialize();
+        manager.ResetToOff();
+
+        store.Update(s =>
+        {
+            s.SharedCategories.Remove(ProfileSharing.Device);
+            s.SharedCategories.Remove(ProfileSharing.Dashboard);
+            s.SharedCategories.Remove(ProfileSharing.Lighting);
+        });
+
+        var profileA = pm.CreateProfile("InvariantA").Id;
+        var profileB = pm.CreateProfile("InvariantB").Id;
+
+        // Seed profile B with distinct Device, Dashboard, and Lighting data.
+        pm.SwitchProfile(profileB, "test-seed");
+        store.Update(s =>
+        {
+            s.Lighting.GlobalBrightness = 0.40f;
+            s.Keeb.RotaryLeft = "b-rotary-left";
+            s.Keeb.GameMode.AltF4 = true;
+            s.Keeb.FirmwareLighting.Brightness = 44;
+            s.StreamDeck.Decks["deck-b"] = new PhysicalDeckSettings { Brightness = 22 };
+            s.Panel.DashboardLayout = new PanelLayoutDto { LayoutSchemaVersion = 222 };
+            s.Ui.AutoKillConflictsAtStartup = true;
+            s.Cooling.FanChannelOrder = new List<string> { "b-fan-1", "b-fan-2" };
+            s.Cooling.PreferredCpuTempSensorId = "b-cpu-sensor";
+        });
+        pm.SaveActiveProfile();
+
+        // Seed profile A with distinct Device, Dashboard, and Lighting data and leave A active.
+        pm.SwitchProfile(profileA, "test-seed");
+        store.Update(s =>
+        {
+            s.Lighting.GlobalBrightness = 0.85f;
+            s.Keeb.RotaryLeft = "a-rotary-left";
+            s.Keeb.GameMode.AltF4 = false;
+            s.Keeb.FirmwareLighting.Brightness = 88;
+            s.StreamDeck.Decks.Clear();
+            s.StreamDeck.Decks["deck-a"] = new PhysicalDeckSettings { Brightness = 77 };
+            s.Panel.DashboardLayout = new PanelLayoutDto { LayoutSchemaVersion = 111 };
+            s.Ui.AutoKillConflictsAtStartup = false;
+            s.Cooling.FanChannelOrder = new List<string> { "a-fan-1" };
+            s.Cooling.PreferredCpuTempSensorId = "a-cpu-sensor";
+        });
+        pm.SaveActiveProfile();
+
+        var pathA = Path.Combine(factory.ConfigDir, $"profile-{profileA}.json");
+        var pathB = Path.Combine(factory.ConfigDir, $"profile-{profileB}.json");
+        var beforeA = ExtractDeviceAndDashboardBytes(pathA);
+        var beforeB = ExtractDeviceAndDashboardBytes(pathB);
+
+        // Support session: switch to B, edit lighting, FlushIfDirty, Dispose.
+        manager.ActivateViewOnly(TestPrincipal.SessionId);
+        var epoch = manager.GrantWrite(TestPrincipal.SessionId);
+
+        var switchCtx = await SendSupportAsync(factory.Server, "POST", $"/profiles/{profileB}/switch", "{}", epoch);
+        Assert.Equal(StatusCodes.Status200OK, switchCtx.Response.StatusCode);
+
+        var lightCtx = await SendSupportAsync(
+            factory.Server,
+            "POST",
+            "/lighting/global-brightness",
+            "{\"value\":0.61}",
+            epoch);
+        Assert.Equal(StatusCodes.Status200OK, lightCtx.Response.StatusCode);
+
+        pm.FlushIfDirty();
+        pm.Dispose();
+
+        // Verify disk files immediately after FlushIfDirty + Dispose.
+        Assert.Equal(beforeA, ExtractDeviceAndDashboardBytes(pathA));
+        Assert.Equal(beforeB, ExtractDeviceAndDashboardBytes(pathB));
+
+        // Simulate restart and normal switch back to A.
+        using var pmAfterRestart = new ProfileManager(store, autosave: false);
+        pmAfterRestart.Initialize();
+        Assert.Equal(profileB, pmAfterRestart.ActiveProfileId);
+        Assert.Equal(0.61f, store.Load().Lighting.GlobalBrightness, 3);
+
+        pmAfterRestart.SwitchProfile(profileA, "normal-switch-back");
+        pmAfterRestart.SaveActiveProfile();
+
+        // Both A's and B's saved Device and Dashboard sections on disk are byte-identical to before.
+        Assert.Equal(beforeA, ExtractDeviceAndDashboardBytes(pathA));
+        Assert.Equal(beforeB, ExtractDeviceAndDashboardBytes(pathB));
+        Assert.Equal(0.85f, store.Load().Lighting.GlobalBrightness, 3);
+    }
+
+    // Table-driven write-side audit: no support session route can write Never-class content into any profile or live setting.
+    [Theory]
+    [InlineData("POST", "/profiles/{id}/reset", "{}")]
+    [InlineData("POST", "/profiles/{id}/reset/device", "{}")]
+    [InlineData("POST", "/profiles/{id}/reset/dashboard", "{}")]
+    [InlineData("PUT", "/profiles/sharing/categories", "{\"category\":\"device\",\"shared\":true}")]
+    [InlineData("PUT", "/profiles/sharing/categories", "{\"category\":\"dashboard\",\"shared\":true}")]
+    [InlineData("DELETE", "/profiles/{id}", null)]
+    [InlineData("POST", "/profiles/import", "{\"name\":\"Injected\",\"settings\":{}}")]
+    [InlineData("POST", "/profiles/import/inspect", "{\"name\":\"Injected\",\"settings\":{}}")]
+    [InlineData("PUT", "/profiles/{id}/assignment", "{\"userId\":\"S-1-5-21-1\",\"displayName\":\"Attacker\"}")]
+    [InlineData("DELETE", "/profiles/{id}/assignment", null)]
+    [InlineData("POST", "/preferences", "{\"ui\":{\"autoKillConflictsAtStartup\":true},\"panel\":{\"autoLaunch\":true},\"update\":{\"updateMode\":\"always\"}}")]
+    [InlineData("POST", "/keeb/game-mode", "{\"altF4\":true,\"altTab\":true,\"shiftTab\":true,\"windowsKey\":true}")]
+    [InlineData("POST", "/keeb/firmware/lighting", "{\"animationMode\":1,\"brightness\":100}")]
+    [InlineData("POST", "/keeb/rotary", "{\"left\":\"volume\",\"right\":\"scroll\"}")]
+    [InlineData("POST", "/keeb/macro/0", "{\"keys\":[]}")]
+    [InlineData("POST", "/keeb/layer/0/key", "{\"keyIndex\":0,\"action\":\"macro\"}")]
+    [InlineData("POST", "/keeb/layer/0/reset", "{}")]
+    [InlineData("POST", "/deck/presets", "{\"name\":\"InjectedDeck\"}")]
+    [InlineData("POST", "/dashboard/presets", "{\"name\":\"InjectedDash\"}")]
+    [InlineData("POST", "/panel/devices", "{\"displayName\":\"InjectedPanel\"}")]
+    [InlineData("POST", "/panel/devices/test-panel", "{\"layout\":{\"pages\":[]}}")]
+    [InlineData("POST", "/panel/devices/test-panel/reset", "{}")]
+    [InlineData("POST", "/conflicts/whitelist", "{\"appId\":\"evil\"}")]
+    [InlineData("POST", "/system/power/shutdown", "{}")]
+    [InlineData("POST", "/update/check", "{}")]
+    public async Task Support_session_cannot_write_never_class_content_by_any_audited_route(
+        string method, string pathTemplate, string? body)
+    {
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        var pm = _factory.Services.GetRequiredService<ProfileManager>();
+        var originalActiveId = pm.GetManifest().ActiveProfileId;
+        var createdEntry = string.IsNullOrEmpty(originalActiveId)
+            ? pm.CreateProfile("AuditProfile-" + Guid.NewGuid().ToString("N")[..8])
+            : null;
+        var activeId = createdEntry?.Id ?? originalActiveId!;
+
+        try
+        {
+            store.Update(s =>
+            {
+                s.Keeb.RotaryLeft = "audit-rotary";
+                s.Keeb.GameMode.AltF4 = false;
+                s.StreamDeck.Decks["audit-deck"] = new PhysicalDeckSettings { Brightness = 50 };
+                s.Panel.DashboardLayout = new PanelLayoutDto { LayoutSchemaVersion = 33 };
+                s.Ui.AutoKillConflictsAtStartup = false;
+            });
+            pm.SaveActiveProfile();
+
+            var profilePath = Path.Combine(_factory.ConfigDir, $"profile-{activeId}.json");
+            var beforeBytes = ExtractDeviceAndDashboardBytes(profilePath);
+
+            _manager.ActivateViewOnly(TestPrincipal.SessionId);
+            var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
+
+            var path = pathTemplate.Replace("{id}", activeId, StringComparison.Ordinal);
+            var ctx = await SendSupportAsync(method, path, body, epoch);
+
+            Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+
+            pm.SaveActiveProfile();
+            Assert.Equal(beforeBytes, ExtractDeviceAndDashboardBytes(profilePath));
+
+            var live = store.Load();
+            Assert.Equal("audit-rotary", live.Keeb.RotaryLeft);
+            Assert.False(live.Keeb.GameMode.AltF4);
+            Assert.Contains("audit-deck", live.StreamDeck.Decks.Keys);
+            Assert.Equal(33, live.Panel.DashboardLayout?.LayoutSchemaVersion);
+            Assert.False(live.Ui.AutoKillConflictsAtStartup);
+        }
+        finally
+        {
+            if (createdEntry is not null && !string.IsNullOrEmpty(originalActiveId) && pm.GetManifest().Profiles.Any(p => p.Id == originalActiveId))
+            {
+                pm.SwitchProfile(originalActiveId, "test-cleanup");
+                pm.DeleteProfile(createdEntry.Id);
+            }
+        }
+    }
+
+    private static byte[] ExtractDeviceAndDashboardBytes(string profileFilePath)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(profileFilePath));
+        var root = doc.RootElement;
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms))
+        {
+            writer.WriteStartObject();
+            foreach (var prop in new[] { "streamDeck", "keeb", "monitoring", "overlay", "ui" })
+            {
+                if (root.TryGetProperty(prop, out var el))
+                {
+                    writer.WritePropertyName(prop);
+                    el.WriteTo(writer);
+                }
+            }
+            if (root.TryGetProperty("panel", out var panel))
+            {
+                writer.WritePropertyName("panelDashboard");
+                writer.WriteStartObject();
+                foreach (var pProp in new[] { "dashboardLayout", "dashboardPresets", "dashboardActivePresetId", "dashboardGaugeGradient" })
+                {
+                    if (panel.TryGetProperty(pProp, out var el))
+                    {
+                        writer.WritePropertyName(pProp);
+                        el.WriteTo(writer);
+                    }
+                }
+                writer.WriteEndObject();
+            }
+            if (root.TryGetProperty("cooling", out var cooling))
+            {
+                writer.WritePropertyName("coolingDashboard");
+                writer.WriteStartObject();
+                foreach (var cProp in new[] { "fanChannelOrder", "preferredCpuTempSensorId", "preferredGpuTempSensorId", "preferredGpuId" })
+                {
+                    if (cooling.TryGetProperty(cProp, out var el))
+                    {
+                        writer.WritePropertyName(cProp);
+                        el.WriteTo(writer);
+                    }
+                }
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }
+        return ms.ToArray();
     }
 
     // R2-F3: 403 AssignedTo redaction exercised end-to-end through the real HTTP pipeline (SendSupportAsync).
