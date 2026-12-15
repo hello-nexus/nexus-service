@@ -48,6 +48,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<TokenService>();
         services.AddSingleton<ILoopbackPeerResolver, OsLoopbackPeerResolver>();
         services.AddSingleton<DesktopCallerAuthority>();
+        services.AddSingleton<ISupportSessionState>(InactiveSupportSessionState.Instance);
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureGates>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureReconciler>();
 

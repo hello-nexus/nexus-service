@@ -80,6 +80,8 @@ internal static class PathAuthMiddleware
     internal static bool IsTrustedRelayDispatch(HttpContext ctx, out string sessionId)
     {
         sessionId = string.Empty;
+        if (SupportSessionContext.TryGetPrincipal(ctx, out _))
+            return false;
         if (!ctx.Items.TryGetValue(RelayHttpDispatcher.TrustedRelayDispatchKey, out var marker)
             || !ReferenceEquals(marker, RelayHttpDispatcher.TrustedMarker))
         {
@@ -101,6 +103,34 @@ internal static class PathAuthMiddleware
         {
             if (string.Equals(ctx.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
             {
+                await next(ctx);
+                return;
+            }
+
+            // Support-session auth lane: evaluated exclusively and never falls
+            // through to public, SPA fallback, relay, desktop, or phone lanes.
+            if (SupportSessionContext.TryGetPrincipal(ctx, out var supportPrincipal)
+                && supportPrincipal is not null)
+            {
+                var supportState = ctx.RequestServices.GetService<ISupportSessionState>()
+                    ?? InactiveSupportSessionState.Instance;
+                var decision = SupportAuthPolicy.Evaluate(ctx, supportPrincipal, supportState);
+                if (decision != SupportAuthDecision.Allow)
+                {
+                    var (status, code, message) = decision switch
+                    {
+                        SupportAuthDecision.DenyDownloadCapExceeded =>
+                            (StatusCodes.Status429TooManyRequests, "DownloadCapExceeded", "Diagnostics download limit reached for this support session."),
+                        SupportAuthDecision.DenyWriteGrantRequired =>
+                            (StatusCodes.Status403Forbidden, "WriteGrantRequired", "Customer write approval is required for this action."),
+                        SupportAuthDecision.DenySessionInactive =>
+                            (StatusCodes.Status403Forbidden, "SupportSessionInactive", "No active support session."),
+                        _ =>
+                            (StatusCodes.Status403Forbidden, "SupportForbidden", "This route is not permitted in a support session."),
+                    };
+                    await AuthErrorResponse.WriteAsync(ctx, status, code, message);
+                    return;
+                }
                 await next(ctx);
                 return;
             }
