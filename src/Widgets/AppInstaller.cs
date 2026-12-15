@@ -114,7 +114,10 @@ public sealed class AppInstaller
         try
         {
             // Lock the root ACL before writing into it (prod / LocalSystem only).
-            AppInstallPaths.SecureUserRoots();
+            if (!AppInstallPaths.SecureUserRoots())
+            {
+                return new AppInstallResponse { Id = id, Installed = false, Error = "user widgets directory is not trusted" };
+            }
             Directory.CreateDirectory(userRoot);
             var dest = Path.Combine(userRoot, id);
             previousVersion = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) : null;

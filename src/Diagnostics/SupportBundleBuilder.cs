@@ -646,13 +646,11 @@ public static class SupportBundleBuilder
         copy.Steam.SteamId = string.IsNullOrEmpty(copy.Steam.SteamId) ? "" : blank;
         foreach (var location in copy.Weather.Locations)
         {
-            // Saved coordinates are as precise as a street address; the label is kept only when it is a plain place name.
-            location.Lat = 0;
-            location.Lon = 0;
-            if (location.Label is { } label && label.Any(char.IsDigit))
-            {
-                location.Label = blank;
-            }
+            RedactLocation(location);
+        }
+        if (copy.Lighting.BrightnessSchedule.SunLocation is { } sunLocation)
+        {
+            RedactLocation(sunLocation);
         }
         // The install id is what the mapping registry keys provenance and caps on.
         copy.Telemetry.InstallId = blank;
@@ -667,6 +665,17 @@ public static class SupportBundleBuilder
             light.StableKey = blank;
         }
         return copy;
+
+        static void RedactLocation(WeatherSavedLocation location)
+        {
+            // Saved coordinates are as precise as a street address; the label is kept only when it is a plain place name.
+            location.Lat = 0;
+            location.Lon = 0;
+            if (location.Label is { } label && label.Any(char.IsDigit))
+            {
+                location.Label = blank;
+            }
+        }
     }
 
     /// <summary>The per-user fallback log dir of every profile, deduplicated, labeled by profile folder name.</summary>

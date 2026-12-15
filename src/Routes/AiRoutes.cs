@@ -101,13 +101,14 @@ public static class AiRoutes
     private static AiStatusResponse BuildStatus(AiIntegrationSettings settings, McpServerHost host)
     {
         var port = host.BoundPort ?? settings.Port;
+        var scheme = (host.Running ? host.BoundHttps : settings.AllowRemote) ? "https" : "http";
         return new AiStatusResponse
         {
             Enabled = settings.Enabled,
             Running = host.Running,
             Port = port,
             AllowRemote = settings.AllowRemote,
-            Endpoint = $"http://127.0.0.1:{port}/mcp",
+            Endpoint = $"{scheme}://127.0.0.1:{port}/mcp",
             Token = settings.Token,
             LastError = host.LastError,
             Capabilities = new AiCapabilitiesDto

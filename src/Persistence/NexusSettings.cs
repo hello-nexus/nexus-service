@@ -97,6 +97,7 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     public List<string> UserRemovedApps { get; set; } = new();
 
     /// <summary>User-overridden display name for this host PC. Empty means "fall back to Environment.MachineName". Surfaced in the panel tray header and in the QR/claim payload paired phones see. NOT profile-scoped: a host has one name regardless of which profile is active.</summary>
+    [SupportBundleSecret]
     public string HostDisplayName { get; set; } = "";
 
     /// <summary>Whether this machine reports its specs to the signed-in account, which then lists it among the account's Systems. NOT profile-scoped.</summary>
@@ -260,6 +261,7 @@ public sealed class AiIntegrationSettings
 
     public bool Enabled { get; set; }
     /// <summary>Bearer token the MCP client presents on every request. Minted on first enable; empty until then.</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     /// <summary>Port the MCP listener binds. 0 means an ephemeral port (test use only).</summary>
     public const int DefaultPort = 9420;
@@ -339,10 +341,12 @@ public sealed class SmartLightConfig
     public string Host { get; set; } = "";
     /// <summary>Hardware-stable key (bridge id / device serial / MAC) used to
     /// re-resolve the host when DHCP moves it.</summary>
+    [SupportBundleSecret]
     public string StableKey { get; set; } = "";
     /// <summary>Auth credential (Hue app-key, Nanoleaf/Twinkly token). Wrapped at
     /// rest via <see cref="Nexus.Service.Security.SecretProtector"/> on Windows;
     /// plaintext on macOS/Linux (same as Steam/Discord secrets).</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     /// <summary>Brand-specific opaque payload (Hue v2 resource id, LIFX zone
     /// count, Nanoleaf panel layout, …). Driver-defined contents.</summary>
@@ -361,6 +365,7 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     public bool CollectAnonymousData { get; set; }
 
     /// <summary>Anonymous per-install id; survives opt-out so a later opt-in resumes it instead of double-counting installs.</summary>
+    [SupportBundleSecret]
     public string InstallId { get; set; } = "";
 
     /// <summary>True once the one-time "install" fleet event reached nexus-api; an existing opted-in install backfills it once after upgrading.</summary>
@@ -522,6 +527,7 @@ public sealed class ObsSettings
 
     public string Host { get; set; } = InstallDefaults.Obs.Host;
     public int Port { get; set; } = InstallDefaults.Obs.Port;
+    [SupportBundleSecret]
     public string Password { get; set; } = "";
 }
 
@@ -559,7 +565,9 @@ public sealed class SteamSettings
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string ApiKey { get; set; } = "";
+    [SupportBundleSecret]
     public string SteamId { get; set; } = "";
 }
 
@@ -569,6 +577,7 @@ public sealed class DiscordSettings
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     public string ClientId { get; set; } = "";
+    [SupportBundleSecret]
     public string ClientSecret { get; set; } = "";
     /// <summary>Rich Presence needs no OAuth, so it is independent of ClientId/ClientSecret above.</summary>
     public bool RichPresenceEnabled { get; set; }
@@ -585,6 +594,7 @@ public sealed class HomeAssistantSettings : System.Text.Json.Serialization.IJson
 
     public string Url { get; set; } = "";
     /// <summary>Wrapped via SecretProtector on Windows; plaintext on macOS/Linux.</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     public bool Enabled { get; set; } = true;
 }
@@ -605,8 +615,11 @@ public sealed class WeatherSavedLocation
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public double Lat { get; set; }
+    [SupportBundleSecret]
     public double Lon { get; set; }
+    [SupportBundleSecret(Conditional = true)]
     public string Label { get; set; } = "";
     public string Cc { get; set; } = "";
 }
@@ -3351,6 +3364,7 @@ public sealed class AuthSettings
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     /// <summary>
     /// Whether Nexus is reachable from the local subnet on Windows networks
@@ -3395,12 +3409,15 @@ public sealed class AuthSettings
     public List<CloudAccountRecord> CloudAccounts { get; set; } = new();
 
     /// <summary>Id of the currently active cloud account, or null when logged out of all. Must match the <see cref="CloudAccountRecord.AccountId"/> of an entry in <see cref="CloudAccounts"/>.</summary>
+    [SupportBundleSecret]
     public string? ActiveCloudAccountId { get; set; }
 
     /// <summary>The cloud account the local profile library belongs to; survives logout, null until the first account adopts it. Install-scoped, never profile-synced.</summary>
+    [SupportBundleSecret]
     public string? LibraryOwnerAccountId { get; set; }
 
     /// <summary>The account whose edits are held out of the owner's profile; lives in settings.json so it travels with the held edits.</summary>
+    [SupportBundleSecret]
     public string? LibraryHeldFor { get; set; }
 
     /// <summary>Names the staging directory of a library swap whose owner change is already stored; boot finishes the swap, then clears it.</summary>
@@ -3420,13 +3437,19 @@ public sealed class CloudAccountRecord
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string AccountId { get; set; } = "";
+    [SupportBundleSecret]
     public string Email { get; set; } = "";
+    [SupportBundleSecret]
     public string Username { get; set; } = "";
+    [SupportBundleSecret]
     public string AvatarLarge { get; set; } = "";
+    [SupportBundleSecret]
     public string AvatarSmall { get; set; } = "";
     public bool IsPrivate { get; set; }
     public bool EmailVerified { get; set; }
+    [SupportBundleSecret]
     public string RefreshToken { get; set; } = "";
     public string CreatedAt { get; set; } = "";
     public string LastSyncAt { get; set; } = "";
@@ -3517,6 +3540,7 @@ public sealed class PanelPhonePushTarget
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     public string Platform { get; set; } = "";
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     public string Environment { get; set; } = "";
     public string Title { get; set; } = "";
@@ -3529,10 +3553,13 @@ public sealed class PanelPhoneSessionToken
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     /// <summary>Push target for Sentry alerts. Lives and dies with the session: unpair and revoke remove the record, and this with it.</summary>
+    [SupportBundleSecret]
     public PanelPhonePushTarget? PushTarget { get; set; }
 
     public string Id { get; set; } = "";
+    [SupportBundleSecret]
     public string Hash { get; set; } = "";
+    [SupportBundleSecret]
     public string Name { get; set; } = "";
 
     /// <summary>
@@ -3594,6 +3621,7 @@ public sealed class PanelPhoneSessionToken
     /// claimed before the relay feature shipped - those simply can't relay
     /// until they re-pair, which is the correct fail-closed behavior.
     /// </summary>
+    [SupportBundleSecret]
     public string RelayKey { get; set; } = "";
 }
 

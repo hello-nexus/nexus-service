@@ -476,6 +476,7 @@ builder.Services.AddNexusCors(allowedOrigins, debugLoopbackWildcard: false);
 #endif
 
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton(new Nexus.Service.Security.LocalHttpsCertificateHolder(localHttpsCertificate));
 Nexus.Service.Lifecycle.BootTimer.Mark("after Kestrel + JSON + CORS + AddHttpClient");
 
 // All DI registrations live in per-domain extension methods under

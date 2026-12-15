@@ -10,6 +10,16 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Nexus.Service.Security;
 
+/// <summary>
+/// DI holder for the service's pinned self-signed LAN HTTPS certificate so
+/// secondary listeners (such as remote MCP) share the exact same certificate
+/// as the main HTTPS listener.
+/// </summary>
+public sealed class LocalHttpsCertificateHolder(X509Certificate2? certificate)
+{
+    public X509Certificate2? Certificate { get; } = certificate;
+}
+
 public static class LocalHttpsCertificate
 {
     /// <summary>

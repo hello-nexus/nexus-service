@@ -132,7 +132,8 @@ public sealed class StoreInstaller
         string? installedOver = null;
         try
         {
-            AppInstallPaths.SecureUserRoots();
+            if (!AppInstallPaths.SecureUserRoots())
+                return fail("apps_dir_untrusted");
             Directory.CreateDirectory(userRoot);
             CleanUp(staging, archive);
 

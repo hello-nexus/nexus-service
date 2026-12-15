@@ -27,6 +27,7 @@ namespace Nexus.Service.Tests.Integration;
 public class NexusAppFactory : WebApplicationFactory<Program>
 {
     private readonly string _configDir;
+    private System.Security.Cryptography.X509Certificates.X509Certificate2? _httpsCert;
     public string ConfigDir => _configDir;
 
     /// <summary>Per-factory settings.json path (temp). Survives for the host's lifetime.</summary>
@@ -136,6 +137,13 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             services.AddSingleton<Nexus.Service.Mcp.History.IAiEventLog>(
                 new Nexus.Service.Mcp.History.Binary.BinaryAiEventLog(Path.Combine(_configDir, "ai-history")));
 
+            // Provide an isolated per-factory HTTPS cert so remote MCP tests
+            // exercise real TLS binding without touching the user's data dir.
+            services.RemoveAll<Nexus.Service.Security.LocalHttpsCertificateHolder>();
+            _httpsCert?.Dispose();
+            _httpsCert = Nexus.Service.Security.LocalHttpsCertificate.LoadOrCreate(Path.Combine(_configDir, "local-https.pfx"));
+            services.AddSingleton(new Nexus.Service.Security.LocalHttpsCertificateHolder(_httpsCert));
+
             // GetGameSessionsTool pulls the fps session store through the same
             // chain; its default location is the real machine database dir,
             // whose games.dict a running service holds open.
@@ -149,6 +157,8 @@ public class NexusAppFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (disposing)
         {
+            _httpsCert?.Dispose();
+            _httpsCert = null;
             try { Directory.Delete(_configDir, recursive: true); }
             catch { /* best-effort temp cleanup */ }
         }

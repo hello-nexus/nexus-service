@@ -37,14 +37,22 @@ public static class PingRoutes
 
         // MachineName resolves through PanelPhonePairingService so a host-name
         // override set via /panel/host-name is reflected immediately on the
-        // next ping (no service restart).
-        app.MapGet("/ping", (PanelPhonePairingService pairing) => new PingResponse
+        // next ping (no service restart). Non-loopback callers receive only the
+        // minimal liveness payload (service, initialized, platform); version and
+        // machineName are omitted so unauthenticated LAN probes cannot fingerprint
+        // the host. Authenticated paired phones read machineName from
+        // GET /panel/phone/service-info.
+        app.MapGet("/ping", (HttpContext ctx, PanelPhonePairingService pairing) =>
         {
-            Service = "nexus-service",
-            Version = BuildInfo.Version,
-            Initialized = true,
-            Platform = platform,
-            MachineName = pairing.MachineName,
+            var isLoopback = AuthRequestPolicy.IsLoopbackRemote(ctx);
+            return new PingResponse
+            {
+                Service = "nexus-service",
+                Version = isLoopback ? BuildInfo.Version : null,
+                Initialized = true,
+                Platform = platform,
+                MachineName = isLoopback ? pairing.MachineName : null,
+            };
         }).AllowPublic();
 
         // Read by the installer before it stops the service: it carries no token, so
