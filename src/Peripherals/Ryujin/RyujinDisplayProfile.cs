@@ -8,7 +8,17 @@ namespace Nexus.Service.Peripherals.Ryujin;
 /// upload uses and whether the Extreme's hardware-monitor frames apply. Pump, fan and sensors are
 /// shared, so only display code reads this.
 /// </summary>
-internal sealed record RyujinDisplayProfile(string Key, int Width, int Height, string Container, byte BulkWritePipe, byte BulkReadPipe, bool HasHardwareMonitor, bool HasDisplay = true)
+internal sealed record RyujinDisplayProfile(
+    string Key,
+    int Width,
+    int Height,
+    string Container,
+    byte BulkWritePipe,
+    byte BulkReadPipe,
+    bool HasHardwareMonitor,
+    bool HasDisplay = true,
+    bool HasCooling = true,
+    bool HasBrightness = true)
 {
     public static readonly RyujinDisplayProfile Extreme = new(
         "extreme", RyujinMediaAvi.Width, RyujinMediaAvi.Height, "avi", RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, HasHardwareMonitor: true);
@@ -19,7 +29,14 @@ internal sealed record RyujinDisplayProfile(string Key, int Width, int Height, s
     public static readonly RyujinDisplayProfile Ryujin2 = new(
         "ryujin2", 0, 0, "", 0, 0, HasHardwareMonitor: false, HasDisplay: false);
 
+    public static readonly RyujinDisplayProfile StrixLc3 = new(
+        "strix-lc3", StrixLc3Protocol.Width, StrixLc3Protocol.Height, "jpg", StrixLc3Protocol.BulkWritePipe, StrixLc3Protocol.BulkReadPipe, HasHardwareMonitor: false, HasDisplay: true, HasCooling: false, HasBrightness: false);
+
     public bool IsWhite => ReferenceEquals(this, White);
+
+    public bool IsStrixLc3 => ReferenceEquals(this, StrixLc3);
+
+    public bool UsesStoredDisplay => IsWhite || IsStrixLc3;
 
     public string MediaFileName => "media." + Container;
 
@@ -27,6 +44,7 @@ internal sealed record RyujinDisplayProfile(string Key, int Width, int Height, s
     {
         RyujinCoolingProtocol.ProductIdWhite => White,
         RyujinCoolingProtocol.ProductIdRyujin2 => Ryujin2,
+        RyujinCoolingProtocol.ProductIdStrixLc3 => StrixLc3,
         _ => Extreme,
     };
 

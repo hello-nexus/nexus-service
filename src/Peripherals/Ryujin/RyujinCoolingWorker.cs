@@ -123,12 +123,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 finally
                 {
                     // Best effort: a pump Nexus drove goes back to the safe duty before the handle closes.
-                    try
+                    if (RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
                     {
-                        _cooling.ReleaseForDisconnect();
-                        _hub.Flush();
+                        try
+                        {
+                            _cooling.ReleaseForDisconnect();
+                            _hub.Flush();
+                        }
+                        catch (Exception ex) { ServiceLog.Warn($"[asus-ryujin-cooling] release on disconnect failed: {ex.Message}"); }
                     }
-                    catch (Exception ex) { ServiceLog.Warn($"[asus-ryujin-cooling] release on disconnect failed: {ex.Message}"); }
                     _hub.Detach();
                     ServiceLog.Info("[asus-ryujin-cooling] disconnected");
                 }
@@ -156,12 +159,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
         _appliedCount = RyujinMonitorSensors.NormalizeCount(display.SensorCount);
         _appliedSlots = RyujinMonitorSensors.NormalizeSlots(display.Slots);
         var profile = RyujinDisplayProfile.For(_hub.ProductId);
-        if (profile.IsWhite)
+        if (profile.UsesStoredDisplay)
         {
             bool started;
             lock (_hub.Io)
             {
-                started = StartWhiteSession(display);
+                started = StartWhiteSession(display, profile);
             }
             if (!started)
             {
@@ -218,7 +221,22 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             bool ok;
             bool keepalive = Environment.TickCount64 >= nextCycle;
-            if (keepalive)
+            if (!profile.HasCooling)
+            {
+                if (keepalive)
+                {
+                    nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
+                    lock (_hub.Io)
+                    {
+                        ok = _whiteHid?.ReadStatus() is not null;
+                    }
+                }
+                else
+                {
+                    ok = true;
+                }
+            }
+            else if (keepalive)
             {
                 _cooling.ReassertControl();
                 nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
@@ -284,7 +302,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// The session counts as connected only once the cooler has answered, so a handle that opens but does not
     /// talk (the cooler re-enumerating) ends here instead of looping through the connect log.
     /// </summary>
-    private bool StartWhiteSession(RyujinDisplaySettings stored)
+    private bool StartWhiteSession(RyujinDisplaySettings stored, RyujinDisplayProfile profile)
     {
         var device = _hub.Device;
         if (device is null)
@@ -294,7 +312,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         _appliedMode = ModeDefault;
         _failedPlay = "";
         _brightnessPending = false;
-        var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn);
+        var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn, profile) { NowClock = Now };
         var status = white.ReadStatus();
         if (status is null)
         {
@@ -308,15 +326,18 @@ public sealed class RyujinCoolingWorker : BackgroundService
             _hub.SetFirmware(firmware);
             ServiceLog.Info($"[asus-ryujin-cooling] firmware {firmware}");
         }
-        int onScreen = RyujinWhiteProtocol.Brightness(status);
-        if (onScreen is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness)
+        if (profile.HasBrightness)
         {
-            // Shown as the screen's brightness; the setting is the user's and nothing is written at connect.
-            _hub.ReadBackBrightness = onScreen;
-        }
-        else
-        {
-            ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports brightness {onScreen}, outside the range Nexus sets; not shown as its setting");
+            int onScreen = RyujinWhiteProtocol.Brightness(status);
+            if (onScreen is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness)
+            {
+                // Shown as the screen's brightness; the setting is the user's and nothing is written at connect.
+                _hub.ReadBackBrightness = onScreen;
+            }
+            else
+            {
+                ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports brightness {onScreen}, outside the range Nexus sets; not shown as its setting");
+            }
         }
         return true;
     }
@@ -444,7 +465,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (profile.IsWhite)
+        if (profile.UsesStoredDisplay)
         {
             return ApplyWhiteScreenMode(wanted, ct);
         }
@@ -617,7 +638,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         int total = RyujinUploadProtocol.ChunkCount(avi.Length);
-        ServiceLog.Info(profile.IsWhite
+        ServiceLog.Info(profile.UsesStoredDisplay
             ? $"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={profile.Width}x{profile.Height} bulk out 0x{profile.BulkWritePipe:X2} in 0x{profile.BulkReadPipe:X2} bytes={avi.Length}"
             : $"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={profile.Width}x{profile.Height} (assumed, the device does not report it) bytes={avi.Length}");
         _hub.Upload = new RyujinUploadState("uploading", 0, total, "");
@@ -630,11 +651,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
         // The device is single-conversation: held for the whole upload so a stop's duty write cannot land between a chunk and its ack.
         lock (_hub.Io)
         {
-            if (profile.IsWhite)
+            if (profile.UsesStoredDisplay)
             {
                 // Nothing else is written to the cooler for the length of the transfer: no keepalive, no polls.
                 // The silence is expected, so the last status keeps counting as live for its length.
-                var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn) { AbortCheck = abortCheck };
+                var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn, profile) { AbortCheck = abortCheck, NowClock = Now };
                 _uploadDisplay = white;
                 var window = System.Diagnostics.Stopwatch.StartNew();
                 _hub.HoldStatus(true);
@@ -669,7 +690,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         if (!result.Ok)
         {
-            if (profile.IsWhite && result.Erased)
+            if (profile.UsesStoredDisplay && result.Erased)
             {
                 ForgetStoredFile();
             }
@@ -696,7 +717,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             s.Devices.RyujinDisplay.UploadedSha = sha;
             s.Devices.RyujinDisplay.UploadFailedSha = "";
-            if (profile.IsWhite)
+            if (profile.UsesStoredDisplay)
             {
                 s.Devices.RyujinDisplay.StoredBytes = avi.Length;
                 s.Devices.RyujinDisplay.StoredPid = storedPid;
@@ -733,9 +754,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (profile.IsWhite)
+        if (profile.UsesStoredDisplay)
         {
-            ApplyWhiteBrightness(wanted, requested);
+            if (profile.HasBrightness)
+            {
+                ApplyWhiteBrightness(wanted, requested);
+            }
             return false;
         }
         int wantedCount = RyujinMonitorSensors.NormalizeCount(wanted.SensorCount);
@@ -829,7 +853,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 {
                     continue;
                 }
-                if (pid == RyujinCoolingProtocol.ProductIdRyujin2 && !IsRyujin2HidInterface(info))
+                if ((pid == RyujinCoolingProtocol.ProductIdRyujin2 || pid == RyujinCoolingProtocol.ProductIdStrixLc3) && !IsRyujin2HidInterface(info))
                 {
                     continue;
                 }

@@ -15,6 +15,8 @@ internal readonly record struct RyujinDisplayMode(byte Mode, byte Arg1, byte Arg
 
     /// <summary>A slideshow may include any slot and its list is not readable, so it counts as possibly playing it.</summary>
     public bool MayPlaySlot(int slot) => PlaysSlot(slot) || Mode == RyujinWhiteProtocol.ModeSlideshow;
+
+    public bool MayPlayImage() => Mode == StrixLc3Protocol.ModePlayImage || Mode == RyujinWhiteProtocol.ModeSlideshow;
 }
 
 /// <summary>
@@ -33,14 +35,20 @@ internal sealed class RyujinWhiteDisplay
     private readonly IRyujinUploadLink _link;
     private readonly Action<string> _info;
     private readonly Action<string> _warn;
+    private readonly RyujinDisplayProfile _profile;
     private readonly Queue<string> _trace = new();
 
-    public RyujinWhiteDisplay(IRyujinUploadLink link, Action<string> info, Action<string> warn)
+    public RyujinWhiteDisplay(IRyujinUploadLink link, Action<string> info, Action<string> warn, RyujinDisplayProfile? profile = null)
     {
         _link = link;
         _info = info;
         _warn = warn;
+        _profile = profile ?? RyujinDisplayProfile.White;
     }
+
+    private bool IsStrixLc3 => _profile.IsStrixLc3;
+
+    public Func<DateTime>? NowClock { get; init; }
 
     /// <summary>How long a command's reply may take.</summary>
     public int ReplyTimeoutMs { get; init; } = 3000;
@@ -148,11 +156,15 @@ internal sealed class RyujinWhiteDisplay
             return null;
         }
         var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x50, timeoutMs);
-        if (reply is not null && RyujinWhiteProtocol.TryParseDisplayMode(reply, out byte mode, out byte a, out byte b))
+        byte mode = 0, a = 0, b = 0;
+        bool parsed = reply is not null && (IsStrixLc3
+            ? StrixLc3Protocol.TryParseDisplayMode(reply, out mode, out a, out b)
+            : RyujinWhiteProtocol.TryParseDisplayMode(reply, out mode, out a, out b));
+        if (parsed)
         {
             if (log)
             {
-                _info($"[asus-ryujin-cooling] display mode: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
+                _info($"[asus-ryujin-cooling] display mode: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply!)}");
             }
             return new RyujinDisplayMode(mode, a, b);
         }
@@ -178,9 +190,13 @@ internal sealed class RyujinWhiteDisplay
         return reply is null ? null : RyujinWhiteProtocol.TryParseFirmware(reply);
     }
 
-    public bool PlayStored(int slot) => SendModeChange(RyujinWhiteProtocol.EncodePlayStored(slot), $"stored media slot {slot}");
+    public bool PlayStored(int slot) => SendModeChange(
+        IsStrixLc3 ? StrixLc3Protocol.EncodePlayImage(NowClock?.Invoke() ?? DateTime.Now) : RyujinWhiteProtocol.EncodePlayStored(slot),
+        IsStrixLc3 ? "stored custom image" : $"stored media slot {slot}");
 
-    public bool PlayDefault() => SendModeChange(RyujinWhiteProtocol.EncodePlayDefault(), "the built-in animation");
+    public bool PlayDefault() => SendModeChange(
+        IsStrixLc3 ? StrixLc3Protocol.EncodePlayDefault(NowClock?.Invoke() ?? DateTime.Now) : RyujinWhiteProtocol.EncodePlayDefault(),
+        "the built-in animation");
 
     private bool _listAcked;
     private bool _defaultAcked;
@@ -258,10 +274,13 @@ internal sealed class RyujinWhiteDisplay
     /// screen goes to the built-in animation, and polled mode reads must confirm the slot is off screen before
     /// anything is selected or erased.
     /// </summary>
+    private bool ModePlaysTarget(RyujinDisplayMode mode, int slot) =>
+        IsStrixLc3 ? mode.MayPlayImage() : mode.MayPlaySlot(slot);
+
     private bool EnsureSlotNotPlaying(int slot)
     {
         var mode = ReadMode();
-        if (mode is { } known && !known.MayPlaySlot(slot))
+        if (mode is { } known && !ModePlaysTarget(known, slot))
         {
             return true;
         }
@@ -302,7 +321,7 @@ internal sealed class RyujinWhiteDisplay
             {
                 return false;
             }
-            if (mode is { } seen && !seen.MayPlaySlot(slot))
+            if (mode is { } seen && !ModePlaysTarget(seen, slot))
             {
                 _info($"[ryujin-upload] the cooler left slot {slot} after {elapsed} ms and {polls} polls");
                 return true;
@@ -342,6 +361,19 @@ internal sealed class RyujinWhiteDisplay
             if (_previous is not { } before)
             {
                 _warn($"[ryujin-upload] the display mode before the upload was unknown{StayNote}");
+                return;
+            }
+            if (IsStrixLc3 && before.Mode == StrixLc3Protocol.ModePlayImage)
+            {
+                if (_erased)
+                {
+                    _warn($"[ryujin-upload] the custom image on screen was erased by the failed upload{StayNote}");
+                    return;
+                }
+                if (PlayStored(slot))
+                {
+                    _leftBuiltIn = false;
+                }
                 return;
             }
             if (before.Mode == RyujinWhiteProtocol.ModePlayStored && before.Arg1 == 0x01)
@@ -392,7 +424,8 @@ internal sealed class RyujinWhiteDisplay
         var clock = Stopwatch.StartNew();
         _erased = false;
         int total = (gif.Length + RyujinWhiteProtocol.ChunkBytes - 1) / RyujinWhiteProtocol.ChunkBytes;
-        _info($"[ryujin-upload] start model=\"{RyujinCoolingProtocol.ModelWhite}\" slot={slot} bytes={gif.Length} chunks={total} frame={RyujinWhiteProtocol.Width}x{RyujinWhiteProtocol.Height}");
+        string modelName = IsStrixLc3 ? RyujinCoolingProtocol.ModelStrixLc3 : RyujinCoolingProtocol.ModelWhite;
+        _info($"[ryujin-upload] start model=\"{modelName}\" slot={slot} bytes={gif.Length} chunks={total} frame={_profile.Width}x{_profile.Height}");
         if (gif.Length is <= 0 or > RyujinWhiteProtocol.MaxFileBytes)
         {
             return Fail("size", 0, clock, "the file is empty or larger than the cooler's size command can declare");
@@ -413,7 +446,7 @@ internal sealed class RyujinWhiteDisplay
         {
             return Fail("mode", 0, clock, "the screen could not be moved off the slot before erasing it");
         }
-        if (!Send(RyujinWhiteProtocol.EncodeSelectFile(slot)) || !WaitReply(0x72))
+        if (!Send(IsStrixLc3 ? StrixLc3Protocol.EncodeSelectFile() : RyujinWhiteProtocol.EncodeSelectFile(slot)) || !WaitReply(0x72))
         {
             return Fail("select", 0, clock, "the cooler did not accept the file slot");
         }
@@ -457,7 +490,8 @@ internal sealed class RyujinWhiteDisplay
 
         double ackSum = 0, ackMax = 0;
         int sent = 0;
-        foreach (var chunk in RyujinWhiteProtocol.Chunks(gif))
+        var chunks = IsStrixLc3 ? StrixLc3Protocol.Chunks(gif) : RyujinWhiteProtocol.Chunks(gif);
+        foreach (var chunk in chunks)
         {
             var abort = ct.IsCancellationRequested ? RyujinUploadAbort.Cancelled : AbortCheck?.Invoke() ?? RyujinUploadAbort.None;
             if (abort != RyujinUploadAbort.None)
@@ -489,14 +523,17 @@ internal sealed class RyujinWhiteDisplay
         {
             return Fail("commit", sent, clock, "no commit event (EE 13 00 FF)");
         }
-        if (!ReadDisk(out _, out uint freeAfter))
+        if (!IsStrixLc3)
         {
-            return Fail("verify", sent, clock, "the free space could not be read after the upload");
-        }
-        _info($"[ryujin-upload] free space {freeBefore} KB -> {freeAfter} KB");
-        if (freeAfter >= (long)freeBefore + nexusStoredKb)
-        {
-            return Fail("verify", sent, clock, "the free space did not drop, so the file was not stored");
+            if (!ReadDisk(out _, out uint freeAfter))
+            {
+                return Fail("verify", sent, clock, "the free space could not be read after the upload");
+            }
+            _info($"[ryujin-upload] free space {freeBefore} KB -> {freeAfter} KB");
+            if (freeAfter >= (long)freeBefore + nexusStoredKb)
+            {
+                return Fail("verify", sent, clock, "the free space did not drop, so the file was not stored");
+            }
         }
         double totalMs = clock.Elapsed.TotalMilliseconds;
         _info(string.Create(CultureInfo.InvariantCulture,

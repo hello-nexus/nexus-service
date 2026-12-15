@@ -28,13 +28,15 @@ internal static class RyujinCoolingProtocol
     /// </summary>
     public const int ProductIdWhite = 0x1ADA;
     public const int ProductIdRyujin2 = 0x1988;
+    public const int ProductIdStrixLc3 = 0x1B4F;
 
     public const string ModelExtreme = "ROG Ryujin III Extreme";
     public const string ModelWhite = "ROG Ryujin III White Edition";
     public const string ModelRyujin2 = "ROG Ryujin II";
+    public const string ModelStrixLc3 = "ROG STRIX LC III LCD";
 
     /// <summary>Product ids this driver family handles, in probe order.</summary>
-    public static readonly int[] ProductIds = { ProductId, ProductIdWhite, ProductIdRyujin2 };
+    public static readonly int[] ProductIds = { ProductId, ProductIdWhite, ProductIdRyujin2, ProductIdStrixLc3 };
 
     public static bool IsSupportedProduct(int productId) => Array.IndexOf(ProductIds, productId) >= 0;
 
@@ -43,6 +45,7 @@ internal static class RyujinCoolingProtocol
     {
         ProductIdWhite => ModelWhite,
         ProductIdRyujin2 => ModelRyujin2,
+        ProductIdStrixLc3 => ModelStrixLc3,
         _ => ModelExtreme,
     };
 

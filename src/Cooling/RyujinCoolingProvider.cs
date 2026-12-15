@@ -42,7 +42,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
 
     public IReadOnlyList<FanChannel> GetFanChannels()
     {
-        if (!_hub.IsConnected)
+        if (!_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return Array.Empty<FanChannel>();
         }
@@ -115,7 +115,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
 
     public float? ReadTemperature(string sensorId)
     {
-        if (sensorId != LiquidSensorId || !_hub.IsConnected)
+        if (sensorId != LiquidSensorId || !_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return null;
         }
@@ -175,7 +175,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             _pumpSw = false;
             _fanSw = false;
         }
-        if (!pumpWritten || !_hub.IsConnected)
+        if (!pumpWritten || !_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return;
         }
@@ -200,7 +200,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             _pumpSw = false;
             _fanSw = false;
         }
-        if ((!pump && !fan) || !_hub.IsConnected)
+        if ((!pump && !fan) || !_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return;
         }
@@ -246,7 +246,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
     /// <summary>Resends the commanded duties; the worker calls it once per keepalive cycle. Skipped for Ryujin II (writes on change only).</summary>
     public void ReassertControl()
     {
-        if (!_hub.IsConnected || _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2)
+        if (!_hub.IsConnected || _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2 || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return;
         }

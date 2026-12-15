@@ -171,6 +171,7 @@ public class LightingDevicesCatalogTests
     // DDC-only panels: EDID identity, no USB function, so no VID/PID.
     [InlineData("HYTE", "Y70 Touch GW", "-", "-")]
     [InlineData("HYTE", "Y70 Ina Touch", "-", "-")]
+    [InlineData("ASUS", "ROG STRIX LC III LCD", "0x0B05", "0x1B4F")]
     [InlineData("iBUYPOWER", "MiniHub", "0x3402", "0x0900")]
     public void Catalog_ListsNativelyDrivenFirstPartyDevices(string vendor, string model, string vid, string pid)
     {
