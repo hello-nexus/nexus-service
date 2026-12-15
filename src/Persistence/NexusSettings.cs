@@ -374,6 +374,12 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     /// <summary>Hash of the specs summary last delivered to nexus-api; a changed hash triggers a re-send.</summary>
     public string FleetSpecsHash { get; set; } = "";
 
+    /// <summary>Hash of (version, detected OpenRGB controllers) last delivered to nexus-api; a changed hash triggers a re-send once the daily rate limit allows.</summary>
+    public string FleetOpenRgbHash { get; set; } = "";
+
+    /// <summary>Round-trip UTC timestamp of the last specs send that included OpenRGB controllers; bounds OpenRGB controller updates to at most once per 24 hours per install.</summary>
+    public string FleetOpenRgbSentAt { get; set; } = "";
+
     /// <summary>Hash of the profile signature last sent as the nexus-api profile event; persisted so a restart does not resend an unchanged profile.</summary>
     public string ProfileSignature { get; set; } = "";
 
@@ -1975,7 +1981,20 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+        OpenRgbMouseDpiStages ??= new();
+        foreach (var key in new List<string>(OpenRgbMouseDpiStages.Keys))
+        {
+            var list = OpenRgbMouseDpiStages[key];
+            list?.RemoveAll(e => e is null || !Nexus.Service.Lighting.Rgb.DpiStage.TryParseColor(e.Color, out _, out _, out _));
+            if (list is null || list.Count == 0)
+            {
+                OpenRgbMouseDpiStages.Remove(key);
+            }
+        }
+    }
 
     /// <summary>
     /// Hidden, no UI. Pacing of the Glacial LCD picture upload as a percent of the gaps copied
@@ -2162,6 +2181,22 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>OpenRGB stable ids of MS-7E56 boards that actually upgraded from the old layout, used so older saved profiles without a trailing zone key still remap once on load.</summary>
     public List<string> Msi761JafRemovedRemapped { get; set; } = new();
+
+    /// <summary>
+    /// User DPI stages per OpenRGB device stable id, for mice that refuse the stage properties so the stages live here.
+    /// Absence of a key means the daemon-reported default stages apply.
+    /// </summary>
+    public Dictionary<string, List<MouseDpiStageEntry>> OpenRgbMouseDpiStages { get; set; } = new();
+}
+
+/// <summary>One stored DPI stage: the DPI and the <c>#rrggbb</c> color of the DPI indicator dots.</summary>
+public sealed class MouseDpiStageEntry
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int Dpi { get; set; }
+    public string Color { get; set; } = "#00ffff";
 }
 
 /// <summary>
@@ -3275,6 +3310,8 @@ public sealed class AsiahorseUmbraSettings
     public Dictionary<string, UmbraEffectGroupSettings> Async { get; set; } = new();
     /// <summary>True lets the fans follow the motherboard PWM header, which withholds the cooling channel.</summary>
     public bool FanSyncMb { get; set; }
+    /// <summary>True on an install upgraded from a build without V1 fan control: the first V1 connect turns FanSyncMb on so its fans stay on the motherboard header.</summary>
+    public bool V1KeepMbOnConnect { get; set; }
 }
 
 public sealed class UmbraEffectGroupSettings

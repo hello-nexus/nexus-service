@@ -1176,6 +1176,63 @@ public sealed class PanelDeviceRegistry
         return result;
     }
 
+    /// <summary>Returns a deep copy of <paramref name="presetId"/> for export (capturing live edits when it is active), plus the panel's surface.</summary>
+    public PanelPreset? GetPresetForExport(string id, string presetId, out string? surface)
+    {
+        var record = _store.Load().PanelDevices.GetValueOrDefault(id);
+        surface = record?.Capabilities?.Surface;
+        var preset = record?.Presets?.Find(p => p.Id == presetId);
+        if (record is null || preset is null)
+        {
+            return null;
+        }
+        var snapshot = new PanelPreset { Id = preset.Id, Name = preset.Name };
+        if (record.ActivePresetId == presetId)
+        {
+            PanelPresets.Copy(record, snapshot);
+            PanelPresets.Stamp(record, snapshot);
+        }
+        else
+        {
+            PanelPresets.Copy(preset, snapshot);
+        }
+        return snapshot;
+    }
+
+    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list.</summary>
+    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped)
+    {
+        PanelPresetsResponse? result = null;
+        var hitCap = false;
+        _store.Update(s =>
+        {
+            if (!s.PanelDevices.TryGetValue(id, out var record))
+            {
+                return;
+            }
+            record.Presets ??= new List<PanelPreset>();
+            if (record.Presets.Count >= PanelPresets.Cap)
+            {
+                hitCap = true;
+                return;
+            }
+            PanelPresets.CaptureActive(record);
+            var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                name,
+                record.Presets.Select(p => p.Name),
+                maxLength: 20);
+            var created = new PanelPreset { Id = Guid.NewGuid().ToString("n"), Name = uniqueName };
+            PanelPresets.Copy(imported, created);
+            created.Apps = null;
+            record.Presets.Add(created);
+            PanelPresets.Copy(created, record, toLive: true);
+            record.ActivePresetId = created.Id;
+            result = PanelPresets.ToResponse(record);
+        });
+        capped = hitCap;
+        return result;
+    }
+
     /// <summary>
     /// Replaces a preset's app bindings. An app triggers one preset per panel,
     /// so a binding another of this panel's presets holds is refused

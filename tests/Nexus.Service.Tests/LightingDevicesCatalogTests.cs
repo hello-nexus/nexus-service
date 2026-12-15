@@ -154,6 +154,7 @@ public class LightingDevicesCatalogTests
     [InlineData("Lian Li", "HydroShift II OLED Curved", "0x1CBE", "0xA068")]
     [InlineData("Lian Li", "Strimer Wireless", "-", "-")]
     [InlineData("Lian Li", "LANCOOL 217 INF", "-", "-")]
+    [InlineData("Asiahorse", "Umbra V1", "0x1A86", "0xFE05")]
     [InlineData("Asiahorse", "Umbra V2", "0x1A86", "0xFE04")]
     [InlineData("Tryx", "Panorama", "0x391A", "0x1011")]
     [InlineData("Aftershock", "Glacier Matrix 360", "0x38C1", "0x0026")]
@@ -180,6 +181,19 @@ public class LightingDevicesCatalogTests
         Assert.Equal("nexus", device!.Source);
         Assert.Equal(vid, device.VendorId);
         Assert.Equal(pid, device.ProductId);
+    }
+
+    [Theory]
+    [InlineData("Umbra V1", "0xFE05")]
+    [InlineData("Umbra V2", "0xFE04")]
+    public void Catalog_ListsBothAsiahorseUmbraModelsAsFanControllers(string model, string pid)
+    {
+        var device = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.Source == "nexus" && d.Vendor == "Asiahorse" && d.VendorId == "0x1A86" && d.ProductId == pid);
+
+        Assert.Equal(model, device.Model);
+        Assert.Equal("fan", device.Category);
     }
 
     [Theory]

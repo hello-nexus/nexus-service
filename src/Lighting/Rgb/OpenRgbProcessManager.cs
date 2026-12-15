@@ -827,7 +827,7 @@ public sealed class OpenRgbProcessManager : IDisposable
         /// <summary>The request was accepted but the daemon did not exit inside the deadline; it was killed.</summary>
         KilledAtDeadline,
 
-        /// <summary>Asked to release, the daemon exited by itself but reported a controller left unreleased (exit code 4 cut, 5 skipped).</summary>
+        /// <summary>The daemon exited by itself but reported a controller left unreleased (exit code 4 cut, 5 skipped), either on a full release or a drain-exit hand-back.</summary>
         ExitedReleaseIncomplete,
     }
 
@@ -886,7 +886,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                         {
                             await proc.WaitForExitAsync(deadlineCts.Token).ConfigureAwait(false);
                             exitCode = proc.ExitCode;
-                            outcome = release && IsReleaseIncompleteExitCode(exitCode)
+                            outcome = IsReleaseIncompleteExitCode(exitCode)
                                 ? GracefulStopOutcome.ExitedReleaseIncomplete
                                 : GracefulStopOutcome.Exited;
                         }

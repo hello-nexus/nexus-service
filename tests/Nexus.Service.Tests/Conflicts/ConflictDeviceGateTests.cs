@@ -80,13 +80,15 @@ public class ConflictDeviceGateTests
         return (watcher, shutdown, usb, gate, killed);
     }
 
-    [Fact]
-    public void UmbraV2PresentAndControlOn_IsReportedAndEndedOnStartupAndLaunch()
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2)]
+    [InlineData(UmbraProtocol.ProductIdV1)]
+    public void UmbraPresentAndControlOn_IsReportedAndEndedOnStartupAndLaunch(int productId)
     {
         var store = OnboardedStore(endOnLaunch: true);
         var pid = 100;
         var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light", pid));
-        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = productId });
 
         Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
 
@@ -105,7 +107,7 @@ public class ConflictDeviceGateTests
     {
         var store = OnboardedStore(endOnLaunch: true);
         var (watcher, shutdown, usb, _, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
-        // Different USB device (for example an unsupported UMBRA V1) does not match V2 VID/PID.
+        // Different USB device does not match any supported Umbra VID/PID.
         usb.Devices.Add(new UsbDeviceEntry { VendorId = 0x1A86, ProductId = 0x1234 });
 
         Assert.Empty(watcher.GetConflicts());
@@ -117,12 +119,14 @@ public class ConflictDeviceGateTests
         Assert.Empty(killed);
     }
 
-    [Fact]
-    public void UmbraV2PresentWithNexusControlOff_IsReportedForPrompt_ButNotEnded()
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2)]
+    [InlineData(UmbraProtocol.ProductIdV1)]
+    public void UmbraPresentWithNexusControlOff_IsReportedForPrompt_ButNotEnded(int productId)
     {
         var store = OnboardedStore(endOnLaunch: true);
         var (watcher, shutdown, usb, gate, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
-        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = productId });
         gate.SetEnabled("asiahorse-umbra", false);
         // Even if the user manually un-whitelists the app, Nexus Control is still off.
         store.Update(s => s.Ui.ConflictAutoKillExclusions.Clear());
@@ -141,7 +145,7 @@ public class ConflictDeviceGateTests
         var store = OnboardedStore(endOnLaunch: false);
         store.Update(s => s.Ui.ConflictAutoKillExclusions.Add("asiahorse-umbra"));
         var (watcher, shutdown, usb, gate, killed) = BuildUmbraRig(store, () => Running("Sync_light"));
-        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductIdV2 });
         var pause = new VendorAppControlPause(gate, watcher, store);
         pause.Refresh();
 
@@ -165,7 +169,7 @@ public class ConflictDeviceGateTests
         Assert.Empty(killed);
 
         // Hub arrives mid-session outside any launch window: reported, but not ended under default settings.
-        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductIdV2 });
         Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
 
         shutdown.EndOnLaunchTick();
@@ -185,7 +189,7 @@ public class ConflictDeviceGateTests
         shutdown.EndRunningApps(sweep: true);
         Assert.Empty(killed);
 
-        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductIdV2 });
         Assert.Equal(new[] { "asiahorse-umbra" }, watcher.GetConflicts().Select(c => c.Id));
 
         shutdown.EndOnLaunchTick();
@@ -198,7 +202,7 @@ public class ConflictDeviceGateTests
         var store = OnboardedStore(endOnLaunch: true);
         var processes = new Dictionary<string, List<(int Pid, string? Path)>>(StringComparer.OrdinalIgnoreCase);
         var (watcher, shutdown, usb, gate, killed) = BuildUmbraRig(store, () => processes);
-        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId });
+        usb.Devices.Add(new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductIdV2 });
         gate.SetEnabled("asiahorse-umbra", false);
         store.Update(s => s.Ui.ConflictAutoKillExclusions.Clear());
 

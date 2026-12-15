@@ -288,7 +288,8 @@ public static class LightingDevicesCatalog
         Native("Lian Li", "TL-LCD",                 "light",    "0x1CBE", "0x0006", screen: true),
         Native("Lian Li", "Uni Fan TL LCD",         "light",    "0x04FC", "0x7393", screen: true),
 
-        // Asiahorse - VID/PID from src/Peripherals/AsiahorseUmbra/UmbraProtocol.cs. ARGB + PWM controller.
+        // Asiahorse - VID/PIDs from src/Peripherals/AsiahorseUmbra/UmbraProtocol.cs.
+        Native("Asiahorse", "Umbra V1",             "fan",      "0x1A86", "0xFE05"),
         Native("Asiahorse", "Umbra V2",             "fan",      "0x1A86", "0xFE04"),
 
         // Nollie - VID/PIDs from src/Peripherals/Nollie/NollieProtocol.cs. ARGB
@@ -381,6 +382,7 @@ public static class LightingDevicesCatalog
         Native("ASUS",       "Ryujin LCD",          "aio",      "0x0B05", "0x1AA2", screen: true, rgb: false),
         Native("ASUS",       "ROG Ryujin III Extreme", "aio", "0x0B05", "0x1BCB", screen: false, rgb: false),
         Native("ASUS",       "ROG Ryujin III White Edition", "aio", "0x0B05", "0x1ADA", screen: false, rgb: false),
+        Native("ASUS",       "ROG Ryujin II",       "aio",      "0x0B05", "0x1988", screen: false, rgb: false),
         Native("Lian Li",    "Universal Screen 8.8","light",    "0x1CBE", "0xA088", screen: true, rgb: false),
         Native("ASUS",       "ROG Crosshair X870E Glacial LCD", "light", "0x0B05", "0x1D93", screen: true, rgb: false),
         Native("DeepCool",   "Mystique",            "aio",      "0x3633", "0x0009", screen: true, rgb: false),

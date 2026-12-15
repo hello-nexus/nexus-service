@@ -1828,7 +1828,11 @@ public sealed class TryxPanoramaHub : IDisposable
             ServiceLog.Error("[tryx] ffmpeg not found; cannot import video");
             return (false, "");
         }
-        if (!EnsureConnected()) return (false, "");
+        if (!EnsureConnected())
+        {
+            ServiceLog.Warn("[tryx] import failed: panel not connected");
+            return (false, "");
+        }
 
         // Kanali's naming: <local timestamp>.<ext> for the clip, + .h264_WxH on the panel.
         var stamp = TryxKanaliStore.Timestamp(DateTime.Now);
@@ -1862,10 +1866,12 @@ public sealed class TryxPanoramaHub : IDisposable
 
             if (!HasSpaceFor(container.Length))
             {
+                ServiceLog.Warn($"[tryx] import failed: {container.Length} bytes do not fit, {MediaUsedBytes} of {MediaCapacityBytes} used");
                 return (false, InsufficientSpaceMsg);
             }
             if (!SendFileTransfer(deviceFileName, container, fileType: "media", ct, out _, fullScreen ? null : Crc32C.Compute(container)))
             {
+                ServiceLog.Warn($"[tryx] import failed: transfer of {deviceFileName} ({container.Length} bytes) did not complete");
                 return (false, "");
             }
             RecordMediaUpload(deviceFileName, container.Length);
@@ -1877,6 +1883,7 @@ public sealed class TryxPanoramaHub : IDisposable
             RefreshMediaList(waitForGate: true);
             if (!select(deviceFileName))
             {
+                ServiceLog.Warn($"[tryx] import failed: panel did not accept {deviceFileName} as the current media");
                 return (false, "");
             }
 
@@ -2158,7 +2165,11 @@ public sealed class TryxPanoramaHub : IDisposable
             UseShellExecute = false,
             RedirectStandardError = true,
         });
-        if (p is null) return false;
+        if (p is null)
+        {
+            ServiceLog.Error("[tryx] transcode failed: ffmpeg did not start");
+            return false;
+        }
         // Bound the run and kill the child on cancel/timeout so it can't orphan (leaving
         // the output file locked); WaitForExitAsync/ReadToEnd only observe, they don't kill.
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

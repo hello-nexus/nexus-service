@@ -109,7 +109,7 @@ public class RyujinCoolingTests
     [InlineData(100, 100, 0x64, 0x64)]
     public void Duty_report_matches_the_armoury_crate_capture(int pump, int fan, byte pumpByte, byte fanByte)
     {
-        var report = RyujinCoolingProtocol.EncodeSetDuty(pump, fan);
+        var report = RyujinCoolingProtocol.EncodeSetDuty(pump, fan, RyujinCoolingProtocol.ProductId);
 
         Assert.Equal(65, report.Length);
         Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, pumpByte, fanByte }, report[0..5]);
@@ -134,7 +134,7 @@ public class RyujinCoolingTests
     [InlineData(-5, 20)]
     public void Pump_duty_is_clamped_to_the_floor_and_a_hundred(int request, int expected)
     {
-        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(request, 50)[3]);
+        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(request, 50, RyujinCoolingProtocol.ProductId)[3]);
         Assert.Equal(expected, RyujinCoolingProtocol.ClampPump(request));
     }
 
@@ -144,7 +144,7 @@ public class RyujinCoolingTests
     [InlineData(-1, 0)]
     public void Fan_duty_is_clamped_to_zero_through_a_hundred(int request, int expected)
     {
-        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(50, request)[4]);
+        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(50, request, RyujinCoolingProtocol.ProductId)[4]);
     }
 
     // ---- response parsing (liquidctl offsets for the III family) ----
@@ -152,7 +152,7 @@ public class RyujinCoolingTests
     [Fact]
     public void Status_reply_parses_temperature_and_both_speeds()
     {
-        var ok = RyujinCoolingProtocol.TryParseStatus(StatusReply(32, 7, 0x0A8C, 0x04B0), out var temp, out var pump, out var fan);
+        var ok = RyujinCoolingProtocol.TryParseStatus(StatusReply(32, 7, 0x0A8C, 0x04B0), out var temp, out var pump, out var fan, RyujinCoolingProtocol.ProductId);
 
         Assert.True(ok);
         Assert.Equal(32.7, temp, 3);
@@ -173,8 +173,8 @@ public class RyujinCoolingTests
     {
         var wrongHeader = StatusReply(30, 0, 1000, 1000);
         wrongHeader[1] = 0x1A;
-        Assert.False(RyujinCoolingProtocol.TryParseStatus(wrongHeader, out _, out _, out _));
-        Assert.False(RyujinCoolingProtocol.TryParseStatus(new byte[8], out _, out _, out _));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(wrongHeader, out _, out _, out _, RyujinCoolingProtocol.ProductId));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(new byte[8], out _, out _, out _, RyujinCoolingProtocol.ProductId));
         Assert.False(RyujinCoolingProtocol.TryParseDuty(DutyReply(101, 40), out _, out _));
         Assert.False(RyujinCoolingProtocol.TryParseDuty(new byte[4], out _, out _));
     }
@@ -626,8 +626,8 @@ public class RyujinCoolingTests
     [Fact]
     public void Implausible_liquid_temperature_is_rejected()
     {
-        Assert.False(RyujinCoolingProtocol.TryParseStatus(StatusReply(101, 0, 1000, 1000), out _, out _, out _));
-        Assert.True(RyujinCoolingProtocol.TryParseStatus(StatusReply(100, 0, 1000, 1000), out _, out _, out _));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(StatusReply(101, 0, 1000, 1000), out _, out _, out _, RyujinCoolingProtocol.ProductId));
+        Assert.True(RyujinCoolingProtocol.TryParseStatus(StatusReply(100, 0, 1000, 1000), out _, out _, out _, RyujinCoolingProtocol.ProductId));
     }
 
     [Fact]

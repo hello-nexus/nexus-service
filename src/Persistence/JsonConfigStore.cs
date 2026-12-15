@@ -116,6 +116,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 // Migrate() the same as any other pre-v8 document.
                 _cached = new NexusSettings { SchemaVersion = 0 };
                 _cached.Diagnostics.Notifications.Enabled = false;
+                _cached.Devices.AsiahorseUmbra.V1KeepMbOnConnect = true;
                 Migrate(_cached);
                 Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(_cached.Diagnostics, newInstall: false);
                 // Sign-ins and paired devices survive a reset of the rest of the file.
@@ -177,6 +178,12 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         if (!HasStoredReadRamTemperatures(json))
         {
             doc.ReadRamTemperatures = true;
+            pinsMigrated = true;
+        }
+        // A file without the key predates V1 fan control, whose V1 fans followed the motherboard header.
+        if (!HasStoredUmbraV1KeepMb(json))
+        {
+            doc.Devices.AsiahorseUmbra.V1KeepMbOnConnect = true;
             pinsMigrated = true;
         }
         // Keyed on the file's own content rather than the schema version, so it runs once on any build.
@@ -359,6 +366,16 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.ValueKind != JsonValueKind.Object
             || TryGetIgnoreCase(doc.RootElement, "readRamTemperatures", out _);
+    }
+
+    /// <summary>True when the document is not an object, or it stores devices.asiahorseUmbra.v1KeepMbOnConnect.</summary>
+    private static bool HasStoredUmbraV1KeepMb(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.ValueKind != JsonValueKind.Object
+            || (TryGetIgnoreCase(doc.RootElement, "devices", out var d)
+                && TryGetIgnoreCase(d, "asiahorseUmbra", out var u)
+                && TryGetIgnoreCase(u, "v1KeepMbOnConnect", out _));
     }
 
     private static bool TryGetIgnoreCase(JsonElement parent, string name, out JsonElement value)

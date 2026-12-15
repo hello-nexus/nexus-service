@@ -820,6 +820,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(OpenRgbManualDevicesResponse))]
 [JsonSerializable(typeof(OpenRgbZonesResponse))]
 [JsonSerializable(typeof(SetOpenRgbZoneSizeBody))]
+[JsonSerializable(typeof(DpiStagesResponse))]
+[JsonSerializable(typeof(SetDpiStagesBody))]
 [JsonSerializable(typeof(AddQmkDeviceBody))]
 [JsonSerializable(typeof(AddE131DeviceBody))]
 [JsonSerializable(typeof(RemoveManualDeviceBody))]
@@ -1005,6 +1007,7 @@ namespace Nexus.Service.Serialization;
 // Per-app volume mixer
 [JsonSerializable(typeof(AudioSessionDto))]
 [JsonSerializable(typeof(List<AudioSessionDto>))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSnapshotPayload))]
 [JsonSerializable(typeof(AudioMixerState))]
 [JsonSerializable(typeof(AudioMixerFrame))]
 [JsonSerializable(typeof(AudioMixerLevelDto))]
@@ -1181,7 +1184,6 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OpenFilePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.FocusWindowPayload))]
 // Per-app audio mixer (Core Audio session walk runs in the user-session helper)
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSnapshotPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerStreamPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSetPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioDeviceDefaultPayload))]
@@ -1309,6 +1311,8 @@ namespace Nexus.Service.Serialization;
 // Fleet events (install / specs / opt_out / opt_in) posted to nexus-api.
 [JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventPayload))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventSpecs))]
+[JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventOpenRgbController))]
+[JsonSerializable(typeof(System.Collections.Generic.List<Nexus.Service.Telemetry.FleetEventOpenRgbController>))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ErrorReportPayload))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ErrorReportItem))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ClientErrorsBody))]

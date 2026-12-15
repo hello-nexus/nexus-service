@@ -582,6 +582,46 @@ public static class PanelRoutes
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
 
+        app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary) =>
+        {
+            var preset = registry.GetPresetForExport(id, presetId, out var surface);
+            if (preset is null)
+                return Results.NotFound(ApiResponse.Fail("preset not found"));
+            var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(preset, id, surface, bgLibrary);
+            var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub) =>
+        {
+            var record = registry.Get(id);
+            if (record is null)
+                return Results.NotFound(ApiResponse.Fail("device not found"));
+
+            var existing = registry.ListPresets(id);
+            if (existing is not null && existing.Presets.Count >= PanelPresets.Cap)
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+
+            using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.InvalidFile));
+
+            var read = Nexus.Service.Profiles.PresetPackage.Read(body, Nexus.Service.Profiles.PresetPackageKind.Panel, record.Capabilities?.Surface);
+            if (!read.Ok)
+                return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+
+            Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets);
+
+            var result = registry.ImportPreset(id, read.Manifest!.Panel!, read.Manifest.Name, out var capped);
+            if (capped)
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            if (result is null)
+                return Results.NotFound(ApiResponse.Fail("device not found"));
+
+            BroadcastDeviceChanged(hub, id);
+            return Results.Json(result, AppJsonContext.Default.PanelPresetsResponse);
+        }).LocalhostOnly();
+
         // Mirrors PUT /devices/lighting-devices/layout-presets/{id}/apps, scoped
         // to one panel: the same app may also drive a lighting preset, a deck
         // preset, or another panel's preset.
