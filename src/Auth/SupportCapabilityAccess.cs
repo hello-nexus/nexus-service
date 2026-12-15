@@ -1,4 +1,6 @@
+using System;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
 
 namespace Nexus.Service.Auth;
 
@@ -33,6 +35,7 @@ public static class SupportCapabilityEndpointExtensions
     public static TBuilder SupportView<TBuilder>(this TBuilder builder)
         where TBuilder : IEndpointConventionBuilder
     {
+        EnsureNotRouteGroup(builder);
         builder.WithMetadata(SupportCapabilityAccess.View);
         return builder;
     }
@@ -40,6 +43,7 @@ public static class SupportCapabilityEndpointExtensions
     public static TBuilder SupportChange<TBuilder>(this TBuilder builder)
         where TBuilder : IEndpointConventionBuilder
     {
+        EnsureNotRouteGroup(builder);
         builder.WithMetadata(SupportCapabilityAccess.Change);
         return builder;
     }
@@ -47,7 +51,17 @@ public static class SupportCapabilityEndpointExtensions
     public static TBuilder SupportNever<TBuilder>(this TBuilder builder)
         where TBuilder : IEndpointConventionBuilder
     {
+        EnsureNotRouteGroup(builder);
         builder.WithMetadata(SupportCapabilityAccess.Never);
         return builder;
+    }
+
+    private static void EnsureNotRouteGroup<TBuilder>(TBuilder builder)
+    {
+        if (builder is RouteGroupBuilder)
+        {
+            throw new InvalidOperationException(
+                "Support capability markers must be attached per-endpoint, never on a MapGroup.");
+        }
     }
 }

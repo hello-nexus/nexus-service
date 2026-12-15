@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Microsoft.AspNetCore.Http;
 
 namespace Nexus.Service.Auth;
@@ -18,7 +19,7 @@ public enum SupportAuthDecision
 /// Authorization policy for the support-session auth lane.
 /// Enforces fail-closed default deny, state x capability checks, RequireAdmin / LocalhostOnly
 /// blocks with the exact two-route diagnostics export exception (decision 7), and per-session
-/// download caps (R4).
+/// download caps (R4) in a single atomic check against <see cref="ISupportSessionState"/>.
 /// </summary>
 public static class SupportAuthPolicy
 {
@@ -49,53 +50,67 @@ public static class SupportAuthPolicy
         HttpContext ctx,
         SupportSessionPrincipal principal,
         ISupportSessionState sessionState)
+        => EvaluateWithDetails(ctx, principal, sessionState).Decision;
+
+    public static SupportAuthorizationResult EvaluateWithDetails(
+        HttpContext ctx,
+        SupportSessionPrincipal principal,
+        ISupportSessionState sessionState)
     {
         ArgumentNullException.ThrowIfNull(ctx);
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(sessionState);
 
-        var state = sessionState.State;
-        if (state is not (SupportSessionState.ActiveViewOnly or SupportSessionState.ActiveWriteGranted))
-            return SupportAuthDecision.DenySessionInactive;
-
-        if (string.IsNullOrEmpty(sessionState.ActiveSessionId)
-            || !string.Equals(sessionState.ActiveSessionId, principal.SessionId, StringComparison.Ordinal))
-        {
-            return SupportAuthDecision.DenySessionInactive;
-        }
-
         var endpoint = ctx.GetEndpoint();
+        SupportAuthDecision? metadataDenial = null;
+        SupportCapability capability = SupportCapability.Never;
+        SupportDownloadKind? downloadKind = null;
+
         if (endpoint is null)
-            return SupportAuthDecision.DenyUnclassified;
-
-        var capabilities = endpoint.Metadata.GetOrderedMetadata<SupportCapabilityAccess>();
-        if (capabilities.Count != 1)
-            return SupportAuthDecision.DenyUnclassified;
-
-        if (endpoint.Metadata.GetMetadata<RequireAdminAccess>() is not null)
-            return SupportAuthDecision.DenyAdminOrLocalhost;
-
-        var isDiagnosticsExport = TryGetDiagnosticsExportKind(ctx, out var downloadKind);
-        if (endpoint.Metadata.GetMetadata<LocalhostOnlyAccess>() is not null && !isDiagnosticsExport)
-            return SupportAuthDecision.DenyAdminOrLocalhost;
-
-        var capability = capabilities[0].Capability;
-        switch (capability)
         {
-            case SupportCapability.View:
-                break;
-            case SupportCapability.Change:
-                if (state != SupportSessionState.ActiveWriteGranted)
-                    return SupportAuthDecision.DenyWriteGrantRequired;
-                break;
-            default:
-                return SupportAuthDecision.DenyCapabilityNever;
+            metadataDenial = SupportAuthDecision.DenyUnclassified;
+        }
+        else
+        {
+            var capabilities = endpoint.Metadata.GetOrderedMetadata<SupportCapabilityAccess>();
+            if (capabilities.Count != 1)
+            {
+                metadataDenial = SupportAuthDecision.DenyUnclassified;
+            }
+            else if (endpoint.Metadata.GetMetadata<RequireAdminAccess>() is not null)
+            {
+                metadataDenial = SupportAuthDecision.DenyAdminOrLocalhost;
+            }
+            else
+            {
+                var isDiagnosticsExport = TryGetDiagnosticsExportKind(ctx, out var kind);
+                if (endpoint.Metadata.GetMetadata<LocalhostOnlyAccess>() is not null && !isDiagnosticsExport)
+                {
+                    metadataDenial = SupportAuthDecision.DenyAdminOrLocalhost;
+                }
+                else
+                {
+                    capability = capabilities[0].Capability;
+                    if (isDiagnosticsExport)
+                        downloadKind = kind;
+                }
+            }
         }
 
-        if (isDiagnosticsExport && !sessionState.TryConsumeDownloadQuota(principal.SessionId, downloadKind))
-            return SupportAuthDecision.DenyDownloadCapExceeded;
+        if (metadataDenial is { } denial)
+        {
+            var snapshot = sessionState.GetSnapshot();
+            if (snapshot.State is not (SupportSessionState.ActiveViewOnly or SupportSessionState.ActiveWriteGranted)
+                || string.IsNullOrEmpty(snapshot.ActiveSessionId)
+                || !string.Equals(snapshot.ActiveSessionId, principal.SessionId, StringComparison.Ordinal))
+            {
+                return new(SupportAuthDecision.DenySessionInactive, 0, CancellationToken.None);
+            }
+            return new(denial, 0, CancellationToken.None);
+        }
 
-        return SupportAuthDecision.Allow;
+        uint? requiredEpoch = principal.GrantEpoch > 0 ? principal.GrantEpoch : null;
+        return sessionState.TryAuthorize(principal.SessionId, capability, downloadKind, requiredEpoch);
     }
 
     private static string NormalizePath(string? raw)
