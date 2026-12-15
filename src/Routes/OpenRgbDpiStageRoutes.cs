@@ -55,6 +55,10 @@ public static partial class DevicesRoutes
         var list = new List<DpiStage>(dtos.Count);
         for (var i = 0; i < dtos.Count; i++)
         {
+            if (dtos[i] is null)
+            {
+                return (null, $"stage {i + 1}: stage is required");
+            }
             if (!DpiStage.TryParseColor(dtos[i].Color, out var r, out var g, out var b))
             {
                 return (null, $"stage {i + 1}: color must be #rrggbb");

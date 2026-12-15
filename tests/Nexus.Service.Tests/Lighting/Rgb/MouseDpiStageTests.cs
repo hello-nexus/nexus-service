@@ -388,4 +388,17 @@ public class MouseDpiStageTests
         Assert.False(settings.Devices.OpenRgbMouseDpiStages.ContainsKey("a"));
         Assert.Single(settings.Devices.OpenRgbMouseDpiStages["b"]);
     }
+
+    [Fact]
+    public void ParseStages_rejects_null_stage_element_as_bad_request_error()
+    {
+        var body = System.Text.Json.JsonSerializer.Deserialize(
+            "{\"stages\":[null]}",
+            Nexus.Service.Serialization.AppJsonContext.Default.SetDpiStagesBody);
+
+        var (stages, error) = Nexus.Service.Routes.DevicesRoutes.ParseStages(body);
+
+        Assert.Null(stages);
+        Assert.Equal("stage 1: stage is required", error);
+    }
 }
