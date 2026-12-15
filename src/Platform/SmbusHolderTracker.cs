@@ -25,6 +25,17 @@ internal sealed class SmbusHolderTracker
     internal SmbusHolderTracker(Func<long>? nowMs = null) =>
         _nowMs = nowMs ?? (() => Environment.TickCount64);
 
+    internal bool HasActive
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _active.Count > 0;
+            }
+        }
+    }
+
     internal Scope Enter(string user)
     {
         var now = _nowMs();

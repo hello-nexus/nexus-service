@@ -116,4 +116,23 @@ public class SmbusHolderTrackerTests
         Assert.Contains("last=lhm-open", detail);
         Assert.Contains("200ms ago", detail);
     }
+
+    [Fact]
+    public void HasActive_reflects_active_scopes_across_overlapping_enters_and_exits()
+    {
+        var tracker = new SmbusHolderTracker(() => 1_000);
+        Assert.False(tracker.HasActive);
+
+        using (tracker.Enter("lhm-open"))
+        {
+            Assert.True(tracker.HasActive);
+            using (tracker.Enter("smbus-probe"))
+            {
+                Assert.True(tracker.HasActive);
+            }
+            Assert.True(tracker.HasActive);
+        }
+
+        Assert.False(tracker.HasActive);
+    }
 }

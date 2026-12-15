@@ -571,13 +571,16 @@ if (!testHost)
     Nexus.Service.Localization.ServiceText.UseLanguageSource(() => languageStore.Load().Theme.Language);
 }
 
-// Arm before hosted services start - LhmWarmupService constructs LhmComputer
-// (and with it the SuperIO/SPD enumeration) as soon as the pipeline runs.
+// Arm before hosted services start - DI resolution of hosted services can
+// construct LhmComputer (and start SuperIO/SPD enumeration) before
+// ConflictStartupShutdown.StartAsync runs.
 if (!testHost)
 {
     Nexus.Service.Lifecycle.StartupDelayGate.Default.ArmForBootStart(
         app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()
             .Load().StartupDelaySeconds);
+    app.Services.GetRequiredService<Nexus.Service.Conflicts.ConflictStartupShutdown>()
+        .ArmStartupSmbusGate();
 }
 
 // One-time default Stream Deck presets; a test host starts from an empty store.
