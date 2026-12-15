@@ -178,6 +178,17 @@ public class UmbraRouteLogicTests
     // ── Applying a patch ──
 
     [Fact]
+    public void A_lighting_change_keeps_the_fan_settings()
+    {
+        var current = new AsiahorseUmbraSettings { FanSyncMb = true, V1KeepMbOnConnect = true };
+
+        var next = AsiahorseUmbraRouteLogic.ApplyLighting(current, new UmbraLightingRequest { LightOn = false });
+
+        Assert.True(next.FanSyncMb);
+        Assert.True(next.V1KeepMbOnConnect);
+    }
+
+    [Fact]
     public void Selecting_an_effect_restores_its_stored_values()
     {
         var current = new AsiahorseUmbraSettings();

@@ -81,6 +81,8 @@ public sealed class UmbraConnectionWorker : BackgroundService
                     continue;
                 }
 
+                // Before Connect, so the cooling provider never sees a connected V1 it may drive.
+                KeepUpgradedV1OnMotherboard(opened.Value.ProductId);
                 _hub.Attach(opened.Value.Device, opened.Value.ProductId);
                 var started = false;
                 var reachable = true;
@@ -132,6 +134,25 @@ public sealed class UmbraConnectionWorker : BackgroundService
                 await WaitAsync(ConnectPollMs, stoppingToken).ConfigureAwait(false);
             }
         }
+    }
+
+    private void KeepUpgradedV1OnMotherboard(int productId)
+    {
+        if (productId != UmbraProtocol.ProductIdV1 || !_store.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect)
+        {
+            return;
+        }
+        _store.TryUpdate(s =>
+        {
+            var u = s.Devices.AsiahorseUmbra;
+            if (!u.V1KeepMbOnConnect)
+            {
+                return false;
+            }
+            u.V1KeepMbOnConnect = false;
+            u.FanSyncMb = true;
+            return true;
+        });
     }
 
     private int RetryMs() => _hub.IsRestarting ? RestartPollMs : ConnectPollMs;

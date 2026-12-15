@@ -303,6 +303,58 @@ public class UmbraConnectionWorkerTests
         Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x00);
     }
 
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV1, true)]
+    [InlineData(UmbraProtocol.ProductIdV2, false)]
+    public async Task An_upgraded_install_keeps_v1_fans_on_the_motherboard_and_sends_no_duty(int productId, bool v1)
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.AsiahorseUmbra.V1KeepMbOnConnect = true);
+        var hub = new UmbraHub();
+        var fake = new UmbraDeviceFake(productId: productId);
+        var cooling = new AsiahorseUmbraCoolingProvider(hub, store);
+        var worker = new UmbraConnectionWorker(
+            new FakeEnumerator(fake),
+            hub,
+            new AsiahorseUmbraLightingDeviceProvider(hub, store),
+            cooling,
+            new DeviceControlGate(store),
+            new HardwarePresence(new FakeUsb(productId)),
+            store);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!hub.IsConnected && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+            Assert.True(hub.IsConnected);
+            Assert.Equal(v1 ? 0 : 1, cooling.GetFanChannels().Count);
+            cooling.SetFanSpeed(AsiahorseUmbraCoolingProvider.FanChannelId, 60);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Dispose();
+        }
+
+        var umbra = store.Load().Devices.AsiahorseUmbra;
+        Assert.Equal(v1, umbra.FanSyncMb);
+        Assert.Equal(!v1, umbra.V1KeepMbOnConnect);
+        if (v1)
+        {
+            Assert.DoesNotContain(fake.Writes, w => w[4] == UmbraProtocol.CmdFanDuty);
+            Assert.DoesNotContain(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x01);
+            Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x00);
+        }
+        else
+        {
+            Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x01);
+        }
+    }
+
     private sealed class FakeEnumerator : IHidEnumerator
     {
         private readonly UmbraDeviceFake _device;

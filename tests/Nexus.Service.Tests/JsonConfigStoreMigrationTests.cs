@@ -1437,6 +1437,62 @@ public class JsonConfigStoreMigrationTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Load_NewInstallLeavesUmbraV1FanControlWithNexus()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(store.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(reloaded.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 33 }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "fanSyncMb": false } } }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "v1KeepMbOnConnect": false } } }""", false)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "v1KeepMbOnConnect": true } } }""", true)]
+    public void Load_UpgradedInstallKeepsUmbraV1FansOnTheMotherboard(string json, bool expected)
+    {
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var umbra = store.Load().Devices.AsiahorseUmbra;
+            Assert.Equal(expected, umbra.V1KeepMbOnConnect);
+            Assert.False(umbra.FanSyncMb);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(expected, reloaded.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
     [Theory]
     [InlineData("""{ "schemaVersion": 32 }""", true)]
     [InlineData("""{ "schemaVersion": 33 }""", true)]

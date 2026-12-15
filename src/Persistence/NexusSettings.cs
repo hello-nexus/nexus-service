@@ -3262,6 +3262,8 @@ public sealed class AsiahorseUmbraSettings
     public Dictionary<string, UmbraEffectGroupSettings> Async { get; set; } = new();
     /// <summary>True lets the fans follow the motherboard PWM header, which withholds the cooling channel.</summary>
     public bool FanSyncMb { get; set; }
+    /// <summary>True on an install upgraded from a build without V1 fan control: the first V1 connect turns FanSyncMb on so its fans stay on the motherboard header.</summary>
+    public bool V1KeepMbOnConnect { get; set; }
 }
 
 public sealed class UmbraEffectGroupSettings

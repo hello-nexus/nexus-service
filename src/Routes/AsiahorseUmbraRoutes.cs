@@ -351,6 +351,7 @@ internal static class AsiahorseUmbraRouteLogic
             Merge = ApplyPatch(current.Merge ?? new UmbraEffectGroupSettings(), body.Merge, UmbraEffects.GroupMerge),
             Async = current.Async is null ? new Dictionary<string, UmbraEffectGroupSettings>() : new Dictionary<string, UmbraEffectGroupSettings>(current.Async),
             FanSyncMb = current.FanSyncMb,
+            V1KeepMbOnConnect = current.V1KeepMbOnConnect,
             ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(current.ExtensionData),
         };
         if (body.Async is { Port: not null } async)
