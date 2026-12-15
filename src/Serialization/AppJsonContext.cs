@@ -1305,6 +1305,8 @@ namespace Nexus.Service.Serialization;
 // Fleet events (install / specs / opt_out / opt_in) posted to nexus-api.
 [JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventPayload))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventSpecs))]
+[JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventOpenRgbController))]
+[JsonSerializable(typeof(System.Collections.Generic.List<Nexus.Service.Telemetry.FleetEventOpenRgbController>))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ErrorReportPayload))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ErrorReportItem))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ClientErrorsBody))]

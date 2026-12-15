@@ -173,5 +173,56 @@ public class FleetEventPayloadWireTests
         Assert.False(specs.TryGetProperty("ramModules", out _));
         Assert.False(specs.TryGetProperty("ramModuleCount", out _));
         Assert.False(specs.TryGetProperty("storageDrives", out _));
+        Assert.False(specs.TryGetProperty("openRgbControllers", out _));
+    }
+
+    [Fact]
+    public void Specs_event_serializes_openrgb_controllers_compactly_with_no_identifying_fields()
+    {
+        var payload = new FleetEventPayload
+        {
+            InstallId = "abc123",
+            Type = TelemetryEvents.Specs,
+            Version = "3.2.0",
+            Specs = new FleetEventSpecs
+            {
+                RamBytes = 34359738368,
+                OpenRgbControllers = new()
+                {
+                    new FleetEventOpenRgbController { Name = "ASUS Aura Motherboard", Type = 0, Zones = 3, Leds = 12 },
+                    new FleetEventOpenRgbController { Name = "Razer Basilisk V3", Detector = "Razer", Type = 6, VidPid = "1532:0099", Zones = 2, Leds = 11 },
+                },
+            },
+        };
+
+        var json = JsonSerializer.Serialize(payload, AppJsonContext.Default.FleetEventPayload);
+        var controllers = JsonDocument.Parse(json).RootElement.GetProperty("specs").GetProperty("openRgbControllers");
+
+        Assert.Equal(2, controllers.GetArrayLength());
+
+        var first = controllers[0];
+        Assert.Equal("ASUS Aura Motherboard", first.GetProperty("name").GetString());
+        Assert.False(first.TryGetProperty("detector", out _));
+        Assert.Equal(0, first.GetProperty("type").GetInt32());
+        Assert.False(first.TryGetProperty("vidPid", out _));
+        Assert.Equal(3, first.GetProperty("zones").GetInt32());
+        Assert.Equal(12, first.GetProperty("leds").GetInt32());
+        Assert.Equal(4, first.EnumerateObject().Count());
+
+        var second = controllers[1];
+        Assert.Equal("Razer Basilisk V3", second.GetProperty("name").GetString());
+        Assert.Equal("Razer", second.GetProperty("detector").GetString());
+        Assert.Equal(6, second.GetProperty("type").GetInt32());
+        Assert.Equal("1532:0099", second.GetProperty("vidPid").GetString());
+        Assert.Equal(2, second.GetProperty("zones").GetInt32());
+        Assert.Equal(11, second.GetProperty("leds").GetInt32());
+        Assert.Equal(6, second.EnumerateObject().Count());
+
+        // No identifying fields anywhere on the wire.
+        Assert.False(second.TryGetProperty("serial", out _));
+        Assert.False(second.TryGetProperty("location", out _));
+        Assert.False(second.TryGetProperty("path", out _));
+        Assert.False(second.TryGetProperty("customName", out _));
+        Assert.False(second.TryGetProperty("ip", out _));
     }
 }
