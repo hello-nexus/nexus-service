@@ -11,6 +11,16 @@ public static class AuthRoutes
     {
         app.MapGet("/pair", (HttpContext ctx, DesktopCallerAuthority authority) =>
         {
+            // Defense in depth: reject module-import destinations (e.g.
+            // `import("/pair", { with: { type: "json" } })` sends Sec-Fetch-Dest: json).
+            if (!AuthRequestPolicy.IsAllowedPairFetchDest(ctx))
+            {
+                return Results.Json(
+                    new ApiResponse { Error = true, Msg = "Pairing request rejected for this fetch destination." },
+                    AppJsonContext.Default.ApiResponse,
+                    statusCode: 403);
+            }
+
             // Loopback + local Host + OS-verified interactive caller identity.
             // Never hands out the static settings.json token to arbitrary loopback
             // processes; mints a caller-bound token scoped to the verified user/session.

@@ -355,7 +355,7 @@ public static class PanelRoutes
             }
             ctx.Response.Headers.CacheControl = "no-cache";
             return Results.File(stream, WallpaperContentTypeFor(path), lastModified: File.GetLastWriteTimeUtc(path));
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         app.MapGet("/panel/devices", (
             PanelDeviceRegistry registry,

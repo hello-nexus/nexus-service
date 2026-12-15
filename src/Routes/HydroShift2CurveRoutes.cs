@@ -13,6 +13,7 @@ using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
+using Nexus.Service.Auth;
 namespace Nexus.Service.Routes;
 
 public static partial class DevicesRoutes
@@ -187,7 +188,7 @@ public static partial class DevicesRoutes
             }
             var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return Results.File(stream, "video/mp4", enableRangeProcessing: true);
-        });
+        }).AllowQueryToken();
 
         app.MapPost("/devices/lianli-hydroshift2-curve/media/delete", async (HydroShift2CurveMediaDeleteRequest body, HydroShift2CurvePlayer player, HydroShift2CurveMedia media, IConfigStore store) =>
         {

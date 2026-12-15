@@ -185,6 +185,14 @@ internal static class PathAuthMiddleware
                 }
             }
 
+            if (IsReadMethod(ctx.Request.Method)
+                && AuthRequestPolicy.HasQueryToken(ctx)
+                && !AuthRequestPolicy.IsAllowedQueryTokenFetchDest(ctx))
+            {
+                await AuthErrorResponse.WriteAsync(ctx, 403, "InvalidFetchDest", "Token-bearing request rejected for this destination.");
+                return;
+            }
+
             if (IsPublicEndpoint(ctx, path))
             {
                 await next(ctx);
@@ -254,7 +262,7 @@ internal static class PathAuthMiddleware
             }
 
             var tokens = ctx.RequestServices.GetRequiredService<TokenService>();
-            var requestToken = AuthRequestPolicy.ExtractBearerOrQueryToken(ctx);
+            var requestToken = AuthRequestPolicy.ExtractRequestToken(ctx);
             var authority = ctx.RequestServices.GetService<DesktopCallerAuthority>();
             var requiresAdmin = ctx.GetEndpoint()?.Metadata.GetMetadata<RequireAdminAccess>() is not null;
 

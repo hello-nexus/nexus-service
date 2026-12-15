@@ -624,7 +624,7 @@ public sealed class PanelPhonePairingService
     /// </summary>
     private string? ResolveValidSessionId(HttpContext context)
     {
-        var bearer = Nexus.Service.Auth.AuthRequestPolicy.ExtractBearerOrQueryToken(context);
+        var bearer = Nexus.Service.Auth.AuthRequestPolicy.ExtractBearerToken(context);
         if (TryValidateSessionToken(bearer, context, out var bearerSessionId) && !string.IsNullOrEmpty(bearerSessionId))
             return bearerSessionId;
         var cookie = context.Request.Cookies[SessionCookieName];

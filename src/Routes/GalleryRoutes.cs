@@ -195,7 +195,7 @@ public static class GalleryRoutes
             // whole clip in one uninterrupted response and cannot seek or loop
             // without refetching it.
             return Results.File(file, ContentTypeFor(path), lastModified: lastModified, enableRangeProcessing: isVideo);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         // Hide a folder item / clear a source's exclusion list. References
         // only - nothing on disk is ever touched.

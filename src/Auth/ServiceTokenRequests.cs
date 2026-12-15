@@ -4,11 +4,12 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Nexus.Service.Auth;
 
 /// <summary>
-/// Desktop-token check for mutating endpoints that panel surfaces must not
-/// reach (Bearer header or ?token=, validated against the OS-verified desktop
-/// caller authority). Same loopback + local-Host contract as the middleware's
-/// desktop lane: the token is never honored from another machine, a relayed
-/// request (null remote), a DNS-rebound browser page, or a Q-series panel token.
+/// Desktop-token check for mutating and sensitive endpoints that panel surfaces
+/// must not reach (Bearer header only - query tokens are never accepted -
+/// validated against the OS-verified desktop caller authority). Same loopback +
+/// local-Host contract as the middleware's desktop lane: the token is never
+/// honored from another machine, a relayed request (null remote), a DNS-rebound
+/// browser page, or a Q-series panel token.
 /// </summary>
 public static class ServiceTokenRequests
 {
@@ -20,7 +21,7 @@ public static class ServiceTokenRequests
         if (!AuthRequestPolicy.IsLoopbackRemote(ctx) || !AuthRequestPolicy.IsLocalHostHeader(ctx))
             return false;
 
-        var requestToken = AuthRequestPolicy.ExtractBearerOrQueryToken(ctx);
+        var requestToken = AuthRequestPolicy.ExtractBearerToken(ctx);
         if (string.IsNullOrEmpty(requestToken))
             return false;
 

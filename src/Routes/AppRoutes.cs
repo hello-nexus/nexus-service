@@ -116,7 +116,7 @@ public static class AppRoutes
 
         app.MapGet("/apps-api/installed/{id}/asset/{**path}",
             (string id, string? path, HttpContext ctx, AppRegistry registry) =>
-            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel();
+            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel().AllowQueryToken();
 
         app.MapGet("/apps-api/available", (AppInstaller installer) =>
         {

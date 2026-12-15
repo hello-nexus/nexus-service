@@ -179,14 +179,94 @@ public static class AuthRequestPolicy
                string.Equals(fetchSite, "cross-site", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static string? ExtractBearerOrQueryToken(HttpContext ctx)
+    public static string? ExtractBearerToken(HttpContext ctx)
     {
         var authHeader = ctx.Request.Headers.Authorization.ToString();
         if (!string.IsNullOrEmpty(authHeader) &&
             authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
-            return authHeader["Bearer ".Length..].Trim();
+            var tok = authHeader["Bearer ".Length..].Trim();
+            return string.IsNullOrEmpty(tok) ? null : tok;
         }
+        return null;
+    }
+
+    public static bool HasQueryToken(HttpContext ctx)
+        => !string.IsNullOrWhiteSpace(ctx.Request.Query["token"].ToString());
+
+    /// <summary>
+    /// True when the matched endpoint explicitly opted into <c>?token=</c> auth
+    /// (binary/media/asset GETs loaded by <c>&lt;img&gt;</c>/<c>&lt;video&gt;</c>/CSS)
+    /// or is a branched WebSocket upgrade (<c>/ws</c>, <c>/lighting/output</c>).
+    /// JSON API routes and state-changing methods never qualify.
+    /// </summary>
+    public static bool IsQueryTokenAllowed(HttpContext ctx)
+    {
+        var method = ctx.Request.Method;
+        if (!IsGet(method) && !string.Equals(method, HttpMethods.Head, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (ctx.GetEndpoint()?.Metadata.GetMetadata<AllowQueryTokenAccess>() is not null)
+            return true;
+
+        var path = ctx.Request.Path.Value ?? string.Empty;
+        return PathEquals(path, "/ws") || PathEquals(path, "/lighting/output");
+    }
+
+    /// <summary>
+    /// Defense-in-depth <c>Sec-Fetch-Dest</c> check for <c>GET /pair</c>.
+    /// Allows native/non-browser callers (absent header), <c>fetch()</c>/<c>XHR</c>
+    /// (<c>empty</c>), and top-level navigations (<c>document</c>). Rejects module
+    /// imports (<c>json</c>, <c>script</c>, <c>worker</c>, <c>style</c>, etc.).
+    /// </summary>
+    public static bool IsAllowedPairFetchDest(HttpContext ctx)
+    {
+        var dest = ctx.Request.Headers["Sec-Fetch-Dest"].ToString();
+        return dest.Length == 0
+            || string.Equals(dest, "empty", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(dest, "document", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Defense-in-depth <c>Sec-Fetch-Dest</c> check for <c>?token=</c>-bearing GET/HEAD
+    /// requests. Blocks module-import destinations (<c>json</c>, <c>script</c>,
+    /// <c>worker</c>, <c>style</c>, etc.) on every route, while allowing media element
+    /// loads (<c>image</c>, <c>video</c>, <c>audio</c>) only on routes marked
+    /// <see cref="AllowQueryTokenAccess"/>.
+    /// </summary>
+    public static bool IsAllowedQueryTokenFetchDest(HttpContext ctx)
+    {
+        var dest = ctx.Request.Headers["Sec-Fetch-Dest"].ToString();
+        if (dest.Length == 0
+            || string.Equals(dest, "empty", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(dest, "document", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (ctx.GetEndpoint()?.Metadata.GetMetadata<AllowQueryTokenAccess>() is not null)
+        {
+            return string.Equals(dest, "image", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(dest, "video", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(dest, "audio", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Extracts the request's auth token: <c>Authorization: Bearer</c> on any route,
+    /// falling back to <c>?token=</c> only on routes that explicitly allow query tokens
+    /// (<see cref="IsQueryTokenAllowed"/>).
+    /// </summary>
+    public static string? ExtractRequestToken(HttpContext ctx)
+    {
+        var bearer = ExtractBearerToken(ctx);
+        if (!string.IsNullOrEmpty(bearer))
+            return bearer;
+
+        if (!IsQueryTokenAllowed(ctx))
+            return null;
 
         var queryToken = ctx.Request.Query["token"].ToString();
         return string.IsNullOrWhiteSpace(queryToken) ? null : queryToken;
