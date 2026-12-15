@@ -297,6 +297,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
     // Targets that failed this session; each is tried again only for a different target or a new session.
     private string _failedPlay = "";
     private bool _brightnessPending;
+    private bool _rotationPending;
 
     /// <summary>
     /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
@@ -313,6 +314,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         _appliedMode = ModeDefault;
         _failedPlay = "";
         _brightnessPending = false;
+        _rotationPending = false;
         var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn, profile) { NowClock = Now };
         var status = white.ReadStatus();
         if (status is null)
@@ -329,7 +331,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         if (profile.HasBrightness)
         {
-            int onScreen = RyujinWhiteProtocol.Brightness(status);
+            int onScreen = profile.IsStrixLc3 ? StrixLc3Protocol.Brightness(status) : RyujinWhiteProtocol.Brightness(status);
             if (onScreen is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness)
             {
                 // Shown as the screen's brightness; the setting is the user's and nothing is written at connect.
@@ -339,6 +341,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports brightness {onScreen}, outside the range Nexus sets; not shown as its setting");
             }
+        }
+        if (profile.HasRotation && profile.IsStrixLc3)
+        {
+            _hub.ReadBackRotation = StrixLc3Protocol.Rotation(status);
         }
         return true;
     }
@@ -453,6 +459,32 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
+    private void ApplyStrixRotation(RyujinDisplaySettings wanted, bool requested)
+    {
+        if (_whiteHid is not { } white)
+        {
+            return;
+        }
+        if (requested)
+        {
+            _rotationPending = true;
+        }
+        if (!_rotationPending)
+        {
+            return;
+        }
+        _rotationPending = false;
+        if (_hub.ReadBackRotation == wanted.Rotation)
+        {
+            return;
+        }
+        white.SetRotation(wanted.Rotation, out int? actual);
+        if (actual is { } reported)
+        {
+            _hub.ReadBackRotation = reported;
+        }
+    }
+
     /// <summary>
     /// Switches between the monitor layout and the stored picture. Flash is written only when the picked file
     /// differs from what the last successful upload left there; a failed upload is not retried until a new pick.
@@ -539,7 +571,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private int PlaySlot()
     {
         int? stored = _store.Load().Devices.RyujinDisplay.StoredSlot;
-        return RyujinDisplayProfile.For(_hub.ProductId).IsWhite
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        if (profile.IsStrixLc3)
+        {
+            return stored == StrixLc3Protocol.SlotAnimation ? StrixLc3Protocol.SlotAnimation : StrixLc3Protocol.SlotImage;
+        }
+        return profile.IsWhite
             ? Math.Clamp(stored ?? RyujinWhiteProtocol.DefaultSlot, 0, RyujinWhiteProtocol.StoredSlots - 1)
             : Math.Clamp(stored ?? RyujinUploadProtocol.DefaultSlot, 0, 9);
     }
@@ -662,7 +699,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 _hub.HoldStatus(true);
                 try
                 {
-                    result = white.Upload(avi, PlaySlot(), NexusStoredKb(), progress, ct);
+                    int uploadSlot = profile.IsStrixLc3 ? StrixLc3Protocol.SlotForPayload(avi) : PlaySlot();
+                    result = white.Upload(avi, uploadSlot, NexusStoredKb(), progress, ct);
                 }
                 finally
                 {
@@ -749,6 +787,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
     {
         // Taken before the settings are read: a request is noted after its setting is stored.
         bool requested = _hub.TakeBrightnessRequest();
+        bool rotationRequested = _hub.TakeRotationRequest();
         var profile = RyujinDisplayProfile.For(_hub.ProductId);
         if (!profile.HasDisplay)
         {
@@ -760,6 +799,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             if (profile.HasBrightness)
             {
                 ApplyWhiteBrightness(wanted, requested);
+            }
+            if (profile.HasRotation)
+            {
+                ApplyStrixRotation(wanted, rotationRequested);
             }
             return false;
         }

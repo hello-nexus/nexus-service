@@ -94,7 +94,11 @@ internal sealed class RyujinWhiteDisplay
             return null;
         }
         var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x5C, ReplyTimeoutMs);
-        if (reply is not null && RyujinWhiteProtocol.TryParseDisplayStatus(reply, out var status))
+        byte[] status = Array.Empty<byte>();
+        bool parsed = reply is not null && (IsStrixLc3
+            ? StrixLc3Protocol.TryParseDisplayStatus(reply, out status)
+            : RyujinWhiteProtocol.TryParseDisplayStatus(reply, out status));
+        if (parsed)
         {
             return status;
         }
@@ -108,6 +112,10 @@ internal sealed class RyujinWhiteDisplay
     /// </summary>
     public RyujinWhiteWrite SetBrightness(int percent, out int? actual)
     {
+        if (IsStrixLc3)
+        {
+            return SetStrixBrightness(percent, out actual);
+        }
         actual = null;
         var before = ReadStatus();
         if (before is null)
@@ -116,14 +124,8 @@ internal sealed class RyujinWhiteDisplay
         }
         actual = RyujinWhiteProtocol.Brightness(before);
         var write = RyujinWhiteProtocol.EncodeDisplayStatusWrite(before, percent);
-        Drain();
-        if (!Send(write))
+        if (!WriteStatusReport(write))
         {
-            return RyujinWhiteWrite.Failed;
-        }
-        if (WaitMatch(r => r.Length > 2 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x5C, ReplyTimeoutMs) is not { } ack || ack[2] != 0x00)
-        {
-            Fail("display status write (EC 5C 01) was not acknowledged with EC 5C 00");
             return RyujinWhiteWrite.Failed;
         }
         var after = ReadStatus();
@@ -139,6 +141,108 @@ internal sealed class RyujinWhiteDisplay
         }
         _info($"[asus-ryujin-cooling] display brightness {RyujinWhiteProtocol.Brightness(before)} -> {percent}, status {Hex(after)}");
         return RyujinWhiteWrite.Ok;
+    }
+
+    /// <summary>
+    /// STRIX LC III brightness write in Armoury Crate's 3-step read-modify-write order:
+    /// unchanged -> update byte 15 -> update bytes 5, 9, and 15, then read-back to confirm.
+    /// </summary>
+    private RyujinWhiteWrite SetStrixBrightness(int percent, out int? actual)
+    {
+        actual = null;
+        var before = ReadStatus();
+        if (before is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        int initialBrightness = StrixLc3Protocol.Brightness(before);
+        actual = initialBrightness;
+        if (!WriteStatusReport(StrixLc3Protocol.EncodeDisplayStatusWrite(before)))
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        var mid1 = ReadStatus();
+        if (mid1 is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        actual = StrixLc3Protocol.Brightness(mid1);
+        if (!WriteStatusReport(StrixLc3Protocol.EncodeBrightnessTailWrite(mid1, percent)))
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        var mid2 = ReadStatus();
+        if (mid2 is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        actual = StrixLc3Protocol.Brightness(mid2);
+        var write3 = StrixLc3Protocol.EncodeBrightnessAllWrite(mid2, percent);
+        if (!WriteStatusReport(write3))
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        var after = ReadStatus();
+        if (after is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        actual = StrixLc3Protocol.Brightness(after);
+        if (!StrixLc3Protocol.StatusMatches(write3, after))
+        {
+            _warn($"[asus-ryujin-cooling] display status read-back differs from the write: wrote {Hex(write3)}, read {Hex(after)}");
+            return RyujinWhiteWrite.Mismatch;
+        }
+        _info($"[asus-ryujin-cooling] display brightness {initialBrightness} -> {percent}, status {Hex(after)}");
+        return RyujinWhiteWrite.Ok;
+    }
+
+    /// <summary>
+    /// STRIX LC III rotation write: read-modify-write byte 3 (<c>0x00</c> = 0 deg, <c>0x5A</c> = 90 deg), then read-back.
+    /// </summary>
+    public RyujinWhiteWrite SetRotation(int rotationDegrees, out int? actual)
+    {
+        actual = null;
+        var before = ReadStatus();
+        if (before is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        int initialRotation = StrixLc3Protocol.Rotation(before);
+        actual = initialRotation;
+        var write = StrixLc3Protocol.EncodeRotationWrite(before, rotationDegrees);
+        if (!WriteStatusReport(write))
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        var after = ReadStatus();
+        if (after is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        actual = StrixLc3Protocol.Rotation(after);
+        if (!StrixLc3Protocol.StatusMatches(write, after))
+        {
+            _warn($"[asus-ryujin-cooling] display status read-back differs from the rotation write: wrote {Hex(write)}, read {Hex(after)}");
+            return RyujinWhiteWrite.Mismatch;
+        }
+        _info($"[asus-ryujin-cooling] display rotation {initialRotation} -> {rotationDegrees}, status {Hex(after)}");
+        return RyujinWhiteWrite.Ok;
+    }
+
+    private bool WriteStatusReport(byte[] write)
+    {
+        Drain();
+        if (!Send(write))
+        {
+            return false;
+        }
+        if (WaitMatch(r => r.Length > 2 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x5C, ReplyTimeoutMs) is not { } ack || ack[2] != 0x00)
+        {
+            Fail("display status write (EC 5C 01) was not acknowledged with EC 5C 00");
+            return false;
+        }
+        return true;
     }
 
     /// <summary>Reads <c>EC D0</c> and logs it; null when the cooler gives no mode report.</summary>
@@ -191,8 +295,8 @@ internal sealed class RyujinWhiteDisplay
     }
 
     public bool PlayStored(int slot) => SendModeChange(
-        IsStrixLc3 ? StrixLc3Protocol.EncodePlayImage(NowClock?.Invoke() ?? DateTime.Now) : RyujinWhiteProtocol.EncodePlayStored(slot),
-        IsStrixLc3 ? "stored custom image" : $"stored media slot {slot}");
+        IsStrixLc3 ? StrixLc3Protocol.EncodePlayMedia(NowClock?.Invoke() ?? DateTime.Now, slot) : RyujinWhiteProtocol.EncodePlayStored(slot),
+        IsStrixLc3 ? $"stored custom media slot {slot}" : $"stored media slot {slot}");
 
     public bool PlayDefault() => SendModeChange(
         IsStrixLc3 ? StrixLc3Protocol.EncodePlayDefault(NowClock?.Invoke() ?? DateTime.Now) : RyujinWhiteProtocol.EncodePlayDefault(),
@@ -369,12 +473,12 @@ internal sealed class RyujinWhiteDisplay
             }
             if (IsStrixLc3 && before.Mode == StrixLc3Protocol.ModePlayImage)
             {
-                if (_erased)
+                if (before.Arg1 == slot && _erased)
                 {
-                    _warn($"[ryujin-upload] the custom image on screen was erased by the failed upload{StayNote}");
+                    _warn($"[ryujin-upload] the custom media on screen (slot {slot}) was erased by the failed upload{StayNote}");
                     return;
                 }
-                if (PlayStored(slot))
+                if (PlayStored(before.Arg1))
                 {
                     _leftBuiltIn = false;
                 }
@@ -450,7 +554,7 @@ internal sealed class RyujinWhiteDisplay
         {
             return Fail("mode", 0, clock, "the screen could not be moved off the slot before erasing it");
         }
-        if (!Send(IsStrixLc3 ? StrixLc3Protocol.EncodeSelectFile() : RyujinWhiteProtocol.EncodeSelectFile(slot)) || !WaitReply(0x72))
+        if (!Send(IsStrixLc3 ? StrixLc3Protocol.EncodeSelectFile(slot) : RyujinWhiteProtocol.EncodeSelectFile(slot)) || !WaitReply(0x72))
         {
             return Fail("select", 0, clock, "the cooler did not accept the file slot");
         }

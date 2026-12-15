@@ -41,8 +41,9 @@ public class StrixLc3DisplayTests
         Assert.Equal("AXLC2-S5F9-0105", RyujinWhiteProtocol.TryParseFirmware(
             Report("EC 02 00 41 58 4C 43 32 2D 53 35 46 39 2D 30 31 30 35")));
 
-        // Select file: EC 72 01 01
+        // Select file: EC 72 01 01 (still JPEG) and EC 72 01 00 (animated AVI)
         Assert.Equal(Report("EC 72 01 01"), StrixLc3Protocol.EncodeSelectFile());
+        Assert.Equal(Report("EC 72 01 00"), StrixLc3Protocol.EncodeSelectFile(StrixLc3Protocol.SlotAnimation));
 
         // Size declaration for 26,172-byte JPEG (0x00663C) and reply 0x1000
         Assert.Equal(Report("EC 7F 02 3C 66 00"), RyujinWhiteProtocol.EncodeStoredSize(26_172));
@@ -95,15 +96,19 @@ public class StrixLc3DisplayTests
         Assert.True(lc3.UsesStoredDisplay);
         Assert.False(lc3.HasHardwareMonitor);
         Assert.False(lc3.HasCooling);
-        Assert.False(lc3.HasBrightness);
+        Assert.True(lc3.HasBrightness);
+        Assert.True(lc3.HasRotation);
 
         // Existing Ryujin models remain unchanged.
         Assert.True(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductId).HasCooling);
         Assert.True(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductId).HasHardwareMonitor);
+        Assert.True(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductId).HasRotation);
         Assert.True(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductIdWhite).HasCooling);
         Assert.True(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductIdWhite).HasBrightness);
+        Assert.False(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductIdWhite).HasRotation);
         Assert.True(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductIdRyujin2).HasCooling);
         Assert.False(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductIdRyujin2).HasDisplay);
+        Assert.False(RyujinDisplayProfile.For(RyujinCoolingProtocol.ProductIdRyujin2).HasRotation);
     }
 
     [Fact]
@@ -130,9 +135,16 @@ public class StrixLc3DisplayTests
         var lc3 = RyujinDisplayProfile.StrixLc3;
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenMode = "default" }, lc3));
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenMode = "image" }, lc3));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 50 }, lc3));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 100 }, lc3));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 0 }, lc3));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90 }, lc3));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenMode = "monitor" }, lc3));
-        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 50 }, lc3));
-        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90 }, lc3));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 0 }, lc3));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 101 }, lc3));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 180 }, lc3));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 270 }, lc3));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { SensorCount = 2 }, lc3));
 
         var state = DevicesRoutes.BuildRyujinDisplayState(new RyujinDisplaySettings(), connected: true, profile: lc3, productId: RyujinCoolingProtocol.ProductIdStrixLc3);
         Assert.Equal("strix-lc3", state.Model);
@@ -177,6 +189,99 @@ public class StrixLc3DisplayTests
         Assert.True(display.PlayStored(1));
         Assert.Contains(link.HidWrites, w => w[1] == 0x5D && w[4] == 0x11 && w[5] == 0x01 && w[9] == 0x05);
         Assert.Contains(link.HidWrites, w => w[1] == 0x51 && w[2] == 0x11 && w[3] == 0x01);
+    }
+
+    [Fact]
+    public void Brightness_write_matches_capture2_three_step_sequence()
+    {
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: 30, initialRotation: 0);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
+
+        // 30% -> 50% (Capture 2 #38-#49)
+        Assert.Equal(RyujinWhiteWrite.Ok, display.SetBrightness(50, out int? actual50));
+        Assert.Equal(50, actual50);
+        var writes50 = link.HidWrites.Where(w => w[1] == 0x5C).ToList();
+        Assert.Equal(3, writes50.Count);
+        Assert.Equal(Report("EC 5C 01 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14"), writes50[0]);
+        Assert.Equal(Report("EC 5C 01 00 00 1E 00 00 00 1E 14 00 00 00 00 32 14"), writes50[1]);
+        Assert.Equal(Report("EC 5C 01 00 00 32 00 00 00 32 14 00 00 00 00 32 14"), writes50[2]);
+
+        // 50% -> 100% (Capture 2 #50-#61)
+        link.HidWrites.Clear();
+        Assert.Equal(RyujinWhiteWrite.Ok, display.SetBrightness(100, out int? actual100));
+        Assert.Equal(100, actual100);
+        var writes100 = link.HidWrites.Where(w => w[1] == 0x5C).ToList();
+        Assert.Equal(3, writes100.Count);
+        Assert.Equal(Report("EC 5C 01 00 00 32 00 00 00 32 14 00 00 00 00 32 14"), writes100[0]);
+        Assert.Equal(Report("EC 5C 01 00 00 32 00 00 00 32 14 00 00 00 00 64 14"), writes100[1]);
+        Assert.Equal(Report("EC 5C 01 00 00 64 00 00 00 64 14 00 00 00 00 64 14"), writes100[2]);
+    }
+
+    [Fact]
+    public void Rotation_write_matches_capture2_bytes()
+    {
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: 100, initialRotation: 0);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
+
+        // Rotate 0 -> 90 (Capture 2 #62-#65)
+        Assert.Equal(RyujinWhiteWrite.Ok, display.SetRotation(90, out int? rot90));
+        Assert.Equal(90, rot90);
+        var write90 = Assert.Single(link.HidWrites, w => w[1] == 0x5C);
+        Assert.Equal(Report("EC 5C 01 5A 00 64 00 00 00 64 14 00 00 00 00 64 14"), write90);
+
+        // Rotate 90 -> 0 (Capture 2 #66-#69)
+        link.HidWrites.Clear();
+        Assert.Equal(RyujinWhiteWrite.Ok, display.SetRotation(0, out int? rot0));
+        Assert.Equal(0, rot0);
+        var write0 = Assert.Single(link.HidWrites, w => w[1] == 0x5C);
+        Assert.Equal(Report("EC 5C 01 00 00 64 00 00 00 64 14 00 00 00 00 64 14"), write0);
+    }
+
+    [Fact]
+    public void Avi_container_and_slot0_upload_match_capture2_framing()
+    {
+        var frame1 = new byte[] { 0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9 };
+        var frame2 = new byte[] { 0xFF, 0xD8, 0x03, 0x04, 0x05, 0xFF, 0xD9 };
+        var avi = RyujinMediaAvi.Build(new[] { frame1, frame2 }, StrixLc3Protocol.Width, StrixLc3Protocol.Height, StrixLc3Protocol.Fps, StrixLc3Protocol.MaxBytesPerSec);
+
+        Assert.True(StrixLc3Protocol.IsAviPayload(avi));
+        Assert.Equal(StrixLc3Protocol.SlotAnimation, StrixLc3Protocol.SlotForPayload(avi));
+        // avih: us_per_frame = 40000 (25 fps), max_bps = 0x41EB00, width = 480, height = 480
+        Assert.Equal(40_000u, BitConverter.ToUInt32(avi, 32));
+        Assert.Equal(0x41EB00u, BitConverter.ToUInt32(avi, 36));
+        Assert.Equal(480u, BitConverter.ToUInt32(avi, 64));
+        Assert.Equal(480u, BitConverter.ToUInt32(avi, 68));
+        // strh: rate = 25
+        Assert.Equal(25u, BitConverter.ToUInt32(avi, 132));
+
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModeDefault);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3)
+        {
+            NowClock = () => new DateTime(2026, 12, 15, 21, 38, 29),
+        };
+
+        var result = display.Upload(avi, slot: StrixLc3Protocol.SlotAnimation, nexusStoredKb: 0, progress: null, CancellationToken.None);
+        Assert.True(result.Ok, result.Message);
+        int expectedChunks = (avi.Length + 4095) / 4096;
+        Assert.Equal(expectedChunks, link.BulkChunks.Count);
+        Assert.All(link.BulkChunks, c => Assert.Equal(4096, c.Length));
+
+        // Slot 0x00 (EC 72 01 00), 24-bit LE size declaration, commit EC 73 FF
+        Assert.Contains(link.HidWrites, w => w[1] == 0x72 && w[2] == 0x01 && w[3] == 0x00 && w[4] == 0x00);
+        Assert.Contains(link.HidWrites, w =>
+            w[1] == 0x7F && w[2] == 0x02
+            && w[3] == (byte)(avi.Length & 0xFF)
+            && w[4] == (byte)((avi.Length >> 8) & 0xFF)
+            && w[5] == (byte)((avi.Length >> 16) & 0xFF));
+        Assert.Contains(link.HidWrites, w => w[1] == 0x73 && w[2] == 0xFF);
+
+        // Inferred GIF activation on slot 0x00: clock + EC 5D ... 11 00 ... 05 + EC 51 11 00
+        Assert.True(display.PlayStored(StrixLc3Protocol.SlotAnimation));
+        Assert.Contains(link.HidWrites, w => w[1] == 0x5D && w[4] == 0x11 && w[5] == 0x00 && w[9] == 0x05);
+        Assert.Contains(link.HidWrites, w => w[1] == 0x51 && w[2] == 0x11 && w[3] == 0x00);
     }
 
     [Fact]
@@ -282,12 +387,16 @@ public class StrixLc3DisplayTests
     {
         private readonly Queue<byte[]> _replies = new();
         private readonly byte? _dropCmd;
+        private readonly byte[] _status;
         private byte _currentMode;
 
-        public FakeStrixLc3Link(byte initialMode, byte? dropCmd = null)
+        public FakeStrixLc3Link(byte initialMode, byte? dropCmd = null, int initialBrightness = 30, int initialRotation = 0)
         {
             _currentMode = initialMode;
             _dropCmd = dropCmd;
+            _status = Report("EC 5C 00 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14");
+            _status[3] = (byte)(initialRotation == 90 ? 0x5A : 0x00);
+            _status[5] = _status[9] = _status[15] = (byte)initialBrightness;
         }
 
         public List<byte[]> HidWrites { get; } = new();
@@ -306,6 +415,13 @@ public class StrixLc3DisplayTests
             }
             switch (cmd)
             {
+                case 0xDC:
+                    _replies.Enqueue(_status.ToArray());
+                    break;
+                case 0x5C:
+                    Array.Copy(report, 3, _status, 3, StrixLc3Protocol.StatusLength - 3);
+                    _replies.Enqueue(Report("EC 5C 00"));
+                    break;
                 case 0xD0:
                     _replies.Enqueue(Report($"EC 50 00 01 31 {_currentMode:X2} 00 00 01 30 31 30 33"));
                     break;

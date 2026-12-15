@@ -5,8 +5,8 @@ namespace Nexus.Service.Peripherals.Ryujin;
 
 /// <summary>
 /// Wire framing for the ASUS ROG STRIX LC III LCD (0B05:1B4F) over HID report 0xEC and WinUSB bulk pipe 0x02,
-/// decoded from an Armoury Crate image-upload capture. Shared commands (disk refresh/read, file begin/end,
-/// size declaration, firmware query, display status read, async EE events) reuse <see cref="RyujinWhiteProtocol"/>.
+/// decoded from Armoury Crate captures. Shared commands (disk refresh/read, file begin/end, size declaration,
+/// firmware query, display status read, async EE events) reuse <see cref="RyujinWhiteProtocol"/>.
 /// </summary>
 internal static class StrixLc3Protocol
 {
@@ -14,14 +14,91 @@ internal static class StrixLc3Protocol
 
     public const int Width = 480;
     public const int Height = 480;
+    public const int Fps = 25;
+    /// <summary>Observed in Capture 2 MJPEG AVI header (<c>avih.dwMaxBytesPerSec = 4,320,000</c>).</summary>
+    public const uint MaxBytesPerSec = 0x41EB00;
     public const byte BulkWritePipe = 0x02;
     public const byte BulkReadPipe = 0x82;
     public const int ChunkBytes = 4096;
     public const int MaxFileBytes = 0xFFFFFF;
 
+    /// <summary>17 non-zero bytes (offsets 0..16) in the <c>EC DC</c> / <c>EC 5C</c> status report.</summary>
+    public const int StatusLength = 17;
+
+    /// <summary>Stored animated MJPEG AVI slot (<c>EC 72 01 00</c>, seen in Capture 2).</summary>
+    public const int SlotAnimation = 0x00;
+
+    /// <summary>Stored still JPEG slot (<c>EC 72 01 01</c>, seen in Capture 1).</summary>
+    public const int SlotImage = 0x01;
+
+    public const byte Rotation0 = 0x00;
+    public const byte Rotation90 = 0x5A;
+
     public const byte ModeHeaderByte = 0x31;
     public const byte ModePlayImage = 0x11;
     public const byte ModeDefault = 0x14;
+
+    /// <summary>Reply to <c>EC DC</c>: 17 non-zero bytes <c>EC 5C 00 [rot] 00 b1 00 00 00 b2 14 00 00 00 00 b3 14</c>.</summary>
+    public static bool TryParseDisplayStatus(ReadOnlySpan<byte> report, out byte[] status)
+    {
+        if (report.Length < StatusLength || report[0] != Id || report[1] != 0x5C || report[2] != 0x00)
+        {
+            status = Array.Empty<byte>();
+            return false;
+        }
+        status = report[..StatusLength].ToArray();
+        return true;
+    }
+
+    /// <summary>Brightness percent in the 17-byte status report (bytes 5, 9, 15 hold the same percent in steady state).</summary>
+    public static int Brightness(ReadOnlySpan<byte> status) => status.Length >= StatusLength ? status[5] : 0;
+
+    /// <summary>Rotation degrees in byte 3 of the 17-byte status report (<c>0x00</c> = 0 deg, <c>0x5A</c> = 90 deg).</summary>
+    public static int Rotation(ReadOnlySpan<byte> status) => status.Length >= StatusLength && status[3] == Rotation90 ? 90 : 0;
+
+    /// <summary>Step 1 of Armoury Crate's brightness write: echoes the 17-byte status unchanged with write flag <c>0x01</c>.</summary>
+    public static byte[] EncodeDisplayStatusWrite(ReadOnlySpan<byte> before)
+    {
+        var report = Report(0x5C);
+        before[..Math.Min(before.Length, StatusLength)].CopyTo(report);
+        report[0] = Id;
+        report[1] = 0x5C;
+        report[2] = 0x01;
+        return report;
+    }
+
+    /// <summary>Step 2 of Armoury Crate's brightness write: updates byte 15 to <paramref name="percent"/> while preserving all other bytes.</summary>
+    public static byte[] EncodeBrightnessTailWrite(ReadOnlySpan<byte> before, int percent)
+    {
+        var report = EncodeDisplayStatusWrite(before);
+        report[15] = ClampBrightness(percent);
+        return report;
+    }
+
+    /// <summary>Step 3 of Armoury Crate's brightness write: updates bytes 5, 9, and 15 to <paramref name="percent"/> while preserving all other bytes.</summary>
+    public static byte[] EncodeBrightnessAllWrite(ReadOnlySpan<byte> before, int percent)
+    {
+        byte b = ClampBrightness(percent);
+        var report = EncodeDisplayStatusWrite(before);
+        report[5] = b;
+        report[9] = b;
+        report[15] = b;
+        return report;
+    }
+
+    /// <summary>Read-modify-write for rotation: updates byte 3 (<c>0x00</c> = 0 deg, <c>0x5A</c> = 90 deg) while preserving all other bytes.</summary>
+    public static byte[] EncodeRotationWrite(ReadOnlySpan<byte> before, int rotationDegrees)
+    {
+        var report = EncodeDisplayStatusWrite(before);
+        report[3] = rotationDegrees == 90 ? Rotation90 : Rotation0;
+        return report;
+    }
+
+    /// <summary>True when a read-back 17-byte status matches what was written (bytes 3..16; byte 2 is 0x01 on write, 0x00 on read).</summary>
+    public static bool StatusMatches(ReadOnlySpan<byte> written, ReadOnlySpan<byte> readBack) =>
+        written.Length >= StatusLength
+        && readBack.Length >= StatusLength
+        && written.Slice(3, StatusLength - 3).SequenceEqual(readBack.Slice(3, StatusLength - 3));
 
     /// <summary>Reply to <c>EC D0</c>: <c>EC 50 00 01 31 &lt;mode&gt; &lt;arg1&gt; &lt;arg2&gt; ...</c>.</summary>
     public static bool TryParseDisplayMode(ReadOnlySpan<byte> report, out byte mode, out byte arg1, out byte arg2)
@@ -37,29 +114,47 @@ internal static class StrixLc3Protocol
         return true;
     }
 
-    /// <summary>Selects the stored custom-image file (<c>EC 72 01 01</c>).</summary>
-    public static byte[] EncodeSelectFile()
+    /// <summary>True when <paramref name="data"/> is a RIFF/AVI container (animated GIF transcode).</summary>
+    public static bool IsAviPayload(ReadOnlySpan<byte> data) =>
+        data.Length >= 12
+        && data[0] == (byte)'R' && data[1] == (byte)'I' && data[2] == (byte)'F' && data[3] == (byte)'F'
+        && data[8] == (byte)'A' && data[9] == (byte)'V' && data[10] == (byte)'I' && data[11] == (byte)' ';
+
+    /// <summary>Slot 0x00 for animated MJPEG AVI, slot 0x01 for still JPEG.</summary>
+    public static int SlotForPayload(ReadOnlySpan<byte> data) => IsAviPayload(data) ? SlotAnimation : SlotImage;
+
+    /// <summary>Selects the stored media slot: <c>EC 72 01 00</c> for animated AVI, <c>EC 72 01 01</c> for still JPEG.</summary>
+    public static byte[] EncodeSelectFile(int slot = SlotImage)
     {
         var report = Report(0x72);
         report[2] = 0x01;
-        report[3] = 0x01;
+        report[3] = (byte)(slot == SlotAnimation ? SlotAnimation : SlotImage);
         return report;
     }
 
-    /// <summary>Activates the stored custom JPEG image: clock, display list (<c>EC 5D ... 11 01 ... 05</c>), and commit (<c>EC 51 11 01</c>).</summary>
-    public static byte[][] EncodePlayImage(DateTime local)
+    /// <summary>
+    /// Activates the stored custom media in <paramref name="slot"/>: clock, display list (<c>EC 5D ... 11 &lt;slot&gt; ... 05</c>),
+    /// and commit (<c>EC 51 11 &lt;slot&gt;</c>). Slot <c>0x01</c> (still JPEG) was directly observed in Capture 1;
+    /// slot <c>0x00</c> (animated AVI) is inferred from the still-image activation plus the observed <c>EC 72 01 00</c> upload slot
+    /// because Capture 2 aborted before Armoury Crate sent <c>EC 5D</c>/<c>EC 51</c>.
+    /// </summary>
+    public static byte[][] EncodePlayMedia(DateTime local, int slot)
     {
+        byte s = (byte)(slot == SlotAnimation ? SlotAnimation : SlotImage);
         var list = Report(0x5D);
         list[2] = 0x00;
         list[3] = 0x01;
         list[4] = ModePlayImage;
-        list[5] = 0x01;
+        list[5] = s;
         list[9] = 0x05;
         var mode = Report(0x51);
         mode[2] = ModePlayImage;
-        mode[3] = 0x01;
+        mode[3] = s;
         return new[] { RyujinMonitorProtocol.EncodeClock(local), list, mode };
     }
+
+    /// <summary>Activates the stored custom JPEG image in slot 0x01.</summary>
+    public static byte[][] EncodePlayImage(DateTime local) => EncodePlayMedia(local, SlotImage);
 
     /// <summary>Activates the built-in default animation: clock, display list (<c>EC 5D ... 14 ... 01</c>), and commit (<c>EC 51 14</c>).</summary>
     public static byte[][] EncodePlayDefault(DateTime local)
@@ -84,6 +179,9 @@ internal static class StrixLc3Protocol
             yield return chunk;
         }
     }
+
+    private static byte ClampBrightness(int percent) =>
+        (byte)Math.Clamp(percent, RyujinMonitorProtocol.MinBrightness, RyujinMonitorProtocol.MaxBrightness);
 
     private static byte[] Report(byte header)
     {

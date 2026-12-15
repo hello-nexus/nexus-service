@@ -77,6 +77,7 @@ public class RyujinStrixRegressionTests
         Assert.True(extreme.HasDisplay);
         Assert.True(extreme.HasCooling);
         Assert.True(extreme.HasBrightness);
+        Assert.True(extreme.HasRotation);
         Assert.False(extreme.IsWhite);
         Assert.False(extreme.IsStrixLc3);
         Assert.False(extreme.UsesStoredDisplay);
@@ -92,6 +93,7 @@ public class RyujinStrixRegressionTests
         Assert.True(white.HasDisplay);
         Assert.True(white.HasCooling);
         Assert.True(white.HasBrightness);
+        Assert.False(white.HasRotation);
         Assert.True(white.IsWhite);
         Assert.False(white.IsStrixLc3);
         Assert.True(white.UsesStoredDisplay);
@@ -107,6 +109,7 @@ public class RyujinStrixRegressionTests
         Assert.False(ryujin2.HasDisplay);
         Assert.True(ryujin2.HasCooling);
         Assert.True(ryujin2.HasBrightness);
+        Assert.False(ryujin2.HasRotation);
         Assert.False(ryujin2.IsWhite);
         Assert.False(ryujin2.IsStrixLc3);
         Assert.False(ryujin2.UsesStoredDisplay);
@@ -350,6 +353,18 @@ public class RyujinStrixRegressionTests
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 50, ScreenMode = "default" }, white));
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 80, ScreenMode = "image" }, white));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 0 }, white));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90 }, white));
+    }
+
+    [Fact]
+    public void Extreme_avi_builder_preserves_640x480_15fps_header()
+    {
+        var avi = RyujinMediaAvi.Build(new[] { new byte[] { 0xFF, 0xD8, 0x00, 0xFF, 0xD9 } });
+        Assert.Equal(1_000_000u / 15u, BitConverter.ToUInt32(avi, 32));
+        Assert.Equal(0x34BC00u, BitConverter.ToUInt32(avi, 36));
+        Assert.Equal(640u, BitConverter.ToUInt32(avi, 64));
+        Assert.Equal(480u, BitConverter.ToUInt32(avi, 68));
+        Assert.Equal(15u, BitConverter.ToUInt32(avi, 132));
     }
 
     private sealed class OnlyPidUsb : IUsbEnumerator
