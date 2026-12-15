@@ -45,6 +45,8 @@ internal static class WindowsServiceInstaller
     public const string BinaryName = "Nexus.exe";
     public const string FirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.RuleName;
     public const string PublicFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.PublicRuleName;
+    public const string GoveeFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.GoveeRuleName;
+    public const string GoveePublicFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.GoveePublicRuleName;
     public const string UninstallRegKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Nexus";
     public const int DefaultPort = 9400;
     public const int DefaultHttpsPort = 9443;
@@ -228,6 +230,11 @@ internal static class WindowsServiceInstaller
                 RunNetsh("advfirewall", "firewall", "delete", "rule",
                     $"name={PublicFirewallRuleName}");
             }
+            foreach (var goveeRule in new[] { GoveeFirewallRuleName, GoveePublicFirewallRuleName })
+            {
+                if (FirewallRuleExists(goveeRule))
+                    RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={goveeRule}");
+            }
             RunNetsh("advfirewall", "firewall", "add", "rule",
                 $"name={FirewallRuleName}",
                 "dir=in", "action=allow",
@@ -245,6 +252,12 @@ internal static class WindowsServiceInstaller
                     $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
                     $"profile={Nexus.Service.Security.FirewallRulePolicy.PublicProfile}",
                     $"remoteip={Nexus.Service.Security.FirewallRulePolicy.PublicRemoteIp}");
+            }
+            AddGoveeLanRule(GoveeFirewallRuleName, installedExe, FirewallProfiles);
+            if (ReadAllowPublicNetworkSetting())
+            {
+                AddGoveeLanRule(GoveePublicFirewallRuleName, installedExe,
+                    Nexus.Service.Security.FirewallRulePolicy.PublicProfile);
             }
 
             // 6. Add/Remove Programs registration is owned by Inno Setup
@@ -365,6 +378,10 @@ internal static class WindowsServiceInstaller
             $"name={FirewallRuleName}", "dir=in");
         RunNetsh("advfirewall", "firewall", "delete", "rule",
             $"name={PublicFirewallRuleName}", "dir=in");
+        RunNetsh("advfirewall", "firewall", "delete", "rule",
+            $"name={GoveeFirewallRuleName}", "dir=in");
+        RunNetsh("advfirewall", "firewall", "delete", "rule",
+            $"name={GoveePublicFirewallRuleName}", "dir=in");
 
         // Machine-wide policy TouchMappingGuard sets while a touch panel is
         // attached; without this it outlives the product.
@@ -1047,7 +1064,9 @@ internal static class WindowsServiceInstaller
         lock (FirewallLock)
         {
             var rules = ReadFirewallRuleValues(log);
-            if (rules is null || !Nexus.Service.Security.FirewallRulePolicy.NeedsRepair(rules, allowPublicLocalSubnet))
+            if (rules is null
+                || !(Nexus.Service.Security.FirewallRulePolicy.NeedsRepair(rules, allowPublicLocalSubnet)
+                    || Nexus.Service.Security.FirewallRulePolicy.NeedsGoveeRepair(rules, allowPublicLocalSubnet)))
                 return false;
 
             log?.Invoke(allowPublicLocalSubnet
@@ -1141,8 +1160,49 @@ internal static class WindowsServiceInstaller
             }
         }
 
+        var needsGovee = existingRules is null
+            || Nexus.Service.Security.FirewallRulePolicy.NeedsGoveeMainRuleRepair(existingRules);
+        if (needsGovee)
+        {
+            if (FirewallRuleExists(GoveeFirewallRuleName)
+                && !RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={GoveeFirewallRuleName}", "dir=in"))
+            {
+                log?.Invoke("WARN failed to delete NexusGoveeLan firewall rule");
+                return false;
+            }
+            if (!AddGoveeLanRule(GoveeFirewallRuleName, program, FirewallProfiles))
+            {
+                log?.Invoke("WARN failed to add NexusGoveeLan firewall rule");
+                return false;
+            }
+        }
+
+        if (FirewallRuleExists(GoveePublicFirewallRuleName)
+            && !RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={GoveePublicFirewallRuleName}", "dir=in"))
+        {
+            log?.Invoke("WARN failed to delete NexusGoveeLanPublic firewall rule");
+            return false;
+        }
+        if (allowPublicLocalSubnet
+            && !AddGoveeLanRule(GoveePublicFirewallRuleName, program,
+                Nexus.Service.Security.FirewallRulePolicy.PublicProfile))
+        {
+            log?.Invoke("WARN failed to add NexusGoveeLanPublic firewall rule");
+            return false;
+        }
+
         return true;
     }
+
+    private static bool AddGoveeLanRule(string ruleName, string program, string profile) =>
+        RunNetsh("advfirewall", "firewall", "add", "rule",
+            $"name={ruleName}",
+            "dir=in", "action=allow",
+            $"program={program}",
+            "protocol=UDP",
+            $"localport={Nexus.Service.Lighting.Smart.Drivers.Govee.GoveeLanClient.DefaultListenPort}",
+            $"profile={profile}",
+            $"remoteip={Nexus.Service.Security.FirewallRulePolicy.PublicRemoteIp}");
 
     private static bool ReadAllowPublicNetworkSetting()
     {

@@ -140,6 +140,43 @@ public class H7M3NetworkAndPairingTests
         Assert.False(FirewallRulePolicy.NeedsMainRuleRepair(bothRules));
     }
 
+    private const string TcpMain = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Domain|LPort=9400|Name=NexusService|";
+    private const string GoveeMain = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|Profile=Domain|RA4=LocalSubnet|RA6=LocalSubnet|LPort=4002|Name=NexusGoveeLan|";
+    private const string GoveePublic = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Public|RA4=LocalSubnet|RA6=LocalSubnet|LPort=4002|Name=NexusGoveeLanPublic|";
+
+    [Fact]
+    public void FirewallRulePolicy_GoveeRules_FollowPublicSetting()
+    {
+        Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, GoveePublic }, true));
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain }, true));
+        Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain }, false));
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, GoveePublic }, false));
+    }
+
+    [Fact]
+    public void FirewallRulePolicy_GoveeRules_MissingOrUnscopedMainFlagsRepair()
+    {
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain }, false));
+        var unscoped = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort=4002|Name=NexusGoveeLan|";
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, unscoped }, false));
+        Assert.True(FirewallRulePolicy.NeedsGoveeMainRuleRepair(new[] { unscoped }));
+        Assert.False(FirewallRulePolicy.NeedsGoveeMainRuleRepair(new[] { GoveeMain }));
+    }
+
+    [Fact]
+    public void FirewallRulePolicy_GoveeRules_UnscopedPublicFlagsRepair()
+    {
+        var wide = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Public|LPort=4002|Name=NexusGoveeLanPublic|";
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, wide }, true));
+    }
+
+    [Fact]
+    public void FirewallRulePolicy_GoveeRules_NoInstallNoRepair()
+    {
+        Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { GoveeMain }, true));
+        Assert.False(FirewallRulePolicy.NeedsGoveeRepair(System.Array.Empty<string>(), true));
+    }
+
     [Fact]
     public void FirewallRulePolicy_IgnoresOutboundRules()
     {

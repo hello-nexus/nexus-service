@@ -22,6 +22,12 @@ public static class FirewallRulePolicy
     public const string PublicProfile = "public";
     public const string PublicRemoteIp = "localsubnet";
 
+    // Govee lights answer discovery and status on a UDP port of this PC, so the
+    // TCP rules never cover them. Same profile split as the TCP pair, and always
+    // LAN-scoped because the lights sit on the local subnet.
+    public const string GoveeRuleName = "NexusGoveeLan";
+    public const string GoveePublicRuleName = "NexusGoveeLanPublic";
+
     /// <summary>
     /// True when an inbound Windows Firewall registry rule string names either
     /// <see cref="RuleName"/> or <see cref="PublicRuleName"/>.
@@ -117,6 +123,67 @@ public static class FirewallRulePolicy
             return true;
 
         return allowPublicLocalSubnet ? !hasPublicAllow : hasPublicAllow;
+    }
+
+    /// <summary>
+    /// True when the Govee Private+Domain rule is missing or not scoped to
+    /// <c>LocalSubnet</c> on exactly private and domain.
+    /// </summary>
+    public static bool NeedsGoveeMainRuleRepair(IEnumerable<string> ruleValues)
+    {
+        foreach (var raw in ruleValues)
+        {
+            if (string.IsNullOrEmpty(raw))
+                continue;
+            var rule = ParseRule(raw);
+            if (!rule.IsAllow || !rule.IsActive || !rule.IsInbound
+                || !string.Equals(rule.Name, GoveeRuleName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (!rule.HasPublic && rule.HasPrivate && rule.HasDomain && rule.HasLocalSubnetScope)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// True when an existing install (the main <see cref="RuleName"/> Allow rule
+    /// is present) has Govee rules that do not match
+    /// <paramref name="allowPublicLocalSubnet"/>, mirroring <see cref="NeedsRepair"/>
+    /// for the TCP pair. Returns false on a host with no Nexus install.
+    /// </summary>
+    public static bool NeedsGoveeRepair(IEnumerable<string> ruleValues, bool allowPublicLocalSubnet = true)
+    {
+        var rules = ruleValues as IReadOnlyCollection<string> ?? new List<string>(ruleValues);
+        var installed = false;
+        var publicOk = false;
+        var publicPresent = false;
+        foreach (var raw in rules)
+        {
+            if (string.IsNullOrEmpty(raw))
+                continue;
+            var rule = ParseRule(raw);
+            if (!rule.IsAllow || !rule.IsActive || !rule.IsInbound)
+                continue;
+            if (string.Equals(rule.Name, RuleName, StringComparison.OrdinalIgnoreCase))
+            {
+                installed = true;
+            }
+            else if (string.Equals(rule.Name, GoveePublicRuleName, StringComparison.OrdinalIgnoreCase))
+            {
+                publicPresent = true;
+                if (rule.HasPublic && !rule.HasPrivate && !rule.HasDomain && rule.HasLocalSubnetScope)
+                {
+                    publicOk = true;
+                }
+            }
+        }
+        if (!installed)
+            return false;
+        if (NeedsGoveeMainRuleRepair(rules))
+            return true;
+        return allowPublicLocalSubnet ? !publicOk : publicPresent;
     }
 
     private readonly record struct ParsedRule(
