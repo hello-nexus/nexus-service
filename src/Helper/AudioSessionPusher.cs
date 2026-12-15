@@ -33,8 +33,8 @@ public sealed class AudioSessionPusher : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Task _loop;
-    /// <summary>Null forces the next pass to push; see SetStreaming.</summary>
-    private List<AudioSessionDto>? _last = new();
+    private AudioSessionSnapshot _last = AudioSessionSnapshot.Empty;
+    private int _forcePush;
     private int _streaming;
 
     public AudioSessionPusher(HelperOutbound outbound)
@@ -47,11 +47,11 @@ public sealed class AudioSessionPusher : IDisposable
     public void SetStreaming(bool enabled)
     {
         Interlocked.Exchange(ref _streaming, enabled ? 1 : 0);
-        // Drop the diff baseline so the next pass pushes unconditionally. The
-        // service sends this on every connect, and a pass that ran while no pipe
-        // was up (or across a service restart, which clears the service's copy)
-        // was dropped - without this the snapshot stays empty until a level moves.
-        _last = null;
+        // Force the next pass to push unconditionally. The service sends this
+        // on every connect, and a pass that ran while no pipe was up (or
+        // across a service restart, which clears the service's copy) was
+        // dropped - without this the snapshot stays empty until a level moves.
+        Volatile.Write(ref _forcePush, 1);
         Wake();
     }
 
@@ -83,11 +83,11 @@ public sealed class AudioSessionPusher : IDisposable
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var sessions = _enumerator.Snapshot();
+                var snapshot = _enumerator.Snapshot();
                 sw.Stop();
                 if (sw.ElapsedMilliseconds >= HelperPollerDiagnostics.SlowPassMs
                     && HelperPollerDiagnostics.TryFormatSlowPass(
-                        HelperPollerDiagnostics.Audio, sw.Elapsed.TotalMilliseconds, sessions.Count, out var slow))
+                        HelperPollerDiagnostics.Audio, sw.Elapsed.TotalMilliseconds, snapshot.Sessions.Count, out var slow))
                 {
                     Nexus.Service.Platform.HelperLog.Write(slow);
                 }
@@ -95,14 +95,20 @@ public sealed class AudioSessionPusher : IDisposable
                 // watching would turn the idle pass into a push every second.
                 if (!streaming)
                 {
-                    foreach (var s in sessions) s.Peak = 0;
+                    foreach (var s in snapshot.Sessions) s.Peak = 0;
                 }
-                if (Differs(_last, sessions))
+                var force = Interlocked.Exchange(ref _forcePush, 0) == 1;
+                if (force || Differs(_last, snapshot))
                 {
-                    _last = sessions;
+                    _last = snapshot;
+                    var sessions = snapshot.Sessions as List<AudioSessionDto> ?? new List<AudioSessionDto>(snapshot.Sessions);
                     await _outbound.SendAsync(
                         AudioMixerCommands.SnapshotType,
-                        new AudioMixerSnapshotPayload { Sessions = sessions },
+                        new AudioMixerSnapshotPayload
+                        {
+                            Sessions = sessions,
+                            DefaultEndpointId = snapshot.DefaultEndpointId,
+                        },
                         AppJsonContext.Default.AudioMixerSnapshotPayload,
                         ct).ConfigureAwait(false);
                 }
@@ -123,13 +129,16 @@ public sealed class AudioSessionPusher : IDisposable
 
     /// <summary>Compared at the precision the UI renders (whole percent), so
     /// float dithering never becomes a push.</summary>
-    private static bool Differs(List<AudioSessionDto>? a, List<AudioSessionDto> b)
+    private static bool Differs(AudioSessionSnapshot a, AudioSessionSnapshot b)
     {
-        if (a is null || a.Count != b.Count) return true;
-        for (var i = 0; i < a.Count; i++)
+        if (!string.Equals(a.DefaultEndpointId, b.DefaultEndpointId, StringComparison.Ordinal)) return true;
+        var xs = a.Sessions;
+        var ys = b.Sessions;
+        if (xs.Count != ys.Count) return true;
+        for (var i = 0; i < xs.Count; i++)
         {
-            var x = a[i];
-            var y = b[i];
+            var x = xs[i];
+            var y = ys[i];
             if (!string.Equals(x.Id, y.Id, StringComparison.Ordinal)) return true;
             if (!string.Equals(x.Name, y.Name, StringComparison.Ordinal)) return true;
             if (x.Muted != y.Muted || x.Active != y.Active) return true;
@@ -137,6 +146,8 @@ public sealed class AudioSessionPusher : IDisposable
             if (!x.DeviceIds.SequenceEqual(y.DeviceIds)) return true;
             if (Pct(x.Volume) != Pct(y.Volume)) return true;
             if (Pct(x.Peak) != Pct(y.Peak)) return true;
+            if (x.DefaultVolume.HasValue != y.DefaultVolume.HasValue) return true;
+            if (x.DefaultVolume is double xd && y.DefaultVolume is double yd && Pct(xd) != Pct(yd)) return true;
         }
         return false;
     }

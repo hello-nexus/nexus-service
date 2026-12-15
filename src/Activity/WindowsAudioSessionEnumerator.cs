@@ -50,19 +50,19 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
     }
 
     /// <summary>One strip per process name, collapsing that process's sessions.</summary>
-    public List<AudioSessionDto> Snapshot() =>
-        RunOnComThread(SnapshotCore, new List<AudioSessionDto>(), "snapshot");
+    public AudioSessionSnapshot Snapshot() =>
+        RunOnComThread(SnapshotCore, AudioSessionSnapshot.Empty, "snapshot");
 
     /// <summary>Writes to every session the strip covers, or only those on the default endpoint when <paramref name="defaultOnly"/> is set. Null leaves that field alone.</summary>
     public void Apply(string id, double? volume, bool? muted, bool defaultOnly = false) =>
         RunOnComThread(() => { ApplyCore(id, volume, muted, defaultOnly); return true; }, false, "apply");
 
-    private List<AudioSessionDto> SnapshotCore()
+    private AudioSessionSnapshot SnapshotCore()
     {
         var strips = new Dictionary<string, AudioSessionDto>(StringComparer.OrdinalIgnoreCase);
         var seenPids = new HashSet<int>();
 
-        ForEachSession((ctl, pid, isSystem, endpointId, isDefaultEndpoint) =>
+        var defaultEndpointId = ForEachSession((ctl, pid, isSystem, endpointId, isDefaultEndpoint) =>
         {
             seenPids.Add(pid);
             var identity = ResolveIdentity(pid, isSystem);
@@ -78,6 +78,7 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
                 var peak = 0f;
                 if (meterPtr != IntPtr.Zero) GetPeakValue(meterPtr, out peak);
                 var active = GetState(ctl, out var state) == 0 && state == SessionStateActive;
+                var clampedLevel = Math.Clamp(level, 0f, 1f);
 
                 if (!strips.TryGetValue(identity.Key, out var strip))
                 {
@@ -85,7 +86,7 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
                     {
                         Id = identity.Key,
                         Name = identity.Name,
-                        Volume = Math.Clamp(level, 0f, 1f),
+                        Volume = clampedLevel,
                         Muted = isMuted,
                         Peak = Math.Clamp(peak, 0f, 1f),
                         Active = active,
@@ -97,13 +98,19 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
                 {
                     // Sessions of one process can disagree (one stream ducked);
                     // the strip shows the loudest.
-                    strip.Volume = Math.Max(strip.Volume, Math.Clamp(level, 0f, 1f));
+                    strip.Volume = Math.Max(strip.Volume, clampedLevel);
                     strip.Peak = Math.Max(strip.Peak, Math.Clamp(peak, 0f, 1f));
                     strip.Muted = strip.Muted && isMuted;
                     strip.Active = strip.Active || active;
                 }
                 if (!strip.DeviceIds.Contains(endpointId)) strip.DeviceIds.Add(endpointId);
-                if (isDefaultEndpoint) strip.OnDefault = true;
+                if (isDefaultEndpoint)
+                {
+                    strip.OnDefault = true;
+                    strip.DefaultVolume = strip.DefaultVolume is double prev
+                        ? Math.Max(prev, clampedLevel)
+                        : clampedLevel;
+                }
             }
             finally
             {
@@ -116,7 +123,7 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
 
         var list = new List<AudioSessionDto>(strips.Values);
         list.Sort(static (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-        return list;
+        return new AudioSessionSnapshot(list, defaultEndpointId);
     }
 
     private void ApplyCore(string id, double? volume, bool? muted, bool defaultOnly)
@@ -147,7 +154,7 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
     /// endpoint id the session lives on, and whether that endpoint is the
     /// default eConsole render device.
     /// </summary>
-    private static void ForEachSession(Action<IntPtr, int, bool, string, bool> visit)
+    private static string ForEachSession(Action<IntPtr, int, bool, string, bool> visit)
     {
         var clsid = MMDeviceEnumeratorClsid;
         var enumIid = IID_IMMDeviceEnumerator;
@@ -163,10 +170,10 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
             }
 
             if (EnumAudioEndpoints(enumPtr, EDataFlow.eRender, DeviceStateActive, out var collPtr) < 0 || collPtr == IntPtr.Zero)
-                return;
+                return defaultId;
             try
             {
-                if (GetDeviceCollectionCount(collPtr, out var deviceCount) < 0) return;
+                if (GetDeviceCollectionCount(collPtr, out var deviceCount) < 0) return defaultId;
                 for (uint d = 0; d < deviceCount; d++)
                 {
                     if (GetDeviceCollectionItem(collPtr, d, out var devicePtr) != 0 || devicePtr == IntPtr.Zero) continue;
@@ -180,6 +187,7 @@ public sealed unsafe class WindowsAudioSessionEnumerator : IDisposable
                 }
             }
             finally { Release(collPtr); }
+            return defaultId;
         }
         finally { Release(enumPtr); }
     }

@@ -1131,13 +1131,7 @@ static void FastServiceShutdown(WebApplication app)
                 var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
                 if (rgb is not null)
                 {
-                    // What is left of the teardown cap, less the kill tail of a missed deadline; too little left
-                    // for a graceful stop means a plain kill, so the cap holds.
-                    var cap = osShutdown
-                        ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
-                        : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
-                    var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
-                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: deadline is not null && Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
+                    await rgb.StopDaemonForShutdownAsync(osShutdown, sw.Elapsed).ConfigureAwait(false);
                 }
             }
             catch { }
