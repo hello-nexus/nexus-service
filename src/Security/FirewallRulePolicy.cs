@@ -22,9 +22,7 @@ public static class FirewallRulePolicy
     public const string PublicProfile = "public";
     public const string PublicRemoteIp = "localsubnet";
 
-    // Govee lights answer discovery and status on a UDP port of this PC, so the
-    // TCP rules never cover them. Same profile split as the TCP pair, and always
-    // LAN-scoped because the lights sit on the local subnet.
+    // UDP rules for Govee LAN replies, LocalSubnet-scoped on every profile they cover.
     public const string GoveeRuleName = "NexusGoveeLan";
     public const string GoveePublicRuleName = "NexusGoveeLanPublic";
 
@@ -125,12 +123,19 @@ public static class FirewallRulePolicy
         return allowPublicLocalSubnet ? !hasPublicAllow : hasPublicAllow;
     }
 
+    private static bool IsGoveeMainCompliant(ParsedRule r) =>
+        !r.HasPublic && r.HasPrivate && r.HasDomain && r.HasLocalSubnetScope;
+
+    private static bool IsGoveePublicCompliant(ParsedRule r) =>
+        r.HasPublic && !r.HasPrivate && !r.HasDomain && r.HasLocalSubnetScope;
+
     /// <summary>
-    /// True when the Govee Private+Domain rule is missing or not scoped to
-    /// <c>LocalSubnet</c> on exactly private and domain.
+    /// True when the Govee Private+Domain rule is missing, or any active inbound
+    /// Allow rule of that name is not <c>LocalSubnet</c>-scoped on exactly private and domain.
     /// </summary>
     public static bool NeedsGoveeMainRuleRepair(IEnumerable<string> ruleValues)
     {
+        var found = false;
         foreach (var raw in ruleValues)
         {
             if (string.IsNullOrEmpty(raw))
@@ -141,10 +146,11 @@ public static class FirewallRulePolicy
             {
                 continue;
             }
-            if (!rule.HasPublic && rule.HasPrivate && rule.HasDomain && rule.HasLocalSubnetScope)
-                return false;
+            found = true;
+            if (!IsGoveeMainCompliant(rule))
+                return true;
         }
-        return true;
+        return !found;
     }
 
     /// <summary>
@@ -157,7 +163,6 @@ public static class FirewallRulePolicy
     {
         var rules = ruleValues as IReadOnlyCollection<string> ?? new List<string>(ruleValues);
         var installed = false;
-        var publicOk = false;
         var publicPresent = false;
         foreach (var raw in rules)
         {
@@ -173,17 +178,15 @@ public static class FirewallRulePolicy
             else if (string.Equals(rule.Name, GoveePublicRuleName, StringComparison.OrdinalIgnoreCase))
             {
                 publicPresent = true;
-                if (rule.HasPublic && !rule.HasPrivate && !rule.HasDomain && rule.HasLocalSubnetScope)
-                {
-                    publicOk = true;
-                }
+                if (!IsGoveePublicCompliant(rule))
+                    return true;
             }
         }
         if (!installed)
             return false;
         if (NeedsGoveeMainRuleRepair(rules))
             return true;
-        return allowPublicLocalSubnet ? !publicOk : publicPresent;
+        return allowPublicLocalSubnet ? !publicPresent : publicPresent;
     }
 
     private readonly record struct ParsedRule(

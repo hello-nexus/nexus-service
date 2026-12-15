@@ -171,6 +171,16 @@ public class H7M3NetworkAndPairingTests
     }
 
     [Fact]
+    public void FirewallRulePolicy_GoveeRules_CompliantRulePlusWideDuplicateFlagsRepair()
+    {
+        var wideMain = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort=4002|Name=NexusGoveeLan|";
+        var widePublic = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Public|LPort=4002|Name=NexusGoveeLanPublic|";
+        Assert.True(FirewallRulePolicy.NeedsGoveeMainRuleRepair(new[] { GoveeMain, wideMain }));
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, wideMain }, false));
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, GoveePublic, widePublic }, true));
+    }
+
+    [Fact]
     public void FirewallRulePolicy_GoveeRules_NoInstallNoRepair()
     {
         Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { GoveeMain }, true));

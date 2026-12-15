@@ -242,7 +242,8 @@ internal static class WindowsServiceInstaller
                 "protocol=TCP",
                 $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
                 $"profile={FirewallProfiles}");
-            if (ReadAllowPublicNetworkSetting())
+            var allowPublic = ReadAllowPublicNetworkSetting();
+            if (allowPublic)
             {
                 RunNetsh("advfirewall", "firewall", "add", "rule",
                     $"name={PublicFirewallRuleName}",
@@ -254,7 +255,7 @@ internal static class WindowsServiceInstaller
                     $"remoteip={Nexus.Service.Security.FirewallRulePolicy.PublicRemoteIp}");
             }
             AddGoveeLanRule(GoveeFirewallRuleName, installedExe, FirewallProfiles);
-            if (ReadAllowPublicNetworkSetting())
+            if (allowPublic)
             {
                 AddGoveeLanRule(GoveePublicFirewallRuleName, installedExe,
                     Nexus.Service.Security.FirewallRulePolicy.PublicProfile);
@@ -1108,45 +1109,46 @@ internal static class WindowsServiceInstaller
         if (string.IsNullOrWhiteSpace(program))
             return false;
 
-        // Only recreate NexusService (private,domain) when it is missing or
-        // non-compliant so toggling Public never disturbs a healthy Private/Domain rule.
+        // Only recreate the private,domain rules when missing or non-compliant so
+        // toggling Public never disturbs a healthy one.
         var needsMain = existingRules is null
             || Nexus.Service.Security.FirewallRulePolicy.NeedsMainRuleRepair(existingRules);
-        if (needsMain)
+        var needsGovee = existingRules is null
+            || Nexus.Service.Security.FirewallRulePolicy.NeedsGoveeMainRuleRepair(existingRules);
+
+        // Every delete runs before any add so a failed add can never leave a Public rule open after the toggle went off.
+        var deletes = new List<(string Name, bool Needed, string Label)>
         {
-            if (FirewallRuleExists(FirewallRuleName))
+            (FirewallRuleName, needsMain, "legacy NexusService"),
+            (PublicFirewallRuleName, true, "NexusServicePublic"),
+            (GoveeFirewallRuleName, needsGovee, "NexusGoveeLan"),
+            (GoveePublicFirewallRuleName, true, "NexusGoveeLanPublic"),
+        };
+        foreach (var (name, needed, label) in deletes)
+        {
+            if (needed && FirewallRuleExists(name)
+                && !RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={name}", "dir=in"))
             {
-                if (!RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={FirewallRuleName}", "dir=in"))
-                {
-                    log?.Invoke("WARN failed to delete legacy NexusService firewall rule");
-                    return false;
-                }
+                log?.Invoke($"WARN failed to delete {label} firewall rule");
+                return false;
             }
-            if (!RunNetsh("advfirewall", "firewall", "add", "rule",
+        }
+
+        if (needsMain
+            && !RunNetsh("advfirewall", "firewall", "add", "rule",
                 $"name={FirewallRuleName}",
                 "dir=in", "action=allow",
                 $"program={program}",
                 "protocol=TCP",
                 $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
                 $"profile={FirewallProfiles}"))
-            {
-                log?.Invoke("WARN failed to add Private+Domain NexusService firewall rule");
-                return false;
-            }
+        {
+            log?.Invoke("WARN failed to add Private+Domain NexusService firewall rule");
+            return false;
         }
 
-        if (FirewallRuleExists(PublicFirewallRuleName))
-        {
-            if (!RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={PublicFirewallRuleName}", "dir=in"))
-            {
-                log?.Invoke("WARN failed to delete NexusServicePublic firewall rule");
-                return false;
-            }
-        }
-
-        if (allowPublicLocalSubnet)
-        {
-            if (!RunNetsh("advfirewall", "firewall", "add", "rule",
+        if (allowPublicLocalSubnet
+            && !RunNetsh("advfirewall", "firewall", "add", "rule",
                 $"name={PublicFirewallRuleName}",
                 "dir=in", "action=allow",
                 $"program={program}",
@@ -1154,41 +1156,21 @@ internal static class WindowsServiceInstaller
                 $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
                 $"profile={Nexus.Service.Security.FirewallRulePolicy.PublicProfile}",
                 $"remoteip={Nexus.Service.Security.FirewallRulePolicy.PublicRemoteIp}"))
-            {
-                log?.Invoke("WARN failed to add LocalSubnet NexusServicePublic firewall rule");
-                return false;
-            }
-        }
-
-        var needsGovee = existingRules is null
-            || Nexus.Service.Security.FirewallRulePolicy.NeedsGoveeMainRuleRepair(existingRules);
-        if (needsGovee)
         {
-            if (FirewallRuleExists(GoveeFirewallRuleName)
-                && !RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={GoveeFirewallRuleName}", "dir=in"))
-            {
-                log?.Invoke("WARN failed to delete NexusGoveeLan firewall rule");
-                return false;
-            }
-            if (!AddGoveeLanRule(GoveeFirewallRuleName, program, FirewallProfiles))
-            {
-                log?.Invoke("WARN failed to add NexusGoveeLan firewall rule");
-                return false;
-            }
-        }
-
-        if (FirewallRuleExists(GoveePublicFirewallRuleName)
-            && !RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={GoveePublicFirewallRuleName}", "dir=in"))
-        {
-            log?.Invoke("WARN failed to delete NexusGoveeLanPublic firewall rule");
+            log?.Invoke("WARN failed to add LocalSubnet NexusServicePublic firewall rule");
             return false;
+        }
+
+        // Govee adds are best-effort: the TCP rules already match the setting, and the next startup repair retries.
+        if (needsGovee && !AddGoveeLanRule(GoveeFirewallRuleName, program, FirewallProfiles))
+        {
+            log?.Invoke("WARN failed to add NexusGoveeLan firewall rule");
         }
         if (allowPublicLocalSubnet
             && !AddGoveeLanRule(GoveePublicFirewallRuleName, program,
                 Nexus.Service.Security.FirewallRulePolicy.PublicProfile))
         {
             log?.Invoke("WARN failed to add NexusGoveeLanPublic firewall rule");
-            return false;
         }
 
         return true;
