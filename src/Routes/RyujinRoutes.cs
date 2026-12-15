@@ -108,7 +108,8 @@ public static partial class DevicesRoutes
                 }
                 var avi = encoded.Media!;
                 var sha = Convert.ToHexString(SHA256.HashData(avi));
-                var path = RyujinCoolingWorker.MediaPath(profile);
+                int? strixSlot = profile.IsStrixLc3 ? StrixLc3Protocol.SlotForPayload(avi) : null;
+                var path = RyujinCoolingWorker.MediaPath(profile, strixSlot);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var tmp = path + ".tmp";
                 try
@@ -134,7 +135,6 @@ public static partial class DevicesRoutes
                     int cut = char.IsHighSurrogate(name[RyujinMediaNameMax - 1]) ? RyujinMediaNameMax - 1 : RyujinMediaNameMax;
                     name = name[..cut];
                 }
-                int? strixSlot = profile.IsStrixLc3 ? StrixLc3Protocol.SlotForPayload(avi) : null;
                 // A pick always uploads: UploadedSha and UploadFailedSha are cleared even when the bytes match, so the user can force a re-send.
                 store.Update(s =>
                 {

@@ -305,6 +305,25 @@ public class RyujinStrixRegressionTests
         }
     }
 
+    [Theory]
+    [InlineData(RyujinCoolingProtocol.ProductId)]
+    [InlineData(RyujinCoolingProtocol.ProductIdWhite)]
+    [InlineData(RyujinCoolingProtocol.ProductIdRyujin2)]
+    public void Host_resume_signal_is_noop_for_cooling_capable_models(int pid)
+    {
+        var hub = new RyujinCoolingHub();
+        hub.Attach(new ResponderHidDevice(pid), pid);
+        try
+        {
+            hub.OnSystemResumed();
+            Assert.False(hub.TakeResumeRequest());
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
     [Fact]
     public void White_display_with_explicit_white_profile_preserves_wire_bytes_and_free_space_check()
     {

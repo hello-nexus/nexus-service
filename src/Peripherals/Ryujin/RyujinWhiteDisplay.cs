@@ -250,6 +250,11 @@ internal sealed class RyujinWhiteDisplay
 
     private bool _linkFailed;
 
+    /// <summary>True when an HID write failed or an HID read returned an OS error since the last <see cref="ClearLinkFailed"/>.</summary>
+    public bool LinkFailed => _linkFailed;
+
+    public void ClearLinkFailed() => _linkFailed = false;
+
     /// <summary>A poll (<paramref name="log"/> false) leaves a missing or rejected reply to its own log line; a link failure is always logged and flagged.</summary>
     private RyujinDisplayMode? ReadMode(int timeoutMs, bool log)
     {
@@ -317,9 +322,16 @@ internal sealed class RyujinWhiteDisplay
                 return false;
             }
             byte cmd = frame[1];
-            if (WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == cmd, ReplyTimeoutMs) is null)
+            var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == cmd, ReplyTimeoutMs);
+            if (reply is null)
             {
                 Fail($"EC {cmd:X2} for {what} got no reply");
+                return false;
+            }
+            if (IsStrixLc3 && (reply.Length <= 2 || reply[2] != 0x00))
+            {
+                string statusHex = reply.Length > 2 ? $"0x{reply[2]:X2}" : "missing";
+                Fail($"EC {cmd:X2} for {what} rejected with status {statusHex}");
                 return false;
             }
             if (!hasListFrame || cmd == 0x5D)
@@ -377,6 +389,9 @@ internal sealed class RyujinWhiteDisplay
     /// <summary>True when the last upload moved the screen to the built-in animation and it is still there: a failed upload that could not put the previous media back, or a success the caller has not yet played.</summary>
     public bool LeftBuiltIn => _leftBuiltIn;
 
+    /// <summary>The display mode read before the last upload began, or null if unreadable.</summary>
+    internal RyujinDisplayMode? PreviousMode => _previous;
+
     /// <summary>
     /// The firmware refuses to erase the slot on screen. When it may be playing (or the mode is unreadable) the
     /// screen goes to the built-in animation, and polled mode reads must confirm the slot is off screen before
@@ -388,6 +403,7 @@ internal sealed class RyujinWhiteDisplay
     private bool EnsureSlotNotPlaying(int slot)
     {
         var mode = ReadMode();
+        _previous = mode;
         if (mode is { } known && !ModePlaysTarget(known, slot))
         {
             return true;
@@ -395,7 +411,6 @@ internal sealed class RyujinWhiteDisplay
         _info($"[ryujin-upload] slot {slot} may be on screen (mode {(mode is { } x ? $"0x{x.Mode:X2}" : "unknown")}); switching to the built-in animation before erasing it");
         // Recorded before the command so a failure partway still restores; the screen counts as moved once the list is acknowledged.
         _switched = true;
-        _previous = mode;
         bool played = PlayDefault();
         _defaultAcked = played;
         _leftBuiltIn = _listAcked;

@@ -54,8 +54,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
     public const string ReasonBulkUnavailable = "bulkUnavailable";
     public const string ReasonBulkInUse = "bulkInUse";
 
-    /// <summary>Where the encoded file of the picked media is kept: an AVI for the Extreme, a GIF for the White Edition.</summary>
-    internal static string MediaPath(RyujinDisplayProfile profile) => Path.Combine(MediaLibrary.DeviceStoreDir("asus-ryujin-extreme"), profile.MediaFileName);
+    /// <summary>Where the encoded file of the picked media is kept: an AVI for the Extreme, a GIF for the White Edition, JPEG or AVI for the STRIX LC III.</summary>
+    internal static string MediaPath(RyujinDisplayProfile profile, int? slot = null) =>
+        Path.Combine(
+            MediaLibrary.DeviceStoreDir("asus-ryujin-extreme"),
+            profile.IsStrixLc3 && slot == StrixLc3Protocol.SlotAnimation ? "strix-media.avi" : profile.MediaFileName);
 
     /// <summary>Overrides <see cref="MediaPath"/>; a test points it at its own file.</summary>
     internal Func<string>? MediaFile { get; set; }
@@ -72,6 +75,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     /// <summary>Overrides <see cref="RyujinCoolingProtocol.KeepaliveMs"/>; a test shortens it to exercise multiple ticks.</summary>
     internal int KeepaliveIntervalMs { get; set; } = RyujinCoolingProtocol.KeepaliveMs;
+
+    /// <summary>Overrides <see cref="ConnectPollMs"/> after a session ends; a test shortens it to exercise reopen.</summary>
+    internal int ReconnectDelayMs { get; set; } = ConnectPollMs;
 
     internal Func<DateTime> Now { get; set; } = () => DateTime.Now;
 
@@ -140,7 +146,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
                 // A session that ends (a failed first exchange, a cooler that stopped answering) waits one poll
                 // interval like every other path back to this loop, instead of reopening the handle at once.
-                await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(ReconnectDelayMs, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -200,14 +206,23 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 ServiceLog.Info("[asus-ryujin-cooling] session ends: Nexus control of the cooler was turned off");
                 return;
             }
+            if (!profile.HasCooling && _hub.TakeResumeRequest())
+            {
+                ServiceLog.Info("[asus-ryujin-cooling] session ends: host resumed from sleep; reopening handle");
+                return;
+            }
             Interlocked.Increment(ref _cycles);
             bool screenRan;
             bool displayChanged;
+            bool linkFailed;
             // The White's display commands talk to the device outside Poll and Send, so they hold the same conversation lock.
             lock (_hub.Io)
             {
+                _whiteHid?.ClearLinkFailed();
+                _uploadDisplay = null;
                 screenRan = ApplyScreenMode(ct);
                 displayChanged = ApplyDisplayChange();
+                linkFailed = (_whiteHid?.LinkFailed ?? false) || (_uploadDisplay?.LinkFailed ?? false);
             }
             if (screenRan | displayChanged)
             {
@@ -226,6 +241,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
             bool keepalive = Environment.TickCount64 >= nextCycle;
             if (!profile.HasCooling)
             {
+                if (linkFailed)
+                {
+                    ServiceLog.Warn("[asus-ryujin-cooling] session ends: HID read/write failed; reopening handle");
+                    return;
+                }
                 if (keepalive)
                 {
                     nextCycle = Environment.TickCount64 + KeepaliveIntervalMs;
@@ -390,21 +410,44 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
                 uploaded = true;
             }
-            string target = $"stored:{PlaySlot()}:{wanted.MediaSha}";
+            int slot = PlaySlot();
+            string target = $"stored:{slot}:{wanted.MediaSha}";
             if (ShouldPlayStored(uploaded, _appliedMode, _failedPlay, target))
             {
-                if (white.PlayStored(PlaySlot()))
+                if (white.PlayStored(slot))
                 {
                     _appliedMode = ModeImage;
                     _failedPlay = "";
                     int pid = _hub.ProductId;
                     _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = pid);
-                    ServiceLog.Info($"[asus-ryujin-cooling] stored-media slot {PlaySlot()} playing, held={(uploaded ? "after upload" : "from an earlier upload")}");
+                    ServiceLog.Info($"[asus-ryujin-cooling] stored-media slot {slot} playing, held={(uploaded ? "after upload" : "from an earlier upload")}");
                 }
                 else
                 {
                     _failedPlay = target;
-                    if (ScreenOnBuiltInAfterFailedPlay(uploaded, _uploadDisplay))
+                    var profile = RyujinDisplayProfile.For(_hub.ProductId);
+                    if (profile.IsStrixLc3 && uploaded)
+                    {
+                        _store.Update(s => s.Devices.RyujinDisplay.UploadedSha = "");
+                        RecordFailure(wanted.MediaSha, $"the cooler rejected playing slot {slot}");
+                        bool restoredStill = slot == StrixLc3Protocol.SlotAnimation
+                            && _uploadDisplay?.PreviousMode is { Mode: StrixLc3Protocol.ModePlayImage, Arg1: StrixLc3Protocol.SlotImage }
+                            && white.PlayStored(StrixLc3Protocol.SlotImage);
+                        if (restoredStill)
+                        {
+                            _appliedMode = ModeImage;
+                            int pid = _hub.ProductId;
+                            _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = pid);
+                            ServiceLog.Info("[asus-ryujin-cooling] restored previous still image in slot 1 after slot 0 play failed");
+                        }
+                        else
+                        {
+                            white.PlayDefault();
+                            _appliedMode = ModeDefault;
+                            _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
+                        }
+                    }
+                    else if (ScreenOnBuiltInAfterFailedPlay(uploaded, _uploadDisplay))
                     {
                         _appliedMode = ModeDefault;
                         _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
@@ -545,11 +588,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
         return _hub.Send(RyujinUploadProtocol.EncodeSelectStoredMedia(slot));
     }
 
-    /// <summary>Size in KB of the file Nexus itself stored in the White Edition's slot; 0 when it stored none there.</summary>
-    private uint NexusStoredKb()
+    /// <summary>Size in KB of the file Nexus itself stored in <paramref name="slot"/>; 0 when it stored none there.</summary>
+    private uint NexusStoredKb(int slot)
     {
         var d = _store.Load().Devices.RyujinDisplay;
-        return d.StoredPid == _hub.ProductId && d.StoredFileSlot == PlaySlot() && d.StoredBytes > 0 ? (uint)((d.StoredBytes + 1023) / 1024) : 0;
+        return d.StoredPid == _hub.ProductId && d.StoredFileSlot == slot && d.StoredBytes > 0 ? (uint)((d.StoredBytes + 1023) / 1024) : 0;
     }
 
     /// <summary>
@@ -648,7 +691,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private bool UploadMediaCore(string sha, CancellationToken ct)
     {
         var profile = RyujinDisplayProfile.For(_hub.ProductId);
-        var path = MediaFile?.Invoke() ?? MediaPath(profile);
+        var path = MediaFile?.Invoke() ?? MediaPath(profile, PlaySlot());
         if (!File.Exists(path))
         {
             RecordFailure(sha, "the encoded file is missing");
@@ -686,6 +729,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             : _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None
             : RyujinUploadAbort.ControlOff;
         Action<int, int> progress = (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, "");
+        int uploadSlot = profile.IsStrixLc3 ? StrixLc3Protocol.SlotForPayload(avi) : PlaySlot();
         // The device is single-conversation: held for the whole upload so a stop's duty write cannot land between a chunk and its ack.
         lock (_hub.Io)
         {
@@ -699,8 +743,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 _hub.HoldStatus(true);
                 try
                 {
-                    int uploadSlot = profile.IsStrixLc3 ? StrixLc3Protocol.SlotForPayload(avi) : PlaySlot();
-                    result = white.Upload(avi, uploadSlot, NexusStoredKb(), progress, ct);
+                    result = white.Upload(avi, uploadSlot, NexusStoredKb(uploadSlot), progress, ct);
                 }
                 finally
                 {
@@ -751,7 +794,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         int storedPid = _hub.ProductId;
-        int storedSlot = PlaySlot();
         _store.Update(s =>
         {
             s.Devices.RyujinDisplay.UploadedSha = sha;
@@ -760,7 +802,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 s.Devices.RyujinDisplay.StoredBytes = avi.Length;
                 s.Devices.RyujinDisplay.StoredPid = storedPid;
-                s.Devices.RyujinDisplay.StoredFileSlot = storedSlot;
+                s.Devices.RyujinDisplay.StoredFileSlot = uploadSlot;
             }
         });
         _hub.Upload = new RyujinUploadState("done", total, total, result.Message);
