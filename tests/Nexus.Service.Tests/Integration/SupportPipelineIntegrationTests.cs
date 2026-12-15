@@ -1,12 +1,20 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.IO.Pipelines;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Auth;
+using Nexus.Service.Lighting.Engine.Gpu;
+using Nexus.Service.Models.Panel;
+using Nexus.Service.Models.Profiles;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Tests.Integration;
 
@@ -295,6 +303,311 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
         Assert.Equal(StatusCodes.Status400BadRequest, activeCtx.Response.StatusCode);
     }
 
+    // R2-H1: POST /astral/settings reaches automatic force-shutdown config, so it is Never.
+    [Fact]
+    public async Task R2_H1_astral_settings_returns_403_even_with_write_grant()
+    {
+        _manager.ActivateViewOnly(TestPrincipal.SessionId);
+        var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
+
+        var ctx = await SendSupportAsync(
+            "POST",
+            "/astral/settings",
+            "{\"overcurrentShutdown\":true,\"criticalShutdown\":true,\"countdownSeconds\":5}",
+            epoch);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+    }
+
+    // R2-H2: POST /profiles/{id}/switch stays Change, redacts Prefs & AssignedTo, and never applies Never-class settings.
+    [Fact]
+    public async Task R2_H2_profile_switch_redacts_response_and_skips_never_class_settings()
+    {
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        var pm = _factory.Services.GetRequiredService<ProfileManager>();
+
+        var originalActiveId = pm.GetManifest().ActiveProfileId;
+        var baseEntry = pm.CreateProfile("R2SwitchBase-" + Guid.NewGuid().ToString("N")[..8]);
+        var targetEntry = pm.CreateProfile("R2SwitchTarget-" + Guid.NewGuid().ToString("N")[..8]);
+
+        try
+        {
+            // Ensure device and dashboard are per-profile so a normal switch would copy them.
+            store.Update(s =>
+            {
+                s.SharedCategories.Remove(ProfileSharing.Device);
+                s.SharedCategories.Remove(ProfileSharing.Dashboard);
+            });
+
+            // Switch normally to target and seed distinct Change + Never settings on it.
+            pm.SwitchProfile(targetEntry.Id, "test-seed");
+            store.Update(s =>
+            {
+                s.Lighting.GlobalBrightness = 0.42f;
+                s.Keeb.GameMode.AltF4 = true;
+                s.Keeb.RotaryLeft = "secret-macro";
+                s.StreamDeck.Decks["deck-secret"] = new PhysicalDeckSettings { Brightness = 11 };
+                s.Panel.DashboardLayout = new PanelLayoutDto { LayoutSchemaVersion = 99 };
+                s.Ui.AutoKillConflictsAtStartup = true;
+            });
+
+            // Switch back normally to base and set distinct base values.
+            pm.SwitchProfile(baseEntry.Id, "test-seed");
+            store.Update(s =>
+            {
+                s.Lighting.GlobalBrightness = 0.88f;
+                s.Keeb.GameMode.AltF4 = false;
+                s.Keeb.RotaryLeft = "orig-rotary";
+                s.StreamDeck.Decks.Remove("deck-secret");
+                s.StreamDeck.Decks["deck-orig"] = new PhysicalDeckSettings { Brightness = 77 };
+                s.Panel.DashboardLayout = new PanelLayoutDto { LayoutSchemaVersion = 1 };
+                s.Ui.AutoKillConflictsAtStartup = false;
+            });
+
+            // Now switch via real pipeline as a support session with write grant.
+            _manager.ActivateViewOnly(TestPrincipal.SessionId);
+            var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
+
+            var ctx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/switch", "{}", epoch);
+            Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+
+            var body = ReadResponseString(ctx);
+            Assert.DoesNotContain("deck-secret", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("deck-orig", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("dashboardLayout", body, StringComparison.OrdinalIgnoreCase);
+
+            using (var doc = JsonDocument.Parse(body))
+            {
+                Assert.Equal(targetEntry.Id, doc.RootElement.GetProperty("switched").GetString());
+                if (doc.RootElement.TryGetProperty("prefs", out var prefsEl))
+                {
+                    Assert.Equal(JsonValueKind.Null, prefsEl.ValueKind);
+                }
+            }
+
+            // Change-class Lighting WAS switched, while Never-class Device/Dashboard were NOT applied.
+            var live = store.Load();
+            Assert.Equal(0.42f, live.Lighting.GlobalBrightness);
+            Assert.False(live.Keeb.GameMode.AltF4);
+            Assert.Equal("orig-rotary", live.Keeb.RotaryLeft);
+            Assert.DoesNotContain("deck-secret", live.StreamDeck.Decks.Keys);
+            Assert.Contains("deck-orig", live.StreamDeck.Decks.Keys);
+            Assert.Equal(1, live.Panel.DashboardLayout?.LayoutSchemaVersion);
+            Assert.False(live.Ui.AutoKillConflictsAtStartup);
+            Assert.True(pm.LastSwitchSkippedNeverClass);
+
+            // Also verify SupportResponseRedactor strips OS user SID and DisplayName on 403 AssignedTo.
+            var supportHttpCtx = new DefaultHttpContext();
+            SupportSessionContext.AttachPrincipal(supportHttpCtx, TestPrincipal);
+            var redacted403 = SupportResponseRedactor.Redact(supportHttpCtx, new ProfileAssignedToOtherResponse
+            {
+                Error = true,
+                Msg = "profile_assigned_to_other",
+                AssignedTo = new AssignedToDto { UserId = "S-1-5-21-123456", DisplayName = "Alice" },
+            });
+            Assert.Null(redacted403.AssignedTo);
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(originalActiveId) && pm.GetManifest().Profiles.Any(p => p.Id == originalActiveId))
+            {
+                pm.SwitchProfile(originalActiveId, "test-cleanup");
+                pm.DeleteProfile(baseEntry.Id);
+                pm.DeleteProfile(targetEntry.Id);
+            }
+            else
+            {
+                pm.SwitchProfile(baseEntry.Id, "test-cleanup");
+                pm.DeleteProfile(targetEntry.Id);
+            }
+        }
+    }
+
+    // R2-M3: Brightness schedule never leaks lat/lon in View or Change and rejects location writes.
+    [Fact]
+    public async Task R2_M3_brightness_schedule_strips_location_and_rejects_location_writes()
+    {
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        var savedBefore = store.Load().Lighting.BrightnessSchedule;
+
+        try
+        {
+            store.Update(s =>
+            {
+                s.Lighting.BrightnessSchedule = new BrightnessSchedule
+                {
+                    Enabled = true,
+                    SunShift = true,
+                    SunLocation = new WeatherSavedLocation
+                    {
+                        Lat = 37.7749,
+                        Lon = -122.4194,
+                        Label = "123 Secret St",
+                        Cc = "US",
+                    },
+                    Points = new List<BrightnessSchedulePoint>
+                    {
+                        new() { Hour = 8, Brightness = 100 },
+                        new() { Hour = 22, Brightness = 30 },
+                    },
+                };
+            });
+
+            _manager.ActivateViewOnly(TestPrincipal.SessionId);
+            var getCtx = await SendSupportAsync("GET", "/lighting/brightness-schedule");
+            Assert.Equal(StatusCodes.Status200OK, getCtx.Response.StatusCode);
+
+            var getBody = ReadResponseString(getCtx);
+            Assert.DoesNotContain("37.7749", getBody, StringComparison.Ordinal);
+            Assert.DoesNotContain("-122.4194", getBody, StringComparison.Ordinal);
+            Assert.DoesNotContain("123 Secret St", getBody, StringComparison.Ordinal);
+            using (var doc = JsonDocument.Parse(getBody))
+            {
+                Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("location").ValueKind);
+                var sun = doc.RootElement.GetProperty("sun");
+                Assert.Equal(JsonValueKind.Null, sun.GetProperty("resolvedLocation").ValueKind);
+                Assert.Equal(JsonValueKind.Null, sun.GetProperty("autoLocation").ValueKind);
+            }
+
+            var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
+
+            // LocationSpecified write must be rejected with 403.
+            const string writeWithLocation = """
+                {
+                  "enabled": true,
+                  "points": [
+                    { "hour": 8, "brightness": 90 },
+                    { "hour": 22, "brightness": 25 }
+                  ],
+                  "location": { "lat": 40.7128, "lon": -74.0060, "label": "NYC", "cc": "US" }
+                }
+                """;
+            var rejectedCtx = await SendSupportAsync("POST", "/lighting/brightness-schedule", writeWithLocation, epoch);
+            Assert.True(
+                rejectedCtx.Response.StatusCode == StatusCodes.Status403Forbidden,
+                $"Expected 403, got {rejectedCtx.Response.StatusCode}: {ReadResponseString(rejectedCtx)}");
+            Assert.Equal(37.7749, store.Load().Lighting.BrightnessSchedule.SunLocation?.Lat);
+
+            // Non-location write succeeds and response still omits location.
+            const string writeWithoutLocation = """
+                {
+                  "enabled": true,
+                  "points": [
+                    { "hour": 8, "brightness": 85 },
+                    { "hour": 22, "brightness": 20 }
+                  ]
+                }
+                """;
+            var okCtx = await SendSupportAsync("POST", "/lighting/brightness-schedule", writeWithoutLocation, epoch);
+            Assert.Equal(StatusCodes.Status200OK, okCtx.Response.StatusCode);
+
+            var okBody = ReadResponseString(okCtx);
+            Assert.DoesNotContain("37.7749", okBody, StringComparison.Ordinal);
+            Assert.DoesNotContain("-122.4194", okBody, StringComparison.Ordinal);
+            Assert.DoesNotContain("123 Secret St", okBody, StringComparison.Ordinal);
+            // Stored location preserved untouched.
+            Assert.Equal(37.7749, store.Load().Lighting.BrightnessSchedule.SunLocation?.Lat);
+        }
+        finally
+        {
+            store.Update(s => s.Lighting.BrightnessSchedule = savedBefore);
+        }
+    }
+
+    // R2-M4: Profile reset rejects Never-class categories (device/dashboard) and excludes them from full reset.
+    [Fact]
+    public async Task R2_M4_profile_reset_protects_never_class_device_and_dashboard_settings()
+    {
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        var pm = _factory.Services.GetRequiredService<ProfileManager>();
+
+        var originalActiveId = pm.GetManifest().ActiveProfileId!;
+        var targetName = "R2ResetTarget-" + Guid.NewGuid().ToString("N")[..8];
+        var targetEntry = pm.CreateProfile(targetName);
+
+        try
+        {
+            store.Update(s =>
+            {
+                s.SharedCategories.Remove(ProfileSharing.Device);
+                s.SharedCategories.Remove(ProfileSharing.Dashboard);
+                s.SharedCategories.Remove(ProfileSharing.Lighting);
+            });
+
+            pm.SwitchProfile(targetEntry.Id, "test-seed");
+            store.Update(s =>
+            {
+                s.Lighting.GlobalBrightness = 0.33f;
+                s.Keeb.GameMode.AltF4 = true;
+                s.StreamDeck.Decks["deck-keep"] = new PhysicalDeckSettings { Brightness = 64 };
+                s.Panel.DashboardLayout = new PanelLayoutDto { LayoutSchemaVersion = 7 };
+            });
+
+            _manager.ActivateViewOnly(TestPrincipal.SessionId);
+            var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
+
+            // Direct reset of device or dashboard is forbidden (403).
+            var deviceResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset/device", "{}", epoch);
+            Assert.Equal(StatusCodes.Status403Forbidden, deviceResetCtx.Response.StatusCode);
+
+            var dashboardResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset/dashboard", "{}", epoch);
+            Assert.Equal(StatusCodes.Status403Forbidden, dashboardResetCtx.Response.StatusCode);
+
+            // Full profile reset succeeds for Change categories (Lighting) while preserving Device and Dashboard.
+            var fullResetCtx = await SendSupportAsync("POST", $"/profiles/{targetEntry.Id}/reset", "{}", epoch);
+            Assert.Equal(StatusCodes.Status200OK, fullResetCtx.Response.StatusCode);
+
+            var live = store.Load();
+            Assert.Equal(1.0f, live.Lighting.GlobalBrightness);
+            Assert.True(live.Keeb.GameMode.AltF4);
+            Assert.Contains("deck-keep", live.StreamDeck.Decks.Keys);
+            Assert.Equal(7, live.Panel.DashboardLayout?.LayoutSchemaVersion);
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(originalActiveId) && pm.GetManifest().Profiles.Any(p => p.Id == originalActiveId))
+            {
+                pm.SwitchProfile(originalActiveId, "test-cleanup");
+                pm.DeleteProfile(targetEntry.Id);
+            }
+        }
+    }
+
+    // R2-L5: Custom shader source and custom-effects listing are blocked in View, while built-in shaders stay accessible.
+    [Fact]
+    public async Task R2_L5_custom_shaders_are_blocked_in_support_view_while_builtin_allowed()
+    {
+        _manager.ActivateViewOnly(TestPrincipal.SessionId);
+
+        var listCtx = await SendSupportAsync("GET", "/lighting/custom-effects");
+        Assert.Equal(StatusCodes.Status403Forbidden, listCtx.Response.StatusCode);
+
+        var customShaderCtx = await SendSupportAsync("GET", "/lighting/shaders/custom:user-secret");
+        Assert.Equal(StatusCodes.Status403Forbidden, customShaderCtx.Response.StatusCode);
+
+        var builtinKey = ShaderLibrary.AllEffectKeys.First();
+        var builtinCtx = await SendSupportAsync("GET", $"/lighting/shaders/{builtinKey}");
+        Assert.Equal(StatusCodes.Status200OK, builtinCtx.Response.StatusCode);
+    }
+
+    // R2-L6: ServiceToken-gated display routes are marked Never (403, not 401) in support sessions.
+    [Theory]
+    [InlineData("GET", "/displays/assignments", null)]
+    [InlineData("POST", "/displays/disp-1/panel", "{}")]
+    [InlineData("DELETE", "/displays/disp-1/panel", null)]
+    [InlineData("POST", "/displays/disp-1/rotation", "{\"orientation\":\"landscape\"}")]
+    [InlineData("POST", "/displays/touch-routing", "{\"displayId\":\"disp-1\",\"state\":\"active\"}")]
+    public async Task R2_L6_service_token_display_routes_return_403_in_support_lane(
+        string method, string path, string? body)
+    {
+        _manager.ActivateViewOnly(TestPrincipal.SessionId);
+        var epoch = _manager.GrantWrite(TestPrincipal.SessionId);
+
+        var ctx = await SendSupportAsync(method, path, body, epoch);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+    }
+
     private Task<HttpContext> SendSupportAsync(
         string method,
         string path,
@@ -315,7 +628,10 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
             if (jsonBody is not null)
             {
                 var bytes = Encoding.UTF8.GetBytes(jsonBody);
-                c.Request.Body = new MemoryStream(bytes);
+                var ms = new MemoryStream(bytes);
+                c.Request.Body = ms;
+                c.Features.Set<IRequestBodyPipeFeature>(new StreamBodyPipeFeature(ms));
+                c.Features.Set<IHttpRequestBodyDetectionFeature>(new TestBodyDetectionFeature());
                 c.Request.ContentType = "application/json";
                 c.Request.ContentLength = bytes.Length;
             }
@@ -335,4 +651,14 @@ public sealed class SupportPipelineIntegrationTests : IClassFixture<NexusAppFact
 
     private static string ReadResponseString(HttpContext ctx)
         => Encoding.UTF8.GetString(ReadResponseBytes(ctx));
+
+    private sealed class StreamBodyPipeFeature(Stream stream) : IRequestBodyPipeFeature
+    {
+        public PipeReader Reader { get; } = PipeReader.Create(stream);
+    }
+
+    private sealed class TestBodyDetectionFeature : IHttpRequestBodyDetectionFeature
+    {
+        public bool CanHaveBody => true;
+    }
 }

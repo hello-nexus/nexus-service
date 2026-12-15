@@ -202,6 +202,15 @@ public sealed class SupportRouteCapabilityCoverageTests : IClassFixture<NexusApp
             ("POST", "/panel/devices/{id}/reset"),
             ("POST", "/devices/logitech-speaker/volume"),
             ("POST", "/devices/lianli-flex/restart-lcd"),
+
+            // Review 2: auto-shutdown config, custom shader list, ServiceToken-gated display routes
+            ("POST", "/astral/settings"),
+            ("GET", "/lighting/custom-effects"),
+            ("GET", "/displays/assignments"),
+            ("POST", "/displays/{id}/panel"),
+            ("DELETE", "/displays/{id}/panel"),
+            ("POST", "/displays/{id}/rotation"),
+            ("POST", "/displays/touch-routing"),
         };
 
         var violations = new List<string>();
