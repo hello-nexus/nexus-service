@@ -1,5 +1,7 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Nexus.Service.Platform;
@@ -9,9 +11,26 @@ namespace Nexus.Service.Platform;
 /// the next waiter that sees that state owns it. Taking and releasing it once on a thread of our own hands
 /// it back in a clean state.
 /// </summary>
-internal static class SmbusMutexReclaimer
+internal static partial class SmbusMutexReclaimer
 {
     internal const string MutexName = @"Global\Access_SMBUS.HTP.Method";
+
+    private const int MutantOwnerInformationClass = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ClientId
+    {
+        public nint UniqueProcess;
+        public nint UniqueThread;
+    }
+
+    [LibraryImport("ntdll.dll")]
+    private static partial int NtQueryMutant(
+        nint mutantHandle,
+        int mutantInformationClass,
+        out ClientId mutantInformation,
+        uint mutantInformationLength,
+        out uint returnLength);
 
     internal static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(250);
     internal static readonly TimeSpan DefaultBackoffBudget = TimeSpan.FromMilliseconds(1500);
@@ -105,9 +124,10 @@ internal static class SmbusMutexReclaimer
     /// <summary>
     /// Takes the shared SMBus mutex on a dedicated thread with a bounded wait, runs <paramref name="action"/>
     /// while holding it so a hard kill never lands mid-transaction, and releases it on the same thread.
-    /// If our own process already holds the bus (tracked in <see cref="SmbusHolderTracker"/>), kills without
-    /// waiting or warning. If a foreign holder keeps the lock past <paramref name="waitTimeout"/>, logs a WARN
-    /// and runs <paramref name="action"/> anyway.
+    /// If the OS mutex is owned by our own process (queried via <c>NtQueryMutant</c>), kills without waiting
+    /// or warning. If a foreign holder keeps the lock past <paramref name="waitTimeout"/>, logs a WARN and runs
+    /// <paramref name="action"/> anyway. If owner lookup fails and the wait times out while an in-process scope
+    /// is active, logs at INFO naming that scope instead of WARN.
     /// </summary>
     public static void RunUnderLock(string appName, TimeSpan waitTimeout, Action action)
     {
@@ -116,7 +136,16 @@ internal static class SmbusMutexReclaimer
             action();
             return;
         }
-        RunUnderLock(MutexName, appName, waitTimeout, action, ServiceLog.Warn, SmbusHolderTracker.Shared);
+        RunUnderLock(
+            MutexName,
+            appName,
+            waitTimeout,
+            action,
+            ServiceLog.Warn,
+            ServiceLog.Info,
+            SmbusHolderTracker.Shared,
+            TryGetMutexOwnerPid,
+            Environment.ProcessId);
     }
 
     internal static bool RunUnderLock(
@@ -125,9 +154,14 @@ internal static class SmbusMutexReclaimer
         TimeSpan waitTimeout,
         Action action,
         Action<string>? warnLog = null,
-        SmbusHolderTracker? tracker = null)
+        Action<string>? infoLog = null,
+        SmbusHolderTracker? tracker = null,
+        Func<Mutex, int?>? getOwnerPid = null,
+        int? currentPid = null)
     {
         var holderTracker = tracker ?? SmbusHolderTracker.Shared;
+        var ownerProbe = getOwnerPid ?? TryGetMutexOwnerPid;
+        var selfPid = currentPid ?? Environment.ProcessId;
         var acquired = false;
         ExceptionDispatchInfo? captured = null;
         var worker = new Thread(() =>
@@ -147,21 +181,40 @@ internal static class SmbusMutexReclaimer
                         holderTracker.RecordAbandoned("smbus-kill-lock");
                     }
 
-                    if (!acquired && !holderTracker.HasActive)
+                    if (!acquired)
                     {
-                        try
+                        var ownerPid = ownerProbe(mutex);
+                        if (ownerPid != selfPid)
                         {
-                            acquired = mutex.WaitOne(waitTimeout);
-                        }
-                        catch (AbandonedMutexException)
-                        {
-                            acquired = true;
-                            holderTracker.RecordAbandoned("smbus-kill-lock");
-                        }
-                        if (!acquired && !holderTracker.HasActive)
-                        {
-                            (warnLog ?? ServiceLog.Warn)(
-                                $"[smbus] could not acquire {name} within {(int)waitTimeout.TotalMilliseconds}ms before killing {appName}; killing anyway");
+                            try
+                            {
+                                acquired = mutex.WaitOne(waitTimeout);
+                            }
+                            catch (AbandonedMutexException)
+                            {
+                                acquired = true;
+                                holderTracker.RecordAbandoned("smbus-kill-lock");
+                            }
+
+                            if (!acquired)
+                            {
+                                var postWaitOwnerPid = ownerProbe(mutex);
+                                if (postWaitOwnerPid == selfPid)
+                                {
+                                    // Owned by our own process now; no foreign transaction can be in flight.
+                                }
+                                else if (postWaitOwnerPid is null && holderTracker.TryDescribeActive(out var activeScope))
+                                {
+                                    (infoLog ?? ServiceLog.Info)(
+                                        $"[smbus] could not acquire {name} within {(int)waitTimeout.TotalMilliseconds}ms before killing {appName} ({activeScope}); killing anyway");
+                                }
+                                else
+                                {
+                                    var ownerSuffix = postWaitOwnerPid is { } foreignPid ? $" (owner pid={foreignPid})" : "";
+                                    (warnLog ?? ServiceLog.Warn)(
+                                        $"[smbus] could not acquire {name} within {(int)waitTimeout.TotalMilliseconds}ms before killing {appName}{ownerSuffix}; killing anyway");
+                                }
+                            }
                         }
                     }
                 }
@@ -214,6 +267,43 @@ internal static class SmbusMutexReclaimer
         worker.Join();
         captured?.Throw();
         return acquired;
+    }
+
+    internal static int? TryGetMutexOwnerPid(Mutex mutex)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+        var addedRef = false;
+        var handle = mutex.SafeWaitHandle;
+        try
+        {
+            handle.DangerousAddRef(ref addedRef);
+            var status = NtQueryMutant(
+                handle.DangerousGetHandle(),
+                MutantOwnerInformationClass,
+                out var clientId,
+                (uint)Unsafe.SizeOf<ClientId>(),
+                out _);
+            if (status != 0)
+            {
+                return null;
+            }
+            var pid = (long)clientId.UniqueProcess;
+            return pid > 0 && pid <= int.MaxValue ? (int)pid : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (addedRef)
+            {
+                handle.DangerousRelease();
+            }
+        }
     }
 
     internal static Outcome ReclaimWithBackoff(Func<TimeSpan, Outcome> waitForBudget, TimeSpan maxTotalWait)

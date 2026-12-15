@@ -216,7 +216,9 @@ public class SmbusMutexReclaimerTests
             "MSI LED Keeper",
             TimeSpan.FromMilliseconds(100),
             () => actionRan = true,
-            warns.Add);
+            warns.Add,
+            getOwnerPid: _ => 9999,
+            currentPid: 4242);
 
         release.Set();
         owner.Join();
@@ -226,10 +228,11 @@ public class SmbusMutexReclaimerTests
         var warn = Assert.Single(warns);
         Assert.Contains("MSI LED Keeper", warn);
         Assert.Contains("100ms", warn);
+        Assert.Contains("owner pid=9999", warn);
     }
 
     [Fact]
-    public void RunUnderLock_when_held_by_in_process_tracker_kills_immediately_without_waiting_or_warning()
+    public void RunUnderLock_when_owner_is_current_process_kills_immediately_without_waiting_or_warning()
     {
         var name = UniqueName();
         using var held = new ManualResetEventSlim();
@@ -250,19 +253,19 @@ public class SmbusMutexReclaimerTests
 
         var tracker = new SmbusHolderTracker(() => 1000);
         var warns = new List<string>();
+        var infos = new List<string>();
         var actionRan = false;
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        bool acquired;
-        using (tracker.Enter("lhm-open"))
-        {
-            acquired = SmbusMutexReclaimer.RunUnderLock(
-                name,
-                "MSI Center",
-                TimeSpan.FromSeconds(5),
-                () => actionRan = true,
-                warns.Add,
-                tracker);
-        }
+        var acquired = SmbusMutexReclaimer.RunUnderLock(
+            name,
+            "MSI Center",
+            TimeSpan.FromSeconds(5),
+            () => actionRan = true,
+            warns.Add,
+            infos.Add,
+            tracker,
+            getOwnerPid: _ => 4242,
+            currentPid: 4242);
         sw.Stop();
 
         release.Set();
@@ -271,49 +274,217 @@ public class SmbusMutexReclaimerTests
         Assert.False(acquired);
         Assert.True(actionRan);
         Assert.Empty(warns);
+        Assert.Empty(infos);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected immediate kill without waiting, took {sw.Elapsed}");
     }
 
     [Fact]
-    public void RunUnderLock_when_mutex_is_free_even_with_active_in_process_tracker_still_acquires_lock()
+    public void RunUnderLock_when_owner_is_foreign_waits_and_logs_warn_even_when_in_process_scope_is_active()
     {
         var name = UniqueName();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
         using var keep = new Mutex(false, name);
+        var owner = new Thread(() =>
+        {
+            keep.WaitOne();
+            held.Set();
+            release.Wait();
+            keep.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+        };
+        owner.Start();
+        Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
+
         var tracker = new SmbusHolderTracker(() => 1000);
         var warns = new List<string>();
-        var blockedOtherWhileRunning = false;
-
+        var infos = new List<string>();
+        var actionRan = false;
         bool acquired;
         using (tracker.Enter("lhm-open"))
         {
             acquired = SmbusMutexReclaimer.RunUnderLock(
                 name,
                 "MSI Center",
-                TimeSpan.FromSeconds(2),
-                () =>
-                {
-                    var got = false;
-                    var probe = new Thread(() =>
-                    {
-                        using var m = Mutex.OpenExisting(name);
-                        got = m.WaitOne(0);
-                        if (got)
-                        {
-                            m.ReleaseMutex();
-                        }
-                    })
-                    { IsBackground = true };
-                    probe.Start();
-                    probe.Join();
-                    blockedOtherWhileRunning = !got;
-                },
+                TimeSpan.FromMilliseconds(100),
+                () => actionRan = true,
                 warns.Add,
-                tracker);
+                infos.Add,
+                tracker,
+                getOwnerPid: _ => 9999,
+                currentPid: 4242);
         }
 
-        Assert.True(acquired);
-        Assert.True(blockedOtherWhileRunning);
+        release.Set();
+        owner.Join();
+
+        Assert.False(acquired);
+        Assert.True(actionRan);
+        Assert.Empty(infos);
+        var warn = Assert.Single(warns);
+        Assert.Contains("MSI Center", warn);
+        Assert.Contains("100ms", warn);
+    }
+
+    [Fact]
+    public void RunUnderLock_when_owner_unreadable_and_in_process_scope_active_waits_and_logs_info_naming_scope()
+    {
+        var name = UniqueName();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var keep = new Mutex(false, name);
+        var owner = new Thread(() =>
+        {
+            keep.WaitOne();
+            held.Set();
+            release.Wait();
+            keep.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+        };
+        owner.Start();
+        Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
+
+        var tracker = new SmbusHolderTracker(() => 1000);
+        var warns = new List<string>();
+        var infos = new List<string>();
+        var actionRan = false;
+        bool acquired;
+        using (tracker.Enter("lhm-open"))
+        {
+            acquired = SmbusMutexReclaimer.RunUnderLock(
+                name,
+                "MSI Center",
+                TimeSpan.FromMilliseconds(100),
+                () => actionRan = true,
+                warns.Add,
+                infos.Add,
+                tracker,
+                getOwnerPid: _ => null,
+                currentPid: 4242);
+        }
+
+        release.Set();
+        owner.Join();
+
+        Assert.False(acquired);
+        Assert.True(actionRan);
         Assert.Empty(warns);
+        var info = Assert.Single(infos);
+        Assert.Contains("MSI Center", info);
+        Assert.Contains("100ms", info);
+        Assert.Contains("lhm-open", info);
+    }
+
+    [Fact]
+    public void RunUnderLock_when_owner_unreadable_and_no_in_process_scope_waits_and_logs_warn()
+    {
+        var name = UniqueName();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var keep = new Mutex(false, name);
+        var owner = new Thread(() =>
+        {
+            keep.WaitOne();
+            held.Set();
+            release.Wait();
+            keep.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+        };
+        owner.Start();
+        Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
+
+        var tracker = new SmbusHolderTracker(() => 1000);
+        var warns = new List<string>();
+        var infos = new List<string>();
+        var actionRan = false;
+        var acquired = SmbusMutexReclaimer.RunUnderLock(
+            name,
+            "MSI Center",
+            TimeSpan.FromMilliseconds(100),
+            () => actionRan = true,
+            warns.Add,
+            infos.Add,
+            tracker,
+            getOwnerPid: _ => null,
+            currentPid: 4242);
+
+        release.Set();
+        owner.Join();
+
+        Assert.False(acquired);
+        Assert.True(actionRan);
+        Assert.Empty(infos);
+        var warn = Assert.Single(warns);
+        Assert.Contains("MSI Center", warn);
+        Assert.Contains("100ms", warn);
+    }
+
+    [Fact]
+    public void RunUnderLock_when_mutex_is_free_acquires_without_probing_owner()
+    {
+        var name = UniqueName();
+        using var keep = new Mutex(false, name);
+        var tracker = new SmbusHolderTracker(() => 1000);
+        var warns = new List<string>();
+        var infos = new List<string>();
+        var actionRan = false;
+
+        var acquired = SmbusMutexReclaimer.RunUnderLock(
+            name,
+            "MSI Center",
+            TimeSpan.FromSeconds(2),
+            () => actionRan = true,
+            warns.Add,
+            infos.Add,
+            tracker,
+            getOwnerPid: _ => throw new InvalidOperationException("should not probe owner when WaitOne(0) succeeds"),
+            currentPid: 4242);
+
+        Assert.True(acquired);
+        Assert.True(actionRan);
+        Assert.Empty(warns);
+        Assert.Empty(infos);
+    }
+
+    [Fact]
+    public void TryGetMutexOwnerPid_returns_current_pid_on_windows_when_held_by_in_process_thread()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var name = UniqueName();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var keep = new Mutex(false, name);
+        var owner = new Thread(() =>
+        {
+            keep.WaitOne();
+            held.Set();
+            release.Wait();
+            keep.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+        };
+        owner.Start();
+        Assert.True(held.Wait(TimeSpan.FromSeconds(5)));
+
+        Assert.True(Mutex.TryOpenExisting(name, out var opened));
+        using (opened)
+        {
+            Assert.Equal(Environment.ProcessId, SmbusMutexReclaimer.TryGetMutexOwnerPid(opened));
+        }
+
+        release.Set();
+        owner.Join();
     }
 
     [Fact]

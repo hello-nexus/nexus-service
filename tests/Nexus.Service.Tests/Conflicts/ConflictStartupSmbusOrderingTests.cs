@@ -189,7 +189,7 @@ public class ConflictStartupSmbusOrderingTests
             SmbusMutexReclaimer.LogOutcome("before sensor open", SmbusMutexReclaimer.Outcome.Clean, logSummary: false, tracker, infos.Add, warns.Add);
             SmbusMutexReclaimer.LogOutcome("before OpenRGB spawn", SmbusMutexReclaimer.Outcome.NotPresent, logSummary: false, tracker, infos.Add, warns.Add);
 
-            Assert.False(tracker.HasActive);
+            Assert.False(tracker.TryDescribeActive(out _));
             Assert.Empty(infos);
             Assert.Empty(warns);
         }
