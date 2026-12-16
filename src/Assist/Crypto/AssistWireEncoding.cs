@@ -66,6 +66,13 @@ internal static class AssistWireEncoding
         writer.Advance(4);
     }
 
+    public static void WriteU64Be(IBufferWriter<byte> writer, ulong value)
+    {
+        var span = writer.GetSpan(8);
+        BinaryPrimitives.WriteUInt64BigEndian(span, value);
+        writer.Advance(8);
+    }
+
     public static void WriteRaw(IBufferWriter<byte> writer, ReadOnlySpan<byte> bytes)
     {
         if (bytes.IsEmpty)
@@ -74,6 +81,15 @@ internal static class AssistWireEncoding
         var span = writer.GetSpan(bytes.Length);
         bytes.CopyTo(span);
         writer.Advance(bytes.Length);
+    }
+
+    public static void WriteLv8(IBufferWriter<byte> writer, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length > byte.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(bytes), "Length exceeds lv8 maximum (255).");
+
+        WriteU8(writer, (byte)bytes.Length);
+        WriteRaw(writer, bytes);
     }
 
     public static void WriteLv16(IBufferWriter<byte> writer, ReadOnlySpan<byte> bytes)
