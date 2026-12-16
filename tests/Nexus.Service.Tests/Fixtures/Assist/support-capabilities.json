@@ -1,0 +1,4602 @@
+{
+  "version": 1,
+  "routes": [
+    {
+      "method": "POST",
+      "template": "/ai/config",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/ai/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/ai/token/rotate",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/calendar/calendars",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/calendar/calendars",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/calendar/calendars/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/calendar/calendars/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/calendar/calendars/{id}/sync",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/calendar/events",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/calendar/probe",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/calendar/refresh",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/calendar/settings",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/calendar/settings",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/discord/launch",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/discord/open",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/discord/presence",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/discord/presence",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/discord/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/discord/voice/deaf",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/discord/voice/disconnect",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/discord/voice/mute",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/focus",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/focus/active",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/focus/modes",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/focus/modes/order",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/focus/modes/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/focus/modes/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/focus/reset",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/fps/all",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/games",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/fps/games/{gameKey}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/games/{gameKey}/art",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/games/{gameKey}/sessions",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/fps/range",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/reports",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/reports/enabled",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/fps/reports/enabled",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/fps/reports/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/reports/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/sessions",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/fps/sessions/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/fps/tracking",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/fps/tracking",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/klipy/search",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/klipy/thumb/{slug}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/media",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/media/{source}/album-art",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/media/{source}/album-art-hd",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/media/{source}/control",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/media/{source}/seek",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/obs/config",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/obs/config",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/obs/connect",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/obs/launch",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/obs/recording/toggle",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/obs/scene",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/obs/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/obs/streaming/toggle",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/reminders",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/reminders/items",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/reminders/items/clear-completed",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/reminders/items/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/reminders/items/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/reminders/lists",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/reminders/lists/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/reminders/lists/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/reminders/reorder",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/screentime/all",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/screentime/app/{name}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/screentime/app/{name}",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/screentime/day/{date}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/screentime/day/{date}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/screentime/day/{date}/hour/{hour:int}",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/screentime/range",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/screentime/range",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/screentime/tracking",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/screentime/tracking",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/achievements/{appId:int}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/app-details/{appId:int}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/config",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/steam/config",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/current-players/{appId:int}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/friends",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/global-achievements/{appId:int}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/steam/launch",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/news/{appId:int}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/owned-games",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/profile",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/recent-games",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/status",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/steam/user-stats/{appId:int}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/stocks",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/api/twitch/chat/{channel}/clear",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/twitch/emote/{emoteId}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/weather",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/weather/geocode",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/api/weather/locations",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/weather/locations",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/available",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/code/{sessionId}/{**path}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/data/{appId}/{key}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/apps-api/data/{appId}/{key}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/dispatch",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/install",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/installed",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/installed/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/installed/{id}/asset/{**path}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/installed/{id}/code-session",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/instance/{instanceId}/settings",
+      "class": "Never"
+    },
+    {
+      "method": "PATCH",
+      "template": "/apps-api/instance/{instanceId}/settings",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/instance/{instanceId}/used",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/page-opened/{appId}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/proxy",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/store/apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/store/apps/{appId}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/store/install",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/store/library",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/apps-api/store/media/{**path}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/apps-api/uninstall",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/astral",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/astral/calibrate",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/astral/settings",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/astral/shutdown/cancel",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/astral/shutdown/now",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/benchmark/cancel/{runId}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/benchmark/reset",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/benchmark/result/{runId}",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/benchmark/start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/benchmark/status/{runId}",
+      "class": "View"
+    },
+    {
+      "method": "DELETE",
+      "template": "/cloud/account",
+      "class": "Never"
+    },
+    {
+      "method": "PATCH",
+      "template": "/cloud/account",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/account/devices",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/cloud/account/devices/{installId}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/cloud/account/devices/{installId}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/accounts",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/accounts/{accountId}/activate",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/avatar",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/benchmarks/leaderboard",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/benchmarks/ranges",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/benchmarks/submit",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/benchmarks/versions",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/cloud/benchmarks/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/fps/signature",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/fps/table/{sigKey}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/games/scores",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/games/scores",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/login",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/logout",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/password",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/profiles/import",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/profiles/library",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/cloud/profiles/{installId}/{profileId}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/recovery/code",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/recovery/link",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/recovery/start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/recovery/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/register",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/resend-verification",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/sync/library-decision",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/sync/now",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/sync/resolve",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/cloud/sync/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cloud/username",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/conflicts",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/conflicts/autostart",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/conflicts/autostart/disable",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/conflicts/catalog",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/conflicts/dynamic-lighting",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/conflicts/dynamic-lighting",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/conflicts/kill",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/conflicts/whitelist",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/calibrate",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/calibration/results",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/curves",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/curves/lint",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/curves/set",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/cooling/fan-groups",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/fan/{id}/auto",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/fan/{id}/controlled",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/fan/{id}/name",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/fan/{id}/offset",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/fan/{id}/pin",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/fan/{id}/role",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/fan/{id}/speed",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/fans",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/guard",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/guard/config",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/guard/restore",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/guard/trip/acknowledge",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/heal",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/heal/keep",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/heal/undo",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/layout",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/cooling/layout",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/presets",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/presets",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/cooling/presets/active",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/presets/import",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/cooling/presets/{id}",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/cooling/presets/{id}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/presets/{id}/activate",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/presets/{id}/export",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/profile/{name}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/cooling/profile/{name}/reset",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/profiles",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/sources",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/cooling/status",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/dashboard/presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/dashboard/presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/dashboard/presets/import",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/dashboard/presets/seed",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/dashboard/presets/{presetId}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/dashboard/presets/{presetId}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/dashboard/presets/{presetId}/activate",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/dashboard/presets/{presetId}/export",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/deck/images",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/deck/images/stage/{stageId}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/images/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/instances",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/instances/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/deck/instances/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/deck/nexus-action",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/deck/presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/deck/presets/import",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/deck/presets/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/presets/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/deck/presets/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/deck/presets/{id}/apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/presets/{id}/export",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/deck/recent-apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/recent-apps",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/deck/recent-apps/activate",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/deck/recent-apps/excluded",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/site-icon",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/deck/templates",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/defaults",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/defaults/snapshot",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/all",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/asiahorse-umbra",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/asiahorse-umbra/auto-detect",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/asiahorse-umbra/boot",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/asiahorse-umbra/fan",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/asiahorse-umbra/lighting",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/asiahorse-umbra/ports/{index:int}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/asus-glacial-lcd/settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/asus-glacial-lcd/state",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/asus-ryujin-extreme/display",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/asus-ryujin-extreme/display",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/asus-ryujin-extreme/display/media",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/cnvs",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/cnvs",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/control",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/corsair/lcd/device-screen",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/corsair/lcd/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/corsair/lcd/media/upload",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/corsair/lcd/media/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/corsair/lcd/settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/corsair/lcd/state",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/corsair/rescan",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/corsair/state",
+      "class": "View"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/deepcool-mystique/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/deepcool-mystique/media",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/deepcool-mystique/media/progress",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/deepcool-mystique/media/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/deepcool-mystique/media/{id}/show",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/deepcool-mystique/media/{id}/source",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/deepcool-mystique/media/{id}/thumb",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/deepcool-mystique/settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/deepcool-mystique/state",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/firmware/flash",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/firmware/flash/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/firmware/recover",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/firmware/recover-again",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/firmware/recovery",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/firmware/status",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-aio/lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-aio/lighting",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-aio/state",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-flex/identify",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-flex/lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-flex/lighting/{mac}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-flex/reset-lighting",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-flex/restart-lcd",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-flex/screen/content",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-flex/screen/settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-flex/screens",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-flex/screens/order",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-flex/state",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-flex/sync",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-flex/sync",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-galahad2-lcd/ring-effect",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-galahad2-lcd/ring-effect",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-hydroshift2-curve/head",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-hydroshift2-curve/head",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-hydroshift2-curve/head/recalibrate",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-hydroshift2-curve/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-hydroshift2-curve/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-hydroshift2-curve/media/delete",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-hydroshift2-curve/media/{name}/preview",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-hydroshift2-curve/settings",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-hydroshift2-curve/settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-hydroshift2/lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-hydroshift2/lighting",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-tl/lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-tl/lighting",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-tl/screen/content",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-tl/screen/settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-tl/screens",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-tl/screens/order",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-tl/state",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-wireless/aio-screen/{mac}",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-wireless/aio-screen/{mac}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/bind",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-wireless/flex-lcd",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-wireless/flex-lcd/{mac}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/identify",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-wireless/lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-wireless/lighting/{mac}",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli-wireless/lock",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-wireless/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/media/import",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lianli-wireless/media/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-wireless/media/{id}/thumb",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/reset-chain",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/screen/content",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/screen/settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-wireless/screens",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/screens/order",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli-wireless/state",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lianli-wireless/unbind",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli/composition",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli/composition",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli/fan-count",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli/lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lianli/lighting",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lianli/state",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/all",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/brightness",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/color",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/color-adjust",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/color-adjust",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/color-sampling",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/controlled",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lighting-devices/groups",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/identify",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/layout",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/layout-presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/layout-presets",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lighting-devices/layout-presets/active",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/layout-presets/import",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/layout-presets/{id}",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lighting-devices/layout-presets/{id}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/layout-presets/{id}/activate",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lighting-devices/layout-presets/{id}/apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/layout-presets/{id}/export",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/layouts",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/layouts",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/mappings/available",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/mappings/catalog",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/max-rate",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/name",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/pins",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/pins",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/power",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/rescan",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/sampling",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/save-to-device",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/lighting-devices/stacks",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/zone-size",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/{deviceId}/device-map",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/{deviceId}/device-map",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{deviceId}/device-map",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{deviceId}/mappings/chain",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{deviceId}/mappings/chain/preview",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/{deviceId}/structure",
+      "class": "View"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/{deviceId}/zones",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{deviceId}/zones",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/{id}/led-colors",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/{id}/led-colors",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/led-colors",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/{id}/led-editor",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/led-highlight",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/{id}/led-map",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/{id}/led-map",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/led-map",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/led-preview-layout",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/led-test-pattern",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/lighting-devices/{id}/mapping",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/{id}/mapping/export",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/lighting-devices/{id}/mappings",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/mappings/apply",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/mappings/assign",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/mappings/import",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/lighting-devices/{id}/mappings/publish",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/logitech-speaker",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/channel",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/eq",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/presets",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/presets/import",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/logitech-speaker/presets/{name}",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/logitech-speaker/presets/{name}/export",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/subwoofer",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/surround",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/test",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/logitech-speaker/volume",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/minihub/cooling-mode",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/nollie",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/nollie/dev/models",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/devices/nollie/dev/simulate",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/nollie/dev/simulate",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/nollie/{id}/standalone",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/np50",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/np50/cooling-mode",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/np50/firmware-animation",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/np50/firmware-animation",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/np50/firmware-control",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/np50/firmware-defaults",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/np50/firmware-defaults",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/np50/{serial}",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/nzxt-kraken/firmware-lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/nzxt-kraken/firmware-lighting",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/nzxt-kraken/lcd",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/nzxt-kraken/lcd/gif",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/nzxt-kraken/lcd/image",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/nzxt-kraken/lcd/klipy",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/nzxt-kraken/state",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/openrgb/manual-devices",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/openrgb/manual-devices/e131",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/openrgb/manual-devices/import",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/openrgb/manual-devices/qmk",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/openrgb/manual-devices/remove",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/openrgb/zones",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/openrgb/zones/size",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/openrgb/{deviceId}/dpi-stages",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/openrgb/{deviceId}/dpi-stages",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/openrgb/{deviceId}/dpi-stages/reset",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/qseries",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/qseries/control-mode",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/qseries/firmware-animation",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/qseries/firmware-animation",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/qseries/firmware-curve",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/qseries/firmware-curve",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/qseries/reboot",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/qseries/turbo",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/settings",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/devices/settings/{deviceId}/{field}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/smarthub",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/smarthub/composition",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/smarthub/composition",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/smarthub/fw-setting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/smarthub/fw-setting",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/strimer/lighting",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/devices/strimer/lighting",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/devices/usb/all",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/alerts",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/alerts",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/alerts/builtins/reset",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/alerts/history-series",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/alerts/history/clear",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/diagnostics/alerts/{id}",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/diagnostics/alerts/{id}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/alerts/{id}/acknowledge",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/client-mem",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/cooling",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/devices/open-manager",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/events/clear",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/events/open-viewer",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/gpu",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/health",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/incidents",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/memory",
+      "class": "View"
+    },
+    {
+      "method": "DELETE",
+      "template": "/diagnostics/memory/test",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/memory/test",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/diagnostics/open-logs",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/report.pdf",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/smart",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/support-bundle/download",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/system",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/temperatures",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/diagnostics/temperatures/apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/displays",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/displays/assignments",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/identify",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/displays/topology",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/touch-mapping/repair",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/touch-mapping/setup-wizard",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/touch-permission/open",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/touch-routing",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/displays/{id}/brightness",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/{id}/brightness",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/{id}/ddc",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/displays/{id}/panel",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/{id}/panel",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/{id}/rotation",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/displays/{id}/xeneon-settings",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/displays/{id}/xeneon-settings",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/gallery/items",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/gallery/items/{id}/file",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/gallery/pick",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/gallery/playlists",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/gallery/playlists/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/gallery/playlists/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/gallery/playlists/{id}/usage",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/gallery/sort",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/gallery/sources",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/gallery/sources",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/gallery/sources/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/gallery/sources/{id}/exclude",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/gallery/sources/{id}/restore",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/hardware/profile",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/home-assistant/config",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/home-assistant/config",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/home-assistant/dashboard",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/home-assistant/dashboards",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/home-assistant/entities",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/home-assistant/entity/set",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/hotkeys",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/hotkeys/reset-defaults",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/hotkeys/suspend",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/hotkeys/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/hotkeys/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/keeb/debug/layer-raw/{layer}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/keeb/firmware/lighting",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/keeb/game-mode",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/keeb/layer/{layer}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/keeb/layer/{layer}/key",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/keeb/layer/{layer}/reset",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/keeb/macro/{index}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/keeb/macro/{index}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/keeb/rotary",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/keeb/rotary/functions",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/keeb/settings",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/keeb/state",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/animate/defaults",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/animate/headless-start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/animate/settings",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/animate/simple",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/animate/templates",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/audio-output",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/audio-output",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/brightness-schedule",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/brightness-schedule",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/brightness-schedule/devices",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/brightness-schedule/devices",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/current",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/custom-effects",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/lighting/custom-effects/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/lighting/custom-effects/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/effects/{key}/thumbnail.bmp",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/global-brightness",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/global-brightness",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/idle-dim",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/idle-dim",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/key-reactive",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/lighting/key-reactive/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/key-reactive/{id}/press",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/key-reactive/{id}/preview",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/lock-blackout",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/lock-blackout",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/media/effect",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/media/effect",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/music-reactive",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/music-reactive",
+      "class": "Change"
+    },
+    {
+      "method": "ANY",
+      "template": "/lighting/output",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/pause",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/render-backend",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/render-backend",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/render-gpu",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/render-gpu",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/scene",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/lighting/scene",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/lighting/scene/import",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/lighting/scene/import",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/scene/model",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/lighting/scene/view",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/screen/effect",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/screen/effect",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/screen/headless-start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/screen/monitors",
+      "class": "Never"
+    },
+    {
+      "method": "ANY",
+      "template": "/lighting/screen/preview",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/screen/reselect",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/shaders/{name}",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/sleep-blackout",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/sleep-blackout",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/static/headless-start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/static/settings",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/lighting/status",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/stop",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/lighting/studio-live",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/lighting/studio-live",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/media/commit",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/media/current",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/media/idle",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/media/import",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/media/klipy/stage",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/media/library",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/media/library/open",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/media/stage",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/media/stage/{stageId}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/media/stage/{stageId}/preview",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/media/stage/{stageId}/raw",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/media/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/media/{id}/play",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/media/{id}/thumbnail",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/migration/fancontrol",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/fancontrol/apply",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/fancontrol/close-app",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/fancontrol/disable-autostart",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/fancontrol/dismiss",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/fancontrol/preview",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/migration/nexus2",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/nexus2/apply",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/nexus2/close-app",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/nexus2/disable-autostart",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/nexus2/dismiss",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/nexus2/preview",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/migration/nexus2/uninstall",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/events",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/monitoring/events",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/monitoring/events/{id:long}",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/monitoring/history",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/history",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/history/apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/history/storage",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/privacy",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/process-icon",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/process-info",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/monitoring/process-kill",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/monitoring/process-open-location",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/monitoring/smart-poll",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/onboarding",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/onboarding/banner",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/banner/dismiss/{key}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/complete",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/conflicts-step",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/features-complete",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/hints/dismiss",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/lighting-complete",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/onboarding/panel-swipe",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/panel-swipe/complete",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/panel-swipe/immersive/complete",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/onboarding/reset",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/openapi/{documentName}.json",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/overlay/monitors",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/overlay/perf",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/overlay/perf/frames",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/overlay/state",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/pair",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/deck/dispatch",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/desktop-wallpaper",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{deviceId}/background-media/commit",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{deviceId}/background-media/klipy/stage",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{deviceId}/background-media/library",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{deviceId}/background-media/library/open",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{deviceId}/background-media/stage",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/devices/{deviceId}/background-media/stage/{stageId}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{deviceId}/background-media/stage/{stageId}/preview",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{deviceId}/background-media/stage/{stageId}/raw",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/devices/{deviceId}/background-media/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{deviceId}/background-media/{id}/file",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{deviceId}/background-media/{id}/thumbnail",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/devices/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}/backlight-preview",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}/factory-reset",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{id}/presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}/presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}/presets/import",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/devices/{id}/presets/{presetId}",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/panel/devices/{id}/presets/{presetId}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}/presets/{presetId}/activate",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/panel/devices/{id}/presets/{presetId}/apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/devices/{id}/presets/{presetId}/export",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}/reset",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/devices/{id}/reset-hardware",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/host-name",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone",
+      "class": "Never"
+    },
+    {
+      "method": "HEAD",
+      "template": "/panel/phone",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/claim",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/phone/pair-arm",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/pair-arm",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone/pair-broadcast",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/pair-broadcast",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/pair-code/confirm",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/pair-code/host-decision",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/pair-code/start",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/pair-code/submit",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone/pair-qr",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/pair-wifi/initiate",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone/public-network",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/public-network",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/phone/push",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/panel/phone/push",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone/relay",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/relay",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone/remote-control",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/remote-control",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone/service-info",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/phone/sessions",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/phone/sessions",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/panel/phone/sessions/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/sessions/{id}/name",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/phone/sessions/{id}/permissions",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/status",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/streams/assignments",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/panel/streams/{sessionId}/ingest",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/panel/streams/{sessionId}/touch",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/pawnio",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/pawnio/fix",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/pawnio/restart-pc",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/perf-overlay",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/perf-overlay",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/perf-overlay/editing",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/perf-overlay/presets",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/perf-overlay/presets/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "PATCH",
+      "template": "/perf-overlay/presets/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/perf-overlay/reset",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/perf-overlay/sources",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/peripherals/all-supported",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/peripherals/supported",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/ping",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/preferences",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/preferences",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/profiles",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/create",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/import",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/import/inspect",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/profiles/sharing",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/profiles/sharing/categories",
+      "class": "Change"
+    },
+    {
+      "method": "PUT",
+      "template": "/profiles/sharing/primary",
+      "class": "Change"
+    },
+    {
+      "method": "DELETE",
+      "template": "/profiles/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/profiles/{id}/assignment",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/profiles/{id}/assignment",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/profiles/{id}/export",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/{id}/rename",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/{id}/reset",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/{id}/reset/{category}",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/{id}/save",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/profiles/{id}/switch",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/qseries/display",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/qseries/display",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/qseries/link",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/qseries/link/repair",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/qseries/rotation",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/qseries/rotation",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/ready",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/rtc/offer",
+      "class": "Never"
+    },
+    {
+      "method": "ANY",
+      "template": "/secure-tunnel",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/sentry",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/sentry/arm",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/sentry/disarm",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/service/factory-reset",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/service/fast-startup",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/service/fast-startup",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/service/flash-active",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/service/open-app",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/service/pending-update",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/service/restart",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/service/startup-mode",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/service/startup-mode",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/service/stop",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/session/accounts",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/session/last-route",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/session/last-route",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/session/recent-apps",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/session/recent-apps",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/session/user",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/shortcuts",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/shortcuts/icon",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/shortcuts/launch",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/smart-lights/all",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/smart-lights/brand-enable",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/smart-lights/discover",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/smart-lights/enable",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/smart-lights/pair",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/smart-lights/scan",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/start",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/store/{**appId}",
+      "class": "Never"
+    },
+    {
+      "method": "HEAD",
+      "template": "/store/{**appId}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/streamdeck/decks",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/decks/{serial}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/decks/{serial}/nav",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/decks/{serial}/test-pattern",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/decks/{serial}/test-press/{slotPath}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/streamdeck/dev/models",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/dev/sim-input",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/dev/sim-press",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/streamdeck/dev/simulate",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/dev/simulate",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/streamdeck/elgato/profiles",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/streamdeck/elgato/profiles/{id}/import",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/streamdeck/pending-edit",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/accent",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/default-input",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/default-output",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/audio/devices",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/audio/mixer",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/levels/clear",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/mute",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/presets",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/presets/apply",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/presets/delete",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/presets/rename",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/sticky",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/mixer/volume",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/order",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/play",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/audio/spatial",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/boot",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/system/case",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/system/case",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/system/devices",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/system/fonts",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/system/input/keys",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/input/text",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/launch-uri",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/load-problems",
+      "class": "Never"
+    },
+    {
+      "method": "DELETE",
+      "template": "/system/load-problems/{id}",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/mic",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/mic",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/mic/mute",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/open-path",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/open-settings",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/open-task-manager",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/open-url",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/pick-path",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/power/lock",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/power/logout",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/power/restart",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/power/shutdown",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/power/sleep",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/preview",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/system/preview",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/radios",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/radios",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/report",
+      "class": "Never"
+    },
+    {
+      "method": "PUT",
+      "template": "/system/report",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/screen-capture",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/setup",
+      "class": "View"
+    },
+    {
+      "method": "PUT",
+      "template": "/system/setup",
+      "class": "Change"
+    },
+    {
+      "method": "PATCH",
+      "template": "/system/setup/placements",
+      "class": "Change"
+    },
+    {
+      "method": "PATCH",
+      "template": "/system/setup/radiator",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/system/soundpad/play",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/soundpad/sounds",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/soundpad/stop",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/specs",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/system/volume",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/volume",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/volume/mute",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/volume/target",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/volume/target",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/system/volume/target/mute",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/system/{**rest}",
+      "class": "Never"
+    },
+    {
+      "method": "HEAD",
+      "template": "/system/{**rest}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/telemetry/client-errors",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/telemetry/consent",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/telemetry/consent",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/telemetry/page-viewed/{page}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/transfer/clipboard",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/transfer/items",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/brightness",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/cloud/catalog",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/cloud/cover/{id:int}",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/cloud/install",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/enable",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/media/delete",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/media/file",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/media/select",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/overlay",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/play-mode",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/preset",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/presets",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/rotation",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/sleep-when-locked",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/slideshow",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/split",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/split/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/split/media",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/split/media/upload",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/split/mode",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/split/overlay",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/split/slideshow",
+      "class": "Change"
+    },
+    {
+      "method": "POST",
+      "template": "/tryx/split/swap",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/tryx/status",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/update/channel-target",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/update/check",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/update/progress",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/update/start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/update/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/update/switch-channel",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/webcam/start",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/webcam/status",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/webcam/stop",
+      "class": "Never"
+    },
+    {
+      "method": "ANY",
+      "template": "/webcam/stream",
+      "class": "Never"
+    },
+    {
+      "method": "ANY",
+      "template": "/ws",
+      "class": "View"
+    },
+    {
+      "method": "GET",
+      "template": "/y70/brightness",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/y70/brightness",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/y70/compatibility-rendering",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/y70/compatibility-rendering",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/y70/keep-cursor-off",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/y70/keep-cursor-off",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/y70/rotation",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/y70/rotation",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/y70/toggle",
+      "class": "View"
+    },
+    {
+      "method": "POST",
+      "template": "/y70/toggle",
+      "class": "Change"
+    },
+    {
+      "method": "GET",
+      "template": "/{*path:nonfile}",
+      "class": "Never"
+    },
+    {
+      "method": "HEAD",
+      "template": "/{*path:nonfile}",
+      "class": "Never"
+    }
+  ],
+  "topics": [
+    "cooling",
+    "cooling-curves",
+    "cooling-realtime",
+    "cooling/layout",
+    "cooling/warnings",
+    "cpu",
+    "devices",
+    "diagnostics/alerts",
+    "displays",
+    "extras",
+    "gpu",
+    "keeb",
+    "lighting",
+    "lighting/mapping-applied",
+    "memory",
+    "monitoring/history-tail",
+    "motherboard",
+    "panel/device",
+    "prefs",
+    "smart-poll",
+    "storage",
+    "summary",
+    "system/accent",
+    "system/case",
+    "system/setup"
+  ]
+}
