@@ -124,15 +124,35 @@ public class LightingEffectActionsTests : IDisposable
     [InlineData("gradientconic")]
     [InlineData("simplered")]
     [InlineData("stripes")]
-    public async Task Set_effect_refuses_speed_on_a_still_effect_and_leaves_the_lights_alone(string key)
+    public async Task Set_effect_refuses_speed_on_a_still_effect_for_wingman_and_leaves_the_lights_alone(string key)
     {
-        var result = await Call(_registry, _services, "lighting.setEffect", "{\"key\":\"" + key + "\",\"params\":{\"speed\":2}}");
+        var result = await Call(_registry, _services, "lighting.setEffect", "{\"__appId\":\"wingman\",\"key\":\"" + key + "\",\"params\":{\"speed\":2}}");
 
         Assert.False(Ok(result));
         var message = result!.Value.GetProperty("message").GetString()!;
         Assert.Contains("never moves", message);
         Assert.Contains("kind is animate", message);
         Assert.Null(_engine.CurrentEffect);
+    }
+
+    [Fact]
+    public async Task Set_effect_from_an_app_drops_speed_on_a_still_effect_and_applies_it()
+    {
+        var result = await Call(_registry, _services, "lighting.setEffect", "{\"__appId\":\"com.example.app\",\"key\":\"gradientconic\",\"params\":{\"speed\":2,\"aHue\":0.1}}");
+
+        Assert.True(Ok(result));
+        Assert.Equal("gradientconic", _engine.CurrentEffectName);
+    }
+
+    [Fact]
+    public async Task Effect_detail_for_a_still_effect_does_not_list_speed()
+    {
+        var still = await Call(_registry, _services, "lighting.effects", "{\"key\":\"gradientconic\"}");
+        var moving = await Call(_registry, _services, "lighting.effects", "{\"key\":\"clockfill\"}");
+
+        static bool HasSpeed(JsonElement? r) => r!.Value.GetProperty("effects")[0].GetProperty("params").EnumerateArray().Any(p => p.GetProperty("name").GetString() == "speed");
+        Assert.False(HasSpeed(still));
+        Assert.True(HasSpeed(moving));
     }
 
     [Fact]

@@ -244,7 +244,9 @@ public sealed class WingmanWidgetStore
     {
         try
         {
-            return new DateTimeOffset(File.GetLastWriteTimeUtc(Path.Combine(entry.RootPath, "manifest.json"))).ToUnixTimeMilliseconds();
+            var manifest = Path.Combine(entry.RootPath, "manifest.json");
+            // A missing file reads as the 1601 epoch rather than throwing.
+            return File.Exists(manifest) ? new DateTimeOffset(File.GetLastWriteTimeUtc(manifest)).ToUnixTimeMilliseconds() : 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentOutOfRangeException)
         {

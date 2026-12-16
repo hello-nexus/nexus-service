@@ -99,7 +99,7 @@ public static class LightingEffectActions
                 // A custom effect deleted between the check and here is unknown.
                 return Task.FromResult<JsonElement?>(Ack(false, "unknown effect"));
             }
-            var values = ReadValues(args, specs, key, out var problem);
+            var values = ReadValues(args, specs, key, out var problem, Str(args, "__appId") == Nexus.Service.Mcp.Tools.NexusActionTool.CallerId);
             if (problem is not null)
             {
                 return Task.FromResult<JsonElement?>(Ack(false, problem));
@@ -284,7 +284,7 @@ public static class LightingEffectActions
         {
             foreach (var (glsl, spec) in ShaderLibrary.Params(key))
             {
-                if (!spec.Declared)
+                if (!spec.Declared || (glsl == "u_speed" && StaticEffectCatalog.Contains(key)))
                 {
                     continue;
                 }
@@ -313,7 +313,7 @@ public static class LightingEffectActions
     /// <summary>The caller's <c>params</c> object as app-side name to value, clamped into the effect's
     /// declared range. A name the effect does not declare, or a value that is not a finite number, is a problem.</summary>
     internal static List<KeyValuePair<string, float>> ReadValues(
-        Dictionary<string, JsonElement>? args, IReadOnlyDictionary<string, ShaderParamSpec> specs, string key, out string? problem)
+        Dictionary<string, JsonElement>? args, IReadOnlyDictionary<string, ShaderParamSpec> specs, string key, out string? problem, bool modelCaller = false)
     {
         problem = null;
         var result = new List<KeyValuePair<string, float>>();
@@ -340,12 +340,17 @@ public static class LightingEffectActions
                 problem = string.Create(CultureInfo.InvariantCulture, $"'{name}' must be a number");
                 return result;
             }
-            // Clamped in double: a value past the float range would cast to infinity and fall back to the default.
             if (name == "speed" && StaticEffectCatalog.Contains(key))
             {
+                if (!modelCaller)
+                {
+                    // An app that sends speed with a still effect keeps the old outcome: applied, speed ignored.
+                    continue;
+                }
                 problem = $"effect '{key}' is a still pattern: it never moves, so speed does nothing. Pick an effect whose kind is animate (for example clockfill or breathing) to get motion.";
                 return result;
             }
+            // Clamped in double: a value past the float range would cast to infinity and fall back to the default.
             result.Add(new KeyValuePair<string, float>(name, (float)Math.Clamp(number, spec.Min, spec.Max)));
         }
         return result;

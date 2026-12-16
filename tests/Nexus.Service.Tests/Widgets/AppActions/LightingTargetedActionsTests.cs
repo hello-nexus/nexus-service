@@ -318,7 +318,7 @@ public sealed class LightingTargetedActionsTests : IDisposable
     {
         var keyboard = await IdOf("Keyboard");
 
-        var result = await Call(_registry, _services, "lighting.setEffect", $"{{\"key\":\"gradientlinear\",\"devices\":\"{keyboard}\",\"params\":{{\"speed\":1}}}}");
+        var result = await Call(_registry, _services, "lighting.setEffect", $"{{\"__appId\":\"wingman\",\"key\":\"gradientlinear\",\"devices\":\"{keyboard}\",\"params\":{{\"speed\":1}}}}");
 
         Assert.False(Ok(result));
         Assert.Contains("never moves", Message(result));

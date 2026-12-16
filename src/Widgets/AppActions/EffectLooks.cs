@@ -11,7 +11,7 @@ internal static class EffectLooks
 {
     private static readonly Dictionary<string, string> Looks = new(StringComparer.Ordinal)
     {
-        ["clockfill"] = "A clock hand sweeps round and fills with color A then color B in turn; rotates",
+        ["clockfill"] = "A clock hand sweeps around and fills with color A then color B in turn; rotates",
         ["radar"] = "Rotating radar beam with expanding rings; one wheel color",
         ["kaleidoscope"] = "Spinning mirrored kaleidoscope; wheel colors",
         ["chromaspiral"] = "Rotating spiral whirlpool of wheel colors",

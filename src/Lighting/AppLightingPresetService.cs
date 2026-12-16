@@ -70,7 +70,7 @@ public sealed class AppLightingPresetService
         {
             args["params"] = p;
         }
-        var values = LightingEffectActions.ReadValues(args, specs, key, out var problem);
+        var values = LightingEffectActions.ReadValues(args, specs, key, out var problem, modelCaller: true);
         if (problem is not null)
         {
             return new(problem);

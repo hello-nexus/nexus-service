@@ -134,7 +134,7 @@ public sealed class AppLightingEffectDto
     /// <summary>"static" (still fills and patterns), "animate" (built-in animated) or "custom" (user-made).</summary>
     [JsonPropertyName("kind")] public string Kind { get; set; } = "";
     [JsonPropertyName("audio")] public bool Audio { get; set; }
-    /// <summary>Independent color slots the effect takes (a, b, c, d hue); left out when 1 (an effect colored by the global wheel alone).</summary>
+    /// <summary>Count of the effect's own a, b, c, d hue params; left out when it has one or none (a single hue param or the global wheel alone).</summary>
     [JsonPropertyName("colors")] public int? Colors { get; set; }
     /// <summary>One line on what the effect looks like, written only where the name does not say.</summary>
     [JsonPropertyName("look")] public string? Look { get; set; }

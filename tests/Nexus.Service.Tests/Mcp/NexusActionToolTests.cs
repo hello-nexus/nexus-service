@@ -245,6 +245,15 @@ public sealed class NexusActionToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Speed_on_a_still_effect_is_a_tool_error_for_the_model()
+    {
+        var result = await Run("lighting.setEffect", new { key = "gradientconic", @params = new { speed = 2 } });
+
+        Assert.True(result.IsError);
+        Assert.Contains("never moves", result.Text);
+    }
+
+    [Fact]
     public async Task The_effect_list_omits_parameters_until_one_effect_is_asked_for_by_key()
     {
         var all = await Run("lighting.effects");
