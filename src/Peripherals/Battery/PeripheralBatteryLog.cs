@@ -12,7 +12,7 @@ namespace Nexus.Service.Peripherals.Battery;
 public sealed class PeripheralBatteryLog
 {
     public const string FileName = "peripheral-battery.log";
-    public const long MaxFileBytes = 256 * 1024;
+    public const long MaxFileBytes = 2 * 1024 * 1024;
 
     private readonly Func<string> _directory;
     private readonly Func<DateTimeOffset> _now;

@@ -15,7 +15,7 @@ namespace Nexus.Service.Peripherals.Battery;
 /// </summary>
 public sealed class LogitechHidppBatteryReader : IBatteryReader
 {
-    public static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(2);
 
     private const string Log = "logitech";
     private const int ReplyTimeoutMs = 500;
