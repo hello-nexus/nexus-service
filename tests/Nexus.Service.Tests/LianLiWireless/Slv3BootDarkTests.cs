@@ -185,7 +185,7 @@ public class Slv3BootDarkTests
         var saves = SaveCfgFrames(tx);
         Assert.Equal(6, rgb.Count);
         Assert.Equal(3, saves.Count);
-        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < LastIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
         Assert.Contains(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac1)), store.Load().Devices.OffSavedLightingDevices);
     }
 
@@ -480,14 +480,12 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
-    public async Task HydroShift_Lancool217_and_Flex_chains_are_untouched_by_blackout_and_restore()
+    public async Task Lancool217_and_Flex_chains_are_untouched_by_blackout_and_restore()
     {
-        var hs2Mac = Convert.FromHexString("AA0000000001");
         var lc217Mac = Convert.FromHexString("AA0000000002");
         var flexMac = Convert.FromHexString("AA0000000003");
         var (hub, _, tx, store, _, engine, writer, coordinator, frames) = CreateSetup(addExtraFans: net =>
         {
-            net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = hs2Mac, MasterMac = net.MasterMac, RxType = 3, DevType = 10 });
             net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = lc217Mac, MasterMac = net.MasterMac, RxType = 4, DevType = Slv3Protocol.DevTypeLancool217 });
             net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = flexMac, MasterMac = net.MasterMac, RxType = 5, FanCount = 1, FansType = 43 });
         });
@@ -502,19 +500,16 @@ public class Slv3BootDarkTests
         await hub.OnSystemSuspending();
 
         Assert.NotEmpty(RgbSyncFramesFor(tx, FanMac1));
-        Assert.Empty(RgbSyncFramesFor(tx, hs2Mac));
         Assert.Empty(RgbSyncFramesFor(tx, lc217Mac));
         Assert.Empty(RgbSyncFramesFor(tx, flexMac));
         var saved = store.Load().Devices.OffSavedLightingDevices;
         Assert.Contains(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac1)), saved);
-        Assert.DoesNotContain(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(hs2Mac)), saved);
         Assert.DoesNotContain(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(lc217Mac)), saved);
         Assert.DoesNotContain(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(flexMac)), saved);
 
         // Even if pre-flagged, restore skips excluded families.
         store.Update(s => s.Devices.OffSavedLightingDevices =
         [
-            Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(hs2Mac)),
             Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(lc217Mac)),
             Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(flexMac)),
         ]);
@@ -524,6 +519,118 @@ public class Slv3BootDarkTests
 
         Assert.Empty(RgbSyncFrames(tx));
         Assert.Empty(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public async Task HydroShift_chain_is_included_in_suspend_blackout_and_restore()
+    {
+        var hs2Mac = Convert.FromHexString("AA0000000001");
+        var hs2Id = Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(hs2Mac));
+        var (hub, _, tx, store, _, engine, writer, coordinator, frames) = CreateSetup(addExtraFans: net =>
+        {
+            net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = hs2Mac, MasterMac = net.MasterMac, RxType = 3, DevType = 10 });
+        });
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        FillAll(frames, 200, 100, 50);
+        writer.Tick();
+        writer.Tick();
+        tx.SentFrames.Clear();
+
+        await hub.OnSystemSuspending();
+
+        Assert.NotEmpty(RgbSyncFramesFor(tx, FanMac1));
+        Assert.NotEmpty(RgbSyncFramesFor(tx, hs2Mac));
+        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        Assert.Contains(hs2Id, store.Load().Devices.OffSavedLightingDevices);
+
+        tx.SentFrames.Clear();
+        coordinator.BlankOutForFeatureOff();
+
+        Assert.NotEmpty(RgbSyncFramesFor(tx, hs2Mac));
+        Assert.Single(SaveCfgFrames(tx));
+        Assert.DoesNotContain(hs2Id, store.Load().Devices.OffSavedLightingDevices);
+    }
+
+    [Fact]
+    public async Task Suspend_skips_already_black_chains_and_uploads_only_non_black_before_first_savecfg()
+    {
+        var (hub, _, tx, store, _, engine, writer, _, frames) = CreateSetup(secondChain: true);
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        // Paint both chains colored first, then turn chain 1 black so only chain 2 needs blackout on suspend.
+        FillAll(frames, 200, 100, 50);
+        writer.Tick();
+        writer.Tick();
+        var fan1Id = Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac1));
+        foreach (var frame in frames)
+        {
+            if (frame.Id.StartsWith(fan1Id, StringComparison.OrdinalIgnoreCase))
+            {
+                frame.Fill(0, 0, 0);
+                frame.Publish();
+            }
+        }
+        writer.Tick();
+        Assert.True(hub.IsLastUploadedBlack(Convert.ToHexString(FanMac1)));
+        Assert.False(hub.IsLastUploadedBlack(Convert.ToHexString(FanMac2)));
+        tx.SentFrames.Clear();
+
+        await hub.OnSystemSuspending();
+
+        Assert.Empty(RgbSyncFramesFor(tx, FanMac1));
+        Assert.Equal(6, RgbSyncFramesFor(tx, FanMac2).Count);
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
+        var saved = store.Load().Devices.OffSavedLightingDevices;
+        Assert.Contains(fan1Id, saved);
+        Assert.Contains(Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac2)), saved);
+    }
+
+    [Fact]
+    public async Task Suspend_blackout_budget_scales_with_pending_chains_and_stays_bounded()
+    {
+        Assert.Equal(0, Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(0));
+        var one = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(1);
+        var two = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(2);
+        var three = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(3);
+        var many = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(10);
+        Assert.True(one >= Slv3LightingFrameWriter.SuspendBlackoutMinMs);
+        Assert.True(two > one);
+        Assert.True(three > two);
+        Assert.Equal(Slv3LightingFrameWriter.SuspendBlackoutCapMs, many);
+
+        var extraMacs = new[]
+        {
+            Convert.FromHexString("334455667701"),
+            Convert.FromHexString("334455667702"),
+        };
+        var (hub, _, tx, _, _, engine, writer, _, frames) = CreateSetup(secondChain: true, addExtraFans: net =>
+        {
+            net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = extraMacs[0], MasterMac = net.MasterMac, RxType = 3, FanCount = 1, FansType = Slv3Protocol.DevTypeSlv3Fan });
+            net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = extraMacs[1], MasterMac = net.MasterMac, RxType = 4, FanCount = 1, FansType = Slv3Protocol.DevTypeSlv3Fan });
+        });
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        FillAll(frames, 180, 90, 45);
+        for (var i = 0; i < 4; i++) writer.Tick();
+        tx.SentFrames.Clear();
+
+        await hub.OnSystemSuspending();
+
+        Assert.NotEmpty(RgbSyncFramesFor(tx, FanMac1));
+        Assert.NotEmpty(RgbSyncFramesFor(tx, FanMac2));
+        Assert.NotEmpty(RgbSyncFramesFor(tx, extraMacs[0]));
+        Assert.NotEmpty(RgbSyncFramesFor(tx, extraMacs[1]));
+        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
     }
 
     [Fact]

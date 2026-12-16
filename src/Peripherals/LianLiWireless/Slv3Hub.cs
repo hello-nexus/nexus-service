@@ -78,7 +78,7 @@ public sealed partial class Slv3Hub : IDisposable
     // upload+SaveCfg pairs, and latched on OS shutdown until exit or cancellation.
     private int _rgbSaveHoldDepth;
 
-    /// <summary>Optional hook run after the first suspend SaveCfg to upload black before the remaining suspend SaveCfg sends.</summary>
+    /// <summary>Optional hook run before the first suspend SaveCfg to upload black to non-black chains.</summary>
     internal Func<DateTime, List<string>?>? SuspendBlackout { get; set; }
 
     /// <summary>Optional hook run before Nexus unbinds a bound chain so a saved-black chain is restored while still reachable.</summary>
@@ -5090,21 +5090,24 @@ public sealed partial class Slv3Hub : IDisposable
             var holdAcquired = false;
             try
             {
-                // First SaveCfg runs before black upload so a slow RF write can never push it past SuspendFirstSendCapMs.
+                if (SuspendBlackout is { } suspendBlackout)
+                {
+                    var blackMaxDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendBlackoutMaxMs);
+                    if (TryBeginRgbSaveHold(blackMaxDeadline))
+                    {
+                        holdAcquired = true;
+                        var blacked = suspendBlackout(blackMaxDeadline);
+                        if (blacked is { Count: > 0 })
+                        {
+                            ServiceLog.Info($"[lianli-wireless] suspend blackout prepared chains={blacked.Count}");
+                        }
+                    }
+                }
                 var firstResult = TrySuspendSaveCfg(1);
                 firstAttempted.TrySetResult();
                 if (firstResult != SuspendSend.Down)
                 {
                     sent += firstResult == SuspendSend.Sent ? 1 : 0;
-                    if (SuspendBlackout is { } suspendBlackout)
-                    {
-                        var blackDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendBlackoutMaxMs);
-                        if (TryBeginRgbSaveHold(blackDeadline))
-                        {
-                            holdAcquired = true;
-                            _ = suspendBlackout(blackDeadline);
-                        }
-                    }
                     for (var i = 2; i <= SuspendSaveCfgSends; i++)
                     {
                         // Gap between tries per MasterDevice.SaveConfig, outside the lock.
@@ -5159,15 +5162,14 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    // One lock wait, one TX write timeout (the transport's pipe timeout) and a margin.
+    // Bounded inline cap covering black upload + first SaveCfg before returning to the OS power pump.
     private const int SuspendLockWaitDefaultMs = 300;
-    private const int SuspendWriteTimeoutMs = 500;
-    private const int SuspendCapMarginMs = 100;
+    private const int SuspendInlineCapDefaultMs = 1500;
     internal int SuspendLockWaitMs { get; init; } = SuspendLockWaitDefaultMs;
-    internal int SuspendFirstSendCapMs { get; init; } = SuspendLockWaitDefaultMs + SuspendWriteTimeoutMs + SuspendCapMarginMs;
+    internal int SuspendFirstSendCapMs { get; init; } = SuspendInlineCapDefaultMs;
     private const int SuspendSaveCfgSends = 3;
     private const int SuspendSaveCfgGapMs = 200;
-    private const int SuspendBlackoutMaxMs = 450;
+    internal int SuspendBlackoutMaxMs { get; init; } = 2000;
 
     private static bool TryParseMac(string macHex, out byte[] mac)
     {
