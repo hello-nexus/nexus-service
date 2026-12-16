@@ -537,7 +537,7 @@ Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusCloud");
 builder.Services.AddNexusMcp();
 Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusMcp");
 // Wingman and its local assistant runtime (Ollama download + model pulls): dev-tools and internal-alpha builds only.
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
 builder.Services.AddNexusAssistant();
 Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusAssistant");
 #endif
@@ -824,7 +824,7 @@ app.MapLianLiFlexEndpoints();
 app.MapUpdateEndpoints();
 app.MapCloudEndpoints();
 app.MapAiEndpoints();
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
 app.MapCloudBillingEndpoints();
 app.MapAiAssistantEndpoints();
 app.MapWingmanEndpoints();
@@ -1146,7 +1146,7 @@ static void FastServiceShutdown(WebApplication app)
         Task.Run(() => { try { ReleaseGalleonSd(sp); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveBoard>()?.ReleaseForShutdown(TimeSpan.FromSeconds(1)); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Common.ExternalTools.ExternalToolManager>()?.TerminateAll(); } catch { } }),
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
         Task.Run(() => { try { sp.GetService<Nexus.Service.Mcp.Assistant.OllamaRuntimeManager>()?.StopChildForShutdown(); } catch { } }),
 #endif
         Task.Run(() => FastWindowsUiTeardown(sp)),

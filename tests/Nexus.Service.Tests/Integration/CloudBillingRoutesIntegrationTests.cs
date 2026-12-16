@@ -14,7 +14,7 @@ using Nexus.Service.Tests.Cloud;
 
 namespace Nexus.Service.Tests.Integration;
 
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
 public sealed class CloudBillingAppFactory : NexusAppFactory
 {
     public FakeCloudApiClient Api { get; } = new();

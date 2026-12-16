@@ -40,6 +40,15 @@ public sealed class NexusSettingsHostFactory : NexusAppFactory
             services.AddSingleton<IAudioDeviceProvider>(new FakeAudioDevices());
             services.RemoveAll<IFanControlProvider>();
             services.AddSingleton<IFanControlProvider>(new FakeFans());
+            if (!Nexus.Service.Lifecycle.BuildFlavor.Wingman)
+            {
+                // A public build does not register these; the suite still runs them against the real host.
+                services.AddSingleton<Nexus.Service.Wingman.WingmanAuthoringGate>();
+                services.AddSingleton<Nexus.Service.Wingman.WingmanConfirmGate>();
+                services.AddSingleton<IMcpTool, NexusActionTool>();
+                services.AddSingleton<IMcpTool, ListNexusSettingsTool>();
+                services.AddSingleton<IMcpTool, SetNexusSettingTool>();
+            }
         });
     }
 }

@@ -50,13 +50,21 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
     private readonly IConfigStore _store;
     private readonly McpToolRegistry _registry;
     private readonly bool _testHost;
+    private readonly bool _mapWingmanScope;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private WebApplication? _app;
 
     public McpServerHost(IConfigStore store, McpToolRegistry registry)
+        : this(store, registry, Nexus.Service.Lifecycle.BuildFlavor.Wingman)
+    {
+    }
+
+    /// <summary>Tests choose the flavor so both are covered by a build that is only one of them.</summary>
+    internal McpServerHost(IConfigStore store, McpToolRegistry registry, bool mapWingmanScope)
     {
         _store = store;
         _registry = registry;
+        _mapWingmanScope = mapWingmanScope;
         _testHost = Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1";
     }
 
@@ -128,11 +136,15 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
             app = builder.Build();
             app.MapPost("/mcp", ctx => HandlePostAsync(ctx, wingmanScope: false));
-            app.MapPost(WingmanScopePath, ctx => HandlePostAsync(ctx, wingmanScope: true));
             app.MapMethods("/mcp", new[] { "GET", "DELETE" },
                 () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed));
-            app.MapMethods(WingmanScopePath, new[] { "GET", "DELETE" },
-                () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed));
+            // The Wingman-narrowed scope (its own descriptions and schemas) exists only where Wingman does.
+            if (_mapWingmanScope)
+            {
+                app.MapPost(WingmanScopePath, ctx => HandlePostAsync(ctx, wingmanScope: true));
+                app.MapMethods(WingmanScopePath, new[] { "GET", "DELETE" },
+                    () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed));
+            }
 
             await app.StartAsync(ct).ConfigureAwait(false);
 

@@ -53,7 +53,7 @@ public sealed class McpDeviceSettingRoutesTests : IAsyncLifetime
             s.AiIntegration.Port = 0;
         });
         var tool = new SetDeviceSettingTool(new IDeviceSettingsAdapter[] { _adapter }, new MultiplexHub(), store);
-        _host = new McpServerHost(store, new McpToolRegistry(new IMcpTool[] { tool }, store, new LoggingMcpAuditSink()));
+        _host = new McpServerHost(store, new McpToolRegistry(new IMcpTool[] { tool }, store, new LoggingMcpAuditSink()), mapWingmanScope: true);
         await _host.ApplyConfiguredStateAsync();
         _client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{_host.BoundPort}/"), Timeout = TimeSpan.FromSeconds(30) };
     }

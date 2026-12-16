@@ -28,7 +28,7 @@ public sealed class McpImageResultWireTests : IAsyncLifetime
             s.AiIntegration.Port = 0;
         });
         var registry = new McpToolRegistry(new IMcpTool[] { new ImageStub(_gate) }, store, new LoggingMcpAuditSink());
-        _host = new McpServerHost(store, registry);
+        _host = new McpServerHost(store, registry, mapWingmanScope: true);
         await _host.ApplyConfiguredStateAsync();
         _client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{_host.BoundPort}/"), Timeout = TimeSpan.FromSeconds(30) };
     }

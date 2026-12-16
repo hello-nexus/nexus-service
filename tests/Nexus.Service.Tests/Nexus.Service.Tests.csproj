@@ -16,6 +16,8 @@
          route contracts compile in the same flavour as the referenced assembly. -->
     <DefineConstants Condition="'$(DevTools)' == 'true'">$(DefineConstants);DEV_TOOLS</DefineConstants>
     <DefineConstants Condition="'$(InternalAlpha)' == 'true'">$(DefineConstants);INTERNAL_ALPHA</DefineConstants>
+    <!-- Mirror the service's WINGMAN define (DevTools or InternalAlpha). -->
+    <DefineConstants Condition="'$(DevTools)' == 'true' OR '$(InternalAlpha)' == 'true'">$(DefineConstants);WINGMAN</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>

@@ -72,7 +72,7 @@ internal static class SecurityHeadersMiddleware
         "base-uri 'self'; " +
         "object-src 'none'";
 
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
     // The account's Billing tab frames the checkout page the cloud API serves; a build without that tab keeps the policy above as it is.
     internal static readonly string Policy = WithBillingEmbed(ContentSecurityPolicy, Nexus.Service.Cloud.CloudApiEndpoint.BaseUrl);
 #else

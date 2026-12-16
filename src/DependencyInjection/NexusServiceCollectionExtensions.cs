@@ -2961,7 +2961,9 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetStore>();
         services.AddSingleton<Nexus.Service.Panel.DashboardLayoutRevision>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer>();
+#if WINGMAN
         services.AddSingleton<Nexus.Service.Wingman.WingmanAuthoringGate>();
+#endif
         services.AddSingleton<Nexus.Service.Widgets.AppProxyService>();
         // Every widget fetch runs through this one: a followed redirect would
         // escape the proxy's host allowlist and carry the build credential off
@@ -3375,7 +3377,7 @@ public static class NexusServiceCollectionExtensions
         {
             services.AddSingleton<Nexus.Service.Cloud.CloudAccountService>();
         }
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
         services.AddSingleton<Nexus.Service.Cloud.CloudBillingService>();
 #endif
         services.AddSingleton<Nexus.Service.Persistence.MachineCaseStore>();
@@ -3464,7 +3466,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton(_ => new Nexus.Service.Panel.Streams.WidgetCaptureSignals(
             Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.LiveActions,
             Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.StandIns));
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.GetWidgetAuthoringGuideTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.CreateWidgetTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.UpdateWidgetTool>();
@@ -3479,12 +3481,12 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.RenderWidgetTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
+#if WINGMAN
+        // These need a job token only WingmanService opens, and the confirm gate answers through Wingman's routes.
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.NexusActionTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ListNexusSettingsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetNexusSettingTool>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanConfirmGate>();
-#if DEV_TOOLS || INTERNAL_ALPHA
-        // Only a build that serves Wingman's routes can answer the prompt this tool raises.
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.EndProcessTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetThermalGuardTool>();
 #endif
@@ -3546,7 +3548,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetGameSessionsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetScreenTimeTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetProcessInfoTool>();
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetScanFindingsTool>();
         services.AddNexusScan();
 #endif

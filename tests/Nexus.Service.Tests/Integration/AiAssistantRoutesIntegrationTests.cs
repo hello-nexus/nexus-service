@@ -8,13 +8,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 using Nexus.Service.Mcp.Assistant;
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
 using Nexus.Service.Persistence;
 #endif
 
 namespace Nexus.Service.Tests.Integration;
 
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
 /// <summary>
 /// GET /ai/assistant/status and POST /ai/assistant/query over the real
 /// request pipeline. Compiles under -p:DevTools=true or -p:InternalAlpha=true only, like the routes. NexusAppFactory sets NEXUS_TEST_HOST=1, which the

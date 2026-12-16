@@ -34,7 +34,7 @@ public sealed class SecurityHeadersBillingEmbedTests : IClassFixture<NexusAppFac
     private static string FrameSrc(string policy) =>
         policy.Split(';').Select(d => d.Trim()).Single(d => d.StartsWith("frame-src ", StringComparison.Ordinal));
 
-#if DEV_TOOLS || INTERNAL_ALPHA
+#if WINGMAN
     [Theory]
     [InlineData("/")]
     [InlineData("/panel/phone")]
