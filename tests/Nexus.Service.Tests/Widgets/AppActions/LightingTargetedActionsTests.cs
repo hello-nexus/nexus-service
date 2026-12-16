@@ -321,7 +321,7 @@ public sealed class LightingTargetedActionsTests : IDisposable
         var result = await Call(_registry, _services, "lighting.setEffect", $"{{\"key\":\"gradientlinear\",\"devices\":\"{keyboard}\",\"params\":{{\"speed\":1}}}}");
 
         Assert.False(Ok(result));
-        Assert.Equal("speed is not supported for a device target on a static effect", Message(result));
+        Assert.Contains("never moves", Message(result));
         Assert.Empty(_pins.Snapshot());
     }
 

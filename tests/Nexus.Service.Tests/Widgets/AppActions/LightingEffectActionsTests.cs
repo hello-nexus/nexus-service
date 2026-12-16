@@ -120,6 +120,56 @@ public class LightingEffectActionsTests : IDisposable
         Assert.False(Ok(unknown));
     }
 
+    [Theory]
+    [InlineData("gradientconic")]
+    [InlineData("simplered")]
+    [InlineData("stripes")]
+    public async Task Set_effect_refuses_speed_on_a_still_effect_and_leaves_the_lights_alone(string key)
+    {
+        var result = await Call(_registry, _services, "lighting.setEffect", "{\"key\":\"" + key + "\",\"params\":{\"speed\":2}}");
+
+        Assert.False(Ok(result));
+        var message = result!.Value.GetProperty("message").GetString()!;
+        Assert.Contains("never moves", message);
+        Assert.Contains("animates true", message);
+        Assert.Null(_engine.CurrentEffect);
+    }
+
+    [Fact]
+    public async Task Set_effect_still_takes_speed_on_an_animated_two_color_effect()
+    {
+        var result = await Call(_registry, _services, "lighting.setEffect", "{\"key\":\"clockfill\",\"params\":{\"speed\":1,\"aHue\":0,\"bHue\":0.66}}");
+
+        Assert.True(Ok(result));
+        Assert.Equal("clockfill", _engine.CurrentEffectName);
+        Assert.Equal(50, _store.Load().Lighting.Animate.States["clockfill"].Speed);
+    }
+
+    [Fact]
+    public async Task Set_effect_still_takes_non_motion_params_on_a_still_effect()
+    {
+        var result = await Call(_registry, _services, "lighting.setEffect", "{\"key\":\"gradientconic\",\"params\":{\"aHue\":0,\"bHue\":0.66}}");
+
+        Assert.True(Ok(result));
+    }
+
+    [Fact]
+    public async Task Effects_tell_the_model_what_moves_and_how_many_colors_it_takes()
+    {
+        var result = await Call(_registry, _services, "lighting.effects");
+
+        var effects = result!.Value.GetProperty("effects").EnumerateArray().ToDictionary(e => e.GetProperty("key").GetString()!);
+        var clock = effects["clockfill"];
+        Assert.True(clock.GetProperty("animates").GetBoolean());
+        Assert.Equal(2, clock.GetProperty("colors").GetInt32());
+        Assert.Contains("rotates", clock.GetProperty("look").GetString());
+        var conic = effects["gradientconic"];
+        Assert.False(conic.GetProperty("animates").GetBoolean());
+        Assert.Equal(2, conic.GetProperty("colors").GetInt32());
+        Assert.Equal(4, effects["corners"].GetProperty("colors").GetInt32());
+        Assert.False(effects["radar"].TryGetProperty("colors", out _));
+    }
+
     [Fact]
     public async Task Set_effect_starts_the_effect_with_the_given_values_and_saves_them()
     {

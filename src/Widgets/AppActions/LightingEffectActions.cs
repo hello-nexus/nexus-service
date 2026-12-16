@@ -176,10 +176,6 @@ public static class LightingEffectActions
             }
             return LightingDeviceActions.ApplyPin(services, targets, new Nexus.Service.Persistence.DevicePin { Kind = Nexus.Service.Persistence.DevicePinKinds.Animate, Effect = key }, key);
         }
-        if (values.Exists(v => v.Key == "speed"))
-        {
-            return Ack(false, "speed is not supported for a device target on a static effect");
-        }
         var lighting = store.Load().Lighting;
         var look = AnimateTemplateDefaults.SavedStart(lighting, key);
         var pin = new Nexus.Service.Persistence.DevicePin
@@ -281,7 +277,10 @@ public static class LightingEffectActions
             Name = name,
             Kind = ShaderLibrary.IsCustomKey(key) ? "custom" : StaticEffectCatalog.Contains(key) ? "static" : "animate",
             Audio = ShaderLibrary.IsAudioEffect(key),
+            Animates = !StaticEffectCatalog.Contains(key),
+            Look = EffectLooks.For(key),
         };
+        var colorSlots = 0;
         try
         {
             foreach (var (glsl, spec) in ShaderLibrary.Params(key))
@@ -289,6 +288,10 @@ public static class LightingEffectActions
                 if (!spec.Declared)
                 {
                     continue;
+                }
+                if (glsl.Length == 6 && glsl[0] == 'u' && glsl[1] == '_' && glsl[2] is >= 'a' and <= 'd' && glsl.EndsWith("Hue", StringComparison.Ordinal))
+                {
+                    colorSlots++;
                 }
                 dto.Params.Add(new AppEffectParamDto
                 {
@@ -304,6 +307,7 @@ public static class LightingEffectActions
         {
             // A custom effect deleted while listing: it lists with no parameters.
         }
+        dto.Colors = colorSlots > 1 ? colorSlots : null;
         return dto;
     }
 
@@ -338,6 +342,11 @@ public static class LightingEffectActions
                 return result;
             }
             // Clamped in double: a value past the float range would cast to infinity and fall back to the default.
+            if (name == "speed" && StaticEffectCatalog.Contains(key))
+            {
+                problem = $"effect '{key}' is a still pattern: it never moves, so speed does nothing. Pick an effect with animates true (for example clockfill or breathing) to get motion.";
+                return result;
+            }
             result.Add(new KeyValuePair<string, float>(name, (float)Math.Clamp(number, spec.Min, spec.Max)));
         }
         return result;
