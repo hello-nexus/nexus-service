@@ -751,17 +751,43 @@ public sealed class AssistSessionUnitTests : IDisposable
             oversizeClient.RequestOfferChallengeAsync("ibuypower", new string('a', 64), CancellationToken.None));
         Assert.Equal(502, ex.StatusCode);
 
-        // Redirect (302) is not followed and fails closed with 302 AssistApiException
-        using var redirectHttp = new HttpClient(new StubHttpHandler(_ =>
+        // Redirect (302) via HttpAssistApiClient's OWN default SocketsHttpHandler (AllowAutoRedirect = false) against a real HTTPS endpoint.
+        var redirectTargetHits = 0;
+        using var certKey = RSA.Create(2048);
+        var certReq = new CertificateRequest("CN=127.0.0.1", certKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddIpAddress(System.Net.IPAddress.Loopback);
+        certReq.CertificateExtensions.Add(san.Build());
+        using var serverCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(k =>
         {
-            var r = new HttpResponseMessage(HttpStatusCode.Found);
-            r.Headers.Location = new Uri("https://evil.example.com/");
-            return r;
-        }));
-        using var redirectClient = new HttpAssistApiClient("https://api.hellonexus.com", redirectHttp);
+            k.Listen(System.Net.IPAddress.Loopback, 0, lo => lo.UseHttps(serverCert));
+        });
+        await using var app = builder.Build();
+        app.MapPost("/assist/offers/challenge", (HttpContext ctx) =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status302Found;
+            ctx.Response.Headers.Location = "/redirected";
+            return Task.CompletedTask;
+        });
+        app.Map("/redirected", (HttpContext ctx) =>
+        {
+            Interlocked.Increment(ref redirectTargetHits);
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            return ctx.Response.WriteAsync("{\"challenge\":\"AAAA\",\"expires_at\":9999999999}");
+        });
+        await app.StartAsync();
+        var serverUri = new Uri(app.Urls.First());
+
+        using var defaultHandlerClient = new HttpAssistApiClient(
+            $"https://127.0.0.1:{serverUri.Port}",
+            handler => handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true);
         var redEx = await Assert.ThrowsAsync<AssistApiException>(() =>
-            redirectClient.RequestOfferChallengeAsync("ibuypower", new string('a', 64), CancellationToken.None));
+            defaultHandlerClient.RequestOfferChallengeAsync("ibuypower", new string('a', 64), CancellationToken.None));
         Assert.Equal(302, redEx.StatusCode);
+        Assert.Equal(0, Volatile.Read(ref redirectTargetHits));
 
         // Valid challenge response round-trips cleanly
         var challenge = RandomNumberGenerator.GetBytes(32);
@@ -1073,6 +1099,7 @@ public sealed class AssistSessionUnitTests : IDisposable
         public Task<RelayIncomingFrame> ReceiveAsync(CancellationToken ct) =>
             Task.FromResult(new RelayIncomingFrame(RelayFrameKind.Close, Array.Empty<byte>(), 1000, "closed"));
         public Task CloseAsync(int closeStatus = 1000, string reason = "closed", CancellationToken ct = default) => Task.CompletedTask;
+        public void Abort() { }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

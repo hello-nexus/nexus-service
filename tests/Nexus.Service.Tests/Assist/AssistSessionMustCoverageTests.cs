@@ -360,7 +360,8 @@ public sealed class AssistSessionMustCoverageTests
             Assert.True(env.Api.BurnOfferCalled);
         }
 
-        // 3. ClientFinishAck 10s timeout -> ENDED; disconnect during AwaitingIdentityApproval -> ENDED (no resumption).
+        // 3. Disconnect during AwaitingIdentityApproval -> ENDED (never FrozenForResumption).
+        //    (ClientFinishAck 10s timeout, disconnect, wrong counter, and wrong epoch are covered in Section3_5_ClientFinishAckTimeoutDisconnectCounterAndEpoch.)
         await using (var env = await TestHarness.CreateAsync())
         {
             var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
@@ -588,7 +589,8 @@ public sealed class AssistSessionMustCoverageTests
             Assert.Equal(HandshakeAbortCode.ResumptionRejected, rbCode);
         }
 
-        // 1b. Post-R3 disconnect before resume_client_ready -> terminal ENDED; resume_client_ready past combined deadline (second 61) -> terminal ENDED.
+        // 1b. Post-R3 disconnect before resume_client_ready -> terminal ENDED.
+        //     (resume_client_ready 10s stage timeout and second-61 combined deadline are covered in Section4_ResumeClientReadyTimeoutsAndMaxUncommittedR1Retries.)
         await using (var env = await TestHarness.CreateAsync())
         {
             var (offerRes, console) = await env.StartActiveSessionAsync();
@@ -684,6 +686,8 @@ public sealed class AssistSessionMustCoverageTests
 
             // Send an invalid lease_update (bad base64url) -> audited as rejected (H9)
             await console.SendSealedAsync(Encoding.UTF8.GetBytes("{\"t\":\"lease_update\",\"lease\":\"!!!invalid!!!\"}"));
+            // Wait for liveness_response and invalid lease_update to be processed before advancing the clock by 100s.
+            await WaitUntilAsync(() => env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Entries.Any(e => e.EventType == AuditEventTypes.LeaseUpdate));
 
             // Renew lease periodically so lease does NOT expire before 10-minute idle timeout
             for (ulong seq = 2; seq <= 6; seq++)
@@ -834,6 +838,380 @@ public sealed class AssistSessionMustCoverageTests
             Assert.NotNull(recovered);
             Assert.True(recovered!.IsClosed);
             Assert.Contains(recovered.Entries, e => e.EventType == AuditEventTypes.SessionAbrupted);
+        }
+    }
+
+    // =========================================================================
+    // H1 & M1: Stalled rid_live abort on teardown, no deadline self-wait, bounded session_end
+    // =========================================================================
+
+    [Fact]
+    public async Task H1_StalledRidLiveRelay_AbortsWithinBoundZeroesKeysAndWritesAuditEnd()
+    {
+        // 1. E2E: Relay on rid_live never reads (SendBinaryAsync stalls ignoring CT until Abort()).
+        //    Termination MUST complete within a fixed bound, abort liveConn (not gracefully close),
+        //    zero/dispose keys, and write the terminal audit session_end entry.
+        await using (var env = await TestHarness.CreateAsync(enableLiveHub: true))
+        {
+            var (offerRes, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+            await console.AttachLiveAsync();
+
+            await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\"]}");
+            await WaitUntilAsync(() => env.Relay.IsLiveHostOpen(env.Api.LastRidLive!));
+            // Give MultiplexHub subscribe loop a moment to register the "cpu" subscription.
+            await Task.Delay(50);
+
+            var liveHostConn = env.Relay.GetHostConnection(env.Api.LastRidLive!);
+            Assert.NotNull(liveHostConn);
+
+            var liveSendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            liveHostConn!.CustomSendHandler = async (_, _, abortCt) =>
+            {
+                liveSendEntered.TrySetResult();
+                // Simulate a half-open TCP socket to a relay that never reads: ignores caller CT, unblocks only on Abort().
+                await Task.Delay(Timeout.Infinite, abortCt).ConfigureAwait(false);
+            };
+
+            var broadcastTask = env.LiveHub!.BroadcastTopicAsync("cpu", Encoding.UTF8.GetBytes("{\"topic\":\"cpu\",\"temp\":55}"));
+            await liveSendEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await env.Coordinator.EndSessionByCustomerAsync();
+            sw.Stop();
+
+            Assert.True(sw.ElapsedMilliseconds < 2000, $"Termination stalled for {sw.ElapsedMilliseconds} ms on unresponsive rid_live.");
+            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+            Assert.True(liveHostConn.Aborted, "Stalled rid_live connection must be aborted when drain bound passes.");
+            Assert.False(liveHostConn.GracefulCloseCalled, "Aborted rid_live connection must not be gracefully closed.");
+            Assert.False(env.Coordinator.HasLiveAeadForTest);
+            Assert.False(env.Coordinator.HasEpochKeysForTest);
+
+            var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
+            Assert.NotNull(receipt);
+            Assert.True(receipt!.IsClosed);
+            Assert.Contains(receipt.Entries, e => e.EventType == AuditEventTypes.SessionEnd);
+
+            try { await broadcastTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+        }
+
+        // 2. Unit: SupportLiveWebSocketAdapter links epochCt/CloseAndDrain into SendBinaryAsync even when caller passes CancellationToken.None,
+        //    and CloseAndDrainAsync honors its own CancellationToken bound if SendBinaryAsync does not unblock.
+        {
+            var sendKey = RandomNumberGenerator.GetBytes(32);
+            var recvKey = RandomNumberGenerator.GetBytes(32);
+            using var aead = new SupportAeadChannel(sendKey, recvKey, Guid.NewGuid().ToString("D"), SupportLeg.Live, SupportDirection.HostToClient, 0);
+            var conn = new InMemoryRelayPeerConnection("ridlive_test_12345678", SupportLeg.Live);
+            var observedCt = default(CancellationToken);
+            var sendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            conn.CustomSendHandler = async (_, ct, abortCt) =>
+            {
+                observedCt = ct;
+                sendEntered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, abortCt).ConfigureAwait(false);
+            };
+
+            using var epochCts = new CancellationTokenSource();
+            using var adapter = new SupportLiveWebSocketAdapter(conn, aead, _ => { }, epochCt: epochCts.Token);
+
+            var sendTask = adapter.SendAsync(new ArraySegment<byte>("{\"ok\":1}"u8.ToArray()), System.Net.WebSockets.WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+            await sendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(observedCt.CanBeCanceled, "SupportLiveWebSocketAdapter must pass a cancellable token even when MultiplexHub passes CancellationToken.None.");
+
+            using var drainCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => adapter.CloseAndDrainAsync(drainCts.Token));
+            Assert.True(observedCt.IsCancellationRequested);
+
+            conn.Abort();
+            try { await sendTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task M1_NoDeadlineSelfWaitAndBoundedCancellableTerminalSessionEnd()
+    {
+        // 1. Timer-driven termination from inside RunDeadlineWatcherAsync must NOT self-wait on _deadlineTask (old bug guaranteed >= 1000ms stall).
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            Assert.True(offerRes.Succeeded);
+
+            await WaitUntilAsync(() => env.Clock.HasPendingDelays);
+
+            var endedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            env.UiSink.OnEndedCallback = (_, reason) => endedTcs.TrySetResult(reason);
+
+            env.Clock.AdvanceSeconds(601);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            env.Clock.ReleasePendingDelays();
+            var reason = await endedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            sw.Stop();
+
+            Assert.Equal("offer_expired", reason);
+            Assert.True(sw.ElapsedMilliseconds < 500, $"Timer-driven termination took {sw.ElapsedMilliseconds} ms (self-wait regression).");
+        }
+
+        // 2. Terminal session_end on rid_rest must receive a real bounded cancellable CancellationToken and complete within bound on stalled restConn.
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var (offerRes, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+
+            var restHostConn = env.Relay.GetHostConnection(env.Api.LastRidRest!);
+            Assert.NotNull(restHostConn);
+
+            var observedSendCt = default(CancellationToken);
+            var sendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            restHostConn!.CustomSendHandler = async (_, ct, _) =>
+            {
+                observedSendCt = ct;
+                sendEntered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+            };
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await env.Coordinator.EndSessionByCustomerAsync();
+            sw.Stop();
+
+            await sendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(observedSendCt.CanBeCanceled, "Terminal session_end SendBinaryAsync must receive a cancellable token.");
+            Assert.True(observedSendCt.IsCancellationRequested, "Terminal session_end SendBinaryAsync token must cancel when stalled.");
+            Assert.True(sw.ElapsedMilliseconds < 1500, $"Stalled terminal session_end took {sw.ElapsedMilliseconds} ms.");
+            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+
+            var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
+            Assert.NotNull(receipt);
+            Assert.True(receipt!.IsClosed);
+        }
+    }
+
+    // =========================================================================
+    // Review 2 Untested MUSTs: ClientFinishAck, resume_client_ready, R1 retry cap,
+    // ClientInit after expiry/consumed, E2E auto-rekey_required + freeze
+    // =========================================================================
+
+    [Fact]
+    public async Task Section3_5_ClientFinishAckTimeoutDisconnectCounterAndEpoch()
+    {
+        // 1. client_ready 10-second timeout -> ENDED (client_ready_timeout).
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+            var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(prs, sendClientReady: false);
+
+            env.Clock.AdvanceSeconds(10);
+            await env.Coordinator.CheckDeadlinesOnceAsync();
+            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+            Assert.Equal("client_ready_timeout", env.UiSink.LastEndedReason);
+        }
+
+        // 2. Disconnect during AwaitingClientFinishAck (before client_ready) -> ENDED (never FrozenForResumption).
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+            var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(prs, sendClientReady: false);
+
+            await console.RestConn!.CloseAsync(1001, "drop_before_client_ready");
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            Assert.Equal("disconnect_before_active", env.UiSink.LastEndedReason);
+        }
+
+        // 3. Wrong counter (!= 0) on client_ready -> ENDED.
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+            var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(prs, sendClientReady: false);
+
+            // Advance console send counter from 0 to 1 without sending counter 0, then send counter-1 client_ready.
+            _ = console.RestAead!.Seal(AssistControlMessages.SerializeClientReady(0));
+            var counter1Ready = console.RestAead.Seal(AssistControlMessages.SerializeClientReady(0));
+            await console.RestConn!.SendBinaryAsync(counter1Ready, CancellationToken.None);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            Assert.Null(env.NativeApproval.LastPrompt);
+        }
+
+        // 4. Wrong epoch (!= 0) on client_ready at counter 0 -> ENDED.
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+            var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(prs, sendClientReady: false);
+
+            await console.SendSealedAsync(AssistControlMessages.SerializeClientReady(1));
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            Assert.Null(env.NativeApproval.LastPrompt);
+        }
+    }
+
+    [Fact]
+    public async Task Section4_ResumeClientReadyTimeoutsAndMaxUncommittedR1Retries()
+    {
+        // 1. resume_client_ready 10-second stage timeout -> terminal ENDED (resume_ready_timeout).
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var (offerRes, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+
+            var prevConnects = env.Relay.HostConnectAttempts;
+            await console.RestConn!.CloseAsync(1001, "drop_for_resume_timeout");
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await console.ReconnectRestAsync(env.Relay);
+
+            // Complete R1/R2/R3 and read resume_ack, then let 10s resume_client_ready stage timeout expire.
+            var cNonce = RandomNumberGenerator.GetBytes(16);
+            var eC = RandomNumberGenerator.GetBytes(32);
+            var pubC = X25519.DerivePublicKey(eC);
+            var macR1 = console.EpochKeys!.ComputeResumptionInitMac(offerRes.Code!.SessionId, 1, cNonce, pubC, console.LatestLeaseEnv!);
+            await console.SendRawHandshakeAsync(AssistHandshakeWire.EncodeResumptionInit(offerRes.Code.SessionId, 1, cNonce, pubC, console.LatestLeaseEnv!, macR1));
+            var r2Bytes = await console.ReceiveRawHandshakeAsync();
+            Assert.True(AssistHandshakeWire.TryDecodeResumptionResponse(r2Bytes, out var r2, out _));
+            var rHash = AssistTranscript.ComputeResumptionHash(offerRes.Code.SessionId, 1, console.TranscriptHash!, cNonce, r2!.ServerNonce, pubC, r2.ServerEphemeralPub, console.LatestLeaseEnv!);
+            using var nextKeys = console.EpochKeys.DeriveNextResumptionKeysWithX25519(1, eC, r2.ServerEphemeralPub, rHash);
+            await console.SendRawHandshakeAsync(AssistHandshakeWire.EncodeResumptionFinish(nextKeys.ComputeResumeKcB(rHash)));
+            _ = await console.ReceiveRawHandshakeAsync(); // sealed resume_ack
+
+            env.Clock.AdvanceSeconds(10);
+            await env.Coordinator.CheckDeadlinesOnceAsync();
+            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+            Assert.Equal("resume_ready_timeout", env.UiSink.LastEndedReason);
+        }
+
+        // 2. resume_client_ready arriving past 60-second combined deadline (second 61) -> terminal ENDED (resume_ready_failed).
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var (offerRes, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+
+            var prevConnects = env.Relay.HostConnectAttempts;
+            await console.RestConn!.CloseAsync(1001, "drop_for_sec61");
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await console.ReconnectRestAsync(env.Relay);
+
+            // Advance to second 55 (inside 60s window), complete R1/R2/R3, then advance 6 more seconds to second 61 before sending resume_client_ready.
+            env.Clock.AdvanceSeconds(55);
+            var cNonce = RandomNumberGenerator.GetBytes(16);
+            var eC = RandomNumberGenerator.GetBytes(32);
+            var pubC = X25519.DerivePublicKey(eC);
+            var macR1 = console.EpochKeys!.ComputeResumptionInitMac(offerRes.Code!.SessionId, 1, cNonce, pubC, console.LatestLeaseEnv!);
+            await console.SendRawHandshakeAsync(AssistHandshakeWire.EncodeResumptionInit(offerRes.Code.SessionId, 1, cNonce, pubC, console.LatestLeaseEnv!, macR1));
+            var r2Bytes = await console.ReceiveRawHandshakeAsync();
+            Assert.True(AssistHandshakeWire.TryDecodeResumptionResponse(r2Bytes, out var r2, out _));
+            var rHash = AssistTranscript.ComputeResumptionHash(offerRes.Code.SessionId, 1, console.TranscriptHash!, cNonce, r2!.ServerNonce, pubC, r2.ServerEphemeralPub, console.LatestLeaseEnv!);
+            using var nextKeys = console.EpochKeys.DeriveNextResumptionKeysWithX25519(1, eC, r2.ServerEphemeralPub, rHash);
+            await console.SendRawHandshakeAsync(AssistHandshakeWire.EncodeResumptionFinish(nextKeys.ComputeResumeKcB(rHash)));
+            _ = await console.ReceiveRawHandshakeAsync(); // sealed resume_ack
+
+            // Advance to second 61 WITHOUT calling CheckDeadlinesOnceAsync: handler itself must reject resume_client_ready!
+            env.Clock.AdvanceSeconds(6);
+            using var nextRestAead = nextKeys.CreateChannel(offerRes.Code.SessionId, SupportLeg.Rest, SupportDirection.ClientToHost);
+            var readyFrame = nextRestAead.Seal(AssistControlMessages.SerializeResumeClientReady(1));
+            await console.RestConn.SendBinaryAsync(readyFrame, CancellationToken.None);
+
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            Assert.Equal("resume_ready_failed", env.UiSink.LastEndedReason);
+        }
+
+        // 3. MaxUncommittedR1Retries = 3 cap -> 3rd uncommitted R1 drop terminates with reconnect_exhausted.
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var (offerRes, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+
+            var prevConnects = env.Relay.HostConnectAttempts;
+            await console.RestConn!.CloseAsync(1001, "freeze_for_r1_cap");
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                await console.ReconnectRestAsync(env.Relay);
+                var cNonce = RandomNumberGenerator.GetBytes(16);
+                var pubC = X25519.DerivePublicKey(RandomNumberGenerator.GetBytes(32));
+                var macR1 = console.EpochKeys!.ComputeResumptionInitMac(offerRes.Code!.SessionId, 1, cNonce, pubC, console.LatestLeaseEnv!);
+                await console.SendRawHandshakeAsync(AssistHandshakeWire.EncodeResumptionInit(offerRes.Code.SessionId, 1, cNonce, pubC, console.LatestLeaseEnv!, macR1));
+                var r2 = await console.ReceiveRawHandshakeAsync();
+                Assert.True(AssistHandshakeWire.TryDecodeResumptionResponse(r2, out _, out _));
+
+                var beforeDropConnects = env.Relay.HostConnectAttempts;
+                await console.RestConn.CloseAsync(1001, $"uncommitted_r1_drop_{attempt}");
+                if (attempt < 3)
+                {
+                    await WaitUntilAsync(() => env.Relay.HostConnectAttempts > beforeDropConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), timeoutMs: 5000);
+                    Assert.Equal(AssistProtocolState.FrozenForResumption, env.Coordinator.State);
+                }
+            }
+
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            Assert.Equal("reconnect_exhausted", env.UiSink.LastEndedReason);
+        }
+    }
+
+    [Fact]
+    public async Task Section2_2_ClientInitAfterOfferExpiryOrConsumed_AndSection3_8_E2eAutoRekeyRequired()
+    {
+        // 1. ClientInit arriving after offer expiry (before deadline tick) -> HandshakeAbort(0x04) + offer_expired.
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            Assert.True(offerRes.Succeeded);
+            var console = env.CreateConsole(offerRes.Code!.SessionId, offerRes.Code.Locator4);
+            await console.ReconnectRestAsync(env.Relay);
+
+            // Advance past 10-minute offer TTL WITHOUT calling CheckDeadlinesOnceAsync.
+            env.Clock.AdvanceSeconds(601);
+            var lease = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds);
+            var initAfterExpiry = console.BuildSignedClientInitWithSameNonce(RandomNumberGenerator.GetBytes(16), lease);
+            await console.SendRawHandshakeAsync(initAfterExpiry);
+
+            var resp = await console.ReceiveRawHandshakeAsync();
+            Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(resp, out var code));
+            Assert.Equal(HandshakeAbortCode.OfferExpiredOrBurned, code);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            Assert.Equal("offer_expired", env.UiSink.LastEndedReason);
+        }
+
+        // 2. ClientInit arriving after offer is consumed -> fails closed, never re-issues ServerCPace.
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+            var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(prs, sendClientReady: false);
+
+            var lease = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds);
+            var strayClientInit = console.BuildSignedClientInitWithSameNonce(RandomNumberGenerator.GetBytes(16), lease);
+            await console.SendRawHandshakeAsync(strayClientInit);
+
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            Assert.Null(env.NativeApproval.LastPrompt);
+        }
+
+        // 3. Section 3.8 E2E: RunOutboundRestWriterAsync approaching per-key cap automatically emits rekey_required and freezes rid_rest.
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            var (_, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+            // Position host rid_rest send counter at the reserved headroom boundary (MaxFramesPerKey - 1).
+            var headroomBoundary = SupportAeadChannel.MaxFramesPerKey - 1;
+            env.Coordinator.SetRestSendCountersForTest(headroomBoundary, 0);
+            console.RestAead!.SetRecvCountersForTest(headroomBoundary, 0);
+
+            // Trigger an outbound REST response through the coordinator's RunOutboundRestWriterAsync.
+            var reqBytes = Encoding.UTF8.GetBytes("{\"id\":77,\"method\":\"GET\",\"path\":\"/e2e/read\"}");
+            await console.SendSealedAsync(reqBytes);
+
+            var rekeyDoc = await console.ReadNextSealedJsonAsync();
+            Assert.Equal("rekey_required", rekeyDoc.RootElement.GetProperty("t").GetString());
+            Assert.Equal("key_limit", rekeyDoc.RootElement.GetProperty("reason").GetString());
+
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
         }
     }
 

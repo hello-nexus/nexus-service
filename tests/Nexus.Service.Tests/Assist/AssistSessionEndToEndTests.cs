@@ -697,7 +697,7 @@ public sealed class AssistSessionEndToEndTests
             ConsoleKeyFpHex = Convert.ToHexStringLower(_consoleFp);
         }
 
-        public async Task CompleteInitialHandshakeAsync(string prs)
+        public async Task CompleteInitialHandshakeAsync(string prs, bool sendClientReady = true)
         {
             RestConn = await _relay.ConnectClientAsync(_api.LastRidRest!);
             var (clientInit, serverCPace, cNonce) = await SendClientInitAndReceiveServerCPaceAsync();
@@ -739,7 +739,10 @@ public sealed class AssistSessionEndToEndTests
             _tHash = tHash;
             RestAead = epoch0.CreateChannel(_sessionId, SupportLeg.Rest, SupportDirection.ClientToHost);
 
-            await SendSealedAsync(AssistControlMessages.SerializeClientReady(0));
+            if (sendClientReady)
+            {
+                await SendSealedAsync(AssistControlMessages.SerializeClientReady(0));
+            }
         }
 
         public async Task<HandshakeAbortCode> RunFailingCPaceAttemptAsync(string wrongPrs)
@@ -923,6 +926,8 @@ public sealed class AssistSessionEndToEndTests
 
     internal sealed class FakeAssistClock : IAssistClock
     {
+        private readonly Lock _delayLock = new();
+        private readonly List<TaskCompletionSource> _pendingDelays = new();
         private long _monoSec;
         private long _utcSec;
 
@@ -943,7 +948,36 @@ public sealed class AssistSessionEndToEndTests
             Interlocked.Add(ref _utcSec, seconds);
         }
 
-        public Task DelayAsync(TimeSpan delay, CancellationToken ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        public Task DelayAsync(TimeSpan delay, CancellationToken ct)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (ct.CanBeCanceled)
+                ct.Register(() => tcs.TrySetCanceled(ct));
+            lock (_delayLock)
+                _pendingDelays.Add(tcs);
+            return tcs.Task;
+        }
+
+        public bool HasPendingDelays
+        {
+            get
+            {
+                lock (_delayLock)
+                    return _pendingDelays.Count > 0;
+            }
+        }
+
+        public void ReleasePendingDelays()
+        {
+            List<TaskCompletionSource> toRelease;
+            lock (_delayLock)
+            {
+                toRelease = new List<TaskCompletionSource>(_pendingDelays);
+                _pendingDelays.Clear();
+            }
+            foreach (var tcs in toRelease)
+                tcs.TrySetResult();
+        }
     }
 
     internal sealed class FakeAssistApiClient : IAssistApiClient
@@ -1212,6 +1246,14 @@ public sealed class AssistSessionEndToEndTests
             return Task.FromResult(clientConn);
         }
 
+        public InMemoryRelayPeerConnection? GetHostConnection(string rid)
+        {
+            lock (_lock)
+            {
+                return _rooms.TryGetValue(rid, out var pair) ? pair.Host : null;
+            }
+        }
+
         public bool IsLiveHostOpen(string ridLive)
         {
             lock (_lock)
@@ -1260,12 +1302,17 @@ public sealed class AssistSessionEndToEndTests
     {
         private readonly Channel<RelayIncomingFrame> _inbox = Channel.CreateUnbounded<RelayIncomingFrame>();
         private readonly Func<Func<Task>?>? _onSendHookProvider;
+        private readonly CancellationTokenSource _abortCts = new();
         private volatile InMemoryRelayPeerConnection? _peer;
         private int _closed;
+        private int _aborted;
 
         public string Rid { get; }
         public SupportLeg Leg { get; }
-        public bool IsOpen => Volatile.Read(ref _closed) == 0;
+        public bool IsOpen => Volatile.Read(ref _closed) == 0 && Volatile.Read(ref _aborted) == 0;
+        public bool Aborted => Volatile.Read(ref _aborted) != 0;
+        public bool GracefulCloseCalled { get; private set; }
+        public Func<ReadOnlyMemory<byte>, CancellationToken, CancellationToken, Task>? CustomSendHandler { get; set; }
 
         public InMemoryRelayPeerConnection(string rid, SupportLeg leg, Func<Func<Task>?>? onSendHookProvider = null)
         {
@@ -1285,6 +1332,12 @@ public sealed class AssistSessionEndToEndTests
 
         public async Task SendBinaryAsync(ReadOnlyMemory<byte> frame, CancellationToken ct)
         {
+            var custom = CustomSendHandler;
+            if (custom is not null)
+            {
+                await custom(frame, ct, _abortCts.Token).ConfigureAwait(false);
+                return;
+            }
             var hook = _onSendHookProvider?.Invoke();
             if (hook is not null)
                 await hook().ConfigureAwait(false);
@@ -1297,7 +1350,8 @@ public sealed class AssistSessionEndToEndTests
 
         public async Task<RelayIncomingFrame> ReceiveAsync(CancellationToken ct)
         {
-            if (await _inbox.Reader.WaitToReadAsync(ct).ConfigureAwait(false) &&
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _abortCts.Token);
+            if (await _inbox.Reader.WaitToReadAsync(linked.Token).ConfigureAwait(false) &&
                 _inbox.Reader.TryRead(out var frame))
             {
                 return frame;
@@ -1305,8 +1359,19 @@ public sealed class AssistSessionEndToEndTests
             return new RelayIncomingFrame(RelayFrameKind.Close, Array.Empty<byte>(), 1000, "closed");
         }
 
+        public void Abort()
+        {
+            if (Interlocked.Exchange(ref _aborted, 1) == 0)
+            {
+                Interlocked.Exchange(ref _closed, 1);
+                try { _abortCts.Cancel(); } catch { }
+                _inbox.Writer.TryComplete();
+            }
+        }
+
         public Task CloseAsync(int closeStatus = 1000, string reason = "closed", CancellationToken ct = default)
         {
+            GracefulCloseCalled = true;
             if (Interlocked.Exchange(ref _closed, 1) == 0)
             {
                 _inbox.Writer.TryWrite(new RelayIncomingFrame(RelayFrameKind.Close, Array.Empty<byte>(), closeStatus, reason));
@@ -1318,17 +1383,27 @@ public sealed class AssistSessionEndToEndTests
             return Task.CompletedTask;
         }
 
-        public async ValueTask DisposeAsync() => await CloseAsync();
+        public async ValueTask DisposeAsync()
+        {
+            if (Volatile.Read(ref _aborted) != 0)
+                return;
+            await CloseAsync();
+        }
     }
 
     internal sealed class FakeUiSink : ISupportHostUiSink
     {
         public string? BurnMessage { get; private set; }
         public string? LastEndedReason { get; private set; }
+        public Action<string?, string>? OnEndedCallback { get; set; }
         public void OnOfferCodeShown(SupportCodeDisplayData code) { }
         public void OnOfferBurned(string sessionId, string message) => BurnMessage = message;
         public void OnSessionStateChanged(AssistProtocolState state, string? sessionId) { }
-        public void OnSessionEnded(string? sessionId, string reason) => LastEndedReason = reason;
+        public void OnSessionEnded(string? sessionId, string reason)
+        {
+            LastEndedReason = reason;
+            OnEndedCallback?.Invoke(sessionId, reason);
+        }
     }
 
     internal sealed class FakeNativeApprovalService : INativeApprovalService
