@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -733,6 +734,163 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 
         // Offer is still open because User B was refused!
         Assert.Equal(AssistProtocolState.OfferOpen, env.Coordinator.State);
+    }
+
+    [Fact]
+    public async Task Integration_LiveGetAssistStatus_OwnerBinding_AndExportIndicator()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var bundleBytes = new byte[SupportHttpDispatcher.MaxExportChunkRawBytes + 1024];
+        for (int i = 0; i < bundleBytes.Length; i++)
+            bundleBytes[i] = (byte)(i % 251);
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                .LocalhostOnly()
+                .SupportView();
+        });
+
+        // Start offer owned by User A (Session 1) and drive it to ActiveConnected.
+        var startRes = await env.Coordinator.StartOfferAsync(
+            "com.ibuypower.control",
+            CancellationToken.None,
+            ownerUserId: "S-1-5-21-USER-A",
+            ownerSessionId: 1);
+        Assert.True(startRes.Succeeded, startRes.FailureReason);
+        Assert.NotNull(startRes.Code);
+
+        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(startRes.Code!.DisplayCode);
+        var console = env.CreateConsole(startRes.Code.SessionId, startRes.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(prs);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+
+        // Drain identity_decision and initial liveness_challenge from the console stream.
+        _ = await console.ReadNextSealedJsonAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+
+        var peerResolver = new SwitchablePeerResolver();
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<ILoopbackPeerResolver>();
+                services.AddSingleton<ILoopbackPeerResolver>(peerResolver);
+                services.RemoveAll<IBrandDirectoryService>();
+                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        var authority = factory.Services.GetRequiredService<DesktopCallerAuthority>();
+        authority.IsWindowsOverride = () => true;
+        authority.IsMacOsOverride = () => false;
+        authority.IsLinuxOverride = () => false;
+        authority.ActiveConsoleSessionOverride = () => 1;
+        authority.HasVerifiedHelperOverride = (uid, sid) => true;
+
+        var userAPeer = new LoopbackPeerInfo(Environment.ProcessId, "S-1-5-21-USER-A", SessionId: 1, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
+        var userBPeer = new LoopbackPeerInfo(Environment.ProcessId, "S-1-5-21-USER-B", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
+
+        using var client = factory.CreateClient();
+        peerResolver.CurrentPeer = userAPeer;
+        var tokenA = await PairDesktopTokenAsync(client);
+        peerResolver.CurrentPeer = userBPeer;
+        var tokenB = await PairDesktopTokenAsync(client);
+
+        // Pause export mid-stream after chunk 0 so activeExport is visible on live GET /assist/status.
+        var midExportReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var midExportRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int frameCount = 0;
+        bool exportStarted = false;
+        env.Relay.OnHostRestSendAsync = async () =>
+        {
+            if (!Volatile.Read(ref exportStarted))
+                return;
+            if (Interlocked.Increment(ref frameCount) == 2)
+            {
+                midExportReached.TrySetResult();
+                await midExportRelease.Task;
+            }
+        };
+        Volatile.Write(ref exportStarted, true);
+
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new Nexus.Service.Models.Panel.RelayHttpRequest
+        {
+            Id = 1,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+        await midExportReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // 1. Mid-export: Owner (User A) sees activeExport in GET /assist/status JSON.
+        peerResolver.CurrentPeer = userAPeer;
+        using (var reqA = new HttpRequestMessage(HttpMethod.Get, "/assist/status"))
+        {
+            reqA.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            using var respA = await client.SendAsync(reqA);
+            Assert.Equal(HttpStatusCode.OK, respA.StatusCode);
+            var jsonA = await respA.Content.ReadAsStringAsync();
+            using var docA = JsonDocument.Parse(jsonA);
+            Assert.True(docA.RootElement.TryGetProperty("activeExport", out var activeEl) && activeEl.ValueKind == JsonValueKind.Object, jsonA);
+            Assert.Equal("support_bundle", activeEl.GetProperty("kind").GetString());
+            Assert.Equal("in_progress", activeEl.GetProperty("status").GetString());
+            Assert.Equal(bundleBytes.LongLength, activeEl.GetProperty("totalBytes").GetInt64());
+        }
+
+        // 2. Mid-export: Non-owner (User B) is refused 403 and sees no export metadata.
+        peerResolver.CurrentPeer = userBPeer;
+        using (var reqB = new HttpRequestMessage(HttpMethod.Get, "/assist/status"))
+        {
+            reqB.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+            using var respB = await client.SendAsync(reqB);
+            Assert.Equal(HttpStatusCode.Forbidden, respB.StatusCode);
+            var bodyB = await respB.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("support_bundle", bodyB);
+            Assert.DoesNotContain("activeExport", bodyB);
+        }
+
+        // Release export and drain export_start + 2 chunks.
+        midExportRelease.TrySetResult();
+        _ = await console.ReadNextSealedJsonAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+
+        await WaitUntilAsync(() =>
+        {
+            var snap = env.Coordinator.GetHostStatusSnapshot();
+            return snap.ActiveExport is null && snap.CompletedExports is { Count: 1 };
+        });
+
+        // 3. Post-export: Owner (User A) sees completedExports in GET /assist/status JSON; User B still gets 403.
+        peerResolver.CurrentPeer = userAPeer;
+        using (var reqA2 = new HttpRequestMessage(HttpMethod.Get, "/assist/status"))
+        {
+            reqA2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            using var respA2 = await client.SendAsync(reqA2);
+            Assert.Equal(HttpStatusCode.OK, respA2.StatusCode);
+            var jsonA2 = await respA2.Content.ReadAsStringAsync();
+            using var docA2 = JsonDocument.Parse(jsonA2);
+            Assert.True(!docA2.RootElement.TryGetProperty("activeExport", out var activeEl2) || activeEl2.ValueKind == JsonValueKind.Null, jsonA2);
+            var completedArr = docA2.RootElement.GetProperty("completedExports");
+            Assert.Equal(1, completedArr.GetArrayLength());
+            Assert.Equal("support_bundle", completedArr[0].GetProperty("kind").GetString());
+            Assert.Equal("completed", completedArr[0].GetProperty("status").GetString());
+            Assert.Equal(bundleBytes.LongLength, completedArr[0].GetProperty("totalBytes").GetInt64());
+        }
+
+        peerResolver.CurrentPeer = userBPeer;
+        using (var reqB2 = new HttpRequestMessage(HttpMethod.Get, "/assist/status"))
+        {
+            reqB2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+            using var respB2 = await client.SendAsync(reqB2);
+            Assert.Equal(HttpStatusCode.Forbidden, respB2.StatusCode);
+        }
     }
 
     [Fact]

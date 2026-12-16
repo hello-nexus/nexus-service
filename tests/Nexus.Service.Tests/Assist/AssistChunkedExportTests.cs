@@ -1324,6 +1324,7 @@ public sealed class AssistChunkedExportTests
         var bracketTagRegex = new Regex(@"^\[([^\]]+)\]", RegexOptions.CultureInvariant);
         var logLineFormatRegex = new Regex(@"LogLineFormat\.Line\s*\([^,]+,[^,]+,\s*""([^""]+)""", RegexOptions.CultureInvariant);
         var iLoggerRegex = new Regex(@"ILogger<\s*([A-Za-z0-9_.]+)\s*>", RegexOptions.CultureInvariant);
+        var constTagRegex = new Regex(@"\b(?:const|static\s+readonly)\s+string\s+\w+\s*=\s*""\[([A-Za-z0-9_./:-]+)\][^""]*""", RegexOptions.CultureInvariant);
 
         var discoveredTags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1342,6 +1343,11 @@ public sealed class AssistChunkedExportTests
             {
                 var kebab = Nexus.Service.Platform.LogLineFormat.Kebab(m.Groups[1].Value);
                 discoveredTags.TryAdd(kebab, $"{rel} (ILogger<{m.Groups[1].Value}>)");
+            }
+
+            foreach (Match m in constTagRegex.Matches(text))
+            {
+                discoveredTags.TryAdd(m.Groups[1].Value, $"{rel} (const tag)");
             }
 
             foreach (Match m in callRegex.Matches(text))
@@ -1383,6 +1389,185 @@ public sealed class AssistChunkedExportTests
         // 3. Verify untagged and unknown lines are excluded by default
         Assert.False(SupportSessionLogTagPolicy.IsAllowedTag(string.Empty));
         Assert.False(SupportSessionLogTagPolicy.IsAllowedTag("never-classified-tag"));
+    }
+
+    [Fact]
+    public void Integration_M1_M2_StartupSnapshot_FilteredInSessionDownloads_AndMarkedValuesRedacted()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"nexus-m1-m2-{Guid.NewGuid():N}");
+        var logsDir = Path.Combine(tempRoot, "logs");
+        Directory.CreateDirectory(logsDir);
+        try
+        {
+            var markedPath = Nexus.Service.Platform.ServiceLog.Redactable("path", @"D:\Personal\alice-vacation.png");
+            var markedHue = Nexus.Service.Platform.ServiceLog.Redactable("name", "Alice's Bedroom");
+            var markedQmk = Nexus.Service.Platform.ServiceLog.Redactable("name", "Alice's Custom MacroPad");
+            var markedEx = Nexus.Service.Platform.ServiceLog.RedactableException(new IOException("Access denied: https://private.example.com/secret"));
+
+            var snapshot = string.Join("\n", new[]
+            {
+                "2026-12-16T00:00:01.000Z INF [startup-diagnostics] ===== Nexus startup snapshot =====",
+                "2026-12-16T00:00:01.005Z INF [process-monitor] active window='Secret Tax Return.pdf'",
+                "  continuation line of excluded process-monitor",
+                "2026-12-16T00:00:01.010Z INF [store] installed appId=com.private.sdkapp path=/opt/secret",
+                "2026-12-16T00:00:01.015Z INF [inputter-mac] keystroke SecretHotkey",
+                "untagged stray line inside startup window",
+                "2026-12-16T00:00:01.020Z INF [startup-diagnostics] CPU: Ryzen 9 9950X",
+                $"2026-12-16T00:00:01.025Z WRN [nexus2-import] dock tile image not found: {markedPath}",
+                $"2026-12-16T00:00:01.030Z INF [hue-entertainment] streaming '{markedHue}' (4 channels mapped)",
+                $"2026-12-16T00:00:01.035Z WRN [helper-client] handle failed for type=open-url: {markedEx}",
+                $"2026-12-16T00:00:01.040Z WRN [openrgb-proc] skipping QMK registration '{markedQmk}': usb_vid/usb_pid must be 16-bit hex",
+                "2026-12-16T00:00:01.050Z INF [startup-diagnostics] ===== end snapshot =====",
+            });
+
+            SupportBundleBuilder.Sources MakeSources(bool isSupportSession) => new()
+            {
+                Info = new SupportInfo { Version = "1.0.0", Os = "macOS" },
+                LogsDirectory = logsDir,
+                OpenRgbConfigDirectory = Path.Combine(tempRoot, "openrgb"),
+                UpdatesDirectory = Path.Combine(tempRoot, "updates"),
+                StartupSnapshot = snapshot,
+                UserNames = new[] { "alice" },
+                MachineName = "TEST-PC",
+                NowUtc = new DateTime(2026, 12, 16, 1, 0, 0, DateTimeKind.Utc),
+                IsSupportSession = isSupportSession,
+            };
+
+            // Session download: filters excluded/untagged lines and redacts marked values
+            var sessionZip = SupportBundleBuilder.Build(MakeSources(isSupportSession: true));
+            using (var ms = new MemoryStream(sessionZip))
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read))
+            {
+                using var reader = new StreamReader(zip.GetEntry("system-profile.txt")!.Open());
+                var content = reader.ReadToEnd();
+                Assert.Contains("[startup-diagnostics] ===== Nexus startup snapshot =====", content);
+                Assert.Contains("[startup-diagnostics] CPU: Ryzen 9 9950X", content);
+                Assert.Contains("[startup-diagnostics] ===== end snapshot =====", content);
+                Assert.DoesNotContain("Secret Tax Return.pdf", content);
+                Assert.DoesNotContain("continuation line of excluded process-monitor", content);
+                Assert.DoesNotContain("com.private.sdkapp", content);
+                Assert.DoesNotContain("SecretHotkey", content);
+                Assert.DoesNotContain("untagged stray line", content);
+                Assert.Contains("<redacted-path>", content);
+                Assert.DoesNotContain("alice-vacation.png", content);
+                Assert.Contains("<redacted-name>", content);
+                Assert.DoesNotContain("Alice's Bedroom", content);
+                Assert.DoesNotContain("Alice's Custom MacroPad", content);
+                Assert.Contains("IOException (0x", content);
+                Assert.DoesNotContain("Access denied", content);
+                Assert.DoesNotContain("private.example.com", content);
+            }
+
+            // Local bundle: preserves all snapshot lines and unwraps markers verbatim
+            var localZip = SupportBundleBuilder.Build(MakeSources(isSupportSession: false));
+            using (var ms = new MemoryStream(localZip))
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read))
+            {
+                using var reader = new StreamReader(zip.GetEntry("system-profile.txt")!.Open());
+                var content = reader.ReadToEnd();
+                Assert.Contains("Secret Tax Return.pdf", content);
+                Assert.Contains("com.private.sdkapp", content);
+                Assert.Contains("SecretHotkey", content);
+                Assert.Contains("alice-vacation.png", content);
+                Assert.Contains("Alice's Bedroom", content);
+                Assert.Contains("Alice's Custom MacroPad", content);
+                Assert.Contains("private.example.com", content);
+                Assert.DoesNotContain("«r1:", content);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Integration_M3_ConcurrentExtendAndExport_AuditOrderStaysMonotonicAndSessionSurvives()
+    {
+        var bundleBytes = new byte[64 * 1024];
+        for (int i = 0; i < bundleBytes.Length; i++)
+            bundleBytes[i] = (byte)((i * 31 + 0x33) & 0xFF);
+        var exportEnteredStart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exportReleaseStart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                .LocalhostOnly()
+                .SupportView();
+        });
+
+        var (console, localSessionId, _) = await EstablishActiveSessionAsync(env);
+        env.Coordinator.OnBeforeExportStartAuditForTest = async () =>
+        {
+            exportEnteredStart.TrySetResult();
+            await exportReleaseStart.Task;
+        };
+
+        // Start a diagnostics bundle export and pause right before its start-audit append.
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+        {
+            Id = 1,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+        await exportEnteredStart.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Concurrently run ExtendSessionByCustomerAsync while releasing the export start-audit append
+        // and advancing the clock so any unsynchronized monotonic timestamp sampling would collide.
+        var extendTask = Task.Run(() => env.Coordinator.ExtendSessionByCustomerAsync());
+        exportReleaseStart.TrySetResult();
+        env.Clock.AdvanceSeconds(1);
+
+        var extendResult = await extendTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(extendResult.Succeeded, extendResult.FailureReason ?? "Extension failed");
+
+        // Drain interleaved extension_approved (if emitted alongside export frames) and collect export_start + export_chunk.
+        var exportFrames = new List<byte[]>();
+        while (exportFrames.Count < 2)
+        {
+            var raw = await console.ReadNextSealedBytesAsync();
+            using var doc = JsonDocument.Parse(raw);
+            var t = doc.RootElement.GetProperty("t").GetString();
+            if (t is "export_start" or "export_chunk")
+                exportFrames.Add(raw);
+        }
+        var decoded = VerifyWithWebReceiverRules(
+            exportFrames,
+            "support_bundle",
+            SupportHttpDispatcher.MaxSupportBundleBytes);
+        Assert.Equal(bundleBytes, decoded);
+        Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+
+        await WaitUntilAsync(() =>
+        {
+            var snap = env.Coordinator.GetHostStatusSnapshot();
+            return snap.ActiveExport is null && snap.CompletedExports is { Count: 1 };
+        });
+
+        await env.Coordinator.EndSessionByCustomerAsync();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+        var receipt = env.AuditStore.LoadSession(localSessionId);
+        Assert.NotNull(receipt);
+        Assert.True(receipt!.IsClosed);
+        var verify = AuditChainVerifier.VerifyChain(
+            receipt.Entries,
+            receipt.Checkpoints,
+            env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true,
+            requireTerminalEvent: true);
+        Assert.True(verify.IsValid, verify.Error);
+        Assert.Contains(receipt.Entries, e => e.EventType == AuditEventTypes.SessionExtended);
+        Assert.Contains(receipt.Entries, e => e.EventType == AuditEventTypes.Download && e.RedactedSummary.Contains("status=started", StringComparison.Ordinal));
+        Assert.Contains(receipt.Entries, e => e.EventType == AuditEventTypes.Download && e.RedactedSummary.Contains("status=completed", StringComparison.Ordinal));
+
+        for (int i = 1; i < receipt.Entries.Count; i++)
+        {
+            Assert.True(
+                receipt.Entries[i].TimestampMonoMs >= receipt.Entries[i - 1].TimestampMonoMs,
+                $"Non-monotonic audit timestamps at index {i}: {receipt.Entries[i].TimestampMonoMs} < {receipt.Entries[i - 1].TimestampMonoMs}");
+        }
     }
 
     private static string FindRepoRoot()
