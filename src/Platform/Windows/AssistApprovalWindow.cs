@@ -23,7 +23,7 @@ internal static partial class AssistApprovalWindow
 {
     private const string ClassName = "NexusAssistApprovalDialog";
     private const int LogicalWidth = 480;
-    private const int MinLogicalHeight = 280;
+    private const int MinLogicalHeight = 140;
     private const uint ApproveGraceMs = 900;
     private const int ErrorClassAlreadyExists = 1410;
 
@@ -46,12 +46,9 @@ internal static partial class AssistApprovalWindow
     private const int TransparentBk = 1;
     private const uint DtLeft = 0x0000;
     private const uint DtWordBreak = 0x0010;
-    private const uint DtSingleLine = 0x0020;
     private const uint DtCalcRect = 0x0400;
     private const uint DtNoPrefix = 0x0800;
-    private const uint DtEndEllipsis = 0x8000;
     private const uint DtWrapFlags = DtLeft | DtWordBreak | DtNoPrefix;
-    private const uint DtSingleEllipsisFlags = DtLeft | DtSingleLine | DtNoPrefix | DtEndEllipsis;
 
     private const uint WmDestroy = 0x0002;
     private const uint WmActivate = 0x0006;
@@ -108,10 +105,7 @@ internal static partial class AssistApprovalWindow
         public IntPtr DeclineBtn;
         public IntPtr ApproveBtn;
         public string Headline = "";
-        public string RepLine = "";
         public int HeadlineHeight;
-        public int RepHeight;
-        public int ProofHeight;
         public int ScopeHeight;
 
         public DialogInstance(AssistShowPromptPayload payload, Action<string, string, bool> onDecision)
@@ -216,9 +210,8 @@ internal static partial class AssistApprovalWindow
             instance.MutedFont = MakeFont(instance, 11, 400);
 
             instance.Headline = string.Equals(payload.Kind, AssistPipeMessages.KindExtension, StringComparison.Ordinal)
-                ? ServiceText.Get("assist.extensionHeadline", payload.BrandName, payload.ExtensionMinutes)
+                ? ServiceText.Get("assist.extensionHeadline", payload.RepDisplayName, payload.BrandName, payload.ExtensionMinutes)
                 : ServiceText.Get("assist.identityHeadline", payload.RepDisplayName, payload.BrandName);
-            instance.RepLine = ServiceText.Get("assist.repIdentityLine", payload.RepDisplayName, payload.RepId);
 
             var pad = instance.Scale(20);
             var clientW = instance.Scale(LogicalWidth);
@@ -227,30 +220,22 @@ internal static partial class AssistApprovalWindow
             if (screenDc != IntPtr.Zero)
             {
                 instance.HeadlineHeight = MeasureWrappedHeight(screenDc, instance.Headline, instance.TitleFont, textW, instance.Scale(22));
-                instance.RepHeight = MeasureWrappedHeight(screenDc, instance.RepLine, instance.BodyFont, textW, instance.Scale(20));
-                instance.ProofHeight = string.IsNullOrEmpty(payload.PcProofWording)
-                    ? 0
-                    : MeasureWrappedHeight(screenDc, payload.PcProofWording, instance.MutedFont, textW, instance.Scale(18));
                 instance.ScopeHeight = string.IsNullOrEmpty(payload.ScopeSummary)
                     ? 0
-                    : MeasureWrappedHeight(screenDc, payload.ScopeSummary, instance.BodyFont, textW, instance.Scale(20));
+                    : MeasureWrappedHeight(screenDc, payload.ScopeSummary, instance.MutedFont, textW, instance.Scale(18));
                 ReleaseDC(IntPtr.Zero, screenDc);
             }
             else
             {
                 instance.HeadlineHeight = instance.Scale(48);
-                instance.RepHeight = instance.Scale(36);
-                instance.ProofHeight = instance.Scale(24);
-                instance.ScopeHeight = instance.Scale(96);
+                instance.ScopeHeight = instance.Scale(36);
             }
 
             var contentH = instance.Scale(16)
                 + instance.HeadlineHeight + instance.Scale(10)
-                + instance.RepHeight + instance.Scale(6)
-                + (instance.ProofHeight > 0 ? instance.ProofHeight + instance.Scale(10) : 0)
                 + (instance.ScopeHeight > 0 ? instance.ScopeHeight + instance.Scale(14) : 0)
                 + instance.Scale(34) + instance.Scale(12) // buttons
-                + instance.Scale(24) + instance.Scale(16); // countdown + bottom margin
+                + instance.Scale(16); // bottom margin
 
             var clientH = Math.Max(instance.Scale(MinLogicalHeight), contentH);
             var winRect = new RECT { L = 0, T = 0, R = clientW, B = clientH };
@@ -299,7 +284,7 @@ internal static partial class AssistApprovalWindow
             GetClientRect(hwnd, out var rc);
             var btnW = instance.Scale(120);
             var btnH = instance.Scale(34);
-            var btnY = rc.B - instance.Scale(74);
+            var btnY = rc.B - instance.Scale(50);
 
             // Decline is the default button (BS_DEFPUSHBUTTON). Approve starts disabled for
             // ApproveGraceMs to prevent accidental click-through when the window appears.
@@ -574,22 +559,10 @@ internal static partial class AssistApprovalWindow
             DrawWrapped(hdc, instance.Headline, instance.TitleFont, instance.Pal.Title, pad, y, right, instance.HeadlineHeight);
             y += instance.HeadlineHeight + instance.Scale(10);
 
-            DrawWrapped(hdc, instance.RepLine, instance.BodyFont, instance.Pal.Body, pad, y, right, instance.RepHeight);
-            y += instance.RepHeight + instance.Scale(6);
-
-            if (instance.ProofHeight > 0 && !string.IsNullOrEmpty(payload.PcProofWording))
-            {
-                DrawWrapped(hdc, payload.PcProofWording, instance.MutedFont, instance.Pal.Muted, pad, y, right, instance.ProofHeight);
-                y += instance.ProofHeight + instance.Scale(10);
-            }
-
             if (instance.ScopeHeight > 0 && !string.IsNullOrEmpty(payload.ScopeSummary))
             {
-                DrawWrapped(hdc, payload.ScopeSummary, instance.BodyFont, instance.Pal.Body, pad, y, right, instance.ScopeHeight);
+                DrawWrapped(hdc, payload.ScopeSummary, instance.MutedFont, instance.Pal.Muted, pad, y, right, instance.ScopeHeight);
             }
-
-            var countdown = ServiceText.Get("assist.promptTimeout", Math.Max(0, instance.RemainingSeconds));
-            DrawSingleEllipsis(hdc, countdown, instance.MutedFont, instance.Pal.Muted, pad, rc.B - instance.Scale(32), right, instance.Scale(20));
         }
         finally
         {
@@ -604,16 +577,6 @@ internal static partial class AssistApprovalWindow
         var h = DrawTextW(dc, text, -1, ref r, DtWrapFlags | DtCalcRect);
         SelectObject(dc, old);
         return Math.Max(minHeight, Math.Max(h, r.B - r.T));
-    }
-
-    private static void DrawSingleEllipsis(IntPtr dc, string text, IntPtr font, uint color, int left, int top, int right, int height)
-    {
-        var old = SelectObject(dc, font);
-        SetBkMode(dc, TransparentBk);
-        SetTextColor(dc, color);
-        var r = new RECT { L = left, T = top, R = right, B = top + height };
-        DrawTextW(dc, text, -1, ref r, DtSingleEllipsisFlags);
-        SelectObject(dc, old);
     }
 
     private static void DrawWrapped(IntPtr dc, string text, IntPtr font, uint color, int left, int top, int right, int height)

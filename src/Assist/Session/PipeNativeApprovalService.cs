@@ -88,8 +88,7 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             BrandName = sanitizedBrand,
             RepDisplayName = sanitizedRepName,
             RepId = sanitizedRepId,
-            PcProofWording = ServiceText.Get("assist.pcProofSelfReported"),
-            ScopeSummary = ServiceText.Get("assist.identityScope"),
+            ScopeSummary = ServiceText.Get("assist.identityScope", sanitizedRepId),
             ExtensionMinutes = 0,
             TimeoutSeconds = request.TimeoutSeconds,
         };
@@ -152,8 +151,7 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             BrandName = sanitizedBrand,
             RepDisplayName = sanitizedRepName,
             RepId = sanitizedRepId,
-            PcProofWording = ServiceText.Get("assist.pcProofSelfReported"),
-            ScopeSummary = ServiceText.Get("assist.extensionScope", request.ExtensionMinutes),
+            ScopeSummary = ServiceText.Get("assist.identityScope", sanitizedRepId),
             ExtensionMinutes = request.ExtensionMinutes,
             TimeoutSeconds = request.TimeoutSeconds,
         };

@@ -39,7 +39,6 @@ public sealed class AssistNativeApprovalAndMonitorTests
             BrandName = "iBUYPOWER",
             RepDisplayName = "Jane D.",
             RepId = "rep-42",
-            PcProofWording = ServiceText.For("en", "assist.pcProofSelfReported"),
             ScopeSummary = ServiceText.For("en", "assist.identityScope"),
             ExtensionMinutes = 0,
             TimeoutSeconds = 60,
@@ -55,7 +54,7 @@ public sealed class AssistNativeApprovalAndMonitorTests
         var showPayloadBack = JsonSerializer.Deserialize(showBack.Payload!.Value, AppJsonContext.Default.AssistShowPromptPayload)!;
         Assert.Equal(show.ApprovalId, showPayloadBack.ApprovalId);
         Assert.Equal(show.BrandName, showPayloadBack.BrandName);
-        Assert.Equal(show.PcProofWording, showPayloadBack.PcProofWording);
+        Assert.Equal(show.ScopeSummary, showPayloadBack.ScopeSummary);
 
         var cancel = new AssistCancelPromptPayload { ApprovalId = show.ApprovalId, Reason = "timeout" };
         var cancelJson = JsonSerializer.SerializeToUtf8Bytes(cancel, AppJsonContext.Default.AssistCancelPromptPayload);
@@ -119,8 +118,7 @@ public sealed class AssistNativeApprovalAndMonitorTests
         Assert.Equal("iBUYPOWER", prompt.BrandName);
         Assert.Equal("Jane D.", prompt.RepDisplayName);
         Assert.Equal("rep-100", prompt.RepId);
-        Assert.False(string.IsNullOrWhiteSpace(prompt.PcProofWording));
-        Assert.False(string.IsNullOrWhiteSpace(prompt.ScopeSummary));
+        Assert.Contains("rep-100", prompt.ScopeSummary, StringComparison.Ordinal);
         Assert.Equal(60, prompt.TimeoutSeconds);
         Assert.Equal(OwnerSessionId, bridge.SentPrompts[0].SessionId);
         Assert.Equal(OwnerSid, bridge.SentPrompts[0].UserSid);

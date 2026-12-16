@@ -31,7 +31,6 @@ public sealed class AssistShowPromptPayload
     public string BrandName { get; set; } = "";
     public string RepDisplayName { get; set; } = "";
     public string RepId { get; set; } = "";
-    public string PcProofWording { get; set; } = "";
     public string ScopeSummary { get; set; } = "";
     public int ExtensionMinutes { get; set; }
     public int TimeoutSeconds { get; set; }
