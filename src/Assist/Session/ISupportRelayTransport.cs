@@ -74,12 +74,22 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
 
     private readonly IBrandDirectoryService _directoryService;
     private readonly IAssistClock _clock;
+    private readonly Func<SocketsHttpHandler>? _handlerFactory;
 
     public WebSocketSupportRelayTransport(IBrandDirectoryService directoryService, IAssistClock? clock = null)
+        : this(directoryService, clock, handlerFactory: null)
+    {
+    }
+
+    internal WebSocketSupportRelayTransport(
+        IBrandDirectoryService directoryService,
+        IAssistClock? clock,
+        Func<SocketsHttpHandler>? handlerFactory)
     {
         ArgumentNullException.ThrowIfNull(directoryService);
         _directoryService = directoryService;
         _clock = clock ?? SystemAssistClock.Instance;
+        _handlerFactory = handlerFactory;
     }
 
     public async Task<ISupportRelayConnection> ConnectHostAsync(
@@ -108,11 +118,9 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
 
         // Disable HTTP redirects (Spec Section 0.2 & 6.1: zero HTTP redirects permitted).
-        var socketsHandler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-        };
+        var socketsHandler = _handlerFactory?.Invoke() ?? new SocketsHttpHandler();
+        socketsHandler.AllowAutoRedirect = false;
+        socketsHandler.ConnectTimeout = TimeSpan.FromSeconds(10);
         var invoker = new System.Net.Http.HttpMessageInvoker(socketsHandler, disposeHandler: true);
 
         try

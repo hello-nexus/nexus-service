@@ -817,20 +817,20 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 case AssistProtocolState.AwaitingIdentityApproval:
                     if (nowMono >= _identityPromptDeadlineMono)
                         termReason = "identity_timeout";
-                    else if (nowMono >= _leaseDeadlineMono)
-                        termReason = "lease_expired";
                     else if (nowMono >= _localMaxSessionMono)
                         termReason = "session_limit_reached";
+                    else if (nowMono >= _leaseDeadlineMono)
+                        termReason = "lease_expired";
                     break;
 
                 case AssistProtocolState.ActiveConnected:
-                    if (nowMono >= _leaseDeadlineMono)
-                    {
-                        termReason = "lease_expired";
-                    }
-                    else if (nowMono >= _localMaxSessionMono)
+                    if (nowMono >= _localMaxSessionMono)
                     {
                         termReason = "session_limit_reached";
+                    }
+                    else if (nowMono >= _leaseDeadlineMono)
+                    {
+                        termReason = "lease_expired";
                     }
                     else if (nowMono >= _idleDeadlineMono)
                     {
@@ -1831,16 +1831,16 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 return;
 
             var nowMono = _clock.MonotonicNowSeconds;
-            if (nowMono >= _leaseDeadlineMono)
+            if (nowMono >= _localMaxSessionMono)
             {
-                terminateReason = "lease_expired";
+                terminateReason = "session_limit_reached";
                 principal = null;
                 generation = 0;
                 dispatchCt = CancellationToken.None;
             }
-            else if (nowMono >= _localMaxSessionMono)
+            else if (nowMono >= _leaseDeadlineMono)
             {
-                terminateReason = "session_limit_reached";
+                terminateReason = "lease_expired";
                 principal = null;
                 generation = 0;
                 dispatchCt = CancellationToken.None;
@@ -2568,10 +2568,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             }
 
             var nowMono = _clock.MonotonicNowSeconds;
-            if (nowMono >= _leaseDeadlineMono)
-                return (false, "lease_expired");
             if (nowMono >= _localMaxSessionMono)
                 return (false, "session_limit_reached");
+            if (nowMono >= _leaseDeadlineMono)
+                return (false, "lease_expired");
             if (nowMono >= _idleDeadlineMono)
                 return (false, "idle_timeout");
 
