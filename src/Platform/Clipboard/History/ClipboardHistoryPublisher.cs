@@ -36,10 +36,37 @@ public sealed class ClipboardHistoryPublisher : IHostedService
         return Task.CompletedTask;
     }
 
+    // Runs on the hub's subscribe path, so it never waits on a helper round trip: a payload that is not
+    // ready yet is broadcast to the topic when it arrives and this subscriber gets no snapshot meanwhile.
     private ReadOnlyMemory<byte>? GetSnapshot()
     {
-        try { return Build(_history.GetAsync().GetAwaiter().GetResult()); }
-        catch { return null; }
+        try
+        {
+            var pending = _history.GetAsync();
+            if (pending.IsCompletedSuccessfully)
+            {
+                return Build(pending.Result);
+            }
+            _ = BroadcastWhenReadyAsync(pending);
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task BroadcastWhenReadyAsync(Task<Models.Clipboard.ClipboardHistoryPayload> pending)
+    {
+        try
+        {
+            var payload = await pending.ConfigureAwait(false);
+            await _hub.BroadcastTopicAsync(PanelTopics.ClipboardHistory, Build(payload)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[clipboard-history] snapshot failed: {ex.GetType().Name}");
+        }
     }
 
     private void OnChanged()
