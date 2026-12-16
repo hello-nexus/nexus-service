@@ -154,6 +154,7 @@ public class LightingDevicesCatalogTests
     [InlineData("Lian Li", "HydroShift II OLED Curved", "0x1CBE", "0xA068")]
     [InlineData("Lian Li", "Strimer Wireless", "-", "-")]
     [InlineData("Lian Li", "LANCOOL 217 INF", "-", "-")]
+    [InlineData("Lian Li", "EDGE Hub ADV", "0x39B0", "0x0101")]
     [InlineData("Asiahorse", "Umbra V1", "0x1A86", "0xFE05")]
     [InlineData("Asiahorse", "Umbra V2", "0x1A86", "0xFE04")]
     [InlineData("Tryx", "Panorama", "0x391A", "0x1011")]

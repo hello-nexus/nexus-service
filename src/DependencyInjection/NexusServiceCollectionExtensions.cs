@@ -299,7 +299,15 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.CorsairPsuCoolingProvider.IsCorsairPsuId, sp.GetRequiredService<Nexus.Service.Cooling.CorsairPsuCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
-                Nexus.Service.Cooling.CommanderCoreCoolingProvider.IsCommanderCoreId, sp.GetRequiredService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>())));
+                Nexus.Service.Cooling.CommanderCoreCoolingProvider.IsCommanderCoreId, sp.GetRequiredService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.LianLiEdgeHubAdvCoolingProvider.IsEdgeHubAdvId, sp.GetRequiredService<Nexus.Service.Cooling.LianLiEdgeHubAdvCoolingProvider>())));
+        services.AddSingleton<Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvHub>(sp =>
+            new Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvHub(
+                sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>(),
+                sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>()));
+        services.AddSingleton<Nexus.Service.Cooling.LianLiEdgeHubAdvCoolingProvider>();
+        services.AddHostedService<Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvWorker>();
         services.AddSingleton<Nexus.Service.Cooling.CorsairPsuCoolingProvider>(sp =>
         {
             var lhm = sp.GetService<LhmComputer>();

@@ -287,6 +287,7 @@ public static class LightingDevicesCatalog
         Native("Lian Li", "SL-LCD",                 "light",    "0x1CBE", "0x0005", screen: true),
         Native("Lian Li", "TL-LCD",                 "light",    "0x1CBE", "0x0006", screen: true),
         Native("Lian Li", "Uni Fan TL LCD",         "light",    "0x04FC", "0x7393", screen: true),
+        Native("Lian Li", "EDGE Hub ADV",           "controller", "0x39B0", "0x0101", screen: false, rgb: false),
 
         // Asiahorse - VID/PIDs from src/Peripherals/AsiahorseUmbra/UmbraProtocol.cs.
         Native("Asiahorse", "Umbra V1",             "fan",      "0x1A86", "0xFE05"),
