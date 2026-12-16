@@ -304,6 +304,34 @@ public static class ServiceLog
         }
     }
 
+    /// <summary>
+    /// Marks an identity-bearing value (game, process, app, url, user, path) at the log source (PLAN Section 11 R1).
+    /// On-disk logs stay readable; local user-saved bundles unwrap the marker verbatim; Remote Assist session
+    /// downloads replace the entire marked span (including spaces and multi-line values) with &lt;redacted-kind&gt;.
+    /// </summary>
+    public static string Redactable(string kind, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+        var cleanKind = string.IsNullOrWhiteSpace(kind) ? "value" : kind.Trim().ToLowerInvariant();
+        var cleanValue = value.Replace('«', '<').Replace('»', '>');
+        return $"«r1:{cleanKind}|{cleanValue}»";
+    }
+
+    /// <summary>
+    /// Formats an exception on an identity-bearing log line so local bundles retain the full message
+    /// while Remote Assist session downloads reduce it to exception type and HResult only (PLAN Section 11 R1).
+    /// </summary>
+    public static string RedactableException(Exception ex)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        var msg = ex.Message;
+        if (string.IsNullOrEmpty(msg))
+            return $"{ex.GetType().Name} (0x{ex.HResult:X8})";
+        var cleanMsg = msg.Replace('«', '<').Replace('»', '>');
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): «r1:detail|{cleanMsg}»";
+    }
+
     // Resolves the log writer through ServiceLog on each write rather than
     // capturing it, so a reset that closes the log cannot strand this writer
     // holding a disposed one.

@@ -129,69 +129,35 @@ public sealed partial class BundleRedactor
         }
         // Account names this machine never reported still sit under a user directory.
         text = Telemetry.ErrorReporter.RedactUserPaths(text);
-        if (_stripSessionAppNames)
-        {
-            text = StripSupportSessionLogIdentities(text);
-        }
-        return text;
+        return ApplyRedactableMarkers(text, redact: _stripSessionAppNames);
     }
 
     /// <summary>
-    /// Strips non-crash app names, process names, game names, browser URLs/paths, and console-user
-    /// display names logged into service/helper text files during Remote Assist session downloads
-    /// only (PLAN Section 11 R1). Crash entries in diagnostics/incidents.json are unaffected.
+    /// Processes source-level ServiceLog.Redactable / ServiceLog.RedactableException markers
+    /// (PLAN Section 11 R1). On Remote Assist session downloads (redact: true), replaces every
+    /// «r1:kind|value» span (including spaces and multi-line values) with &lt;redacted-kind&gt; and
+    /// strips : «r1:detail|...» so exceptions retain only type and HResult. On local user-saved
+    /// bundles (redact: false), unwraps every marker to its original value verbatim.
     /// </summary>
-    internal static string StripSupportSessionLogIdentities(string text)
+    internal static string ApplyRedactableMarkers(string text, bool redact)
     {
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text) || text.IndexOf('«') < 0)
             return text;
 
-        text = GameReportSavedRegex().Replace(text, "$1<redacted-game>$3");
-        text = ProcessMonitorMetaRegex().Replace(text, "$1<redacted-process>$3");
-        text = ProcessActionsKillRegex().Replace(text, "$1<redacted-process>");
-        text = ProcessInfoResolveRegex().Replace(text, "$1<redacted-process>$3");
-        text = MediaPusherSessionRegex().Replace(text, "$1<redacted-app>$3");
-        text = MediaSeekFailedRegex().Replace(text, "$1<redacted-app>$3");
-        text = MediaLinuxPlayerRegex().Replace(text, "$1<redacted-app>$3");
-        text = MediaLinuxSeekRegex().Replace(text, "$1<redacted-app>$3");
-        text = MediaMacSeekRegex().Replace(text, "$1<redacted-app>$3");
-        text = LinuxBrowserOpenedRegex().Replace(text, "$1<redacted-url>$3<redacted-app>");
-        text = ProfileConsoleUserChangedRegex().Replace(text, "$1<user>$3");
-        return text;
+        if (redact)
+        {
+            return RedactableMarkerSessionRegex().Replace(text, m =>
+                m.Groups[1].Success ? $"<redacted-{m.Groups[1].Value}>" : string.Empty);
+        }
+
+        return RedactableMarkerUnwrapRegex().Replace(text, "$2");
     }
 
-    [GeneratedRegex(@"(\[game-reports\] saved )(.+?)( \(\d+ s\))", RegexOptions.CultureInvariant)]
-    private static partial Regex GameReportSavedRegex();
+    [GeneratedRegex(@"(?:: )?«r1:detail\|[^»]*»|«r1:([a-z0-9_-]+)\|([^»]*)»", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex RedactableMarkerSessionRegex();
 
-    [GeneratedRegex(@"(\[process-monitor\] meta resolve failed for )([^:\r\n]+)(:)", RegexOptions.CultureInvariant)]
-    private static partial Regex ProcessMonitorMetaRegex();
-
-    [GeneratedRegex(@"(\[process-actions\] kill requested name=)(\S+)", RegexOptions.CultureInvariant)]
-    private static partial Regex ProcessActionsKillRegex();
-
-    [GeneratedRegex(@"(\[process-info\] resolve failed for )([^:\r\n]+)(:)", RegexOptions.CultureInvariant)]
-    private static partial Regex ProcessInfoResolveRegex();
-
-    [GeneratedRegex(@"(\[media-pusher\] session )(.+?)( skipped:)", RegexOptions.CultureInvariant)]
-    private static partial Regex MediaPusherSessionRegex();
-
-    [GeneratedRegex(@"(\[media\] seek on )(.+?)( failed:)", RegexOptions.CultureInvariant)]
-    private static partial Regex MediaSeekFailedRegex();
-
-    [GeneratedRegex(@"(\[media-linux\] player )(.+?)( skipped:)", RegexOptions.CultureInvariant)]
-    private static partial Regex MediaLinuxPlayerRegex();
-
-    [GeneratedRegex(@"(\[media-linux\] Seek on )(.+?)( skipped:)", RegexOptions.CultureInvariant)]
-    private static partial Regex MediaLinuxSeekRegex();
-
-    [GeneratedRegex(@"(\[media-mac\] seek on )(.+?)( was not accepted)", RegexOptions.CultureInvariant)]
-    private static partial Regex MediaMacSeekRegex();
-
-    [GeneratedRegex(@"(\[browser\] opened )(\S+)( via )([^\r\n]+)", RegexOptions.CultureInvariant)]
-    private static partial Regex LinuxBrowserOpenedRegex();
-
-    [GeneratedRegex(@"(\[profiles\] console user changed to )(.+?)( \(admin=)", RegexOptions.CultureInvariant)]
-    private static partial Regex ProfileConsoleUserChangedRegex();
+    [GeneratedRegex(@"«r1:([a-z0-9_-]+)\|([^»]*)»", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex RedactableMarkerUnwrapRegex();
 
     // A path segment ends at any character that cannot be part of a name or the end; a machine name is a whole token, so letters, digits, '-' and '_' on either side keep it.
     private static string ReplaceBounded(string text, string needle, string replacement, bool pathSegment)

@@ -142,7 +142,7 @@ public sealed class AssistChunkedExportTests
             host.Principal,
             leaseMaxBytes: SupportHttpDispatcher.MaxDiagnosticsReportBytes,
             sendFrameAsync: (f, _) => { passFrames.Add(f); return Task.FromResult(true); },
-            onExportStarted: null,
+            onExportStartAsync: null,
             chunkRawByteLimit: 196_512,
             envelopeByteLimit: exactChunkFrameLen,
             ct: CancellationToken.None);
@@ -157,7 +157,7 @@ public sealed class AssistChunkedExportTests
             host.Principal,
             leaseMaxBytes: SupportHttpDispatcher.MaxDiagnosticsReportBytes,
             sendFrameAsync: (f, _) => { failFrames.Add(f); return Task.FromResult(true); },
-            onExportStarted: null,
+            onExportStartAsync: null,
             chunkRawByteLimit: 196_512,
             envelopeByteLimit: exactChunkFrameLen - 1,
             ct: CancellationToken.None);
@@ -426,14 +426,22 @@ public sealed class AssistChunkedExportTests
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bundleBytes)), completed1.Sha256Digest);
         Assert.NotNull(completed1.CompletedAtUtcMs);
 
-        // Verify durable checkpointed Download audit entry (kind, export_id, total_bytes, sha256; no content)
+        // Verify durable checkpointed Download audit entries: status=started flushed before export_start, then status=completed (Spec 7.5)
         var receipt = env.AuditStore.LoadSession(localSessionId);
         Assert.NotNull(receipt);
         var downloadEntries = receipt!.Entries.Where(e => e.EventType == AuditEventTypes.Download).ToList();
-        Assert.Single(downloadEntries);
-        var dlEntry = downloadEntries[0];
-        Assert.Equal(AuditRouteClasses.View, dlEntry.RouteClass);
-        Assert.Equal(200, dlEntry.ResultCode);
+        Assert.Equal(2, downloadEntries.Count);
+        var startEntry = downloadEntries[0];
+        var dlEntry = downloadEntries[1];
+        Assert.Contains("status=started", startEntry.RedactedSummary);
+        Assert.Contains($"export_id={completed1.ExportId}", startEntry.RedactedSummary);
+        Assert.Contains($"total_bytes={bundleBytes.LongLength}", startEntry.RedactedSummary);
+        Assert.Contains($"sha256={completed1.Sha256Digest}", startEntry.RedactedSummary);
+        Assert.Contains(receipt.Checkpoints, cp => cp.EventSeq == startEntry.EventSeq && cp.EventType == AuditEventTypes.Download);
+
+        Assert.Equal(AuditRouteClasses.None, dlEntry.RouteClass);
+        Assert.Equal(0, dlEntry.ResultCode);
+        Assert.Contains("status=completed", dlEntry.RedactedSummary);
         Assert.Contains("kind=support_bundle", dlEntry.RedactedSummary);
         Assert.Contains($"export_id={completed1.ExportId}", dlEntry.RedactedSummary);
         Assert.Contains($"total_bytes={bundleBytes.LongLength}", dlEntry.RedactedSummary);
@@ -518,10 +526,12 @@ public sealed class AssistChunkedExportTests
 
         await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
 
-        // Verify no Download completion audit entry was written (no partial success)
+        // Verify no status=completed Download entry was written (status=started + status=aborted only, no partial success)
         var receipt = env.AuditStore.LoadSession(localSessionId);
         Assert.NotNull(receipt);
-        Assert.DoesNotContain(receipt!.Entries, e => e.EventType == AuditEventTypes.Download);
+        var dlEntries = receipt!.Entries.Where(e => e.EventType == AuditEventTypes.Download).ToList();
+        Assert.Contains(dlEntries, e => e.RedactedSummary.Contains("status=started", StringComparison.Ordinal));
+        Assert.DoesNotContain(dlEntries, e => e.RedactedSummary.Contains("status=completed", StringComparison.Ordinal));
         Assert.Null(env.Coordinator.GetHostStatusSnapshot().ActiveExport);
         Assert.Null(env.Coordinator.GetHostStatusSnapshot().CompletedExports);
     }
@@ -565,15 +575,383 @@ public sealed class AssistChunkedExportTests
 
         await firstChunkSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // Push signed revocation notice from relay mid-export
+        // Push signed revocation notice from relay mid-export and wait for host to enter Ended before unblocking writer
         var revokeNotice = env.Api.MintRevocationNotice(sessionId, "rep_suspended", env.Clock.UtcNowUnixSeconds);
         await env.Relay.PushRevocationToHostAsync(sessionId, revokeNotice);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
         secondFrameGate.TrySetResult();
 
+        var receipt = env.AuditStore.LoadSession(localSessionId);
+        Assert.NotNull(receipt);
+        var dlEntries = receipt!.Entries.Where(e => e.EventType == AuditEventTypes.Download).ToList();
+        Assert.Contains(dlEntries, e => e.RedactedSummary.Contains("status=started", StringComparison.Ordinal));
+        Assert.DoesNotContain(dlEntries, e => e.RedactedSummary.Contains("status=completed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task H1_EndSessionBetweenLastChunkAndCompletionAudit_WaitsForAuditAppendBeforeFinalizeSession()
+    {
+        byte[] bundleBytes = CreateDeterministicBytes(4096);
+        var enteredAuditHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAuditHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                .LocalhostOnly()
+                .SupportView();
+        });
+        env.Coordinator.OnBeforeExportCompletionAuditForTest = async () =>
+        {
+            enteredAuditHook.TrySetResult();
+            await releaseAuditHook.Task;
+        };
+
+        var (console, localSessionId, _) = await EstablishActiveSessionAsync(env);
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+        {
+            Id = 1,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+
+        // Console receives 100% of the export
+        var startRaw = await console.ReadNextSealedBytesAsync();
+        var chunk0Raw = await console.ReadNextSealedBytesAsync();
+        Assert.Equal(bundleBytes, VerifyWithWebReceiverRules(new[] { startRaw, chunk0Raw }, "support_bundle", SupportHttpDispatcher.MaxSupportBundleBytes));
+
+        // Pause export right between last chunk and completion audit append, then customer ends session
+        await enteredAuditHook.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var endTask = env.Coordinator.EndSessionByCustomerAsync();
+        await Task.Delay(50); // Give TerminateSessionAsync time to reach the export audit barrier
+        releaseAuditHook.TrySetResult();
+        await endTask;
+
+        // Finalized receipt MUST contain both status=started and status=completed before session_end
+        var receipt = env.AuditStore.LoadSession(localSessionId);
+        Assert.NotNull(receipt);
+        Assert.True(receipt!.IsClosed);
+        var verify = AuditChainVerifier.VerifyChain(
+            receipt.Entries,
+            receipt.Checkpoints,
+            env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true,
+            requireTerminalEvent: true);
+        Assert.True(verify.IsValid, verify.Error);
+        var dlEntries = receipt.Entries.Where(e => e.EventType == AuditEventTypes.Download).ToList();
+        Assert.Equal(2, dlEntries.Count);
+        Assert.Contains("status=started", dlEntries[0].RedactedSummary);
+        Assert.Contains("status=completed", dlEntries[1].RedactedSummary);
+    }
+
+    [Fact]
+    public async Task H1_AuditFlushFailureBeforeExportStart_SendsNothing_AndEndsSession()
+    {
+        byte[] bundleBytes = CreateDeterministicBytes(4096);
+        int hostFramesAfterExport = 0;
+        bool exportRequested = false;
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+            auditStoreFactory: (kp, root) => new FailingDownloadAuditStore(new LocalAuditChainStore(kp, protectedDataRoot: root)),
+            mapExtraRoutes: app =>
+            {
+                app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                    .LocalhostOnly()
+                    .SupportView();
+            });
+        env.Relay.OnHostRestSendAsync = () =>
+        {
+            if (Volatile.Read(ref exportRequested))
+                Interlocked.Increment(ref hostFramesAfterExport);
+            return Task.CompletedTask;
+        };
+
+        var (console, localSessionId, _) = await EstablishActiveSessionAsync(env);
+        Volatile.Write(ref exportRequested, true);
+
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+        {
+            Id = 1,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+
         await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+        // Only possible frame sent is terminal session_end(audit_flush_failed); NEVER export_start or export_chunk
+        var endDoc = await console.ReadNextSealedJsonAsync();
+        Assert.Equal("session_end", endDoc.RootElement.GetProperty("t").GetString());
+        Assert.Equal("audit_flush_failed", endDoc.RootElement.GetProperty("reason").GetString());
+
         var receipt = env.AuditStore.LoadSession(localSessionId);
         Assert.NotNull(receipt);
         Assert.DoesNotContain(receipt!.Entries, e => e.EventType == AuditEventTypes.Download);
+    }
+
+    [Fact]
+    public async Task M1_MidExport_RevokedApiKid_And_LivenessDeadline_AbortCleanly()
+    {
+        // Part 1: Revoked K_api kid mid-export aborts and ends session
+        byte[] bundleBytes = CreateDeterministicBytes(SupportHttpDispatcher.MaxExportChunkRawBytes * 3);
+        var chunkGate1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chunk0Sent1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int sent1 = 0;
+        bool started1 = false;
+
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                .LocalhostOnly()
+                .SupportView();
+        }))
+        {
+            env.Relay.OnHostRestSendAsync = async () =>
+            {
+                if (!Volatile.Read(ref started1)) return;
+                if (Interlocked.Increment(ref sent1) == 2)
+                {
+                    chunk0Sent1.TrySetResult();
+                    await chunkGate1.Task;
+                }
+            };
+            var (console, localSessionId, _) = await EstablishActiveSessionAsync(env);
+            Volatile.Write(ref started1, true);
+
+            await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+            {
+                Id = 1,
+                Method = "GET",
+                Path = "/diagnostics/support-bundle/download",
+            }));
+            await chunk0Sent1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Publish directory v2 revoking api-1 (without calling EvaluateDirectoryPolicyAsync yet, testing SendExportFrameGatedAsync directly)
+            env.ApplyDirectoryUpdate(version: 2, revokedApiKids: ["api-1"]);
+            chunkGate1.TrySetResult();
+
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            var receipt = env.AuditStore.LoadSession(localSessionId);
+            Assert.NotNull(receipt);
+            Assert.DoesNotContain(receipt!.Entries, e => e.EventType == AuditEventTypes.Download && e.RedactedSummary.Contains("status=completed", StringComparison.Ordinal));
+        }
+
+        // Part 2: Liveness deadline elapsed mid-export (while lease/idle/session remain valid) freezes session and aborts export
+        var chunkGate2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chunk0Sent2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int sent2 = 0;
+        bool started2 = false;
+
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                .LocalhostOnly()
+                .SupportView();
+        }))
+        {
+            env.Relay.OnHostRestSendAsync = async () =>
+            {
+                if (!Volatile.Read(ref started2)) return;
+                if (Interlocked.Increment(ref sent2) == 2)
+                {
+                    chunk0Sent2.TrySetResult();
+                    await chunkGate2.Task;
+                }
+            };
+            var (console, localSessionId, _) = await EstablishActiveSessionAsync(env);
+            Volatile.Write(ref started2, true);
+
+            await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+            {
+                Id = 1,
+                Method = "GET",
+                Path = "/diagnostics/support-bundle/download",
+            }));
+            await chunk0Sent2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Advance 35s: past 30s liveness deadline, but well within 180s lease and 600s idle timeout
+            env.Clock.AdvanceSeconds(35);
+            chunkGate2.TrySetResult();
+
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+            Assert.Null(env.Coordinator.GetHostStatusSnapshot().ActiveExport);
+            var receipt = env.AuditStore.LoadSession(localSessionId);
+            Assert.NotNull(receipt);
+            Assert.DoesNotContain(receipt!.Entries, e => e.EventType == AuditEventTypes.Download && e.RedactedSummary.Contains("status=completed", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task Section7_FreezeAndResumeMidExport_AbortsExport_ReleasesSlot_AndPreservesR4Quota()
+    {
+        byte[] bundleBytes = CreateDeterministicBytes(SupportHttpDispatcher.MaxExportChunkRawBytes * 2);
+        var chunkGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chunk0Sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int sent = 0;
+        bool pauseFirstExport = true;
+        bool started = false;
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                .LocalhostOnly()
+                .SupportView();
+        });
+        env.Relay.OnHostRestSendAsync = async () =>
+        {
+            if (!Volatile.Read(ref started) || !Volatile.Read(ref pauseFirstExport))
+                return;
+            if (Interlocked.Increment(ref sent) == 2)
+            {
+                chunk0Sent.TrySetResult();
+                await chunkGate.Task;
+            }
+        };
+
+        var (console, localSessionId, _) = await EstablishActiveSessionAsync(env);
+        Volatile.Write(ref started, true);
+
+        // Export #1 starts (consumes 1 of 2 bundle quota units on export_start), then relay drops mid-export
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+        {
+            Id = 1,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+        await chunk0Sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await env.Relay.CloseRestHostFromRelayAsync(env.Api.LastRidRest!);
+        chunkGate.TrySetResult();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        Assert.Null(env.Coordinator.GetHostStatusSnapshot().ActiveExport);
+
+        // Resume into epoch 1 once host has reconnected on rid_rest
+        Volatile.Write(ref pauseFirstExport, false);
+        await WaitUntilAsync(() => env.Relay.HostConnectAttempts >= 2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+        await console.ReconnectRestAsync(env.Relay);
+        await console.CompleteResumptionAsync(epoch: 1);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+        using var postResumeLiveness = await console.ReadNextSealedJsonAsync();
+        Assert.Equal("liveness_challenge", postResumeLiveness.RootElement.GetProperty("t").GetString());
+
+        // Export #2 succeeds after resumption (slot was released; quota now 2/2)
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+        {
+            Id = 2,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+        var s2 = await console.ReadNextSealedBytesAsync();
+        var c20 = await console.ReadNextSealedBytesAsync();
+        var c21 = await console.ReadNextSealedBytesAsync();
+        Assert.Equal(bundleBytes, VerifyWithWebReceiverRules(new[] { s2, c20, c21 }, "support_bundle", SupportHttpDispatcher.MaxSupportBundleBytes));
+
+        // Export #3 MUST be refused with 429 download_cap_exceeded (resumption did NOT reset R4 quota)
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
+        {
+            Id = 3,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+        var refused = await console.ReadNextSealedJsonAsync();
+        Assert.Equal(429, refused.RootElement.GetProperty("status").GetInt32());
+        Assert.Contains("download_cap_exceeded", refused.RootElement.GetProperty("body").GetString());
+    }
+
+    [Fact]
+    public async Task Section7_HardCaps_WorstCasePlusBase64_Non2xxError_AndStatusRouteJson()
+    {
+        bool failHandler = true;
+        bool oversizeReport = false;
+        byte[] plusDensePayload = new byte[SupportHttpDispatcher.MaxExportChunkRawBytes];
+        Array.Fill(plusDensePayload, (byte)0xFB); // 0xFB repeated -> 100% '+' in standard Base64
+
+        await using var host = await ExportDispatcherHost.CreateAsync(app =>
+        {
+            app.MapGet("/diagnostics/report.pdf", () =>
+            {
+                if (failHandler)
+                    return Results.Problem("boom", statusCode: StatusCodes.Status500InternalServerError);
+                if (oversizeReport)
+                    return Results.Bytes(new byte[SupportHttpDispatcher.MaxDiagnosticsReportBytes + 1], "application/pdf");
+                return Results.Bytes(plusDensePayload, "application/pdf");
+            }).LocalhostOnly().SupportView();
+        });
+
+        // 1. Non-2xx handler error before export_start -> bounded 500, slot released, 0 quota consumed
+        var errFrames = new List<byte[]>();
+        var errOut = await host.Dispatcher.DispatchChunkedExportAsync(
+            new RelayHttpRequest { Id = 1, Method = "GET", Path = "/diagnostics/report.pdf" },
+            host.Principal,
+            leaseMaxBytes: 100L * 1024 * 1024,
+            sendFrameAsync: (f, _) => { errFrames.Add(f); return Task.FromResult(true); });
+        Assert.Equal(SupportExportOutcomeStatus.RejectedBeforeStart, errOut.Status);
+        Assert.Empty(errFrames);
+        Assert.Equal(500, errOut.ErrorResponse!.Response.Status);
+
+        // 2. Hard 16 MiB report cap enforced even when leaseMaxBytes is 100 MiB (slot released, 0 quota consumed)
+        failHandler = false;
+        oversizeReport = true;
+        var capFrames = new List<byte[]>();
+        var capOut = await host.Dispatcher.DispatchChunkedExportAsync(
+            new RelayHttpRequest { Id = 2, Method = "GET", Path = "/diagnostics/report.pdf" },
+            host.Principal,
+            leaseMaxBytes: 100L * 1024 * 1024,
+            sendFrameAsync: (f, _) => { capFrames.Add(f); return Task.FromResult(true); });
+        Assert.Equal(SupportExportOutcomeStatus.RejectedBeforeStart, capOut.Status);
+        Assert.Empty(capFrames);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, capOut.ErrorResponse!.Response.Status);
+        Assert.Equal("{\"error\":\"export_too_large\"}", capOut.ErrorResponse.Response.Body);
+
+        // 3. Worst-case '+'-dense Base64 (184,320 bytes of 0xFB) stays strictly <= 262,116 bytes and decodes cleanly
+        oversizeReport = false;
+        var denseFrames = new List<byte[]>();
+        var denseOut = await host.Dispatcher.DispatchChunkedExportAsync(
+            new RelayHttpRequest { Id = 3, Method = "GET", Path = "/diagnostics/report.pdf" },
+            host.Principal,
+            leaseMaxBytes: 100L * 1024 * 1024,
+            sendFrameAsync: (f, _) => { denseFrames.Add(f); return Task.FromResult(true); });
+        Assert.Equal(SupportExportOutcomeStatus.Completed, denseOut.Status);
+        Assert.Equal(2, denseFrames.Count);
+        Assert.True(denseFrames[1].Length <= SupportHttpDispatcher.MaxPlaintextFrameBytes);
+        Assert.Equal(plusDensePayload, VerifyWithWebReceiverRules(denseFrames, "diagnostics_report", 100L * 1024 * 1024));
+
+        // 4. Max-value export_start envelope size is well within 262,116 bytes
+        var maxStart = AssistControlMessages.SerializeExportStart(
+            Guid.NewGuid().ToString("D"),
+            "diagnostics_report",
+            long.MaxValue,
+            uint.MaxValue,
+            new string('f', 64));
+        Assert.True(maxStart.Length <= SupportHttpDispatcher.MaxPlaintextFrameBytes);
+
+        // 5. GET /assist/status DTO AOT JSON serialization includes activeExport and completedExports
+        var exportId = Guid.NewGuid().ToString("D");
+        var statusDto = new AssistStatusResponse(
+            State: "active_connected",
+            LocalSessionId: Guid.NewGuid().ToString("D"),
+            SessionId: Guid.NewGuid().ToString("D"),
+            BrandId: "ibuypower",
+            BrandName: "iBUYPOWER",
+            DisplayCode: null,
+            OfferRemainingSeconds: 0,
+            RepDisplayName: "Jane D.",
+            RepId: "rep-1",
+            ElapsedSeconds: 42,
+            RemainingSessionSeconds: 3558,
+            Mode: "view_only",
+            CanExtend: true,
+            Extended: false,
+            ActiveExport: new AssistExportActivityDto(exportId, "support_bundle", "in_progress", 12345, new string('a', 64), 1000, null),
+            CompletedExports: new List<AssistExportActivityDto>
+            {
+                new(exportId, "diagnostics_report", "completed", 4096, new string('b', 64), 900, 950),
+            });
+        var json = JsonSerializer.Serialize(statusDto, AssistRouteJsonContext.Default.AssistStatusResponse);
+        using var parsed = JsonDocument.Parse(json);
+        Assert.Equal("in_progress", parsed.RootElement.GetProperty("activeExport").GetProperty("status").GetString());
+        Assert.Equal("support_bundle", parsed.RootElement.GetProperty("activeExport").GetProperty("kind").GetString());
+        Assert.Equal("completed", parsed.RootElement.GetProperty("completedExports")[0].GetProperty("status").GetString());
+        Assert.Equal(4096, parsed.RootElement.GetProperty("completedExports")[0].GetProperty("totalBytes").GetInt64());
     }
 
     private static async Task<(AssistSessionEndToEndTests.TestAssistConsole Console, string LocalSessionId, string SessionId)> EstablishActiveSessionAsync(
@@ -617,21 +995,30 @@ public sealed class AssistChunkedExportTests
         {
             var now = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);
             var serviceLogPath = Path.Combine(tmpDir, "nexus-service.log");
+            var exWithLeak = new UnauthorizedAccessException("Access to 'EldenRing.json' for org.mpris.MediaPlayer2.spotify denied");
             var logLines = string.Join('\n', new[]
             {
-                "2026-12-16T11:55:00Z INFO [game-reports] saved Elden Ring Nightreign (342 s)",
-                "2026-12-16T11:55:01Z WARN [process-monitor] meta resolve failed for SecretTaxApp.exe: access denied",
-                "2026-12-16T11:55:02Z INFO [process-actions] kill requested name=PrivateBankingApp.exe killed=1 failed=0",
-                "2026-12-16T11:55:03Z WARN [process-info] resolve failed for MyPasswordVault.exe: locked",
-                "2026-12-16T11:55:04Z WARN [media-pusher] session Spotify.exe skipped: timeout",
-                "2026-12-16T11:55:05Z WARN [media] seek on TidalPlayer failed: unsupported",
-                "2026-12-16T11:55:06Z WARN [media-linux] player vlc.instance123 skipped: dbus error",
-                "2026-12-16T11:55:07Z WARN [media-linux] Seek on firefox.instance9 skipped: mpris:trackid is not an object path",
-                "2026-12-16T11:55:08Z WARN [media-mac] seek on AppleMusic was not accepted",
-                "2026-12-16T11:55:09Z INFO [browser] opened https://private.example.com/doc via /usr/bin/brave-browser",
-                "2026-12-16T11:55:10Z INFO [profiles] console user changed to Jane Doe (admin=False)",
+                $"2026-12-16T11:55:00Z INFO [game-reports] saved {Nexus.Service.Platform.ServiceLog.Redactable("game", "Elden Ring Nightreign")} (342 s)",
+                $"2026-12-16T11:55:01Z WARN [game-reports] save failed: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:02Z WARN [process-monitor] meta resolve failed for {Nexus.Service.Platform.ServiceLog.Redactable("process", "Secret Tax App.exe")}: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:03Z INFO [process-actions] kill requested name={Nexus.Service.Platform.ServiceLog.Redactable("process", "League of Legends.exe")} killed=1 failed=0",
+                $"2026-12-16T11:55:04Z WARN [process-info] resolve failed for {Nexus.Service.Platform.ServiceLog.Redactable("process", "My Password Vault.exe")}: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:05Z WARN [media-pusher] session {Nexus.Service.Platform.ServiceLog.Redactable("app", "Spotify.exe")} skipped: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:06Z WARN [media] seek on {Nexus.Service.Platform.ServiceLog.Redactable("app", "TidalPlayer")} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:07Z WARN [media-linux] Control Play on {Nexus.Service.Platform.ServiceLog.Redactable("app", "org.mpris.MediaPlayer2.vlc")} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:08Z WARN [media-linux] GetAlbumArt for {Nexus.Service.Platform.ServiceLog.Redactable("app", "org.mpris.MediaPlayer2.rhythmbox")} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:09Z WARN [media-linux] Seek on {Nexus.Service.Platform.ServiceLog.Redactable("app", "org.mpris.MediaPlayer2.firefox")} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:10Z INFO [browser] opened {Nexus.Service.Platform.ServiceLog.Redactable("url", "https://private.example.com/doc")} via {Nexus.Service.Platform.ServiceLog.Redactable("app", "/usr/bin/brave-browser")}",
+                $"2026-12-16T11:55:11Z WARN [browser] {Nexus.Service.Platform.ServiceLog.Redactable("app", "/usr/bin/chromium")} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(exWithLeak)}",
+                $"2026-12-16T11:55:12Z WARN [browser] no browser launcher found for {Nexus.Service.Platform.ServiceLog.Redactable("url", "https://bank.example.com/acct")}",
+                $"2026-12-16T11:55:13Z INFO [profiles] console user changed to {Nexus.Service.Platform.ServiceLog.Redactable("user", "Jane Doe")} (admin=False)",
             });
             File.WriteAllText(serviceLogPath, logLines);
+
+            // Also test multi-line and delimiter-injection values directly through BundleRedactor
+            var multiLineSample = $"[test] {Nexus.Service.Platform.ServiceLog.Redactable("game", "Multi\nLine»Game")}";
+            Assert.Equal("[test] <redacted-game>", BundleRedactor.ApplyRedactableMarkers(multiLineSample, redact: true));
+            Assert.Equal("[test] Multi\nLine>Game", BundleRedactor.ApplyRedactableMarkers(multiLineSample, redact: false));
 
             var incidents = new IncidentsResponse
             {
@@ -646,7 +1033,7 @@ public sealed class AssistChunkedExportTests
                 },
             };
 
-            // 1. Session download (IsSupportSession = true) -> strips all 11 non-crash sources, keeps crash entry
+            // 1. Session download (IsSupportSession = true) -> strips all marked values and reduces exception details to type + HResult
             var sessionZip = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
             {
                 LogsDirectory = tmpDir,
@@ -658,22 +1045,27 @@ public sealed class AssistChunkedExportTests
             var sessionIncidents = ReadZipEntry(sessionZip, "diagnostics/incidents.json");
 
             Assert.DoesNotContain("Elden Ring Nightreign", sessionLog);
-            Assert.Contains("[game-reports] saved <redacted-game> (342 s)", sessionLog);
-            Assert.DoesNotContain("SecretTaxApp.exe", sessionLog);
-            Assert.DoesNotContain("PrivateBankingApp.exe", sessionLog);
-            Assert.DoesNotContain("MyPasswordVault.exe", sessionLog);
+            Assert.DoesNotContain("EldenRing.json", sessionLog);
+            Assert.DoesNotContain("Secret Tax App.exe", sessionLog);
+            Assert.DoesNotContain("League of Legends.exe", sessionLog);
+            Assert.DoesNotContain("of Legends.exe", sessionLog);
+            Assert.DoesNotContain("My Password Vault.exe", sessionLog);
             Assert.DoesNotContain("Spotify.exe", sessionLog);
             Assert.DoesNotContain("TidalPlayer", sessionLog);
-            Assert.DoesNotContain("vlc.instance123", sessionLog);
-            Assert.DoesNotContain("firefox.instance9", sessionLog);
-            Assert.DoesNotContain("AppleMusic", sessionLog);
+            Assert.DoesNotContain("org.mpris.MediaPlayer2", sessionLog);
             Assert.DoesNotContain("private.example.com", sessionLog);
+            Assert.DoesNotContain("bank.example.com", sessionLog);
             Assert.DoesNotContain("brave-browser", sessionLog);
+            Assert.DoesNotContain("chromium", sessionLog);
             Assert.DoesNotContain("Jane Doe", sessionLog);
-            Assert.Contains("[profiles] console user changed to <user> (admin=False)", sessionLog);
+            Assert.DoesNotContain("«r1:", sessionLog);
+            Assert.Contains("[game-reports] saved <redacted-game> (342 s)", sessionLog);
+            Assert.Contains("[process-actions] kill requested name=<redacted-process> killed=1 failed=0", sessionLog);
+            Assert.Contains("UnauthorizedAccessException (0x", sessionLog);
+            Assert.Contains("[profiles] console user changed to <redacted-user> (admin=False)", sessionLog);
             Assert.Contains("Nexus.exe", sessionIncidents);
 
-            // 2. Local user-saved bundle (IsSupportSession = false) -> preserves all 11 lines
+            // 2. Local user-saved bundle (IsSupportSession = false) -> unwraps markers verbatim so content reads naturally
             var localZip = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
             {
                 LogsDirectory = tmpDir,
@@ -682,17 +1074,177 @@ public sealed class AssistChunkedExportTests
                 IsSupportSession = false,
             });
             var localLog = ReadZipEntry(localZip, SupportBundleBuilder.ServiceLogEntry);
-            Assert.Contains("Elden Ring Nightreign", localLog);
-            Assert.Contains("SecretTaxApp.exe", localLog);
-            Assert.Contains("PrivateBankingApp.exe", localLog);
-            Assert.Contains("MyPasswordVault.exe", localLog);
-            Assert.Contains("Spotify.exe", localLog);
+            Assert.DoesNotContain("«r1:", localLog);
+            Assert.Contains("[game-reports] saved Elden Ring Nightreign (342 s)", localLog);
+            Assert.Contains("League of Legends.exe", localLog);
+            Assert.Contains("EldenRing.json", localLog);
             Assert.Contains("Jane Doe", localLog);
         }
         finally
         {
             try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void R1_SourceScan_IdentityBearingLogCallsMustUseRedactableHelpers()
+    {
+        var repoRoot = FindRepoRoot();
+        var scanTargets = new[]
+        {
+            Path.Combine(repoRoot, "src", "Games"),
+            Path.Combine(repoRoot, "src", "Activity"),
+            Path.Combine(repoRoot, "src", "Helper", "MediaPusher.cs"),
+            Path.Combine(repoRoot, "src", "Platform", "Linux", "LinuxBrowsers.cs"),
+            Path.Combine(repoRoot, "src", "Profiles", "Sessions"),
+            Path.Combine(repoRoot, "src", "Routes", "ProcessDetailRoutes.cs"),
+        };
+
+        // Explicit allowlist of non-identity operational error lines (no user/app/game/process/url/path identity).
+        var allowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "src/Games/FpsUploadWorker.cs:61",
+            "src/Games/FpsUploadTransport.cs:60",
+            "src/Games/FpsSessionRecorder.cs:123",
+            "src/Games/FpsSessionRecorder.cs:365",
+            "src/Games/FpsSessionRecorder.cs:392",
+            "src/Games/GameReportRecorder.cs:99",
+            "src/Activity/MacAppDetectionProvider.cs:34",
+            "src/Activity/LinuxAudioDeviceProvider.cs:29",
+            "src/Activity/GpuProcessMonitor.cs:164",
+            "src/Activity/MacAudioDeviceProvider.cs:40",
+            "src/Activity/MacAudioDeviceProvider.cs:62",
+            "src/Activity/LinuxScreenTimeProvider.cs:90",
+            "src/Activity/LinuxScreenTimeProvider.cs:120",
+            "src/Activity/LinuxScreenTimeProvider.cs:134",
+            "src/Activity/LinuxScreenTimeProvider.cs:139",
+            "src/Activity/LinuxScreenTimeProvider.cs:246",
+            "src/Activity/LinuxScreenTimeProvider.cs:376",
+            "src/Activity/WindowsNetworkProvider.cs:46",
+            "src/Activity/BeatsProvider.cs:58",
+            "src/Activity/BeatsProvider.cs:196",
+            "src/Activity/LinuxNetworkProvider.cs:66",
+            "src/Activity/WindowsAudioSessionEnumerator.cs:307",
+            "src/Activity/AlbumArtHdResolver.cs:118",
+            "src/Activity/AlbumArtHdResolver.cs:279",
+            "src/Activity/AlbumArtHdResolver.cs:313",
+            "src/Activity/MacAppIconExtractor.cs:87",
+            "src/Activity/MacAppIconExtractor.cs:116",
+            "src/Activity/MacNetworkProvider.cs:40",
+            "src/Activity/MacVolumeProvider.cs:48",
+            "src/Activity/MacVolumeProvider.cs:76",
+            "src/Activity/MacVolumeProvider.cs:103",
+            "src/Activity/MediaTopicPublisher.cs:82",
+            "src/Activity/MediaTopicPublisher.cs:113",
+            "src/Activity/WindowsAudioDeviceProvider.cs:150",
+            "src/Activity/WindowsAudioSessionProvider.cs:124",
+            "src/Activity/WindowsVolumeProvider.cs:176",
+            "src/Activity/WindowsAudioDeviceProvider.cs:456",
+            "src/Activity/WindowsIconExtractor.cs:101",
+            "src/Activity/WindowsScreenTimeProvider.cs:126",
+            "src/Activity/WindowSetDemandService.cs:64",
+            "src/Activity/ProcessMonitor.cs:520",
+            "src/Activity/LinuxMediaProvider.cs:46",
+            "src/Activity/LinuxMediaProvider.cs:255",
+            "src/Activity/WindowsMediaProvider.cs:76",
+            "src/Activity/WindowsMediaProvider.cs:132",
+            "src/Helper/MediaPusher.cs:65",
+            "src/Helper/MediaPusher.cs:110",
+            "src/Helper/MediaPusher.cs:117",
+            "src/Helper/MediaPusher.cs:189",
+            "src/Helper/MediaPusher.cs:286",
+            "src/Helper/MediaPusher.cs:392",
+            "src/Helper/MediaPusher.cs:410",
+            "src/Profiles/Sessions/ProfileSessionFollower.cs:61",
+            "src/Profiles/Sessions/ProfileSessionFollower.cs:215",
+        };
+
+        var logCallRegex = new Regex(@"(?:ServiceLog\.(?:Info|Warn|Error)|Console\.Error\.WriteLine)\s*\(\s*\$""([^""]*(?:""""[^""]*)*)""", RegexOptions.CultureInvariant);
+        var interpRegex = new Regex(@"\{([^{}]+)\}", RegexOptions.CultureInvariant);
+        var sensitiveTokenRegex = new Regex(
+            @"(?i)\b(?:name|path|url|title|process|app|game|user|source|session|displayname|filename)\b|\bex\w*\.Message\b",
+            RegexOptions.CultureInvariant);
+
+        var files = new List<string>();
+        foreach (var target in scanTargets)
+        {
+            if (File.Exists(target))
+                files.Add(target);
+            else if (Directory.Exists(target))
+                files.AddRange(Directory.EnumerateFiles(target, "*.cs", SearchOption.AllDirectories));
+        }
+
+        var violations = new List<string>();
+        foreach (var file in files.OrderBy(f => f, StringComparer.Ordinal))
+        {
+            var rel = Path.GetRelativePath(repoRoot, file).Replace('\\', '/');
+            var lines = File.ReadAllLines(file);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var lineNo = i + 1;
+                var key = $"{rel}:{lineNo}";
+                if (allowlist.Contains(key))
+                    continue;
+
+                var m = logCallRegex.Match(lines[i]);
+                if (!m.Success)
+                    continue;
+
+                var template = m.Groups[1].Value;
+                foreach (Match interp in interpRegex.Matches(template))
+                {
+                    var expr = interp.Groups[1].Value;
+                    if (expr.Contains("Redactable(", StringComparison.Ordinal)
+                        || expr.Contains("RedactableException(", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (sensitiveTokenRegex.IsMatch(expr))
+                    {
+                        violations.Add($"{key}: unwrapped sensitive interpolation '{{{expr}}}'");
+                    }
+                }
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Found unwrapped identity-bearing log interpolations (wrap with ServiceLog.Redactable / RedactableException):\n"
+            + string.Join('\n', violations));
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Nexus.Service.csproj")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new InvalidOperationException("Could not locate Nexus.Service.csproj from test base directory.");
+    }
+
+    private sealed class FailingDownloadAuditStore : ILocalAuditChainStore
+    {
+        private readonly ILocalAuditChainStore _inner;
+        public FailingDownloadAuditStore(ILocalAuditChainStore inner) => _inner = inner;
+        public string AuditDirectoryPath => _inner.AuditDirectoryPath;
+        public bool IsChainIntegrityCompromised => _inner.IsChainIntegrityCompromised;
+        public IReadOnlyList<string> CompromisedSessionFiles => _inner.CompromisedSessionFiles;
+        public AuditSessionReceipt StartSession(string localSessionId, AuditEntryInput initialEntry) => _inner.StartSession(localSessionId, initialEntry);
+        public AuditEntry Append(string localSessionId, AuditEntryInput entry, bool forceCheckpoint = false)
+        {
+            if (string.Equals(entry.EventType, AuditEventTypes.Download, StringComparison.Ordinal))
+                throw new IOException("Simulated disk-full audit flush failure.");
+            return _inner.Append(localSessionId, entry, forceCheckpoint);
+        }
+        public AuditSessionReceipt FinalizeSession(string localSessionId, ulong timestampMonoMs, ulong timestampUtcMs, string sessionId, byte[]? transcriptHash, string endReason, uint grantEpoch = 0)
+            => _inner.FinalizeSession(localSessionId, timestampMonoMs, timestampUtcMs, sessionId, transcriptHash, endReason, grantEpoch);
+        public AuditSessionReceipt? LoadSession(string localSessionId) => _inner.LoadSession(localSessionId);
+        public IReadOnlyList<AuditSessionReceipt> ListSessions() => _inner.ListSessions();
+        public byte[] ExportReceiptJson(string localSessionId) => _inner.ExportReceiptJson(localSessionId);
+        public IReadOnlyList<string> RecoverUnclosedSessions(ulong timestampMonoMs, ulong timestampUtcMs) => _inner.RecoverUnclosedSessions(timestampMonoMs, timestampUtcMs);
     }
 
     /// <summary>
