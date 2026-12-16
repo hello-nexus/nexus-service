@@ -83,6 +83,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("GET", "/assist/receipts")]
     [InlineData("GET", "/assist/receipts/00000000-0000-0000-0000-000000000001/export")]
+    [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
     public async Task Unprovisioned_service_returns_404_on_every_assist_route_even_for_desktop_caller(string method, string path)
@@ -167,6 +168,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("GET", "/assist/receipts")]
     [InlineData("GET", "/assist/receipts/00000000-0000-0000-0000-000000000001/export")]
+    [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
     public async Task Provisioned_assist_routes_refuse_unauthenticated_lan_phone_panel_relay_support_and_opaque_origin(

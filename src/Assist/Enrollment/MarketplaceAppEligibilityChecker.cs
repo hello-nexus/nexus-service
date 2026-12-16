@@ -9,6 +9,16 @@ using Nexus.Service.Widgets;
 
 namespace Nexus.Service.Assist.Enrollment;
 
+public sealed record AppEligibilityStatus(
+    string AppId,
+    bool MarketplaceVerified,
+    bool DeclaresSupportAssist,
+    bool Approved,
+    bool? DirectoryListed,
+    bool? PcEligible,
+    string? BrandId,
+    string? BrandName);
+
 /// <summary>
 /// Production <see cref="IAppEligibilityChecker"/> per PLAN.md Section 7.2 and Spec Section 6.3 step 1.
 /// Requires all of:
@@ -92,6 +102,56 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
     }
 
     /// <summary>
+    /// Returns a read-only local eligibility snapshot for <paramref name="appId"/> without performing
+    /// any network fetch (reads only local registry, provenance, cached directory, and SMBIOS).
+    /// </summary>
+    public AppEligibilityStatus GetAppEligibilityStatus(string appId, ISmbiosProofChecker smbiosProofChecker)
+    {
+        ArgumentNullException.ThrowIfNull(smbiosProofChecker);
+
+        bool declaresSupportAssist = false;
+        if (AppIds.IsValid(appId) && _registry.TryGet(appId, out var entry))
+        {
+            declaresSupportAssist = entry.Manifest.Capabilities.SupportAssist;
+        }
+
+        bool marketplaceVerified = VerifyLocalMarketplaceCore(appId, requireSupportAssist: false, out _, out var prov, out _);
+        bool approved = marketplaceVerified && declaresSupportAssist && prov is not null && prov.SupportAssistApproved;
+
+        bool? directoryListed = null;
+        bool? pcEligible = null;
+        string? brandId = null;
+        string? brandName = null;
+
+        // Only inspect an already-loaded local directory (never trigger a network fetch).
+        var nowUnix = _clock.UtcNowUnixSeconds;
+        if (_directoryService.TryGetActiveDirectory(nowUnix, out var activeDir, out _) && activeDir is not null)
+        {
+            if (_directoryService.TryFindActiveBrandForApp(appId, nowUnix, out var brand, out _) && brand is not null)
+            {
+                directoryListed = true;
+                brandId = brand.BrandId;
+                brandName = brand.SanitizedDisplayName;
+                pcEligible = smbiosProofChecker.Check(brand).IsMatched;
+            }
+            else
+            {
+                directoryListed = false;
+            }
+        }
+
+        return new AppEligibilityStatus(
+            AppId: appId,
+            MarketplaceVerified: marketplaceVerified,
+            DeclaresSupportAssist: declaresSupportAssist,
+            Approved: approved,
+            DirectoryListed: directoryListed,
+            PcEligible: pcEligible,
+            BrandId: brandId,
+            BrandName: brandName);
+    }
+
+    /// <summary>
     /// Verifies all local Marketplace integrity checks (installed in user root, not symlink/reparse point,
     /// non-dev provenance, version match, valid StoreSignature, on-disk manifest.json SHA-256 matches provenance,
     /// and manifest declares support.assist) without requiring prior user approval.
@@ -100,7 +160,16 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         => VerifyLocalMarketplaceIntegrity(appId, out _, out failureReason);
 
     private bool VerifyLocalMarketplaceIntegrity(string appId, out StoreInstallProvenance? provenanceRecord, out string? failureReason)
+        => VerifyLocalMarketplaceCore(appId, requireSupportAssist: true, out _, out provenanceRecord, out failureReason);
+
+    private bool VerifyLocalMarketplaceCore(
+        string appId,
+        bool requireSupportAssist,
+        out AppEntry? registryEntry,
+        out StoreInstallProvenance? provenanceRecord,
+        out string? failureReason)
     {
+        registryEntry = null;
         provenanceRecord = null;
         if (!AppIds.IsValid(appId))
         {
@@ -133,7 +202,7 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
             return false;
         }
 
-        if (!entry.Manifest.Capabilities.SupportAssist)
+        if (requireSupportAssist && !entry.Manifest.Capabilities.SupportAssist)
         {
             failureReason = $"App '{appId}' manifest does not declare the support.assist capability.";
             return false;
@@ -183,6 +252,7 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
             return false;
         }
 
+        registryEntry = entry;
         provenanceRecord = prov;
         failureReason = null;
         return true;

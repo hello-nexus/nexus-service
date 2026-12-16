@@ -23,7 +23,18 @@ using Nexus.Service.Assist.Dev;
 namespace Nexus.Service.Routes;
 
 public sealed record AssistStartOfferRequest(
-    [property: JsonPropertyName("appId")] string? AppId);
+    [property: JsonPropertyName("appId")] string? AppId,
+    [property: JsonPropertyName("consentVersion")] string? ConsentVersion = null);
+
+public sealed record AssistAppEligibilityResponse(
+    [property: JsonPropertyName("appId")] string AppId,
+    [property: JsonPropertyName("marketplaceVerified")] bool MarketplaceVerified,
+    [property: JsonPropertyName("declaresSupportAssist")] bool DeclaresSupportAssist,
+    [property: JsonPropertyName("approved")] bool Approved,
+    [property: JsonPropertyName("directoryListed"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool? DirectoryListed,
+    [property: JsonPropertyName("pcEligible")] bool? PcEligible = null,
+    [property: JsonPropertyName("brandId")] string? BrandId = null,
+    [property: JsonPropertyName("brandName")] string? BrandName = null);
 
 public sealed record AssistStartOfferResponse(
     [property: JsonPropertyName("ok")] bool Ok,
@@ -72,6 +83,7 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("mode")] string Mode,
     [property: JsonPropertyName("canExtend")] bool CanExtend,
     [property: JsonPropertyName("extended")] bool Extended,
+    [property: JsonPropertyName("extensionPending")] bool ExtensionPending = false,
     [property: JsonPropertyName("activeExport")] AssistExportActivityDto? ActiveExport = null,
     [property: JsonPropertyName("completedExports")] List<AssistExportActivityDto>? CompletedExports = null);
 
@@ -83,7 +95,11 @@ public sealed record AssistReceiptSummaryDto(
     [property: JsonPropertyName("endedAtUtcMs")] ulong? EndedAtUtcMs,
     [property: JsonPropertyName("entryCount")] int EntryCount,
     [property: JsonPropertyName("checkpointCount")] int CheckpointCount,
-    [property: JsonPropertyName("endReason")] string? EndReason);
+    [property: JsonPropertyName("endReason")] string? EndReason,
+    [property: JsonPropertyName("repDisplayName")] string? RepDisplayName = null,
+    [property: JsonPropertyName("brandName")] string? BrandName = null,
+    [property: JsonPropertyName("consentVersion")] string? ConsentVersion = null,
+    [property: JsonPropertyName("exports")] List<AssistExportActivityDto>? Exports = null);
 
 public sealed record AssistReceiptListResponse(
     [property: JsonPropertyName("receipts")] List<AssistReceiptSummaryDto> Receipts,
@@ -108,6 +124,7 @@ public sealed record AssistDevIdentityDecisionRequest(
 #endif
 
 [JsonSerializable(typeof(AssistStartOfferRequest))]
+[JsonSerializable(typeof(AssistAppEligibilityResponse))]
 [JsonSerializable(typeof(AssistStartOfferResponse))]
 [JsonSerializable(typeof(AssistActionResponse))]
 [JsonSerializable(typeof(AssistExtendResponseDto))]
@@ -180,6 +197,23 @@ public static class AssistRoutes
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
+            if (string.IsNullOrWhiteSpace(body.ConsentVersion))
+            {
+                return Results.Json(
+                    new AssistStartOfferResponse(Ok: false, Error: "consentVersion is required."),
+                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var consentVersion = body.ConsentVersion.Trim();
+            if (!IsValidConsentVersion(consentVersion))
+            {
+                return Results.Json(
+                    new AssistStartOfferResponse(Ok: false, Error: "Invalid consentVersion format."),
+                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
             // Validate local app eligibility BEFORE any remote directory fetch so machines
             // without a locally eligible app generate zero outbound directory traffic.
             if (!eligibility.IsLocallyEligible(appId, out var localFailure))
@@ -198,7 +232,7 @@ public static class AssistRoutes
             }
 
             var caller = PathAuthMiddleware.GetDesktopCaller(ctx)!;
-            var result = await coordinator.StartOfferAsync(appId, ct, caller.UserId, caller.SessionId).ConfigureAwait(false);
+            var result = await coordinator.StartOfferAsync(appId, ct, caller.UserId, caller.SessionId, consentVersion).ConfigureAwait(false);
             if (!result.Succeeded || result.Code is null)
             {
                 return Results.Json(
@@ -273,6 +307,7 @@ public static class AssistRoutes
                 Mode: snap.Mode,
                 CanExtend: snap.CanExtend,
                 Extended: snap.Extended,
+                ExtensionPending: snap.ExtensionPending,
                 ActiveExport: activeExportDto,
                 CompletedExports: completedExportDtos);
             return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
@@ -322,10 +357,13 @@ public static class AssistRoutes
         app.MapGet("/assist/receipts", (
             HttpContext ctx,
             IBrandDirectoryService directory,
+            IAssistClock clock,
             ILocalAuditChainStore auditStore) =>
         {
             if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
                 return denied;
+
+            _ = directory.TryGetActiveDirectory(clock.UtcNowUnixSeconds, out var activeDir, out _);
 
             var sessions = auditStore.ListSessions();
             var list = new List<AssistReceiptSummaryDto>(sessions.Count);
@@ -334,6 +372,7 @@ public static class AssistRoutes
                 var r = sessions[i];
                 var first = r.Entries.Count > 0 ? r.Entries[0] : null;
                 var last = r.Entries.Count > 0 ? r.Entries[^1] : null;
+                ExtractReceiptMetadata(r.Entries, activeDir, out var repDisplayName, out var brandName, out var consentVersion, out var exports);
                 list.Add(new AssistReceiptSummaryDto(
                     LocalSessionId: r.LocalSessionId,
                     SessionId: r.SessionId,
@@ -342,7 +381,11 @@ public static class AssistRoutes
                     EndedAtUtcMs: r.IsClosed ? last?.TimestampUtcMs : null,
                     EntryCount: r.Entries.Count,
                     CheckpointCount: r.Checkpoints.Count,
-                    EndReason: r.IsClosed ? last?.RedactedSummary : null));
+                    EndReason: r.IsClosed ? last?.RedactedSummary : null,
+                    RepDisplayName: repDisplayName,
+                    BrandName: brandName,
+                    ConsentVersion: consentVersion,
+                    Exports: exports));
             }
 
             return Results.Json(
@@ -384,6 +427,36 @@ public static class AssistRoutes
                     AssistRouteJsonContext.Default.AssistActionResponse,
                     statusCode: StatusCodes.Status409Conflict);
             }
+        }).LocalhostOnly().SupportNever();
+
+        app.MapGet("/assist/apps/{appId}/status", (
+            string appId,
+            HttpContext ctx,
+            IBrandDirectoryService directory,
+            AssistSessionCoordinator coordinator,
+            MarketplaceAppEligibilityChecker eligibilityChecker,
+            ISmbiosProofChecker smbiosProofChecker) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            if (!AppIds.IsValid(appId))
+                return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
+
+            var status = eligibilityChecker.GetAppEligibilityStatus(appId, smbiosProofChecker);
+            return Results.Json(
+                new AssistAppEligibilityResponse(
+                    AppId: status.AppId,
+                    MarketplaceVerified: status.MarketplaceVerified,
+                    DeclaresSupportAssist: status.DeclaresSupportAssist,
+                    Approved: status.Approved,
+                    DirectoryListed: status.DirectoryListed,
+                    PcEligible: status.PcEligible,
+                    BrandId: status.BrandId,
+                    BrandName: status.BrandName),
+                AssistRouteJsonContext.Default.AssistAppEligibilityResponse);
         }).LocalhostOnly().SupportNever();
 
         app.MapPost("/assist/apps/{appId}/approve", (
@@ -697,5 +770,145 @@ public static class AssistRoutes
         AssistProtocolState.Ended => "ended",
         _ => "off",
     };
+
+    /// <summary>
+    /// Fixed format for consentVersion: YYYY-MM-DD-vN (e.g. "2026-12-15-v1"), max 32 ASCII chars.
+    /// </summary>
+    internal static bool IsValidConsentVersion(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length < 13 || value.Length > 32)
+            return false;
+
+        // YYYY-MM-DD-v<digits>
+        for (int i = 0; i < 4; i++)
+            if (value[i] < '0' || value[i] > '9') return false;
+        if (value[4] != '-') return false;
+        if (value[5] < '0' || value[5] > '9' || value[6] < '0' || value[6] > '9') return false;
+        if (value[7] != '-') return false;
+        if (value[8] < '0' || value[8] > '9' || value[9] < '0' || value[9] > '9') return false;
+        if (value[10] != '-' || value[11] != 'v') return false;
+        if (value[12] < '1' || value[12] > '9') return false;
+        for (int i = 13; i < value.Length; i++)
+            if (value[i] < '0' || value[i] > '9') return false;
+
+        int month = (value[5] - '0') * 10 + (value[6] - '0');
+        int day = (value[8] - '0') * 10 + (value[9] - '0');
+        return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+    }
+
+    private static void ExtractReceiptMetadata(
+        IReadOnlyList<AuditEntry> entries,
+        BrandDirectory? activeDir,
+        out string? repDisplayName,
+        out string? brandName,
+        out string? consentVersion,
+        out List<AssistExportActivityDto>? exports)
+    {
+        repDisplayName = null;
+        brandName = null;
+        consentVersion = null;
+        exports = null;
+
+        string? brandId = null;
+        Dictionary<string, int>? exportIndexById = null;
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            if (string.Equals(e.EventType, AuditEventTypes.OfferCreated, StringComparison.Ordinal))
+            {
+                if (brandId is null && TryGetSummaryField(e.RedactedSummary, "brand", out var b) && !string.IsNullOrEmpty(b))
+                    brandId = b;
+                if (consentVersion is null && TryGetSummaryField(e.RedactedSummary, "consent", out var c) && IsValidConsentVersion(c))
+                    consentVersion = c;
+            }
+            else if (string.Equals(e.EventType, AuditEventTypes.HandshakeComplete, StringComparison.Ordinal))
+            {
+                if (repDisplayName is null && TryGetSummaryField(e.RedactedSummary, "rep_name", out var rawName) && !string.IsNullOrWhiteSpace(rawName))
+                {
+                    var sanitized = StrictJsonReader.SanitizeDisplayText(rawName, 64);
+                    if (!string.IsNullOrWhiteSpace(sanitized))
+                        repDisplayName = sanitized;
+                }
+            }
+            else if (string.Equals(e.EventType, AuditEventTypes.Download, StringComparison.Ordinal))
+            {
+                if (!TryGetSummaryField(e.RedactedSummary, "export_id", out var exportId) || string.IsNullOrEmpty(exportId))
+                    continue;
+                _ = TryGetSummaryField(e.RedactedSummary, "status", out var status);
+                _ = TryGetSummaryField(e.RedactedSummary, "kind", out var kind);
+                _ = TryGetSummaryField(e.RedactedSummary, "sha256", out var sha256);
+                long totalBytes = 0;
+                if (TryGetSummaryField(e.RedactedSummary, "total_bytes", out var bytesStr))
+                    _ = long.TryParse(bytesStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out totalBytes);
+
+                exports ??= new List<AssistExportActivityDto>();
+                exportIndexById ??= new Dictionary<string, int>(StringComparer.Ordinal);
+
+                var normalizedStatus = string.IsNullOrEmpty(status) ? "started" : status;
+                if (exportIndexById.TryGetValue(exportId, out var idx))
+                {
+                    var prev = exports[idx];
+                    exports[idx] = prev with
+                    {
+                        Kind = string.IsNullOrEmpty(kind) ? prev.Kind : kind,
+                        Status = normalizedStatus,
+                        TotalBytes = totalBytes > 0 ? totalBytes : prev.TotalBytes,
+                        Sha256Digest = string.IsNullOrEmpty(sha256) ? prev.Sha256Digest : sha256,
+                        CompletedAtUtcMs = normalizedStatus is "completed" or "aborted" ? e.TimestampUtcMs : prev.CompletedAtUtcMs,
+                    };
+                }
+                else
+                {
+                    exportIndexById[exportId] = exports.Count;
+                    exports.Add(new AssistExportActivityDto(
+                        ExportId: exportId,
+                        Kind: kind ?? string.Empty,
+                        Status: normalizedStatus,
+                        TotalBytes: totalBytes,
+                        Sha256Digest: sha256 ?? string.Empty,
+                        StartedAtUtcMs: e.TimestampUtcMs,
+                        CompletedAtUtcMs: normalizedStatus is "completed" or "aborted" ? e.TimestampUtcMs : null));
+                }
+            }
+        }
+
+        if (brandId is not null && activeDir is not null)
+        {
+            for (int i = 0; i < activeDir.Brands.Count; i++)
+            {
+                var brand = activeDir.Brands[i];
+                if (string.Equals(brand.BrandId, brandId, StringComparison.Ordinal))
+                {
+                    brandName = brand.SanitizedDisplayName;
+                    break;
+                }
+            }
+        }
+    }
+
+    private static bool TryGetSummaryField(string? summary, string key, out string? value)
+    {
+        value = null;
+        if (string.IsNullOrEmpty(summary))
+            return false;
+
+        int pos = 0;
+        while (pos < summary.Length)
+        {
+            int semi = summary.IndexOf(';', pos);
+            var segment = semi < 0 ? summary.AsSpan(pos) : summary.AsSpan(pos, semi - pos);
+            int eq = segment.IndexOf('=');
+            if (eq > 0 && segment.Slice(0, eq).Equals(key.AsSpan(), StringComparison.Ordinal))
+            {
+                value = segment.Slice(eq + 1).ToString();
+                return true;
+            }
+            if (semi < 0)
+                break;
+            pos = semi + 1;
+        }
+        return false;
+    }
 }
 #endif

@@ -646,10 +646,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
             Assert.Equal(0, countingFetcher.FetchCount);
 
-            // Valid appId but not locally eligible -> 403 and ZERO fetches
+            // Valid appId and consentVersion but not locally eligible -> 403 and ZERO fetches
             using var ineligibleResp = await client.PostAsync(
                 "/assist/offers",
-                new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json"));
+                new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json"));
             Assert.Equal(HttpStatusCode.Forbidden, ineligibleResp.StatusCode);
             Assert.Equal(0, countingFetcher.FetchCount);
         }
@@ -715,12 +715,13 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.OK, respA.StatusCode);
         }
 
-        // Pair User B -> status, cancel, end, extend ALL return 403!
+        // Pair User B -> status, app status, cancel, end, extend ALL return 403!
         peerResolver.CurrentPeer = userBPeer;
         var tokenB = await PairDesktopTokenAsync(client);
         foreach (var (method, path) in new[]
         {
             (HttpMethod.Get, "/assist/status"),
+            (HttpMethod.Get, "/assist/apps/com.ibuypower.control/status"),
             (HttpMethod.Post, "/assist/offers/cancel"),
             (HttpMethod.Post, "/assist/session/end"),
             (HttpMethod.Post, "/assist/session/extend"),
@@ -890,6 +891,379 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             reqB2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
             using var respB2 = await client.SendAsync(reqB2);
             Assert.Equal(HttpStatusCode.Forbidden, respB2.StatusCode);
+        }
+    }
+
+    // =========================================================================
+    // Host-element routes: GET /assist/apps/{appId}/status, consentVersion,
+    // enriched GET /assist/receipts, and extensionPending on GET /assist/status
+    // =========================================================================
+
+    [Fact]
+    public async Task HostElement_AppStatus_ReturnsEligibilityFields_ValidatesAppId_AndMakesZeroNetworkFetches()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"nexus-assist-appstatus-{Guid.NewGuid():N}");
+        var bundledRoot = Path.Combine(tempRoot, "bundled");
+        var userRoot = Path.Combine(tempRoot, "user");
+        Directory.CreateDirectory(bundledRoot);
+        Directory.CreateDirectory(userRoot);
+        try
+        {
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var storeSpkiBase64 = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
+
+            var registry = new AppRegistry(() => new[]
+            {
+                new AppInstallPaths.Root(bundledRoot, AppInstallPaths.Source.Bundled),
+                new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User),
+            });
+            var provenance = new StoreProvenanceStore(tempRoot);
+
+            // Install a signed Marketplace app that declares support.assist (NOT yet approved).
+            const string appId = "com.ibuypower.control";
+            WriteTestApp(userRoot, appId, "1.0.0", supportAssist: true);
+            registry.Refresh();
+            var manifestPath = Path.Combine(userRoot, appId, "manifest.json");
+            var manifestSha = StoreProvenanceStore.ComputeFileSha256Hex(manifestPath);
+            var archiveSha = new string('a', 64);
+            var sigPayload = StoreSignature.Message(appId, "1.0.0", archiveSha);
+            var sigBase64 = Convert.ToBase64String(storeKey.SignData(sigPayload, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+            provenance.RecordMarketplaceInstall(appId, "1.0.0", archiveSha, sigBase64, manifestSha, declaredSupportAssist: true);
+
+            // Create a provisioned directory service with NO loaded directory initially.
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+            using var emptyDirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var emptyPinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-empty", emptyDirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var emptyDirService = new BrandDirectoryService(
+                emptyPinnedKeys,
+                pinnedMinVersion: 1,
+                protectedDataRoot: Path.Combine(tempRoot, "empty-dir-cache"));
+
+            var countingFetcher = new CountingDirectoryFetcher();
+            var smbiosMfg = "iBUYPOWER";
+            var smbiosChecker = new SmbiosProofChecker(() => (smbiosMfg, "Y70"));
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, emptyDirService, env.Clock, storeSpkiBase64);
+
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(emptyDirService);
+                    services.RemoveAll<IBrandDirectoryFetcher>();
+                    services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
+                    services.RemoveAll<MarketplaceAppEligibilityChecker>();
+                    services.AddSingleton(checker);
+                    services.RemoveAll<ISmbiosProofChecker>();
+                    services.AddSingleton<ISmbiosProofChecker>(smbiosChecker);
+                    services.RemoveAll<AssistSessionCoordinator>();
+                    services.AddSingleton(env.Coordinator);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            var token = await PairDesktopTokenAsync(client);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            // 1. Invalid appId -> 400 and ZERO fetches
+            using (var badResp = await client.GetAsync("/assist/apps/bad!id/status"))
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+            }
+            Assert.Equal(0, countingFetcher.FetchCount);
+
+            // 2. Uninstalled app -> all false, directoryListed: null, ZERO fetches
+            using (var missingResp = await client.GetAsync("/assist/apps/com.unknown.app/status"))
+            {
+                Assert.Equal(HttpStatusCode.OK, missingResp.StatusCode);
+                using var doc = JsonDocument.Parse(await missingResp.Content.ReadAsStringAsync());
+                Assert.Equal("com.unknown.app", doc.RootElement.GetProperty("appId").GetString());
+                Assert.False(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("approved").GetBoolean());
+                Assert.True(doc.RootElement.TryGetProperty("directoryListed", out var dl) && dl.ValueKind == JsonValueKind.Null);
+            }
+            Assert.Equal(0, countingFetcher.FetchCount);
+
+            // 3. Marketplace-verified app declaring support.assist, NOT yet approved, no directory loaded -> ZERO fetches
+            using (var unapprovedResp = await client.GetAsync($"/assist/apps/{appId}/status"))
+            {
+                Assert.Equal(HttpStatusCode.OK, unapprovedResp.StatusCode);
+                using var doc = JsonDocument.Parse(await unapprovedResp.Content.ReadAsStringAsync());
+                Assert.True(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("approved").GetBoolean());
+                Assert.True(doc.RootElement.TryGetProperty("directoryListed", out var dl) && dl.ValueKind == JsonValueKind.Null);
+            }
+            Assert.Equal(0, countingFetcher.FetchCount);
+
+            // 4. Approve app + switch to loaded directory -> directoryListed: true, pcEligible: true, brandId/brandName populated, ZERO fetches
+            Assert.True(provenance.SetSupportAssistApproved(appId, approved: true));
+            var loadedChecker = new MarketplaceAppEligibilityChecker(registry, provenance, env.DirectoryService, env.Clock, storeSpkiBase64);
+            using var loadedFactory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                    services.RemoveAll<IBrandDirectoryFetcher>();
+                    services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
+                    services.RemoveAll<MarketplaceAppEligibilityChecker>();
+                    services.AddSingleton(loadedChecker);
+                    services.RemoveAll<ISmbiosProofChecker>();
+                    services.AddSingleton<ISmbiosProofChecker>(smbiosChecker);
+                    services.RemoveAll<AssistSessionCoordinator>();
+                    services.AddSingleton(env.Coordinator);
+                });
+            });
+
+            using var loadedClient = loadedFactory.CreateClient();
+            var loadedToken = await PairDesktopTokenAsync(loadedClient);
+            loadedClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", loadedToken);
+
+            using (var okResp = await loadedClient.GetAsync($"/assist/apps/{appId}/status"))
+            {
+                Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+                using var doc = JsonDocument.Parse(await okResp.Content.ReadAsStringAsync());
+                Assert.True(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("approved").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("directoryListed").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("pcEligible").GetBoolean());
+                Assert.Equal("ibuypower", doc.RootElement.GetProperty("brandId").GetString());
+                Assert.Equal("iBUYPOWER", doc.RootElement.GetProperty("brandName").GetString());
+            }
+
+            // 5. Non-matching SMBIOS -> pcEligible: false
+            smbiosMfg = "OtherVendor";
+            using (var mismatchResp = await loadedClient.GetAsync($"/assist/apps/{appId}/status"))
+            {
+                Assert.Equal(HttpStatusCode.OK, mismatchResp.StatusCode);
+                using var doc = JsonDocument.Parse(await mismatchResp.Content.ReadAsStringAsync());
+                Assert.True(doc.RootElement.GetProperty("directoryListed").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("pcEligible").GetBoolean());
+            }
+
+            Assert.Equal(0, countingFetcher.FetchCount);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task HostElement_PostOffers_ConsentVersion_RequiredValidatedAndRecordedInAuditReceipt()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        var countingFetcher = new CountingDirectoryFetcher();
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IBrandDirectoryService>();
+                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                services.RemoveAll<IBrandDirectoryFetcher>();
+                services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
+                services.RemoveAll<IAppEligibilityChecker>();
+                services.AddSingleton<IAppEligibilityChecker>(new ToggleEligibilityChecker { IsEligible = true });
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        using var client = factory.CreateClient();
+        var token = await PairDesktopTokenAsync(client);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        // 1. Missing consentVersion -> 400 and ZERO fetches
+        using (var missingResp = await client.PostAsync(
+            "/assist/offers",
+            new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json")))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, missingResp.StatusCode);
+        }
+
+        // 2. Invalid consentVersion formats -> 400 and ZERO fetches
+        foreach (var bad in new[] { "", "v1", "2026-12-15", "2026-13-01-v1", "2026-12-15-v0", "2026-12-15-v1;evil=1", "2026-12-15-v1234567890123456789012345" })
+        {
+            var json = JsonSerializer.Serialize(new { appId = "com.ibuypower.control", consentVersion = bad });
+            using var badResp = await client.PostAsync("/assist/offers", new StringContent(json, Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+        }
+        Assert.Equal(0, countingFetcher.FetchCount);
+
+        // 3. Valid consentVersion -> 200 and recorded in OfferCreated local audit entry
+        using (var okResp = await client.PostAsync(
+            "/assist/offers",
+            new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json")))
+        {
+            Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+            using var doc = JsonDocument.Parse(await okResp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            var localSessionId = doc.RootElement.GetProperty("localSessionId").GetString();
+            Assert.False(string.IsNullOrEmpty(localSessionId));
+
+            var receipt = env.AuditStore.LoadSession(localSessionId!);
+            Assert.NotNull(receipt);
+            var offerEntry = receipt!.Entries.First(e => e.EventType == AuditEventTypes.OfferCreated);
+            Assert.Contains("consent=2026-12-15-v1", offerEntry.RedactedSummary, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task HostElement_GetReceipts_IncludesSanitizedRepDisplayName_BrandName_ConsentVersion_AndExports()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var bundleBytes = new byte[32 * 1024];
+        for (int i = 0; i < bundleBytes.Length; i++)
+            bundleBytes[i] = (byte)(i % 239);
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/support-bundle/download", () => Results.Bytes(bundleBytes, "application/zip"))
+                .LocalhostOnly()
+                .SupportView();
+        });
+
+        // Start offer with explicit consentVersion and drive to ActiveConnected.
+        var startRes = await env.Coordinator.StartOfferAsync(
+            "com.ibuypower.control",
+            CancellationToken.None,
+            consentVersion: "2026-12-15-v1");
+        Assert.True(startRes.Succeeded, startRes.FailureReason);
+        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(startRes.Code!.DisplayCode);
+        var console = env.CreateConsole(startRes.Code.SessionId, startRes.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(prs);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+
+        // Drain identity_decision + initial liveness_challenge, then perform one support_bundle export.
+        _ = await console.ReadNextSealedJsonAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new Nexus.Service.Models.Panel.RelayHttpRequest
+        {
+            Id = 1,
+            Method = "GET",
+            Path = "/diagnostics/support-bundle/download",
+        }));
+        _ = await console.ReadNextSealedJsonAsync(); // export_start
+        _ = await console.ReadNextSealedJsonAsync(); // export_chunk 0
+        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 1 });
+
+        await env.Coordinator.EndSessionByCustomerAsync();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IBrandDirectoryService>();
+                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                services.RemoveAll<IAssistClock>();
+                services.AddSingleton<IAssistClock>(env.Clock);
+                services.RemoveAll<ILocalAuditChainStore>();
+                services.AddSingleton<ILocalAuditChainStore>(env.AuditStore);
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        using var client = factory.CreateClient();
+        var token = await PairDesktopTokenAsync(client);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using var resp = await client.GetAsync("/assist/receipts");
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        var json = await resp.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(json);
+        var receipts = doc.RootElement.GetProperty("receipts");
+        Assert.Equal(1, receipts.GetArrayLength());
+        var summary = receipts[0];
+
+        Assert.Equal(startRes.LocalSessionId, summary.GetProperty("localSessionId").GetString());
+        Assert.Equal("iBUYPOWER", summary.GetProperty("brandName").GetString());
+        Assert.Equal("2026-12-15-v1", summary.GetProperty("consentVersion").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(summary.GetProperty("repDisplayName").GetString()));
+
+        var exports = summary.GetProperty("exports");
+        Assert.Equal(1, exports.GetArrayLength());
+        var exp = exports[0];
+        Assert.Equal("support_bundle", exp.GetProperty("kind").GetString());
+        Assert.Equal("completed", exp.GetProperty("status").GetString());
+        Assert.Equal(bundleBytes.LongLength, exp.GetProperty("totalBytes").GetInt64());
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bundleBytes)), exp.GetProperty("sha256Digest").GetString());
+        Assert.True(exp.GetProperty("completedAtUtcMs").GetUInt64() >= exp.GetProperty("startedAtUtcMs").GetUInt64());
+    }
+
+    [Fact]
+    public async Task HostElement_GetStatus_ExtensionPending_ReflectsPendingNativePrompt()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        var (_, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IBrandDirectoryService>();
+                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        using var client = factory.CreateClient();
+        var token = await PairDesktopTokenAsync(client);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        // 1. Before requesting extension: extensionPending == false
+        using (var resp = await client.GetAsync("/assist/status"))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("extensionPending").GetBoolean());
+        }
+
+        // 2. Request extension -> 202 pending: true, and GET /assist/status reports extensionPending == true
+        using (var extResp = await client.PostAsync("/assist/session/extend", content: null))
+        {
+            Assert.Equal(HttpStatusCode.Accepted, extResp.StatusCode);
+        }
+
+        using (var resp = await client.GetAsync("/assist/status"))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("extensionPending").GetBoolean());
+        }
+
+        // 3. Decline native extension prompt -> extensionPending returns to false
+        Assert.NotNull(env.NativeApproval.LastExtensionPrompt);
+        var decision = await env.Coordinator.SubmitExtensionDecisionAsync(env.NativeApproval.LastExtensionPrompt!.ApprovalId, allowed: false);
+        Assert.False(decision.Succeeded);
+
+        using (var resp = await client.GetAsync("/assist/status"))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("extensionPending").GetBoolean());
         }
     }
 

@@ -427,7 +427,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         string appId,
         CancellationToken ct = default,
         string? ownerUserId = null,
-        int? ownerSessionId = null)
+        int? ownerSessionId = null,
+        string? consentVersion = null)
     {
         if (string.IsNullOrWhiteSpace(appId))
             return StartOfferResult.Fail("appId is required.");
@@ -616,6 +617,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     return StartOfferResult.Fail(finalAppErr ?? "Calling app is no longer eligible for Remote Assist.");
                 }
 
+                var offerSummary = string.IsNullOrWhiteSpace(consentVersion)
+                    ? $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4}"
+                    : $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4};consent={consentVersion.Trim()}";
                 _auditStore.StartSession(
                     localSessionId,
                     new AuditEntryInput(
@@ -623,7 +627,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                         TimestampMonoMs: _clock.MonotonicNowMs,
                         TimestampUtcMs: _clock.UtcNowUnixMs,
                         SessionId: offerResp.SessionId,
-                        RedactedSummary: $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4}"));
+                        RedactedSummary: offerSummary));
 
                 ResetSessionFieldsLocked();
                 _state = AssistProtocolState.OfferOpen;
@@ -974,6 +978,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 Mode: isActive ? "view_only" : "none",
                 CanExtend: canExtend,
                 Extended: _extensionState == ExtensionState.Confirmed,
+                ExtensionPending: _pendingExtensionApprovalId is not null || _pendingExtensionInFlight,
                 ActiveExport: isActive ? _activeExport : null,
                 CompletedExports: isActive && _completedExports.Count > 0 ? _completedExports.ToArray() : null);
         }
@@ -2334,9 +2339,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                                             writerGen = _resumptionGeneration;
                                             startWriter = true;
 
+                                            var safeRepName = (attempt.RepCredential.SanitizedRepDisplayName ?? string.Empty).Replace(';', ' ').Trim();
+                                            var hsSummary = string.IsNullOrEmpty(safeRepName)
+                                                ? $"rep={attempt.RepCredential.RepId};epoch=0"
+                                                : $"rep={attempt.RepCredential.RepId};epoch=0;rep_name={safeRepName}";
                                             AppendAuditBestEffortLocked(
                                                 AuditEventTypes.HandshakeComplete,
-                                                $"rep={attempt.RepCredential.RepId};epoch=0");
+                                                hsSummary);
                                         }
                                     }
                                 }

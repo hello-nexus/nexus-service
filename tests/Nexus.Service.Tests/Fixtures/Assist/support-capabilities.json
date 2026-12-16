@@ -607,6 +607,11 @@
       "class": "Never"
     },
     {
+      "method": "GET",
+      "template": "/assist/apps/{appId}/status",
+      "class": "Never"
+    },
+    {
       "method": "POST",
       "template": "/assist/offers",
       "class": "Never"

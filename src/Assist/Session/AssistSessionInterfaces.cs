@@ -234,5 +234,6 @@ public sealed record AssistHostStatusSnapshot(
     string Mode,
     bool CanExtend,
     bool Extended,
+    bool ExtensionPending = false,
     AssistExportActivitySnapshot? ActiveExport = null,
     IReadOnlyList<AssistExportActivitySnapshot>? CompletedExports = null);
