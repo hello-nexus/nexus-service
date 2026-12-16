@@ -471,18 +471,9 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         return new SensorSample(IsUsable(found), found.Value, found.Units, found.Parent.Name, healedName);
     }
 
-    // Retired provisional labels that shipped before sensor assignments were confirmed; accepted on the id pass and healed to the current name.
-    private static readonly Dictionary<string, string> LegacySensorNames = new(StringComparer.Ordinal)
-    {
-        [Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvProtocol.Temp1SensorId] = "Temperature 1",
-        [Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvProtocol.Temp2SensorId] = "Temperature 2",
-    };
-
-    // Id pass only: a rule stored under a Cooling fan rename or retired provisional label resolves by its id, never by name.
+    // Id pass only: a rule stored under the Cooling name resolves by its id, never by name.
     private static bool NameMatches(HardwareSensor s, string name, IReadOnlyDictionary<string, string>? fanHeaderNames) =>
-        s.Name == name
-        || (fanHeaderNames is not null && fanHeaderNames.TryGetValue(s.Id, out var custom) && custom == name)
-        || (LegacySensorNames.TryGetValue(s.Id, out var retired) && retired == name);
+        s.Name == name || (fanHeaderNames is not null && fanHeaderNames.TryGetValue(s.Id, out var custom) && custom == name);
 
     // The channels DiscoverFans enumerated this tick, so reading renames adds no provider call.
     private IReadOnlyList<Nexus.Service.Models.Cooling.FanChannel>? _fanChannels;
