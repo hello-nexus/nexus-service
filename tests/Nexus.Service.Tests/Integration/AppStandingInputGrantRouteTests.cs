@@ -68,6 +68,8 @@ public sealed class AppStandingFactory : NexusAppFactory
             services.AddSingleton<IInputterProvider>(Inputter);
             services.RemoveAll<IClipboardProvider>();
             services.AddSingleton<IClipboardProvider>(Clipboard);
+            services.RemoveAll<Nexus.Service.Platform.IShellLauncher>();
+            services.AddSingleton<Nexus.Service.Platform.IShellLauncher>(new FakeShellLauncher());
         });
     }
 

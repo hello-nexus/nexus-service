@@ -78,7 +78,7 @@ public static class AudioActions
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "unknown app"));
             }
-            mixer.SetVolume(id!, volume, commit: true);
+            mixer.SetVolume(id!, volume, commit: true, "app-action");
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));
         }, AppActionTier.Phone);
 
@@ -98,7 +98,7 @@ public static class AudioActions
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "unknown app"));
             }
-            mixer.SetMuted(id!, muted);
+            mixer.SetMuted(id!, muted, "app-action");
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));
         }, AppActionTier.Phone);
 

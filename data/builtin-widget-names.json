@@ -27,6 +27,7 @@
       "Počasí",
       "Procesy",
       "Připomínky",
+      "Schránka",
       "Směšovač hlasitosti",
       "Steam",
       "Stopky",
@@ -68,7 +69,8 @@
       "Uhr",
       "Webansicht",
       "Wetter",
-      "Whiteboard"
+      "Whiteboard",
+      "Zwischenablage"
     ],
     "en": [
       "Benchmark",
@@ -77,6 +79,7 @@
       "Calculator",
       "Calendar",
       "Camera",
+      "Clipboard",
       "Clock",
       "Cooling",
       "Deck",
@@ -129,6 +132,7 @@
       "OBS",
       "Pantallas",
       "Pizarra",
+      "Portapapeles",
       "Procesos",
       "Recordatorios",
       "Refrigeración",
@@ -163,6 +167,7 @@
       "Média",
       "Météo",
       "OBS",
+      "Presse-papiers",
       "Processus",
       "Rappels",
       "Refroidissement",
@@ -176,6 +181,7 @@
       "Écrans"
     ],
     "fur": [
+      "Aponts",
       "Azions",
       "Benchmark",
       "Blocs",
@@ -211,6 +217,7 @@
       "Visôrs"
     ],
     "it": [
+      "Appunti",
       "Azioni",
       "Benchmark",
       "Blocchi",
@@ -258,6 +265,7 @@
       "カメラ",
       "カレンダー",
       "ギャラリー",
+      "クリップボード",
       "スクリーンタイム",
       "ストップウォッチ",
       "スマートライト",
@@ -311,6 +319,7 @@
       "카메라",
       "캘린더",
       "쿨링",
+      "클립보드",
       "타이머",
       "프로세스",
       "화이트보드"
@@ -329,6 +338,7 @@
       "Herinneringen",
       "Home Assistant",
       "Kalender",
+      "Klembord",
       "Klok",
       "Koeling",
       "Media",
@@ -376,6 +386,7 @@
       "Pogoda",
       "Procesy",
       "Przypomnienia",
+      "Schowek",
       "Snake",
       "Steam",
       "Stoper",
@@ -418,7 +429,8 @@
       "Steam",
       "Tempo de Tela",
       "Temporizador",
-      "Visualização web"
+      "Visualização web",
+      "Área de transferência"
     ],
     "pt": [
       "Arrefecimento",
@@ -453,7 +465,8 @@
       "Tempo de ecrã",
       "Temporizador",
       "Twitch Chat",
-      "Vista web"
+      "Vista web",
+      "Área de transferência"
     ],
     "ru": [
       "Build",
@@ -465,6 +478,7 @@
       "Акции",
       "Бенчмарк",
       "Блоки",
+      "Буфер обмена",
       "Веб-просмотр",
       "Галерея",
       "Диагностика",
@@ -512,6 +526,7 @@
       "Medya",
       "OBS",
       "PC'ye gönder",
+      "Pano",
       "Saat",
       "Ses karıştırıcı",
       "Snake",
@@ -533,6 +548,7 @@
       "Snake",
       "Steam",
       "Twitch 聊天",
+      "剪贴板",
       "发送到电脑",
       "图库",
       "基准测试",
@@ -569,6 +585,7 @@
       "Steam",
       "Twitch 聊天室",
       "傳送到電腦",
+      "剪貼簿",
       "圖庫",
       "基準測試",
       "天氣",

@@ -722,7 +722,7 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
     [Fact]
     public async Task Unprompted_settings_never_open_a_prompt()
     {
-        foreach (var key in new[] { "sound.volume", "lighting.musicReactive", "tracking.fps", "app.themeMode", "overlay.enabled" })
+        foreach (var key in new[] { "sound.volume", "lighting.musicReactive", "tracking.fps", "app.themeMode", "overlay.mode" })
         {
             var entry = NexusSettingsCatalog.All.Single(e => e.Key == key);
             await PrepareAsync(entry);

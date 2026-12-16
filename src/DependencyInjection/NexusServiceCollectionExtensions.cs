@@ -2637,7 +2637,7 @@ public static class NexusServiceCollectionExtensions
                     sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>())
                 : null,
             sp.GetService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>() is { } tryx
-                ? new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(tryx, sp.GetRequiredService<IConfigStore>())
+                ? new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(tryx, sp.GetRequiredService<IConfigStore>(), sp.GetRequiredService<DeviceControlGate>())
                 : null,
             new Nexus.Service.Platform.Displays.QSeriesDisplayPort(sp.GetRequiredService<IConfigStore>(), sp)));
         services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>();

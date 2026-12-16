@@ -368,8 +368,8 @@ internal static partial class NexusSettingsCatalog
             HealthFlag("health.systemDevices", s => s.SystemDevices, v => new() { SystemDevices = v }),
             HealthFlag("health.gpuThrottle", s => s.GpuThrottle, v => new() { GpuThrottle = v }),
 
-            Flag("overlay.enabled", OverlayGroup, Dev, c => OverlayNow(c).Enabled,
-                (c, v) => Overlay_(c, new PerfOverlaySettingsPatch { Enabled = v }), "the in-game performance overlay"),
+            Pick("overlay.mode", OverlayGroup, Dev, PerfOverlayRules.Modes, c => OverlayNow(c).Mode,
+                (c, v) => Overlay_(c, new PerfOverlaySettingsPatch { Mode = v }), "the in-game performance overlay: off, always, or only in games"),
             Flag("overlay.hideFromCapture", OverlayGroup, Dev, c => OverlayNow(c).HideFromCapture,
                 (c, v) => Overlay_(c, new PerfOverlaySettingsPatch { HideFromCapture = v })),
             Pick("overlay.corner", OverlayGroup, Dev, PerfOverlayRules.Corners, c => OverlayNow(c).Corner,

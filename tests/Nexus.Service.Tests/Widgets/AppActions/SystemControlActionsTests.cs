@@ -43,7 +43,7 @@ public sealed class SystemControlActionsTests
     public SystemControlActionsTests()
     {
         SystemControlActions.RegisterAll(_registry);
-        var system = new SystemActions(_inputter, _clipboard, _power, new FakeAudioDeviceProvider(), new FakeVolumeProvider(), _shortcuts, new ServiceCollection().BuildServiceProvider());
+        var system = new SystemActions(_inputter, _clipboard, _power, new FakeAudioDeviceProvider(), new FakeVolumeProvider(), _shortcuts, new ServiceCollection().BuildServiceProvider(), new FakeShellLauncher());
         _services = new ServiceCollection().AddSingleton(system).AddSingleton<IShortcutsProvider>(_shortcuts).BuildServiceProvider();
     }
 
