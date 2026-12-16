@@ -24,6 +24,7 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
     private const int MaxTextBytes = 16 * 1024 * 1024;
     private const int MaxImageReadBytes = 64 * 1024 * 1024;
     private const int PollFingerprintBytes = 256 * 1024;
+    private const int MaxStampBytes = 64;
     private const int WatchFailuresBeforeGivingUp = 3;
     private const string KdePasswordHint = "x-kde-passwordManagerHint";
     private const string GnomeCopiedFiles = "x-special/gnome-copied-files";
@@ -170,14 +171,31 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
         }
     }
 
-    // Targets plus the head of the preferred payload; an image edited in place with identical
-    // targets and an identical first 256 KB is the one change this misses.
+    // The cheap signal is the target list plus the selection timestamp, so an idle poll reads no
+    // payload. A source that does not answer the timestamp target falls back to the head of the
+    // preferred payload, kept even when the read is cut at the cap, so a large copy still moves it.
     private string X11Fingerprint()
     {
         var types = ListTypes();
-        var pick = PickRead(types);
-        var head = pick is null ? Array.Empty<byte>() : ReadType(pick.Value.Type, PollFingerprintBytes) ?? Array.Empty<byte>();
-        return string.Join('|', types) + "#" + ClipboardHash.Of(head);
+        var stamp = ReadType("TIMESTAMP", MaxStampBytes, allowPartial: true);
+        byte[]? head = null;
+        if (stamp is null || stamp.Length == 0)
+        {
+            var pick = PickRead(types);
+            head = pick is null ? null : ReadType(pick.Value.Type, PollFingerprintBytes, allowPartial: true);
+        }
+        return BuildFingerprint(types, stamp, head);
+    }
+
+    /// <summary>The change signal of one X11 poll: sorted targets, then the timestamp when the source gave one, else a hash of the payload prefix.</summary>
+    internal static string BuildFingerprint(IEnumerable<string> types, byte[]? stamp, byte[]? head)
+    {
+        var list = string.Join('|', types.OrderBy(t => t, StringComparer.Ordinal));
+        if (stamp is { Length: > 0 })
+        {
+            return list + "@" + ClipboardHash.Of(stamp);
+        }
+        return list + "#" + ClipboardHash.Of(head ?? Array.Empty<byte>());
     }
 
     private void Sleep(int ms)
@@ -307,13 +325,13 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
         return set;
     }
 
-    private byte[]? ReadType(string type, int maxBytes)
+    private byte[]? ReadType(string type, int maxBytes, bool allowPartial = false)
     {
         var backend = Resolve();
         var args = backend == Backend.Wayland
             ? new List<string> { "--no-newline", "--type", type }
             : new List<string> { "-selection", "clipboard", "-t", type, "-o" };
-        var (exit, output) = RunTool(backend == Backend.Wayland ? "wl-paste" : "xclip", args, maxBytes);
+        var (exit, output) = RunTool(backend == Backend.Wayland ? "wl-paste" : "xclip", args, maxBytes, allowPartial);
         return exit == 0 ? output : null;
     }
 
@@ -382,8 +400,11 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
         return psi;
     }
 
-    /// <summary>Runs a reader tool; stdout is read up to <paramref name="maxBytes"/> (more kills it and reports failure).</summary>
-    private static (int Exit, byte[]? Output) RunTool(string tool, List<string> args, int maxBytes)
+    /// <summary>
+    /// Runs a reader tool; stdout is read up to <paramref name="maxBytes"/>. Past the cap the tool is
+    /// killed and the read fails, or with <paramref name="allowPartial"/> succeeds with the prefix read.
+    /// </summary>
+    private static (int Exit, byte[]? Output) RunTool(string tool, List<string> args, int maxBytes, bool allowPartial = false)
     {
         var (file, argv) = LinuxSession.WrapSpawnAsSessionUser(tool, args);
         var psi = NewStartInfo(file, argv);
@@ -394,25 +415,16 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
             return (-1, null);
         }
         using var buffer = new MemoryStream();
-        var copy = System.Threading.Tasks.Task.Run(() =>
-        {
-            var chunk = new byte[81920];
-            int n;
-            var stream = proc.StandardOutput.BaseStream;
-            while ((n = stream.Read(chunk, 0, chunk.Length)) > 0)
-            {
-                if (buffer.Length + n > maxBytes)
-                {
-                    return false;
-                }
-                buffer.Write(chunk, 0, n);
-            }
-            return true;
-        });
-        if (!copy.Wait(ToolTimeoutMs) || !copy.Result)
+        var copy = System.Threading.Tasks.Task.Run(() => CopyCapped(proc.StandardOutput.BaseStream, buffer, maxBytes, allowPartial));
+        if (!copy.Wait(ToolTimeoutMs) || copy.Result == CapResult.Overflow)
         {
             try { proc.Kill(entireProcessTree: true); } catch { }
             return (-1, null);
+        }
+        if (copy.Result == CapResult.Truncated)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            return (0, buffer.ToArray());
         }
         if (!proc.WaitForExit(ToolTimeoutMs))
         {
@@ -420,6 +432,29 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
             return (-1, null);
         }
         return (proc.ExitCode, buffer.ToArray());
+    }
+
+    internal enum CapResult { Complete, Truncated, Overflow }
+
+    /// <summary>Copies the stream into the buffer up to the cap; past it the buffer keeps the prefix when partial is allowed and the result says it was cut.</summary>
+    internal static CapResult CopyCapped(Stream stream, MemoryStream buffer, int maxBytes, bool allowPartial)
+    {
+        var chunk = new byte[81920];
+        int n;
+        while ((n = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            if (buffer.Length + n > maxBytes)
+            {
+                if (!allowPartial)
+                {
+                    return CapResult.Overflow;
+                }
+                buffer.Write(chunk, 0, (int)(maxBytes - buffer.Length));
+                return CapResult.Truncated;
+            }
+            buffer.Write(chunk, 0, n);
+        }
+        return CapResult.Complete;
     }
 
     /// <summary>

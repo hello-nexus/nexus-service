@@ -1,3 +1,4 @@
+using System.IO;
 using Nexus.Service.Platform.Clipboard.History;
 using Xunit;
 
@@ -43,5 +44,53 @@ public sealed class LinuxClipboardSurfaceTests
             Assert.Null(surface.Read());
             Assert.Equal(-1, surface.Write(Content.Text("x")));
         }
+    }
+
+    [Fact]
+    public void CopyCapped_PastTheCapKeepsThePrefix_WhenPartialIsAllowed()
+    {
+        var data = new byte[1000];
+        for (var i = 0; i < data.Length; i++)
+        {
+            data[i] = (byte)i;
+        }
+        using var buffer = new MemoryStream();
+
+        var result = LinuxClipboardSurface.CopyCapped(new MemoryStream(data), buffer, 300, allowPartial: true);
+
+        Assert.Equal(LinuxClipboardSurface.CapResult.Truncated, result);
+        Assert.Equal(data[..300], buffer.ToArray());
+    }
+
+    [Fact]
+    public void CopyCapped_PastTheCapOverflows_WhenPartialIsNotAllowed()
+    {
+        using var buffer = new MemoryStream();
+        Assert.Equal(LinuxClipboardSurface.CapResult.Overflow, LinuxClipboardSurface.CopyCapped(new MemoryStream(new byte[1000]), buffer, 300, allowPartial: false));
+        using var small = new MemoryStream();
+        Assert.Equal(LinuxClipboardSurface.CapResult.Complete, LinuxClipboardSurface.CopyCapped(new MemoryStream(new byte[100]), small, 300, allowPartial: false));
+    }
+
+    [Fact]
+    public void BuildFingerprint_BackToBackLargeCopiesWithTheSameTypes_DifferByPrefix()
+    {
+        var types = new[] { "TARGETS", "image/png" };
+        var a = LinuxClipboardSurface.BuildFingerprint(types, null, new byte[] { 1, 2, 3 });
+        var b = LinuxClipboardSurface.BuildFingerprint(types, null, new byte[] { 9, 9, 9 });
+        var empty = LinuxClipboardSurface.BuildFingerprint(types, null, null);
+
+        Assert.NotEqual(a, b);
+        Assert.NotEqual(a, empty);
+    }
+
+    [Fact]
+    public void BuildFingerprint_UsesTheTimestampWhenPresent_AndIgnoresTypeOrder()
+    {
+        var first = LinuxClipboardSurface.BuildFingerprint(new[] { "b", "a" }, new byte[] { 5 }, new byte[] { 1 });
+        var sameStamp = LinuxClipboardSurface.BuildFingerprint(new[] { "a", "b" }, new byte[] { 5 }, new byte[] { 2 });
+        var newStamp = LinuxClipboardSurface.BuildFingerprint(new[] { "a", "b" }, new byte[] { 6 }, new byte[] { 1 });
+
+        Assert.Equal(first, sameStamp);
+        Assert.NotEqual(first, newStamp);
     }
 }
