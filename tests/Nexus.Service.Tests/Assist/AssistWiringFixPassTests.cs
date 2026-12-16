@@ -1,0 +1,1394 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Nexus.Service.Assist.Audit;
+using Nexus.Service.Assist.Directory;
+using Nexus.Service.Assist.Enrollment;
+using Nexus.Service.Assist.Envelope;
+using Nexus.Service.Assist.Identity;
+using Nexus.Service.Assist.Session;
+using Nexus.Service.Auth;
+using Nexus.Service.FocusModes;
+using Nexus.Service.Models.Widgets;
+using Nexus.Service.Sensors;
+using Nexus.Service.Store;
+using Nexus.Service.Tests.Integration;
+using Nexus.Service.Widgets;
+#if DEV_TOOLS
+using Nexus.Service.Assist.Dev;
+#endif
+
+namespace Nexus.Service.Tests.Assist;
+
+/// <summary>
+/// Comprehensive fix-pass tests for Phase 1 service wiring:
+/// H1, H2, H3, H4, M1, M2, M3, L1, L2, and Untested Rules 1 to 8 from the independent review.
+/// </summary>
+public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
+{
+    private readonly NexusAppFactory _factory;
+
+    public AssistWiringFixPassTests(NexusAppFactory factory) => _factory = factory;
+
+    // =========================================================================
+    // H1 & Untested Rule 5: StoreInstaller / AppInstaller <-> StoreProvenanceStore
+    // =========================================================================
+
+    [Fact]
+    public async Task H1_Non_assist_app_install_writes_no_provenance_file_and_update_dropping_assist_removes_record()
+    {
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var userRoot = Path.Combine(tempRoot, "user-apps");
+            Directory.CreateDirectory(userRoot);
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var spki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
+
+            var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
+            var provenance = new StoreProvenanceStore(tempRoot);
+            var provenancePath = Path.Combine(tempRoot, "assist", "store-provenance.json");
+
+            // 1. Install a normal non-assist app -> NO provenance file written.
+            var normalZip = BuildSignedAppZip("com.example.normal", "1.0.0", supportAssist: false);
+            var normalSha = Convert.ToHexString(SHA256.HashData(normalZip)).ToLowerInvariant();
+            var normalSig = SignStoreArtifact(storeKey, "com.example.normal", "1.0.0", normalSha);
+
+            var artifacts = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                [$"/apps/com.example.normal/1.0.0.nexus-app"] = normalZip,
+            };
+            using var http = new HttpClient(new StubHttpHandler(req =>
+            {
+                if (artifacts.TryGetValue(req.RequestUri!.AbsolutePath, out var bytes))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }));
+
+            var installer = new StoreInstaller(http, registry, () => userRoot, spki, telemetry: null, provenance: provenance);
+            var normalRes = await installer.InstallAsync(
+                new StoreInstallRequest { AppId = "com.example.normal", Version = "1.0.0", Sha256 = normalSha, Signature = normalSig },
+                CancellationToken.None);
+
+            Assert.True(normalRes.Ok, normalRes.Reason);
+            Assert.True(registry.TryGet("com.example.normal", out _));
+            Assert.False(provenance.TryGet("com.example.normal", out _));
+            Assert.False(File.Exists(provenancePath));
+
+            // 2. Install an assist-capable app -> provenance record IS written (unapproved).
+            var assistV1Zip = BuildSignedAppZip("com.ibuypower.control", "1.0.0", supportAssist: true);
+            var assistV1Sha = Convert.ToHexString(SHA256.HashData(assistV1Zip)).ToLowerInvariant();
+            var assistV1Sig = SignStoreArtifact(storeKey, "com.ibuypower.control", "1.0.0", assistV1Sha);
+            artifacts["/apps/com.ibuypower.control/1.0.0.nexus-app"] = assistV1Zip;
+
+            var assistRes = await installer.InstallAsync(
+                new StoreInstallRequest { AppId = "com.ibuypower.control", Version = "1.0.0", Sha256 = assistV1Sha, Signature = assistV1Sig },
+                CancellationToken.None);
+            Assert.True(assistRes.Ok, assistRes.Reason);
+            Assert.True(File.Exists(provenancePath));
+            Assert.True(provenance.TryGet("com.ibuypower.control", out var rec));
+            Assert.False(rec!.SupportAssistApproved);
+            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", approved: true));
+
+            // 3. Update that drops support.assist -> record removed and revocation event fired.
+            string? revokedReason = null;
+            provenance.CapabilityRevokedOrRemoved += (id, reason) => { if (id == "com.ibuypower.control") revokedReason = reason; };
+            var assistV2Zip = BuildSignedAppZip("com.ibuypower.control", "1.1.0", supportAssist: false);
+            var assistV2Sha = Convert.ToHexString(SHA256.HashData(assistV2Zip)).ToLowerInvariant();
+            var assistV2Sig = SignStoreArtifact(storeKey, "com.ibuypower.control", "1.1.0", assistV2Sha);
+            artifacts["/apps/com.ibuypower.control/1.1.0.nexus-app"] = assistV2Zip;
+
+            var updateRes = await installer.UpdateAsync(
+                new StoreInstallRequest { AppId = "com.ibuypower.control", Version = "1.1.0", Sha256 = assistV2Sha, Signature = assistV2Sig },
+                CancellationToken.None);
+            Assert.True(updateRes.Ok, updateRes.Reason);
+            Assert.False(provenance.TryGet("com.ibuypower.control", out _));
+            Assert.Equal("capability_revoked", revokedReason);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task H1_Locked_or_unwritable_provenance_leaves_install_update_sideload_and_uninstall_identical_to_main()
+    {
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var userRoot = Path.Combine(tempRoot, "user-apps");
+            var bundledRoot = Path.Combine(tempRoot, "bundled-apps");
+            var provRoot = Path.Combine(tempRoot, "prov-root");
+            Directory.CreateDirectory(userRoot);
+            Directory.CreateDirectory(bundledRoot);
+            Directory.CreateDirectory(provRoot);
+
+            // Make provRoot/assist a regular FILE so Directory.CreateDirectory(provRoot/assist) fails with IOException!
+            File.WriteAllText(Path.Combine(provRoot, "assist"), "blocker-file");
+
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var spki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
+            var registry = new AppRegistry(() => new[]
+            {
+                new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User),
+                new AppInstallPaths.Root(bundledRoot, AppInstallPaths.Source.Bundled),
+            });
+            var provenance = new StoreProvenanceStore(provRoot);
+
+            var v1Zip = BuildSignedAppZip("com.ibuypower.control", "1.0.0", supportAssist: true);
+            var v1Sha = Convert.ToHexString(SHA256.HashData(v1Zip)).ToLowerInvariant();
+            var v1Sig = SignStoreArtifact(storeKey, "com.ibuypower.control", "1.0.0", v1Sha);
+
+            var v2Zip = BuildSignedAppZip("com.ibuypower.control", "1.1.0", supportAssist: true);
+            var v2Sha = Convert.ToHexString(SHA256.HashData(v2Zip)).ToLowerInvariant();
+            var v2Sig = SignStoreArtifact(storeKey, "com.ibuypower.control", "1.1.0", v2Sha);
+
+            var artifacts = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                ["/apps/com.ibuypower.control/1.0.0.nexus-app"] = v1Zip,
+                ["/apps/com.ibuypower.control/1.1.0.nexus-app"] = v2Zip,
+            };
+            using var http = new HttpClient(new StubHttpHandler(req =>
+            {
+                if (artifacts.TryGetValue(req.RequestUri!.AbsolutePath, out var bytes))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }));
+
+            var storeInstaller = new StoreInstaller(http, registry, () => userRoot, spki, telemetry: null, provenance: provenance);
+
+            // 1. Install succeeds despite unwritable provenance; assist fails closed (no provenance record).
+            var installRes = await storeInstaller.InstallAsync(
+                new StoreInstallRequest { AppId = "com.ibuypower.control", Version = "1.0.0", Sha256 = v1Sha, Signature = v1Sig },
+                CancellationToken.None);
+            Assert.True(installRes.Ok, installRes.Reason);
+            Assert.True(registry.TryGet("com.ibuypower.control", out var installedV1));
+            Assert.Equal("1.0.0", installedV1.Manifest.Version);
+            Assert.False(provenance.TryGet("com.ibuypower.control", out _));
+
+            // 2. Update succeeds despite unwritable provenance.
+            var updateRes = await storeInstaller.UpdateAsync(
+                new StoreInstallRequest { AppId = "com.ibuypower.control", Version = "1.1.0", Sha256 = v2Sha, Signature = v2Sig },
+                CancellationToken.None);
+            Assert.True(updateRes.Ok, updateRes.Reason);
+            Assert.True(registry.TryGet("com.ibuypower.control", out var installedV2));
+            Assert.Equal("1.1.0", installedV2.Manifest.Version);
+
+            // 3. Uninstall via AppInstaller succeeds despite unwritable provenance (even if a record existed in memory).
+            var appInstaller = new AppInstaller(registry, new OemInfo(), telemetry: null, userRootOverride: () => userRoot, provenance: provenance);
+            var uninstallRes = appInstaller.Uninstall("com.ibuypower.control");
+            Assert.False(uninstallRes.Installed);
+            Assert.Null(uninstallRes.Error);
+            Assert.False(Directory.Exists(Path.Combine(userRoot, "com.ibuypower.control")));
+
+            // 4. Side-load via AppInstaller.Install succeeds despite unwritable provenance.
+            WriteTestApp(bundledRoot, "com.ibuypower.control", "2.0.0", supportAssist: true);
+            registry.Refresh();
+            var sideloadRes = appInstaller.Install("com.ibuypower.control");
+            Assert.True(sideloadRes.Installed, sideloadRes.Error);
+            Assert.Null(sideloadRes.Error);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // H2 & Untested Rule 3: POST/DELETE /assist/apps/{appId}/approve
+    // =========================================================================
+
+    [Fact]
+    public async Task H2_Post_approve_refuses_invalid_id_sideloaded_tampered_manifest_and_not_in_loaded_directory()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var userRoot = Path.Combine(tempRoot, "user-apps");
+            Directory.CreateDirectory(userRoot);
+            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var storeSpki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
+            var clock = new FixedClock(1_780_000_000L);
+
+            var pinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+            var signedDir = CreateSignedDirectory(dirKey, "dir-1", apiKey, version: 1, now: clock.UtcNowUnixSeconds, entryPointAppId: "com.ibuypower.control");
+            Assert.True(dirService.ApplySignedDirectory(signedDir, clock.UtcNowUnixSeconds).IsValid);
+
+            var provenance = new StoreProvenanceStore(tempRoot);
+
+            // Side-loaded app (in userRoot, no provenance)
+            WriteTestApp(userRoot, "com.example.sideload", "1.0.0", supportAssist: true);
+
+            // Tampered app (has provenance, then manifest.json modified on disk)
+            var tamperedDir = WriteTestApp(userRoot, "com.ibuypower.tampered", "1.0.0", supportAssist: true);
+            var tamperedHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(tamperedDir, "manifest.json"));
+            var shaA = new string('a', 64);
+            provenance.RecordMarketplaceInstall("com.ibuypower.tampered", "1.0.0", shaA, SignStoreArtifact(storeKey, "com.ibuypower.tampered", "1.0.0", shaA), tamperedHash, declaredSupportAssist: true);
+            File.AppendAllText(Path.Combine(tamperedDir, "manifest.json"), " ");
+
+            // Valid Marketplace app NOT in loaded brand directory
+            var unlistedDir = WriteTestApp(userRoot, "com.other.unlisted", "1.0.0", supportAssist: true);
+            var unlistedHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(unlistedDir, "manifest.json"));
+            var shaB = new string('b', 64);
+            provenance.RecordMarketplaceInstall("com.other.unlisted", "1.0.0", shaB, SignStoreArtifact(storeKey, "com.other.unlisted", "1.0.0", shaB), unlistedHash, declaredSupportAssist: true);
+
+            // Valid Marketplace app IN loaded brand directory
+            var validDir = WriteTestApp(userRoot, "com.ibuypower.control", "1.0.0", supportAssist: true);
+            var validHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(validDir, "manifest.json"));
+            var shaC = new string('c', 64);
+            provenance.RecordMarketplaceInstall("com.ibuypower.control", "1.0.0", shaC, SignStoreArtifact(storeKey, "com.ibuypower.control", "1.0.0", shaC), validHash, declaredSupportAssist: true);
+
+            var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, dirService, clock, storeSpki);
+
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(dirService);
+                    services.RemoveAll<IAssistClock>();
+                    services.AddSingleton<IAssistClock>(clock);
+                    services.RemoveAll<StoreProvenanceStore>();
+                    services.AddSingleton(provenance);
+                    services.RemoveAll<MarketplaceAppEligibilityChecker>();
+                    services.AddSingleton(checker);
+                    services.RemoveAll<IAppEligibilityChecker>();
+                    services.AddSingleton<IAppEligibilityChecker>(checker);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            var token = await PairDesktopTokenAsync(client);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            // 1. Invalid appId -> 400
+            using var badIdResp = await client.PostAsync("/assist/apps/invalid!id/approve", null);
+            Assert.Equal(HttpStatusCode.BadRequest, badIdResp.StatusCode);
+
+            // 2. Side-loaded app -> 403
+            using var sideloadResp = await client.PostAsync("/assist/apps/com.example.sideload/approve", null);
+            Assert.Equal(HttpStatusCode.Forbidden, sideloadResp.StatusCode);
+
+            // 3. Tampered manifest -> 403
+            using var tamperedResp = await client.PostAsync("/assist/apps/com.ibuypower.tampered/approve", null);
+            Assert.Equal(HttpStatusCode.Forbidden, tamperedResp.StatusCode);
+
+            // 4. Not in loaded brand directory -> 403
+            using var unlistedResp = await client.PostAsync("/assist/apps/com.other.unlisted/approve", null);
+            Assert.Equal(HttpStatusCode.Forbidden, unlistedResp.StatusCode);
+            Assert.True(provenance.TryGet("com.other.unlisted", out var unlistedProv));
+            Assert.False(unlistedProv!.SupportAssistApproved);
+
+            // 5. Valid Marketplace app in loaded brand directory -> 200
+            using var okResp = await client.PostAsync("/assist/apps/com.ibuypower.control/approve", null);
+            Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+            Assert.True(provenance.TryGet("com.ibuypower.control", out var validProv));
+            Assert.True(validProv!.SupportAssistApproved);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task H2_Delete_approve_ends_active_session_end_to_end()
+    {
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var provenance = new StoreProvenanceStore(tempRoot);
+            provenance.RecordMarketplaceInstall(
+                "com.ibuypower.control",
+                "1.0.0",
+                new string('a', 64),
+                "sig",
+                new string('b', 64),
+                declaredSupportAssist: true,
+                explicitUserInstallApproval: true);
+
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+            env.Coordinator.AttachProvenanceStore(provenance);
+
+            var (_, _) = await env.StartActiveSessionAsync();
+            Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+
+            // Revoking approval (the exact action DELETE /assist/apps/{appId}/approve performs) ends the live session.
+            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", approved: false));
+            await WaitUntilAsync(() => env.UiSink.LastEndedReason == "app_capability_revoked");
+            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // H3: TOCTOU between app eligibility check and offer commit / activation
+    // =========================================================================
+
+    [Fact]
+    public async Task H3_Revocation_while_StartOfferAsync_in_flight_aborts_offer()
+    {
+        var eligibility = new ToggleEligibilityChecker { IsEligible = true };
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(eligibilityOverride: eligibility);
+
+        var enteredCreateOffer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCreateOffer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        env.Api.OnCreateOfferCancellableAsync = async ct =>
+        {
+            enteredCreateOffer.TrySetResult();
+            await releaseCreateOffer.Task.WaitAsync(ct);
+        };
+
+        var startTask = env.Coordinator.StartOfferAsync("com.ibuypower.control");
+        await enteredCreateOffer.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Revoke capability while StartOfferAsync is in flight (state is still Off).
+        eligibility.IsEligible = false;
+        env.Coordinator.NotifyAppCapabilityRevokedOrRemoved("com.ibuypower.control", removed: false);
+        releaseCreateOffer.TrySetResult();
+
+        var res = await startTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(res.Succeeded);
+        Assert.Equal(AssistProtocolState.Off, env.Coordinator.State);
+        Assert.False(env.Coordinator.IsPrsPresentInMemory);
+    }
+
+    [Fact]
+    public async Task H3_Revocation_while_SubmitIdentityDecisionAsync_in_flight_prevents_ActiveConnected()
+    {
+        var eligibility = new ToggleEligibilityChecker { IsEligible = true };
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(eligibilityOverride: eligibility);
+
+        var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+        Assert.True(offerRes.Succeeded, offerRes.FailureReason);
+        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+        var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(prs);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+
+        var enteredActivate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseActivate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        env.Api.OnActivateSessionAsync = async ct =>
+        {
+            enteredActivate.TrySetResult();
+            await releaseActivate.Task.WaitAsync(ct);
+        };
+
+        var decisionTask = env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true);
+        await enteredActivate.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Flip eligibility to false while ActivateSessionAsync is in flight.
+        eligibility.IsEligible = false;
+        releaseActivate.TrySetResult();
+
+        var accepted = await decisionTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(accepted);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+    }
+
+    // =========================================================================
+    // H4 & Untested Rule 2: Extension PENDING_COMMIT retry, lease confirm, 4xx, headroom
+    // =========================================================================
+
+    [Fact]
+    public async Task H4_Ambiguous_extension_failure_retains_PENDING_COMMIT_and_reordered_lease_update_confirms_it()
+    {
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        var (offerRes, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+        long expectedNewMax = 0;
+        env.Api.OnExtendSessionAsync = (_, envelopeBytes, _) =>
+        {
+            var payload = AssistSessionEndToEndTests.FakeAssistApiClient.ExtractSignedEnvelopePayload(envelopeBytes);
+            using var doc = JsonDocument.Parse(payload);
+            expectedNewMax = doc.RootElement.GetProperty("new_max_session_exp").GetInt64();
+            // Simulate lost HTTP response after nexus-api committed.
+            throw new HttpRequestException("Simulated connection reset after server commit.");
+        };
+
+        var failRes = await env.Coordinator.ExtendSessionByCustomerAsync();
+        Assert.False(failRes.Succeeded);
+        Assert.True(expectedNewMax > 0);
+        // Not yet confirmed, so Extended is still false.
+        Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
+
+        // Reordered K_api-signed lease_update carrying the pending max_session_exp confirms PENDING_COMMIT!
+        env.Clock.AdvanceSeconds(10);
+        var confirmingLease = env.Api.MintLease(
+            offerRes.Code!.SessionId,
+            console.ConsoleKeyFpHex,
+            seq: 2,
+            iat: env.Clock.UtcNowUnixSeconds,
+            maxSessionExpOverride: expectedNewMax);
+        await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(confirmingLease));
+
+        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().Extended);
+        Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+
+        // Second extension MUST be refused.
+        var secondRes = await env.Coordinator.ExtendSessionByCustomerAsync();
+        Assert.False(secondRes.Succeeded);
+    }
+
+    [Fact]
+    public async Task H4_Ambiguous_failure_retries_with_identical_ext_nonce_and_definitive_4xx_clears_pending()
+    {
+        // Part 1: 503 ambiguous failure -> retry sends exact same ext_nonce and succeeds.
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
+        {
+            var (_, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+            var seenNonces = new List<string>();
+            var attempt = 0;
+            env.Api.OnExtendSessionAsync = (_, envelopeBytes, _) =>
+            {
+                var payload = AssistSessionEndToEndTests.FakeAssistApiClient.ExtractSignedEnvelopePayload(envelopeBytes);
+                using var doc = JsonDocument.Parse(payload);
+                seenNonces.Add(doc.RootElement.GetProperty("ext_nonce").GetString()!);
+                var newMax = doc.RootElement.GetProperty("new_max_session_exp").GetInt64();
+                attempt++;
+                if (attempt == 1)
+                    throw new AssistApiException(503, "Temporary API 503");
+                return Task.FromResult(new AssistExtendResponse("extended", newMax));
+            };
+
+            var first = await env.Coordinator.ExtendSessionByCustomerAsync();
+            Assert.False(first.Succeeded);
+
+            var retry = await env.Coordinator.ExtendSessionByCustomerAsync();
+            Assert.True(retry.Succeeded, retry.FailureReason);
+            Assert.Equal(2, seenNonces.Count);
+            Assert.Equal(seenNonces[0], seenNonces[1]); // exact same ext_nonce!
+            Assert.True(env.Coordinator.GetHostStatusSnapshot().Extended);
+
+            // Second extension refused after confirmation.
+            var second = await env.Coordinator.ExtendSessionByCustomerAsync();
+            Assert.False(second.Succeeded);
+        }
+
+        // Part 2: Definitive 4xx clears PENDING_COMMIT so a subsequent attempt mints a fresh ext_nonce.
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
+        {
+            var (_, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+
+            var seenNonces = new List<string>();
+            var attempt = 0;
+            env.Api.OnExtendSessionAsync = (_, envelopeBytes, _) =>
+            {
+                var payload = AssistSessionEndToEndTests.FakeAssistApiClient.ExtractSignedEnvelopePayload(envelopeBytes);
+                using var doc = JsonDocument.Parse(payload);
+                seenNonces.Add(doc.RootElement.GetProperty("ext_nonce").GetString()!);
+                var newMax = doc.RootElement.GetProperty("new_max_session_exp").GetInt64();
+                attempt++;
+                if (attempt == 1)
+                    throw new AssistApiException(409, "Definitive 409 rejection");
+                return Task.FromResult(new AssistExtendResponse("extended", newMax));
+            };
+
+            var first = await env.Coordinator.ExtendSessionByCustomerAsync();
+            Assert.False(first.Succeeded);
+
+            var second = await env.Coordinator.ExtendSessionByCustomerAsync();
+            Assert.True(second.Succeeded, second.FailureReason);
+            Assert.Equal(2, seenNonces.Count);
+            Assert.NotEqual(seenNonces[0], seenNonces[1]); // fresh ext_nonce after definitive 4xx
+        }
+    }
+
+    [Fact]
+    public async Task H4_Shortened_brand_headroom_60_to_75_min_and_R1_resumption_confirms_PENDING_COMMIT()
+    {
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(brandMaxDurationMin: 75);
+        var (offerRes, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+
+        long expectedNewMax = 0;
+        long oldMax = 0;
+        env.Api.OnExtendSessionAsync = (_, envelopeBytes, _) =>
+        {
+            var payload = AssistSessionEndToEndTests.FakeAssistApiClient.ExtractSignedEnvelopePayload(envelopeBytes);
+            using var doc = JsonDocument.Parse(payload);
+            oldMax = doc.RootElement.GetProperty("old_max_session_exp").GetInt64();
+            expectedNewMax = doc.RootElement.GetProperty("new_max_session_exp").GetInt64();
+            throw new TaskCanceledException("Simulated timeout.");
+        };
+
+        var failRes = await env.Coordinator.ExtendSessionByCustomerAsync();
+        Assert.False(failRes.Succeeded);
+        // 60 -> 75 min = +900s shortened positive headroom
+        Assert.Equal(900L, expectedNewMax - oldMax);
+
+        // Trigger disconnect/freeze, then resume via R1 carrying expectedNewMax -> confirms PENDING_COMMIT!
+        var prevHost = env.Relay.GetHostConnection(env.Api.LastRidRest!);
+        await console.RestConn!.CloseAsync();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        await WaitUntilAsync(() =>
+            !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevHost) &&
+            env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+
+        env.Clock.AdvanceSeconds(5);
+        var r1Lease = env.Api.MintLease(
+            offerRes.Code!.SessionId,
+            console.ConsoleKeyFpHex,
+            seq: 2,
+            iat: env.Clock.UtcNowUnixSeconds,
+            maxSessionExpOverride: expectedNewMax);
+
+        await console.ReconnectRestAsync(env.Relay);
+        await console.CompleteResumptionAsync(epoch: 1, customLeaseEnv: r1Lease);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1);
+        Assert.True(env.Coordinator.GetHostStatusSnapshot().Extended);
+    }
+
+    // =========================================================================
+    // M1: POST /assist/offers validates appId and local eligibility before fetch
+    // =========================================================================
+
+    [Fact]
+    public async Task M1_Post_offers_validates_appId_and_local_eligibility_before_directory_fetch()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var tempRoot = CreateTempDir();
+        try
+        {
+            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var pinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+            var countingFetcher = new CountingDirectoryFetcher();
+
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(dirService);
+                    services.RemoveAll<IBrandDirectoryFetcher>();
+                    services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
+                    services.RemoveAll<IAppEligibilityChecker>();
+                    services.AddSingleton<IAppEligibilityChecker>(FailClosedAppEligibilityChecker.Instance);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            var token = await PairDesktopTokenAsync(client);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            // Invalid appId -> 400 and ZERO fetches
+            using var badResp = await client.PostAsync(
+                "/assist/offers",
+                new StringContent("{\"appId\":\"../escape\"}", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+            Assert.Equal(0, countingFetcher.FetchCount);
+
+            // Valid appId but not locally eligible -> 403 and ZERO fetches
+            using var ineligibleResp = await client.PostAsync(
+                "/assist/offers",
+                new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.Forbidden, ineligibleResp.StatusCode);
+            Assert.Equal(0, countingFetcher.FetchCount);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // M2: Opening caller OS user/session binding + native approval for extension
+    // =========================================================================
+
+    [Fact]
+    public async Task M2_Different_OS_user_or_session_is_refused_403_on_status_cancel_end_and_extend()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        // Start offer owned by User A (Session 1)
+        var startRes = await env.Coordinator.StartOfferAsync(
+            "com.ibuypower.control",
+            CancellationToken.None,
+            ownerUserId: "S-1-5-21-USER-A",
+            ownerSessionId: 1);
+        Assert.True(startRes.Succeeded, startRes.FailureReason);
+
+        var peerResolver = new SwitchablePeerResolver();
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<ILoopbackPeerResolver>();
+                services.AddSingleton<ILoopbackPeerResolver>(peerResolver);
+                services.RemoveAll<IBrandDirectoryService>();
+                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        // Authorize as User B (different user / session) via a valid verified desktop client
+        var authority = factory.Services.GetRequiredService<DesktopCallerAuthority>();
+        authority.IsWindowsOverride = () => true;
+        authority.IsMacOsOverride = () => false;
+        authority.IsLinuxOverride = () => false;
+        authority.ActiveConsoleSessionOverride = () => 1;
+        authority.HasVerifiedHelperOverride = (uid, sid) => true;
+
+        var userAPeer = new LoopbackPeerInfo(Environment.ProcessId, "S-1-5-21-USER-A", SessionId: 1, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
+        var userBPeer = new LoopbackPeerInfo(Environment.ProcessId, "S-1-5-21-USER-B", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
+
+        using var client = factory.CreateClient();
+
+        // Pair User A -> status succeeds (200)
+        peerResolver.CurrentPeer = userAPeer;
+        var tokenA = await PairDesktopTokenAsync(client);
+        using (var reqA = new HttpRequestMessage(HttpMethod.Get, "/assist/status"))
+        {
+            reqA.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            using var respA = await client.SendAsync(reqA);
+            Assert.Equal(HttpStatusCode.OK, respA.StatusCode);
+        }
+
+        // Pair User B -> status, cancel, end, extend ALL return 403!
+        peerResolver.CurrentPeer = userBPeer;
+        var tokenB = await PairDesktopTokenAsync(client);
+        foreach (var (method, path) in new[]
+        {
+            (HttpMethod.Get, "/assist/status"),
+            (HttpMethod.Post, "/assist/offers/cancel"),
+            (HttpMethod.Post, "/assist/session/end"),
+            (HttpMethod.Post, "/assist/session/extend"),
+        })
+        {
+            using var reqB = new HttpRequestMessage(method, path);
+            reqB.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+            using var respB = await client.SendAsync(reqB);
+            Assert.Equal(HttpStatusCode.Forbidden, respB.StatusCode);
+        }
+
+        // Offer is still open because User B was refused!
+        Assert.Equal(AssistProtocolState.OfferOpen, env.Coordinator.State);
+    }
+
+    [Fact]
+    public async Task M2_Extension_without_native_approval_refused_and_single_use_approval_id_completes_it()
+    {
+        // Part 1: FailClosedNativeApprovalService refuses extension request (Windows fail-closed).
+        var failClosedExtApproval = new IdentityOnlyFailClosedExtensionApproval();
+        await using (var envFailClosed = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+            nativeApprovalOverride: failClosedExtApproval))
+        {
+            var offerRes = await envFailClosed.Coordinator.StartOfferAsync("com.ibuypower.control");
+            Assert.True(offerRes.Succeeded, offerRes.FailureReason);
+            var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+            var console = envFailClosed.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(prs);
+            await WaitUntilAsync(() => envFailClosed.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+
+            var idApproval = failClosedExtApproval.LastPrompt!.ApprovalId;
+            Assert.True(await envFailClosed.Coordinator.SubmitIdentityDecisionAsync(idApproval, allowed: true));
+            _ = await console.ReadNextSealedJsonAsync();
+
+            var reqRes = envFailClosed.Coordinator.RequestSessionExtensionApproval();
+            Assert.False(reqRes.Succeeded);
+            Assert.True(reqRes.IsForbidden);
+        }
+
+        // Part 2: With INativeApprovalService wired, RequestSessionExtensionApproval returns pending,
+        // wrong approval_id is refused, valid approval_id completes extension, and replay is refused.
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
+        {
+            var (_, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+
+            var reqRes = env.Coordinator.RequestSessionExtensionApproval();
+            Assert.True(reqRes.Succeeded);
+            Assert.True(reqRes.Pending);
+            Assert.NotNull(env.NativeApproval.LastExtensionPrompt);
+            Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
+
+            var approvalId = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+
+            // Wrong approval_id refused
+            var wrongRes = await env.Coordinator.SubmitExtensionDecisionAsync("wrong-id", allowed: true);
+            Assert.False(wrongRes.Succeeded);
+
+            // Valid approval_id completes extension
+            var okRes = await env.Coordinator.SubmitExtensionDecisionAsync(approvalId, allowed: true);
+            Assert.True(okRes.Succeeded, okRes.FailureReason);
+            Assert.True(env.Coordinator.GetHostStatusSnapshot().Extended);
+
+            // Single-use: replaying the same approval_id is refused
+            var replayRes = await env.Coordinator.SubmitExtensionDecisionAsync(approvalId, allowed: true);
+            Assert.False(replayRes.Succeeded);
+        }
+    }
+
+    // =========================================================================
+    // M3: CancelOfferAsync races (in-flight StartOfferAsync & post-OfferOpen state)
+    // =========================================================================
+
+    [Fact]
+    public async Task M3_CancelOfferAsync_cancels_in_flight_StartOfferAsync_and_does_not_tear_down_AwaitingIdentityApproval()
+    {
+        // Race 1: CancelOfferAsync while StartOfferAsync is in flight aborts offer creation.
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            env.Api.OnCreateOfferCancellableAsync = async ct =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            };
+
+            var startTask = env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            await env.Coordinator.CancelOfferAsync();
+            release.TrySetResult();
+
+            var startRes = await startTask.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(startRes.Succeeded);
+            Assert.Equal(AssistProtocolState.Off, env.Coordinator.State);
+        }
+
+        // Race 2: Once handshake transitioned OfferOpen -> AwaitingIdentityApproval, CancelOfferAsync is a no-op.
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
+        {
+            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            Assert.True(offerRes.Succeeded, offerRes.FailureReason);
+            var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+            var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(prs);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+
+            await env.Coordinator.CancelOfferAsync();
+
+            Assert.Equal(AssistProtocolState.AwaitingIdentityApproval, env.Coordinator.State);
+            Assert.False(env.Api.CancelOfferCalled);
+        }
+    }
+
+    // =========================================================================
+    // L1 & L2: StopAsync shutdown timeout + DisposeAsync event unsubscribe
+    // =========================================================================
+
+    [Fact]
+    public async Task L1_StopAsync_bounds_stalled_device_end_with_shutdown_token()
+    {
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        var (_, _) = await env.StartActiveSessionAsync();
+
+        env.Api.OnRequestDeviceEndChallengeAsync = ct => Task.Delay(Timeout.Infinite, ct);
+
+        using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await env.Coordinator.StopAsync(stopCts.Token);
+        sw.Stop();
+
+        Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"StopAsync took too long: {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task L2_DisposeAsync_unsubscribes_from_StoreProvenanceStore_CapabilityRevokedOrRemoved()
+    {
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var provenance = new StoreProvenanceStore(tempRoot);
+            provenance.RecordMarketplaceInstall(
+                "com.ibuypower.control",
+                "1.0.0",
+                new string('a', 64),
+                "sig",
+                new string('b', 64),
+                declaredSupportAssist: true,
+                explicitUserInstallApproval: true);
+
+            var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+            env.Coordinator.AttachProvenanceStore(provenance);
+            await env.DisposeAsync();
+
+            // Revoking after DisposeAsync must not throw or invoke the disposed coordinator.
+            var ex = Record.Exception(() => provenance.SetSupportAssistApproved("com.ibuypower.control", approved: false));
+            Assert.Null(ex);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // Untested Rule 1: Query-token caller rejection on /assist/*
+    // =========================================================================
+
+    [Fact]
+    public async Task UntestedRule1_Query_token_caller_is_rejected_on_assist_routes()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var tempRoot = CreateTempDir();
+        try
+        {
+            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var pinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(dirService);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            var desktopToken = await PairDesktopTokenAsync(client);
+
+            // Passing desktop token via ?token= query parameter without Authorization header MUST be rejected (401).
+            using var resp = await client.GetAsync($"/assist/status?token={Uri.EscapeDataString(desktopToken)}");
+            Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // Untested Rule 4: Receipt export negative cases (400, 404, 409)
+    // =========================================================================
+
+    [Fact]
+    public async Task UntestedRule4_Receipt_export_rejects_invalid_uuid_400_missing_404_and_tampered_409()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var tempRoot = CreateTempDir();
+        try
+        {
+            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var pinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+
+            using var keyProvider = new ProtectedFileDeviceIdentityKeyStore(tempRoot);
+            var auditStore = new LocalAuditChainStore(keyProvider, tempRoot);
+            var tamperedId = Guid.NewGuid().ToString("D");
+            var tamperedSessionId = Guid.NewGuid().ToString("D");
+            auditStore.StartSession(tamperedId, new AuditEntryInput(
+                EventType: AuditEventTypes.OfferCreated,
+                TimestampMonoMs: 1000,
+                TimestampUtcMs: 1_780_000_000_000UL,
+                SessionId: tamperedSessionId,
+                RedactedSummary: "brand=ibuypower"));
+            auditStore.FinalizeSession(tamperedId, 2000, 1_780_000_001_000UL, tamperedSessionId, null, "customer_end");
+
+            // Tamper the persisted receipt file on disk so ExportReceiptJson fails verification (409).
+            var receiptFile = Directory.GetFiles(tempRoot, $"*{tamperedId}*", SearchOption.AllDirectories).First();
+            var original = File.ReadAllText(receiptFile);
+            File.WriteAllText(receiptFile, original.Replace("brand=ibuypower", "brand=tampered!", StringComparison.Ordinal));
+            var reloadedAuditStore = new LocalAuditChainStore(keyProvider, tempRoot);
+
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(dirService);
+                    services.RemoveAll<ILocalAuditChainStore>();
+                    services.AddSingleton<ILocalAuditChainStore>(reloadedAuditStore);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            var token = await PairDesktopTokenAsync(client);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            // 1. Non-UUID / path traversal -> 400
+            using var badUuid = await client.GetAsync("/assist/receipts/not-a-uuid/export");
+            Assert.Equal(HttpStatusCode.BadRequest, badUuid.StatusCode);
+
+            // 2. Missing receipt -> 404
+            var missingId = Guid.NewGuid().ToString("D");
+            using var missing = await client.GetAsync($"/assist/receipts/{missingId}/export");
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+
+            // 3. Tampered receipt -> 409
+            using var tampered = await client.GetAsync($"/assist/receipts/{tamperedId}/export");
+            Assert.Equal(HttpStatusCode.Conflict, tampered.StatusCode);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // Untested Rule 6: MarketplaceAppEligibilityChecker edge cases
+    // =========================================================================
+
+    [Fact]
+    public void UntestedRule6_MarketplaceAppEligibilityChecker_rejects_symlinks_version_mismatch_and_corrupt_provenance()
+    {
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var userRoot = Path.Combine(tempRoot, "user-apps");
+            var externalRoot = Path.Combine(tempRoot, "external");
+            Directory.CreateDirectory(userRoot);
+            Directory.CreateDirectory(externalRoot);
+
+            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var storeSpki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
+            var clock = new FixedClock(1_780_000_000L);
+
+            var pinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+            var signedDir = CreateSignedDirectory(dirKey, "dir-1", apiKey, version: 1, now: clock.UtcNowUnixSeconds, entryPointAppId: "com.ibuypower.control");
+            Assert.True(dirService.ApplySignedDirectory(signedDir, clock.UtcNowUnixSeconds).IsValid);
+
+            var provenance = new StoreProvenanceStore(tempRoot);
+            var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, dirService, clock, storeSpki);
+
+            // 1. Symlink app directory -> rejected
+            var externalApp = WriteTestApp(externalRoot, "com.ibuypower.control", "1.0.0", supportAssist: true);
+            var symlinkAppPath = Path.Combine(userRoot, "com.ibuypower.control");
+            Directory.CreateSymbolicLink(symlinkAppPath, externalApp);
+            var extHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(externalApp, "manifest.json"));
+            var sha1 = new string('1', 64);
+            provenance.RecordMarketplaceInstall("com.ibuypower.control", "1.0.0", sha1, SignStoreArtifact(storeKey, "com.ibuypower.control", "1.0.0", sha1), extHash, declaredSupportAssist: true, explicitUserInstallApproval: true);
+            registry.Refresh();
+            Assert.False(checker.IsAppEligible("com.ibuypower.control", out var symDirErr));
+            Assert.Contains("symlink", symDirErr!, StringComparison.OrdinalIgnoreCase);
+            Directory.Delete(symlinkAppPath);
+
+            // 2. Symlink manifest.json -> rejected
+            var appDir = WriteTestApp(userRoot, "com.ibuypower.control", "1.0.0", supportAssist: true);
+            File.Delete(Path.Combine(appDir, "manifest.json"));
+            File.CreateSymbolicLink(Path.Combine(appDir, "manifest.json"), Path.Combine(externalApp, "manifest.json"));
+            registry.Refresh();
+            Assert.False(checker.IsAppEligible("com.ibuypower.control", out var symManifestErr));
+            Assert.Contains("symlink", symManifestErr!, StringComparison.OrdinalIgnoreCase);
+
+            // 3. Version mismatch between manifest.json and provenance -> rejected
+            File.Delete(Path.Combine(appDir, "manifest.json"));
+            WriteTestApp(userRoot, "com.ibuypower.control", "2.0.0", supportAssist: true);
+            registry.Refresh();
+            Assert.False(checker.IsAppEligible("com.ibuypower.control", out var verErr));
+            Assert.Contains("version", verErr!, StringComparison.OrdinalIgnoreCase);
+
+            // 4. Corrupt store-provenance.json -> fail closed on reload
+            var provFile = Path.Combine(tempRoot, "assist", "store-provenance.json");
+            File.WriteAllText(provFile, "{ not valid json !!!");
+            var reloaded = new StoreProvenanceStore(tempRoot);
+            Assert.False(reloaded.TryGet("com.ibuypower.control", out _));
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // Untested Rule 7: HttpBrandDirectoryFetcher & BrandDirectoryPoller edge cases
+    // =========================================================================
+
+    [Fact]
+    public async Task UntestedRule7_Directory_fetcher_and_poller_edge_cases()
+    {
+        var tempRoot = CreateTempDir();
+        try
+        {
+            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var clock = new FixedClock(1_780_000_000L);
+            var pinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+
+            // 1. HTTP 3xx redirect refused
+            using (var http302 = new HttpClient(new StubHttpHandler(_ =>
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("https://evil.example/dir.bin");
+                return r;
+            })))
+            using (var fetcher302 = new HttpBrandDirectoryFetcher(dirService, "https://dir.hellonexus.com/brand-directory.bin", clock, http302))
+            {
+                var res = await fetcher302.FetchAndApplyAsync();
+                Assert.False(res.IsValid);
+                Assert.Contains("302", res.Error ?? "");
+            }
+
+            // 2. >128 KiB response cap refused
+            using (var httpBig = new HttpClient(new StubHttpHandler(_ =>
+                new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[HttpBrandDirectoryFetcher.MaxDirectoryBytes + 1]) })))
+            using (var fetcherBig = new HttpBrandDirectoryFetcher(dirService, "https://dir.hellonexus.com/brand-directory.bin", clock, httpBig))
+            {
+                var res = await fetcherBig.FetchAndApplyAsync();
+                Assert.False(res.IsValid);
+                Assert.Contains("maximum allowed size", res.Error ?? "", StringComparison.OrdinalIgnoreCase);
+            }
+
+            // 3. HTTP 500 error handling
+            using (var http500 = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError))))
+            using (var fetcher500 = new HttpBrandDirectoryFetcher(dirService, "https://dir.hellonexus.com/brand-directory.bin", clock, http500))
+            {
+                var res = await fetcher500.FetchAndApplyAsync();
+                Assert.False(res.IsValid);
+                Assert.Contains("500", res.Error ?? "");
+            }
+
+            // 4. FocusNetworkGate.IsHeld skips poll
+            var countingFetcher = new CountingDirectoryFetcher();
+            var poller = new BrandDirectoryPoller(dirService, countingFetcher, () => true);
+            FocusNetworkGate.Set(true);
+            try
+            {
+                var polled = await poller.PollOnceAsync();
+                Assert.False(polled);
+                Assert.Equal(0, countingFetcher.FetchCount);
+            }
+            finally
+            {
+                FocusNetworkGate.Set(false);
+            }
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
+    // Untested Rule 8: DEV_TOOLS harness routes
+    // =========================================================================
+
+#if DEV_TOOLS
+    [Fact]
+    public async Task UntestedRule8_Dev_harness_routes_expose_pending_approval_and_submit_identity_and_extension_decisions()
+    {
+        var devApproval = new DevNativeApprovalService();
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(nativeApprovalOverride: devApproval);
+
+        var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+        Assert.True(offerRes.Succeeded, offerRes.FailureReason);
+        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+        var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(prs);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureServices(services =>
+            {
+                services.RemoveAll<IBrandDirectoryService>();
+                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                services.RemoveAll<INativeApprovalService>();
+                services.AddSingleton<INativeApprovalService>(devApproval);
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        using var client = factory.CreateClient();
+        var token = await PairDesktopTokenAsync(client);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        // 1. GET /assist/dev/pending-approval returns pending identity prompt
+        using var pendingIdResp = await client.GetAsync("/assist/dev/pending-approval");
+        Assert.Equal(HttpStatusCode.OK, pendingIdResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await pendingIdResp.Content.ReadAsStringAsync()))
+        {
+            Assert.True(doc.RootElement.GetProperty("pending").GetBoolean());
+            Assert.Equal("identity", doc.RootElement.GetProperty("kind").GetString());
+            Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("approvalId").GetString()));
+        }
+
+        // 2. POST /assist/dev/identity-decision approves and activates session
+        using var approveIdResp = await client.PostAsync(
+            "/assist/dev/identity-decision",
+            new StringContent("{\"allowed\":true}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, approveIdResp.StatusCode);
+        Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+        _ = await console.ReadNextSealedJsonAsync(); // identity_decision
+        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+        // 3. POST /assist/session/extend returns 202 pending -> GET /assist/dev/pending-approval shows extension prompt
+        using var extendReqResp = await client.PostAsync("/assist/session/extend", null);
+        Assert.Equal(HttpStatusCode.Accepted, extendReqResp.StatusCode);
+
+        using var pendingExtResp = await client.GetAsync("/assist/dev/pending-approval");
+        Assert.Equal(HttpStatusCode.OK, pendingExtResp.StatusCode);
+        string extApprovalId;
+        using (var doc = JsonDocument.Parse(await pendingExtResp.Content.ReadAsStringAsync()))
+        {
+            Assert.True(doc.RootElement.GetProperty("pending").GetBoolean());
+            Assert.Equal("extension", doc.RootElement.GetProperty("kind").GetString());
+            extApprovalId = doc.RootElement.GetProperty("approvalId").GetString()!;
+            Assert.False(string.IsNullOrEmpty(extApprovalId));
+        }
+
+        // 4. POST /assist/dev/extension-decision completes the extension
+        using var approveExtResp = await client.PostAsync(
+            "/assist/dev/extension-decision",
+            new StringContent($"{{\"approvalId\":\"{extApprovalId}\",\"allowed\":true}}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, approveExtResp.StatusCode);
+        Assert.True(env.Coordinator.GetHostStatusSnapshot().Extended);
+    }
+#endif
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    private static bool ShouldAssistBeRegisteredInCurrentBuild()
+    {
+#if DEV_TOOLS
+        return true;
+#else
+        return Nexus.Service.Common.ClientCredential.IsOfficial;
+#endif
+    }
+
+    private static async Task<string> PairDesktopTokenAsync(HttpClient client)
+    {
+        using var resp = await client.GetAsync("/pair");
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("token").GetString()!;
+    }
+
+    private static byte[] BuildSignedAppZip(string appId, string version, bool supportAssist)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var capJson = supportAssist ? "{\"support.assist\":true}" : "{}";
+            var manifest = $"{{\"schema\":\"nexus.app/1\",\"id\":\"{appId}\",\"name\":\"Test App\",\"version\":\"{version}\",\"runtime\":\"sdk\",\"capabilities\":{capJson}}}";
+            var mEntry = zip.CreateEntry("manifest.json");
+            using (var w = new StreamWriter(mEntry.Open(), new UTF8Encoding(false)))
+                w.Write(manifest);
+
+            var wEntry = zip.CreateEntry("widget.mjs");
+            using (var w = new StreamWriter(wEntry.Open(), new UTF8Encoding(false)))
+                w.Write("export default {};");
+        }
+        return ms.ToArray();
+    }
+
+    private static string WriteTestApp(string root, string appId, string version, bool supportAssist)
+    {
+        var dir = Path.Combine(root, appId);
+        Directory.CreateDirectory(dir);
+        var capJson = supportAssist ? "{\"support.assist\":true}" : "{}";
+        var manifestJson = $"{{\"schema\":\"nexus.app/1\",\"id\":\"{appId}\",\"name\":\"Test App\",\"version\":\"{version}\",\"runtime\":\"sdk\",\"capabilities\":{capJson}}}";
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), manifestJson);
+        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "export default {};");
+        return dir;
+    }
+
+    private static string SignStoreArtifact(ECDsa key, string appId, string version, string sha256)
+    {
+        var msg = StoreSignature.Message(appId, version, sha256);
+        var sig = key.SignData(msg, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        return Convert.ToBase64String(sig);
+    }
+
+    private static byte[] CreateSignedDirectory(
+        ECDsa dirKey,
+        string dirKid,
+        ECDsa apiKey,
+        ulong version,
+        long now,
+        string entryPointAppId)
+    {
+        var apiSpkiB64 = AssistControlMessages.Base64UrlEncode(apiKey.ExportSubjectPublicKeyInfo());
+        var payloadJson = $$"""
+        {
+          "version": {{version}},
+          "issued_at": {{now - 10}},
+          "expires_at": {{now + 86400}},
+          "global_kill_switch": false,
+          "relay_allowlist": ["wss://relay.assist.test:8443/ws/support"],
+          "api_keys": [
+            {
+              "kid": "api-1",
+              "spki_der": "{{apiSpkiB64}}",
+              "not_before": 0,
+              "not_after": {{now + 86400}},
+              "purposes": ["rep_cred", "lease", "host_ticket", "revoke"]
+            }
+          ],
+          "revoked_api_kids": [],
+          "console_bundles": {
+            "min_security_version": 1,
+            "allowed_bundles": [
+              {
+                "web_commit": "0000000000000000000000000000000000000000",
+                "security_version": 1,
+                "bundle_integrity_digest": "sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+              }
+            ],
+            "revoked_web_commits": []
+          },
+          "brands": [
+            {
+              "brand_id": "ibuypower",
+              "brand_name": "iBUYPOWER",
+              "status": "active",
+              "entry_point_app_ids": ["{{entryPointAppId}}"],
+              "pc_proof": { "min_level": 1, "smbios_manufacturers": ["iBUYPOWER"], "attestation_pubkeys": [] },
+              "session_policy": { "default_duration_min": 60, "max_duration_min": 120, "allowed_change_groups": ["lighting"] }
+            }
+          ]
+        }
+        """;
+        return SignedEnvelope.Create(
+            AssistDomainSeparators.BrandDirectory,
+            dirKid,
+            Encoding.UTF8.GetBytes(payloadJson),
+            input => dirKey.SignData(input.Span, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 4000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (!predicate())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Timed out waiting for condition.");
+            await Task.Delay(10);
+        }
+    }
+
+    private static string CreateTempDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nexus-assist-fix-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void TryDeleteDir(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
+    }
+
+    private sealed class FixedClock : IAssistClock
+    {
+        private readonly long _utc;
+        public FixedClock(long utc) => _utc = utc;
+        public long MonotonicNowSeconds => 1000;
+        public ulong MonotonicNowMs => 1_000_000UL;
+        public long UtcNowUnixSeconds => _utc;
+        public ulong UtcNowUnixMs => (ulong)_utc * 1000UL;
+        public Task DelayAsync(TimeSpan delay, CancellationToken ct) => Task.Delay(delay, ct);
+    }
+
+    private sealed class StubHttpHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _handler;
+        public StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) => _handler = handler;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(_handler(request));
+    }
+
+    private sealed class CountingDirectoryFetcher : IBrandDirectoryFetcher
+    {
+        public int FetchCount { get; private set; }
+        public bool IsConfigured => true;
+        public Task<BrandDirectoryUpdateResult> FetchAndApplyAsync(CancellationToken ct = default)
+        {
+            FetchCount++;
+            return Task.FromResult(BrandDirectoryUpdateResult.Fail(BrandDirectoryFailure.MissingDirectory, "stub"));
+        }
+    }
+
+    private sealed class ToggleEligibilityChecker : IAppEligibilityChecker
+    {
+        public volatile bool IsEligible = true;
+        public bool IsAppEligible(string appId, out string? failureReason)
+        {
+            if (IsEligible)
+            {
+                failureReason = null;
+                return true;
+            }
+            failureReason = "Revoked in test.";
+            return false;
+        }
+    }
+
+    private sealed class SwitchablePeerResolver : ILoopbackPeerResolver
+    {
+        public LoopbackPeerInfo? CurrentPeer { get; set; }
+        public bool TryResolve(HttpContext ctx, out LoopbackPeerInfo? peer)
+        {
+            peer = CurrentPeer;
+            return peer is not null;
+        }
+    }
+
+    private sealed class IdentityOnlyFailClosedExtensionApproval : INativeApprovalService
+    {
+        public NativeIdentityPromptRequest? LastPrompt { get; private set; }
+        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastPrompt = request;
+        public void CancelPrompt(string approvalId, string reason) { }
+        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request) => false;
+    }
+}
