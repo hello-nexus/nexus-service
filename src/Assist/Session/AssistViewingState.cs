@@ -136,9 +136,10 @@ public sealed class AssistViewingState
 
     /// <summary>
     /// Called for every rep ui frame. A sequence at or below the last one means a new rep dashboard
-    /// (first frame or a reload), which gets the customer's page and full UI state.
+    /// (first frame or a reload), which gets the customer's page and full UI state. Returns true when
+    /// the customer's page was sent, so the rep's own startup page must not override it.
     /// </summary>
-    public void NoteRepFrame(long seq)
+    public bool NoteRepFrame(long seq)
     {
         byte[]? snapshot = null, nav = null;
         lock (_lock)
@@ -146,7 +147,7 @@ public sealed class AssistViewingState
             var fresh = seq <= _lastRepFrameSeq || _lastRepFrameSeq == 0;
             _lastRepFrameSeq = seq;
             if (!fresh)
-                return;
+                return false;
             if (_customerUi.Count > 0)
                 snapshot = SnapshotFrameLocked();
             if (_path is not null && _origin == "customer")
@@ -154,6 +155,7 @@ public sealed class AssistViewingState
         }
         Send(snapshot);
         Send(nav);
+        return nav is not null;
     }
 
     public void Reset()

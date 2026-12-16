@@ -39,13 +39,13 @@ public sealed class AssistUiSyncTests
         Assert.Equal("/monitoring", sent[1].GetProperty("route").GetString());
 
         sent.Clear();
-        state.NoteRepFrame(1);
+        Assert.True(state.NoteRepFrame(1));
         Assert.Equal(2, sent.Count);
         Assert.Equal("blue", sent[0].GetProperty("snapshot").GetProperty("nexus.accent").GetString());
         Assert.Equal("/monitoring", sent[1].GetProperty("route").GetString());
 
         sent.Clear();
-        state.NoteRepFrame(2);
+        Assert.False(state.NoteRepFrame(2));
         Assert.Empty(sent);
         state.NoteRepFrame(1);
         Assert.Equal(2, sent.Count);

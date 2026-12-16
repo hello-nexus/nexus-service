@@ -385,12 +385,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         var viewing = _viewing;
         if (viewing is null)
             return;
-        if (f.Seq > 0)
-            viewing.NoteRepFrame(f.Seq);
+        var sentCustomerPage = f.Seq > 0 && viewing.NoteRepFrame(f.Seq);
         switch (f.Type)
         {
             case "ui_nav":
-                if (AssistViewingState.IsSafePath(f.Route))
+                if (!sentCustomerPage && AssistViewingState.IsSafePath(f.Route))
                     viewing.SetFromRep(f.Route!);
                 break;
             case "ui_state":
