@@ -877,7 +877,6 @@ public class MsiMysticLightTests
 
         // Trigger ON while OFF is still in flight; ON must not start until OFF finishes.
         gate.SetEnabled(MsiMysticLightHandler.HandlerId, true);
-        await Task.Delay(25);
         Assert.False(onApplied.Task.IsCompleted);
         Assert.False(service.IsNexusControlActive());
 

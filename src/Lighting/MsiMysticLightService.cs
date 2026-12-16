@@ -590,6 +590,8 @@ public sealed class MsiMysticLightService : IDisposable
     /// Invoked by RgbBridge after a device-list refresh. Captures the board's first non-Direct
     /// pre-Nexus baseline (only before Nexus has written any mode to the board), keeps the board's
     /// cards uncontrolled while in hardware mode, and flushes any pending or unsaved built-in effect.
+    /// The written-since-start flag lives for one process only, so a board left on a fallback restore
+    /// by a previous process can be captured as the baseline (matching the fallback and harmless).
     /// Never writes on a settled reconnect.
     /// </summary>
     public async Task OnBridgeDevicesUpdatedAsync(IReadOnlyList<RgbDevice> devices, int connectionGen = 0, CancellationToken ct = default)
