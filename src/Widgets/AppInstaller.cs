@@ -19,13 +19,15 @@ public sealed class AppInstaller
     private readonly OemInfo _oemInfo;
     private readonly Nexus.Service.Telemetry.ITelemetry? _telemetry;
     private readonly Func<string?>? _userRootOverride;
+    private readonly Nexus.Service.Store.StoreProvenanceStore? _provenance;
 
-    public AppInstaller(AppRegistry registry, OemInfo oemInfo, Nexus.Service.Telemetry.ITelemetry? telemetry = null, Func<string?>? userRootOverride = null)
+    public AppInstaller(AppRegistry registry, OemInfo oemInfo, Nexus.Service.Telemetry.ITelemetry? telemetry = null, Func<string?>? userRootOverride = null, Nexus.Service.Store.StoreProvenanceStore? provenance = null)
     {
         _registry = registry;
         _oemInfo = oemInfo;
         _telemetry = telemetry;
         _userRootOverride = userRootOverride;
+        _provenance = provenance;
     }
 
     private string? UserRoot()
@@ -132,6 +134,8 @@ public sealed class AppInstaller
         }
 
         _registry.Refresh();
+        // Local/bundled copy is not a Marketplace-signed install: clear any Marketplace provenance.
+        _provenance?.Remove(id, "sideload_replaced");
         if (_registry.TryGet(id, out var installed) && installed.Manifest.Version != previousVersion)
             Nexus.Service.Telemetry.AppLifecycleTelemetry.Installed(_telemetry, id, installed.Manifest.Version, Nexus.Service.Telemetry.AppLifecycleTelemetry.ReasonUser);
         return new AppInstallResponse { Id = id, Installed = true };
@@ -163,6 +167,7 @@ public sealed class AppInstaller
             return new AppInstallResponse { Id = id, Installed = false, Error = ex.Message };
         }
         _registry.Refresh();
+        _provenance?.Remove(id, "app_removed");
         if (removedVersion is not null)
             Nexus.Service.Telemetry.AppLifecycleTelemetry.Uninstalled(_telemetry, id, removedVersion, reason);
         // Bundled widgets remain visible after uninstall (the user copy

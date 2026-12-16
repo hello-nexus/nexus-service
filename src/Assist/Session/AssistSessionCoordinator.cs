@@ -97,6 +97,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         bool IsRekeySignal = false,
         bool IsTerminalEnd = false);
 
+    private enum ExtensionState
+    {
+        None = 0,
+        PendingCommit = 1,
+        Confirmed = 2,
+    }
+
     private readonly Lock _gate = new();
     private readonly IBrandDirectoryService _directoryService;
     private readonly IDeviceIdentityKeyProvider _deviceKeyProvider;
@@ -112,6 +119,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private readonly ISessionEnvironmentMonitor _environmentMonitor;
     private readonly IAppEligibilityChecker _appEligibility;
     private readonly IAssistClock _clock;
+    private readonly Func<bool> _isWindows;
     private static readonly TimeSpan TeardownDrainTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PostAbortDrainTimeout = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan TerminalSessionEndSendTimeout = TimeSpan.FromMilliseconds(300);
@@ -156,6 +164,14 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private long _clientReadyDeadlineMono;
     private long _identityPromptDeadlineMono;
     private string? _pendingApprovalId;
+    private long _activeStartedAtMono;
+
+    // Single customer-approved extension state (Spec Sections 5.2, 5.3, 7.3)
+    private ExtensionState _extensionState = ExtensionState.None;
+    private long _pendingExtensionMaxExpUnix;
+    private long _pendingLocalMaxSessionMono;
+    private string? _pendingExtensionNonce;
+    private long _confirmedExtensionMaxExpUnix;
 
     // Epoch & resumption state
     private uint _currentEpoch;
@@ -204,6 +220,43 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         ISessionEnvironmentMonitor? environmentMonitor = null,
         IAppEligibilityChecker? appEligibility = null,
         IAssistClock? clock = null)
+        : this(
+            directoryService,
+            deviceKeyProvider,
+            smbiosProofChecker,
+            auditStore,
+            apiClient,
+            relayTransport,
+            httpDispatcher,
+            authSessionManager,
+            options,
+            multiplexHub,
+            uiSink,
+            nativeApproval,
+            environmentMonitor,
+            appEligibility,
+            clock,
+            isWindows: null)
+    {
+    }
+
+    internal AssistSessionCoordinator(
+        IBrandDirectoryService directoryService,
+        IDeviceIdentityKeyProvider deviceKeyProvider,
+        ISmbiosProofChecker smbiosProofChecker,
+        ILocalAuditChainStore auditStore,
+        IAssistApiClient apiClient,
+        ISupportRelayTransport relayTransport,
+        SupportHttpDispatcher httpDispatcher,
+        SupportSessionManager authSessionManager,
+        AssistCoordinatorOptions options,
+        MultiplexHub? multiplexHub,
+        ISupportHostUiSink? uiSink,
+        INativeApprovalService? nativeApproval,
+        ISessionEnvironmentMonitor? environmentMonitor,
+        IAppEligibilityChecker? appEligibility,
+        IAssistClock? clock,
+        Func<bool>? isWindows)
     {
         _directoryService = directoryService ?? throw new ArgumentNullException(nameof(directoryService));
         _deviceKeyProvider = deviceKeyProvider ?? throw new ArgumentNullException(nameof(deviceKeyProvider));
@@ -220,6 +273,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         _environmentMonitor = environmentMonitor ?? NullSessionEnvironmentMonitor.Instance;
         _appEligibility = appEligibility ?? FailClosedAppEligibilityChecker.Instance;
         _clock = clock ?? SystemAssistClock.Instance;
+        _isWindows = isWindows ?? OperatingSystem.IsWindows;
 
         _environmentMonitor.EnvironmentTriggered += OnEnvironmentTriggered;
     }
@@ -303,6 +357,16 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         try
         {
+            // 0. Windows fail-closed guard: offers MUST be refused on Windows if native approval
+            //    or OS session environment monitoring is not wired (null/fail-closed stubs).
+            if (_isWindows())
+            {
+                if (_environmentMonitor is NullSessionEnvironmentMonitor)
+                    return StartOfferResult.Fail("Session environment monitor is not configured on Windows (fail closed).");
+                if (_nativeApproval is FailClosedNativeApprovalService)
+                    return StartOfferResult.Fail("Native approval service is not configured on Windows (fail closed).");
+            }
+
             // 1. App eligibility (Marketplace StoreSignature + support.assist capability).
             if (!_appEligibility.IsAppEligible(appId, out var appErr))
                 return StartOfferResult.Fail(appErr ?? "Calling app is not eligible for Remote Assist.");
@@ -669,6 +733,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 {
                     _state = AssistProtocolState.ActiveConnected;
                     _restPhase = RestWirePhase.ActiveAead;
+                    _activeStartedAtMono = nowMono;
                     _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
                     _authSessionManager.ActivateViewOnly(sessionId!);
 
@@ -697,6 +762,274 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     /// </summary>
     public Task EndSessionByCustomerAsync() =>
         TerminateSessionAsync("customer_end", sendSealedEnd: true, notifyApiDeviceEnd: true);
+
+    /// <summary>
+    /// Returns a read-only status snapshot for the host-owned ui-support-assist element.
+    /// DisplayCode is returned only during OfferOpen; RepDisplayName/RepId are returned only after
+    /// identity approval (ActiveConnected / FrozenForResumption).
+    /// </summary>
+    public AssistHostStatusSnapshot GetHostStatusSnapshot()
+    {
+        lock (_gate)
+        {
+            var nowMono = _clock.MonotonicNowSeconds;
+            var isOfferOpen = _state == AssistProtocolState.OfferOpen;
+            var isActive = _state is AssistProtocolState.ActiveConnected or AssistProtocolState.FrozenForResumption;
+
+            string? displayCode = null;
+            long offerRemaining = 0;
+            if (isOfferOpen && _locator4 is not null && _prsBytes is not null)
+            {
+                displayCode = SupportCodeGenerator.FormatDisplayCode(_locator4, _prsBytes);
+                offerRemaining = Math.Max(0L, _offerDeadlineMono - nowMono);
+            }
+
+            string? repDisplayName = isActive ? _repCredential?.SanitizedRepDisplayName : null;
+            string? repId = isActive ? _repCredential?.RepId : null;
+            long elapsed = isActive && _activeStartedAtMono > 0 ? Math.Max(0L, nowMono - _activeStartedAtMono) : 0L;
+            long remainingSession = isActive && _localMaxSessionMono > 0 ? Math.Max(0L, _localMaxSessionMono - nowMono) : 0L;
+
+            bool canExtend = false;
+            if (_state == AssistProtocolState.ActiveConnected
+                && _extensionState == ExtensionState.None
+                && _brand is not null
+                && _activeLease is not null
+                && nowMono < Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+            {
+                var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+                var hardCeiling = checked(_sessionStartExpBaseUnix + brandMaxSec);
+                canExtend = hardCeiling > _activeLease.MaxSessionExpUnixSeconds;
+            }
+
+            return new AssistHostStatusSnapshot(
+                State: _state,
+                LocalSessionId: _localSessionId,
+                SessionId: _sessionId,
+                BrandId: _brand?.BrandId,
+                BrandName: _brand?.SanitizedDisplayName,
+                DisplayCode: displayCode,
+                OfferRemainingSeconds: offerRemaining,
+                RepDisplayName: repDisplayName,
+                RepId: repId,
+                ElapsedSeconds: elapsed,
+                RemainingSessionSeconds: remainingSession,
+                Mode: isActive ? "view_only" : "none",
+                CanExtend: canExtend,
+                Extended: _extensionState == ExtensionState.Confirmed);
+        }
+    }
+
+    /// <summary>
+    /// Approves the single customer-initiated 30-minute session extension (Spec Sections 5.2, 5.3, 7.3).
+    /// Stages PENDING_COMMIT without extending local deadlines until confirmed by /extend 200 OK
+    /// or a reordered K_api-signed lease renewal carrying new_max_session_exp.
+    /// </summary>
+    public async Task<ExtendSessionResult> ExtendSessionByCustomerAsync(CancellationToken ct = default)
+    {
+        string sessionId;
+        string localSessionId;
+        string brandId;
+        long oldMaxExp;
+        long newMaxExp;
+        long pendingLocalMaxMono;
+        string extNonce;
+        long iatUnix;
+        byte[]? transcriptHash;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected)
+                return ExtendSessionResult.Fail($"Session cannot be extended in state {_state}.");
+            if (_extensionState != ExtensionState.None)
+                return ExtendSessionResult.Fail("Session has already been extended or has an extension pending.");
+            if (_brand is null || _activeLease is null || _clockAnchor is null || _sessionId is null || _localSessionId is null)
+                return ExtendSessionResult.Fail("Session state is incomplete.");
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+                return ExtendSessionResult.Fail("Session or lease has already expired.");
+
+            var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+            long hardCeilingUnix;
+            try
+            {
+                hardCeilingUnix = checked(_sessionStartExpBaseUnix + brandMaxSec);
+                oldMaxExp = _activeLease.MaxSessionExpUnixSeconds;
+                newMaxExp = Math.Min(checked(oldMaxExp + 1800L), hardCeilingUnix);
+                if (newMaxExp <= oldMaxExp)
+                    return ExtendSessionResult.Fail("Brand session policy leaves no headroom for an extension.");
+
+                var deltaFromInitial = checked(newMaxExp - _initialMaxSessionExpUnix);
+                pendingLocalMaxMono = checked(_localMaxSessionMono + (newMaxExp - oldMaxExp));
+                if (deltaFromInitial <= 0)
+                    return ExtendSessionResult.Fail("Invalid extension ceiling computation.");
+            }
+            catch (OverflowException)
+            {
+                return ExtendSessionResult.Fail("Extension timestamp overflow.");
+            }
+
+            extNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            iatUnix = _clockAnchor.EstimateServerNow(nowMono);
+            sessionId = _sessionId;
+            localSessionId = _localSessionId;
+            brandId = _brand.BrandId;
+            transcriptHash = _transcriptHash?.ToArray();
+
+            // Stage PENDING_COMMIT without advancing _localMaxSessionMono or _leaseDeadlineMono yet.
+            _extensionState = ExtensionState.PendingCommit;
+            _pendingExtensionMaxExpUnix = newMaxExp;
+            _pendingLocalMaxSessionMono = pendingLocalMaxMono;
+            _pendingExtensionNonce = extNonce;
+        }
+
+        if (!_deviceKeyProvider.TryGetOrCreateKey(out var deviceKey, out _) || deviceKey is null)
+        {
+            ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
+            return ExtendSessionResult.Fail("Device identity key is unavailable.");
+        }
+
+        var payloadBytes = SerializeExtensionPayload(
+            sessionId,
+            brandId,
+            deviceKey.FingerprintHex,
+            oldMaxExp,
+            newMaxExp,
+            extNonce,
+            iatUnix);
+        var envelopeBytes = SignedEnvelope.Create(
+            AssistDomainSeparators.SessionExtend,
+            deviceKey.FingerprintHex,
+            payloadBytes,
+            input => deviceKey.SignData(input.Span));
+
+        try
+        {
+            var resp = await _apiClient.ExtendSessionAsync(sessionId, envelopeBytes, ct).ConfigureAwait(false);
+            if (resp.MaxSessionExpUnixSeconds != newMaxExp)
+            {
+                ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
+                return ExtendSessionResult.Fail("API returned unexpected max_session_exp for extension.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
+            return ExtendSessionResult.Fail($"Session extension request failed: {ex.Message}");
+        }
+
+        long remainingAfterConfirm = 0;
+        bool committedNow = false;
+        bool alreadyConfirmed = false;
+        lock (_gate)
+        {
+            // Ignore delayed /extend 200 OK if session ended or switched (Spec Section 5.2).
+            if (_state is not (AssistProtocolState.ActiveConnected or AssistProtocolState.FrozenForResumption)
+                || !string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
+            {
+                return ExtendSessionResult.Fail("Session ended before extension could be confirmed.");
+            }
+
+            if (_extensionState == ExtensionState.Confirmed && _confirmedExtensionMaxExpUnix == newMaxExp)
+            {
+                alreadyConfirmed = true;
+                remainingAfterConfirm = Math.Max(0L, _localMaxSessionMono - _clock.MonotonicNowSeconds);
+            }
+            else if (_extensionState == ExtensionState.PendingCommit && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
+            {
+                var nowMono = _clock.MonotonicNowSeconds;
+                if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+                {
+                    return ExtendSessionResult.Fail("Session expired before extension was confirmed.");
+                }
+
+                _extensionState = ExtensionState.Confirmed;
+                _confirmedExtensionMaxExpUnix = newMaxExp;
+                _localMaxSessionMono = _pendingLocalMaxSessionMono;
+                _pendingExtensionMaxExpUnix = 0;
+                _pendingLocalMaxSessionMono = 0;
+                _pendingExtensionNonce = null;
+                remainingAfterConfirm = Math.Max(0L, _localMaxSessionMono - nowMono);
+
+                if (_state == AssistProtocolState.ActiveConnected)
+                {
+                    EnqueueOutboundLocked(AssistControlMessages.SerializeExtensionApproved(newMaxExp));
+                }
+                committedNow = true;
+            }
+            else
+            {
+                return ExtendSessionResult.Fail("Extension state was invalidated before confirmation.");
+            }
+        }
+
+        if (committedNow)
+        {
+            try
+            {
+                _auditStore.Append(
+                    localSessionId,
+                    new AuditEntryInput(
+                        EventType: AuditEventTypes.SessionExtended,
+                        TimestampMonoMs: _clock.MonotonicNowMs,
+                        TimestampUtcMs: _clock.UtcNowUnixMs,
+                        SessionId: sessionId,
+                        TranscriptHash: transcriptHash,
+                        RedactedSummary: $"new_max_session_exp={newMaxExp}"),
+                    forceCheckpoint: true);
+            }
+            catch
+            {
+                // Best-effort audit append after confirmed commit; next checkpoint covers it.
+            }
+        }
+
+        return committedNow || alreadyConfirmed
+            ? ExtendSessionResult.Ok(newMaxExp, remainingAfterConfirm)
+            : ExtendSessionResult.Fail("Extension was not confirmed.");
+    }
+
+    private void ClearPendingExtensionIfUnconfirmed(string sessionId, string extNonce)
+    {
+        lock (_gate)
+        {
+            if (string.Equals(_sessionId, sessionId, StringComparison.Ordinal)
+                && _extensionState == ExtensionState.PendingCommit
+                && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
+            {
+                _extensionState = ExtensionState.None;
+                _pendingExtensionMaxExpUnix = 0;
+                _pendingLocalMaxSessionMono = 0;
+                _pendingExtensionNonce = null;
+            }
+        }
+    }
+
+    private static byte[] SerializeExtensionPayload(
+        string sessionId,
+        string brandId,
+        string deviceKeyFp,
+        long oldMaxSessionExp,
+        long newMaxSessionExp,
+        string extNonce,
+        long iat)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(256);
+        using (var w = new System.Text.Json.Utf8JsonWriter(buffer))
+        {
+            w.WriteStartObject();
+            w.WriteNumber("v", 3);
+            w.WriteString("session_id", sessionId);
+            w.WriteString("brand_id", brandId);
+            w.WriteString("device_key_fp", deviceKeyFp);
+            w.WriteNumber("old_max_session_exp", oldMaxSessionExp);
+            w.WriteNumber("new_max_session_exp", newMaxSessionExp);
+            w.WriteString("ext_nonce", extNonce);
+            w.WriteNumber("iat", iat);
+            w.WriteEndObject();
+        }
+        return buffer.WrittenSpan.ToArray();
+    }
 
     /// <summary>
     /// Processes a signed RevocationNotice delivered via relay or control channel (Spec Section 5.4).
@@ -936,6 +1269,23 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         _environmentMonitor.EnvironmentTriggered -= OnEnvironmentTriggered;
         await TerminateSessionAsync("disposed", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+    }
+
+    internal void NotifyAppCapabilityRevokedOrRemoved(string appId, bool removed)
+    {
+        bool matchesActive;
+        lock (_gate)
+        {
+            matchesActive = _state is not (AssistProtocolState.Off or AssistProtocolState.Ended)
+                && string.Equals(_appId, appId, StringComparison.Ordinal);
+        }
+
+        if (matchesActive)
+        {
+            OnEnvironmentTriggered(
+                removed ? SessionEnvironmentEvent.AppRemoved : SessionEnvironmentEvent.AppCapabilityRevoked,
+                appId);
+        }
     }
 
     private void OnEnvironmentTriggered(SessionEnvironmentEvent ev, string? detail)
@@ -1828,7 +2178,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                                 _sessionStartExpBaseUnix,
                                 _brand.SessionPolicy,
                                 _clockAnchor,
-                                nowMono);
+                                nowMono,
+                                pendingExtensionMaxExpUnixSeconds: _extensionState == ExtensionState.PendingCommit ? _pendingExtensionMaxExpUnix : null,
+                                pendingLocalMaxSessionMonoSeconds: _extensionState == ExtensionState.PendingCommit ? _pendingLocalMaxSessionMono : null,
+                                confirmedExtensionMaxExpUnixSeconds: _extensionState == ExtensionState.Confirmed ? _confirmedExtensionMaxExpUnix : null);
 
                             if (!val.IsValid)
                             {
@@ -1836,6 +2189,16 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                             }
                             else if (!val.IsDuplicateIdentical)
                             {
+                                if (val.ConfirmedPendingExtension)
+                                {
+                                    _extensionState = ExtensionState.Confirmed;
+                                    _confirmedExtensionMaxExpUnix = newLease.MaxSessionExpUnixSeconds;
+                                    _localMaxSessionMono = val.LocalMaxSessionMonoSeconds;
+                                    _pendingExtensionMaxExpUnix = 0;
+                                    _pendingLocalMaxSessionMono = 0;
+                                    _pendingExtensionNonce = null;
+                                    AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={newLease.MaxSessionExpUnixSeconds}");
+                                }
                                 _activeLease = newLease;
                                 _leaseDeadlineMono = val.LeaseDeadlineMonoSeconds;
                                 AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"seq={newLease.Sequence}");
@@ -2281,7 +2644,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                         _sessionStartExpBaseUnix,
                         _brand.SessionPolicy,
                         _clockAnchor,
-                        nowMono);
+                        nowMono,
+                        pendingExtensionMaxExpUnixSeconds: _extensionState == ExtensionState.PendingCommit ? _pendingExtensionMaxExpUnix : null,
+                        pendingLocalMaxSessionMonoSeconds: _extensionState == ExtensionState.PendingCommit ? _pendingLocalMaxSessionMono : null,
+                        confirmedExtensionMaxExpUnixSeconds: _extensionState == ExtensionState.Confirmed ? _confirmedExtensionMaxExpUnix : null);
 
                     if (!leaseVal.IsValid)
                     {
@@ -2421,6 +2787,16 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
                 if (!staged.LeaseValidation.IsDuplicateIdentical)
                 {
+                    if (staged.LeaseValidation.ConfirmedPendingExtension)
+                    {
+                        _extensionState = ExtensionState.Confirmed;
+                        _confirmedExtensionMaxExpUnix = staged.Lease.MaxSessionExpUnixSeconds;
+                        _localMaxSessionMono = staged.LeaseValidation.LocalMaxSessionMonoSeconds;
+                        _pendingExtensionMaxExpUnix = 0;
+                        _pendingLocalMaxSessionMono = 0;
+                        _pendingExtensionNonce = null;
+                        AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={staged.Lease.MaxSessionExpUnixSeconds};via=resumption");
+                    }
                     _activeLease = staged.Lease;
                     _leaseDeadlineMono = staged.LeaseValidation.LeaseDeadlineMonoSeconds;
                     AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"seq={staged.Lease.Sequence};via=resumption");
@@ -3209,6 +3585,12 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         _clientReadyDeadlineMono = 0;
         _identityPromptDeadlineMono = 0;
         _pendingApprovalId = null;
+        _activeStartedAtMono = 0;
+        _extensionState = ExtensionState.None;
+        _pendingExtensionMaxExpUnix = 0;
+        _pendingLocalMaxSessionMono = 0;
+        _pendingExtensionNonce = null;
+        _confirmedExtensionMaxExpUnix = 0;
         _currentEpoch = 0;
         _reconnectDeadlineMono = 0;
         _resumeReadyDeadlineMono = 0;

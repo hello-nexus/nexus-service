@@ -74,7 +74,8 @@ public sealed record LeaseValidationResult(
     long LocalMaxSessionMonoSeconds,
     long InitialMaxSessionExpUnixSeconds,
     long SessionStartExpBaseUnixSeconds,
-    string? Error)
+    string? Error,
+    bool ConfirmedPendingExtension = false)
 {
     public static LeaseValidationResult Fail(string error) =>
         new(false, false, 0, 0, 0, 0, error);
@@ -169,7 +170,10 @@ public static class AssistLeaseValidator
         long sessionStartExpBaseUnixSeconds,
         BrandSessionPolicy brandPolicy,
         AssistServerClockAnchor clockAnchor,
-        long monotonicNowSeconds)
+        long monotonicNowSeconds,
+        long? pendingExtensionMaxExpUnixSeconds = null,
+        long? pendingLocalMaxSessionMonoSeconds = null,
+        long? confirmedExtensionMaxExpUnixSeconds = null)
     {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(activeLease);
@@ -238,23 +242,44 @@ public static class AssistLeaseValidator
             if (totalSpan <= 0 || totalSpan > brandMaxSec)
                 return LeaseValidationResult.Fail("Renewed lease max_session_exp exceeds whole-session brand bound.");
 
-            // Session extension is out of scope for Phase 1 track 2b, so ceiling must remain equal.
-            if (candidate.MaxSessionExpUnixSeconds != activeLease.MaxSessionExpUnixSeconds)
+            var effectiveLocalMaxMono = currentLocalMaxSessionMono;
+            var confirmedPending = false;
+            if (candidate.MaxSessionExpUnixSeconds == activeLease.MaxSessionExpUnixSeconds)
+            {
+                // Unchanged ceiling.
+            }
+            else if (confirmedExtensionMaxExpUnixSeconds is long confirmedExp
+                && candidate.MaxSessionExpUnixSeconds == confirmedExp)
+            {
+                // Matches already-confirmed customer-approved extension.
+            }
+            else if (pendingExtensionMaxExpUnixSeconds is long pendingExp
+                && pendingLocalMaxSessionMonoSeconds is long pendingLocalMono
+                && candidate.MaxSessionExpUnixSeconds == pendingExp)
+            {
+                // Spec Section 5.3: reordered K_api-signed renewal confirms staged PENDING_COMMIT atomically.
+                effectiveLocalMaxMono = pendingLocalMono;
+                confirmedPending = true;
+            }
+            else
+            {
                 return LeaseValidationResult.Fail("Renewed lease max_session_exp changed without locally confirmed extension.");
+            }
 
             var remainingLease = Math.Clamp(checked(candidate.ExpiresAtUnixSeconds - estimatedNow), 0L, MaxLeaseDurationSeconds);
             if (remainingLease <= 0)
                 return LeaseValidationResult.Fail("Renewed lease has zero remaining monotonic validity.");
 
-            var newLeaseDeadlineMono = Math.Min(checked(monotonicNowSeconds + remainingLease), currentLocalMaxSessionMono);
+            var newLeaseDeadlineMono = Math.Min(checked(monotonicNowSeconds + remainingLease), effectiveLocalMaxMono);
             return new LeaseValidationResult(
                 IsValid: true,
                 IsDuplicateIdentical: false,
                 LeaseDeadlineMonoSeconds: newLeaseDeadlineMono,
-                LocalMaxSessionMonoSeconds: currentLocalMaxSessionMono,
+                LocalMaxSessionMonoSeconds: effectiveLocalMaxMono,
                 InitialMaxSessionExpUnixSeconds: initialMaxSessionExpUnixSeconds,
                 SessionStartExpBaseUnixSeconds: sessionStartExpBaseUnixSeconds,
-                Error: null);
+                Error: null,
+                ConfirmedPendingExtension: confirmedPending);
         }
         catch (OverflowException)
         {

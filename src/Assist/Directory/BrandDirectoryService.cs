@@ -11,6 +11,7 @@ namespace Nexus.Service.Assist.Directory;
 
 public interface IBrandDirectoryService
 {
+    bool HasPinnedRootKeys { get; }
     ulong PinnedMinVersion { get; }
     ulong HighWaterVersion { get; }
     bool IsPersistedStateCorrupt { get; }
@@ -49,6 +50,8 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
     private byte[]? _persistedPayloadSha256;
     private BrandDirectory? _current;
     private bool _persistedStateCorrupt;
+
+    public bool HasPinnedRootKeys => _directoryRootKeys.Count > 0;
 
     public ulong PinnedMinVersion { get; }
 

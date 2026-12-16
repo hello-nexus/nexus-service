@@ -148,3 +148,37 @@ public sealed record StartOfferResult(
     public static StartOfferResult Fail(string reason) =>
         new(false, null, null, reason);
 }
+
+public sealed record ExtendSessionResult(
+    bool Succeeded,
+    long NewMaxSessionExpUnixSeconds,
+    long RemainingSessionSeconds,
+    string? FailureReason)
+{
+    public static ExtendSessionResult Ok(long newMaxSessionExpUnixSeconds, long remainingSessionSeconds) =>
+        new(true, newMaxSessionExpUnixSeconds, remainingSessionSeconds, null);
+
+    public static ExtendSessionResult Fail(string reason) =>
+        new(false, 0, 0, reason);
+}
+
+/// <summary>
+/// Read-only status snapshot returned to the host-owned ui-support-assist element on the desktop caller.
+/// DisplayCode is populated only during OfferOpen; RepDisplayName and RepId are populated only after
+/// customer identity approval (ActiveConnected / FrozenForResumption).
+/// </summary>
+public sealed record AssistHostStatusSnapshot(
+    AssistProtocolState State,
+    string? LocalSessionId,
+    string? SessionId,
+    string? BrandId,
+    string? BrandName,
+    string? DisplayCode,
+    long OfferRemainingSeconds,
+    string? RepDisplayName,
+    string? RepId,
+    long ElapsedSeconds,
+    long RemainingSessionSeconds,
+    string Mode,
+    bool CanExtend,
+    bool Extended);

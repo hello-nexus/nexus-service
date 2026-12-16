@@ -54,6 +54,11 @@ public interface ILocalAuditChainStore
         uint grantEpoch = 0);
 
     /// <summary>
+    /// Lists all parseable local audit session receipts stored on disk (newest first).
+    /// </summary>
+    IReadOnlyList<AuditSessionReceipt> ListSessions() => Array.Empty<AuditSessionReceipt>();
+
+    /// <summary>
     /// Loads a stored session receipt from disk.
     /// </summary>
     AuditSessionReceipt? LoadSession(string localSessionId);
@@ -370,6 +375,31 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
 
         return LoadSession(localSessionId)
             ?? throw new InvalidOperationException($"Failed to reload finalized session '{localSessionId}'.");
+    }
+
+    public IReadOnlyList<AuditSessionReceipt> ListSessions()
+    {
+        var list = new List<AuditSessionReceipt>();
+        lock (_gate)
+        {
+            if (!System.IO.Directory.Exists(_auditDir))
+                return list;
+
+            var files = System.IO.Directory.GetFiles(_auditDir, "*.json", SearchOption.TopDirectoryOnly);
+            for (var i = 0; i < files.Length; i++)
+            {
+                if (TryLoadReceiptUnlocked(files[i], out var receipt, out _) && receipt is not null)
+                    list.Add(receipt);
+            }
+        }
+
+        list.Sort((a, b) =>
+        {
+            var aTs = a.Entries.Count > 0 ? a.Entries[0].TimestampUtcMs : 0UL;
+            var bTs = b.Entries.Count > 0 ? b.Entries[0].TimestampUtcMs : 0UL;
+            return bTs.CompareTo(aTs);
+        });
+        return list;
     }
 
     public AuditSessionReceipt? LoadSession(string localSessionId)

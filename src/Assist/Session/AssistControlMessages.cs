@@ -40,6 +40,19 @@ public static class AssistControlMessages
         return buffer.WrittenSpan.ToArray();
     }
 
+    public static byte[] SerializeExtensionApproved(long newMaxSessionExpUnixSeconds)
+    {
+        var buffer = new ArrayBufferWriter<byte>(96);
+        using (var w = new Utf8JsonWriter(buffer))
+        {
+            w.WriteStartObject();
+            w.WriteString("t", "extension_approved");
+            w.WriteNumber("new_max_session_exp", newMaxSessionExpUnixSeconds);
+            w.WriteEndObject();
+        }
+        return buffer.WrittenSpan.ToArray();
+    }
+
     public static byte[] SerializeRekeyRequired(string reason = "key_limit")
     {
         var buffer = new ArrayBufferWriter<byte>(96);

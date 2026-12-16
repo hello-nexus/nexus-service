@@ -37,6 +37,10 @@ public sealed record AssistActivateResponse(
     string SessionId,
     long ServerTimeUnixSeconds);
 
+public sealed record AssistExtendResponse(
+    string Status,
+    long MaxSessionExpUnixSeconds);
+
 /// <summary>
 /// PC-side client for nexus-api Remote Assist v3 endpoints (nexus-api assist-offer.controller.ts).
 /// </summary>
@@ -52,6 +56,8 @@ public interface IAssistApiClient
     Task<AssistActivateResponse> ActivateSessionAsync(string sessionId, byte[] activateChallenge, byte[] activateSig, CancellationToken ct);
     Task<AssistChallengeResponse> RequestDeviceEndChallengeAsync(string sessionId, CancellationToken ct);
     Task EndSessionByDeviceAsync(string sessionId, string endReason, byte[] endChallenge, byte[] deviceEndSig, CancellationToken ct);
+    Task<AssistExtendResponse> ExtendSessionAsync(string sessionId, byte[] extensionEnvelope, CancellationToken ct) =>
+        throw new NotSupportedException("Session extension is not implemented by this API client.");
 }
 
 public sealed class AssistApiException : Exception
@@ -209,6 +215,16 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
             w.WriteString("device_end_sig", AssistControlMessages.Base64UrlEncode(deviceEndSig));
         });
         _ = await SendJsonAsync(HttpMethod.Post, $"assist/sessions/{sessionId}/end/device", body, ct).ConfigureAwait(false);
+    }
+
+    public async Task<AssistExtendResponse> ExtendSessionAsync(string sessionId, byte[] extensionEnvelope, CancellationToken ct)
+    {
+        var body = WriteJson(w =>
+        {
+            w.WriteString("extension_envelope", AssistControlMessages.Base64UrlEncode(extensionEnvelope));
+        });
+        var respBytes = await SendJsonAsync(HttpMethod.Post, $"assist/sessions/{sessionId}/extend", body, ct).ConfigureAwait(false);
+        return ParseExtendResponse(respBytes);
     }
 
     public void Dispose()
@@ -382,5 +398,37 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
         }
 
         return new AssistActivateResponse(status!, sessionId!, serverTime.Value);
+    }
+
+    private static AssistExtendResponse ParseExtendResponse(byte[] bytes)
+    {
+        if (!StrictJsonReader.ValidateStructure(bytes, out var err))
+            throw new AssistApiException(502, $"Invalid JSON in extend response: {err}");
+
+        var reader = new Utf8JsonReader(bytes, StrictJsonReader.StrictOptions);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            throw new AssistApiException(502, "Extend response is not a JSON object.");
+
+        string? status = null;
+        long? maxSessionExp = null;
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject) break;
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                throw new AssistApiException(502, "Malformed extend response.");
+            var prop = reader.GetString()!;
+            if (!reader.Read()) throw new AssistApiException(502, "Truncated extend response.");
+            if (prop == "status" && reader.TokenType == JsonTokenType.String)
+                status = reader.GetString();
+            else if (prop == "max_session_exp" && StrictJsonReader.TryReadSafeInt64(ref reader, out var exp))
+                maxSessionExp = exp;
+            else
+                reader.Skip();
+        }
+
+        if (string.IsNullOrEmpty(status) || maxSessionExp is null)
+            throw new AssistApiException(502, "Extend response missing required fields.");
+
+        return new AssistExtendResponse(status, maxSessionExp.Value);
     }
 }
