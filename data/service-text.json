@@ -107,7 +107,9 @@
   "assist.indicatorTime": "Elapsed {0} | Remaining {1}",
   "assist.endSession": "End session",
   "assist.trayEndSession": "End support session",
-  "assist.trayTooltip": "Nexus: {0} Support is viewing this PC"
+  "assist.trayTooltip": "Nexus: {0} Support is viewing this PC",
+  "assist.indicatorReconnecting": "{0} Support (reconnecting)",
+  "assist.indicatorExport": "{0} Support is downloading logs"
  },
  "de": {
   "tray.open": "Öffnen",
@@ -217,7 +219,9 @@
   "assist.indicatorTime": "Vergangen {0} | Verbleibend {1}",
   "assist.endSession": "Sitzung beenden",
   "assist.trayEndSession": "Support-Sitzung beenden",
-  "assist.trayTooltip": "Nexus: {0}-Support sieht diesen PC an"
+  "assist.trayTooltip": "Nexus: {0}-Support sieht diesen PC an",
+  "assist.indicatorReconnecting": "{0}-Support (verbindet neu)",
+  "assist.indicatorExport": "{0}-Support laedt Protokolle herunter"
  },
  "pt-BR": {
   "tray.open": "Abrir",
@@ -327,7 +331,9 @@
   "assist.indicatorTime": "Decorrido {0} | Restante {1}",
   "assist.endSession": "Encerrar sessao",
   "assist.trayEndSession": "Encerrar sessao de suporte",
-  "assist.trayTooltip": "Nexus: o suporte {0} esta visualizando este PC"
+  "assist.trayTooltip": "Nexus: o suporte {0} esta visualizando este PC",
+  "assist.indicatorReconnecting": "Suporte {0} (reconectando)",
+  "assist.indicatorExport": "O suporte {0} esta baixando logs"
  },
  "pt": {
   "tray.open": "Abrir",
@@ -437,7 +443,9 @@
   "assist.indicatorTime": "Decorrido {0} | Restante {1}",
   "assist.endSession": "Terminar sessao",
   "assist.trayEndSession": "Terminar sessao de suporte",
-  "assist.trayTooltip": "Nexus: o suporte {0} esta a ver este PC"
+  "assist.trayTooltip": "Nexus: o suporte {0} esta a ver este PC",
+  "assist.indicatorReconnecting": "Suporte {0} (a reconectar)",
+  "assist.indicatorExport": "O suporte {0} esta a transferir registos"
  },
  "es": {
   "tray.open": "Abrir",
@@ -547,7 +555,9 @@
   "assist.indicatorTime": "Transcurrido {0} | Restante {1}",
   "assist.endSession": "Finalizar sesion",
   "assist.trayEndSession": "Finalizar sesion de soporte",
-  "assist.trayTooltip": "Nexus: el soporte de {0} esta viendo este PC"
+  "assist.trayTooltip": "Nexus: el soporte de {0} esta viendo este PC",
+  "assist.indicatorReconnecting": "Soporte de {0} (reconectando)",
+  "assist.indicatorExport": "El soporte de {0} esta descargando registros"
  },
  "fr": {
   "tray.open": "Ouvrir",
@@ -657,7 +667,9 @@
   "assist.indicatorTime": "Ecoule {0} | Restant {1}",
   "assist.endSession": "Terminer la session",
   "assist.trayEndSession": "Terminer la session d'assistance",
-  "assist.trayTooltip": "Nexus : le support {0} consulte ce PC"
+  "assist.trayTooltip": "Nexus : le support {0} consulte ce PC",
+  "assist.indicatorReconnecting": "Support {0} (reconnexion)",
+  "assist.indicatorExport": "Le support {0} telecharge les journaux"
  },
  "it": {
   "tray.open": "Apri",
@@ -767,7 +779,9 @@
   "assist.indicatorTime": "Trascorso {0} | Rimanente {1}",
   "assist.endSession": "Termina sessione",
   "assist.trayEndSession": "Termina sessione di supporto",
-  "assist.trayTooltip": "Nexus: il supporto {0} sta visualizzando questo PC"
+  "assist.trayTooltip": "Nexus: il supporto {0} sta visualizzando questo PC",
+  "assist.indicatorReconnecting": "Supporto {0} (riconnessione)",
+  "assist.indicatorExport": "Il supporto {0} sta scaricando i log"
  },
  "nl": {
   "tray.open": "Openen",
@@ -877,7 +891,9 @@
   "assist.indicatorTime": "Verstreken {0} | Resterend {1}",
   "assist.endSession": "Sessie beeindigen",
   "assist.trayEndSession": "Supportsessie beeindigen",
-  "assist.trayTooltip": "Nexus: {0}-support bekijkt deze pc"
+  "assist.trayTooltip": "Nexus: {0}-support bekijkt deze pc",
+  "assist.indicatorReconnecting": "{0}-support (opnieuw verbinden)",
+  "assist.indicatorExport": "{0}-support downloadt logboeken"
  },
  "pl": {
   "tray.open": "Otwórz",
@@ -987,7 +1003,9 @@
   "assist.indicatorTime": "Uplynelo {0} | Pozostalo {1}",
   "assist.endSession": "Zakoncz sesje",
   "assist.trayEndSession": "Zakoncz sesje wsparcia",
-  "assist.trayTooltip": "Nexus: wsparcie {0} oglada ten komputer"
+  "assist.trayTooltip": "Nexus: wsparcie {0} oglada ten komputer",
+  "assist.indicatorReconnecting": "Wsparcie {0} (ponowne laczenie)",
+  "assist.indicatorExport": "Wsparcie {0} pobiera logi"
  },
  "ru": {
   "tray.open": "Открыть",
@@ -1097,7 +1115,9 @@
   "assist.indicatorTime": "Прошло {0} | Осталось {1}",
   "assist.endSession": "Завершить сеанс",
   "assist.trayEndSession": "Завершить сеанс поддержки",
-  "assist.trayTooltip": "Nexus: поддержка {0} просматривает этот ПК"
+  "assist.trayTooltip": "Nexus: поддержка {0} просматривает этот ПК",
+  "assist.indicatorReconnecting": "Поддержка {0} (переподключение)",
+  "assist.indicatorExport": "Поддержка {0} загружает журналы"
  },
  "tr": {
   "tray.open": "Aç",
@@ -1207,7 +1227,9 @@
   "assist.indicatorTime": "Gecen {0} | Kalan {1}",
   "assist.endSession": "Oturumu bitir",
   "assist.trayEndSession": "Destek oturumunu bitir",
-  "assist.trayTooltip": "Nexus: {0} Destek bu bilgisayari goruntuluyor"
+  "assist.trayTooltip": "Nexus: {0} Destek bu bilgisayari goruntuluyor",
+  "assist.indicatorReconnecting": "{0} Destek (yeniden baglaniyor)",
+  "assist.indicatorExport": "{0} Destek gunlukleri indiriyor"
  },
  "cs": {
   "tray.open": "Otevřít",
@@ -1317,7 +1339,9 @@
   "assist.indicatorTime": "Uplynulo {0} | Zbyva {1}",
   "assist.endSession": "Ukoncit relaci",
   "assist.trayEndSession": "Ukoncit relaci podpory",
-  "assist.trayTooltip": "Nexus: podpora {0} prohlizi toto PC"
+  "assist.trayTooltip": "Nexus: podpora {0} prohlizi toto PC",
+  "assist.indicatorReconnecting": "Podpora {0} (znovu se pripojuje)",
+  "assist.indicatorExport": "Podpora {0} stahuje protokoly"
  },
  "ja": {
   "tray.open": "開く",
@@ -1427,7 +1451,9 @@
   "assist.indicatorTime": "経過 {0} | 残り {1}",
   "assist.endSession": "セッション終了",
   "assist.trayEndSession": "サポートセッションを終了",
-  "assist.trayTooltip": "Nexus: {0} サポートがこの PC を閲覧中"
+  "assist.trayTooltip": "Nexus: {0} サポートがこの PC を閲覧中",
+  "assist.indicatorReconnecting": "{0} サポート (再接続中)",
+  "assist.indicatorExport": "{0} サポートがログをダウンロード中"
  },
  "ko": {
   "tray.open": "열기",
@@ -1537,7 +1563,9 @@
   "assist.indicatorTime": "경과 {0} | 남은 시간 {1}",
   "assist.endSession": "세션 종료",
   "assist.trayEndSession": "지원 세션 종료",
-  "assist.trayTooltip": "Nexus: {0} 지원팀이 이 PC를 보는 중"
+  "assist.trayTooltip": "Nexus: {0} 지원팀이 이 PC를 보는 중",
+  "assist.indicatorReconnecting": "{0} 지원팀 (다시 연결 중)",
+  "assist.indicatorExport": "{0} 지원팀이 로그를 다운로드 중"
  },
  "zh-CN": {
   "tray.open": "打开",
@@ -1647,7 +1675,9 @@
   "assist.indicatorTime": "已用 {0} | 剩余 {1}",
   "assist.endSession": "结束会话",
   "assist.trayEndSession": "结束支持会话",
-  "assist.trayTooltip": "Nexus：{0} 支持团队正在查看此电脑"
+  "assist.trayTooltip": "Nexus：{0} 支持团队正在查看此电脑",
+  "assist.indicatorReconnecting": "{0} 支持团队（正在重新连接）",
+  "assist.indicatorExport": "{0} 支持团队正在下载日志"
  },
  "zh-TW": {
   "tray.open": "開啟",
@@ -1757,7 +1787,9 @@
   "assist.indicatorTime": "已經過 {0} | 剩餘 {1}",
   "assist.endSession": "結束工作階段",
   "assist.trayEndSession": "結束支援工作階段",
-  "assist.trayTooltip": "Nexus：{0} 支援團隊正在檢視這台電腦"
+  "assist.trayTooltip": "Nexus：{0} 支援團隊正在檢視這台電腦",
+  "assist.indicatorReconnecting": "{0} 支援團隊（正在重新連線）",
+  "assist.indicatorExport": "{0} 支援團隊正在下載記錄"
  },
  "fur": {
   "tray.open": "Vierç",
@@ -1867,6 +1899,8 @@
   "assist.indicatorTime": "Passat {0} | Restant {1}",
   "assist.endSession": "Finis session",
   "assist.trayEndSession": "Finis session di supuart",
-  "assist.trayTooltip": "Nexus: il supuart {0} al sta viodint chest PC"
+  "assist.trayTooltip": "Nexus: il supuart {0} al sta viodint chest PC",
+  "assist.indicatorReconnecting": "Supuart {0} (riconession)",
+  "assist.indicatorExport": "Il supuart {0} al sta discjamiant i regjistris"
  }
 }

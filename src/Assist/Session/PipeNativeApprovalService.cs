@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Helper.Domains;
 using Nexus.Service.Localization;
 
@@ -75,9 +76,9 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             return;
         }
 
-        var sanitizedBrand = SanitizeDisplayText(request.BrandName);
-        var sanitizedRepName = SanitizeDisplayText(request.RepDisplayName);
-        var sanitizedRepId = SanitizeDisplayText(request.RepId);
+        var sanitizedBrand = SanitizeDisplayText(request.BrandName, 64);
+        var sanitizedRepName = SanitizeDisplayText(request.RepDisplayName, 64);
+        var sanitizedRepId = SanitizeDisplayText(request.RepId, 128);
 
         var payload = new AssistShowPromptPayload
         {
@@ -107,7 +108,7 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             _pendingIdentity = pending;
         }
 
-        if (!_bridge.TrySendShowPrompt(ownerSid, ownerSessionId.Value, payload))
+        if (!_bridge.TrySendShowPrompt(ownerSid, ownerSessionId.Value, payload, _ => OnPromptSendFaulted(pending)))
         {
             lock (_gate)
             {
@@ -139,9 +140,9 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             return false;
         }
 
-        var sanitizedBrand = SanitizeDisplayText(request.BrandName);
-        var sanitizedRepName = SanitizeDisplayText(request.RepDisplayName);
-        var sanitizedRepId = SanitizeDisplayText(request.RepId);
+        var sanitizedBrand = SanitizeDisplayText(request.BrandName, 64);
+        var sanitizedRepName = SanitizeDisplayText(request.RepDisplayName, 64);
+        var sanitizedRepId = SanitizeDisplayText(request.RepId, 128);
 
         var payload = new AssistShowPromptPayload
         {
@@ -171,7 +172,7 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             _pendingExtension = pending;
         }
 
-        if (!_bridge.TrySendShowPrompt(ownerSid, ownerSessionId.Value, payload))
+        if (!_bridge.TrySendShowPrompt(ownerSid, ownerSessionId.Value, payload, _ => OnPromptSendFaulted(pending)))
         {
             lock (_gate)
             {
@@ -233,6 +234,7 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             return false;
 
         PendingPrompt? matched = null;
+        PendingPrompt? expired = null;
         AssistSessionCoordinator? coordinator;
         var nowMono = _clock.MonotonicNowSeconds;
 
@@ -249,11 +251,14 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             {
                 if (nowMono >= _pendingIdentity.ExpiresAtMonoSeconds)
                 {
+                    expired = _pendingIdentity;
                     _pendingIdentity = null;
-                    return false;
                 }
-                matched = _pendingIdentity;
-                _pendingIdentity = null;
+                else
+                {
+                    matched = _pendingIdentity;
+                    _pendingIdentity = null;
+                }
             }
             else if (string.Equals(decision.Kind, AssistPipeMessages.KindExtension, StringComparison.Ordinal)
                 && _pendingExtension is not null
@@ -262,12 +267,28 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
             {
                 if (nowMono >= _pendingExtension.ExpiresAtMonoSeconds)
                 {
+                    expired = _pendingExtension;
                     _pendingExtension = null;
-                    return false;
                 }
-                matched = _pendingExtension;
-                _pendingExtension = null;
+                else
+                {
+                    matched = _pendingExtension;
+                    _pendingExtension = null;
+                }
             }
+        }
+
+        if (expired is not null)
+        {
+            _bridge.TrySendCancelPrompt(
+                expired.OwnerUserSid,
+                expired.OwnerSessionId,
+                new AssistCancelPromptPayload
+                {
+                    ApprovalId = expired.ApprovalId,
+                    Reason = "prompt_timeout",
+                });
+            return false;
         }
 
         if (matched is null)
@@ -342,6 +363,40 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
         }
     }
 
+    private void OnPromptSendFaulted(PendingPrompt failed)
+    {
+        AssistSessionCoordinator? coordinator;
+        bool matchedIdentity = false;
+        bool matchedExtension = false;
+        lock (_gate)
+        {
+            coordinator = _coordinator;
+            if (ReferenceEquals(_pendingIdentity, failed))
+            {
+                _pendingIdentity = null;
+                matchedIdentity = true;
+            }
+            else if (ReferenceEquals(_pendingExtension, failed))
+            {
+                _pendingExtension = null;
+                matchedExtension = true;
+            }
+        }
+
+        if (matchedIdentity)
+        {
+            FailClosedIdentity(coordinator, failed.ApprovalId);
+        }
+        else if (matchedExtension && coordinator is not null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await coordinator.SubmitExtensionDecisionAsync(failed.ApprovalId, allowed: false).ConfigureAwait(false); }
+                catch { /* best-effort */ }
+            });
+        }
+    }
+
     private static void FailClosedIdentity(AssistSessionCoordinator? coordinator, string approvalId)
     {
         if (coordinator is null || string.IsNullOrWhiteSpace(approvalId))
@@ -367,28 +422,11 @@ public sealed class PipeNativeApprovalService : INativeApprovalService, IDisposa
     }
 
     /// <summary>
-    /// Strips Unicode control characters and bidi formatting characters per Spec Section 7.4.
+    /// Strips Unicode control, format, bidi, line/paragraph separator, surrogate, private-use,
+    /// and unassigned characters and enforces a maximum length per Spec Section 7.4.
     /// </summary>
-    public static string SanitizeDisplayText(string? value)
-    {
-        if (string.IsNullOrEmpty(value))
-            return string.Empty;
-
-        var sb = new StringBuilder(value.Length);
-        foreach (var ch in value)
-        {
-            if (char.IsControl(ch))
-                continue;
-            if (ch is '\u061C' or '\u200E' or '\u200F' or '\uFEFF'
-                or (>= '\u202A' and <= '\u202E')
-                or (>= '\u2066' and <= '\u2069'))
-            {
-                continue;
-            }
-            sb.Append(ch);
-        }
-        return sb.ToString().Trim();
-    }
+    public static string SanitizeDisplayText(string? value, int maxLength = 64)
+        => StrictJsonReader.SanitizeDisplayText(value ?? string.Empty, maxLength);
 
     public void Dispose()
     {

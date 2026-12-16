@@ -14,16 +14,18 @@ namespace Nexus.Service.Platform.Windows;
 /// Always-visible topmost native Win32 indicator bar shown in the interactive user's
 /// session while a Nexus Assist session is active (PLAN Section 4.8).
 /// Stays visible when the dashboard is minimized or closed, cannot be hidden by the brand
-/// app, displays the brand name, viewing status, elapsed and remaining time, and provides
-/// an End session button that routes through the same coordinator path as the customer End route.
+/// app, displays the brand name, rep name, viewing/reconnecting/export status, elapsed and
+/// remaining time, and provides an End session button that routes through the same
+/// coordinator path as the customer End route.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static partial class AssistIndicatorWindow
 {
     private const string ClassName = "NexusAssistIndicatorBar";
-    private const int LogicalWidth = 440;
-    private const int LogicalHeight = 46;
+    private const int LogicalWidth = 480;
+    private const int LogicalHeight = 48;
     private const int TopMargin = 10;
+    private const int ErrorClassAlreadyExists = 1410;
 
     private const int IdEndSession = 2001;
     private const ulong TickTimerId = 1;
@@ -37,7 +39,7 @@ internal static partial class AssistIndicatorWindow
     private const int DefaultCharset = 1;
     private const uint ClearTypeQuality = 5;
     private const int TransparentBk = 1;
-    private const uint DtLeftVCenterSingleNoPrefix = 0x0000 | 0x0004 | 0x0020 | 0x0800;
+    private const uint DtLeftVCenterSingleEllipsis = 0x0000 | 0x0004 | 0x0020 | 0x0800 | 0x8000;
 
     private const uint WmDestroy = 0x0002;
     private const uint WmPaint = 0x000F;
@@ -58,6 +60,7 @@ internal static partial class AssistIndicatorWindow
     private static readonly uint BgColor = Rgb(0x1B, 0x24, 0x32);
     private static readonly uint BorderColor = Rgb(0x3B, 0x82, 0xF6);
     private static readonly uint DotColor = Rgb(0x3B, 0x82, 0xF6);
+    private static readonly uint FrozenDotColor = Rgb(0xF5, 0x9E, 0x0B);
     private static readonly uint TitleColor = Rgb(0xF5, 0xF7, 0xFA);
     private static readonly uint TimeColor = Rgb(0xA3, 0xB8, 0xCC);
 
@@ -171,7 +174,7 @@ internal static partial class AssistIndicatorWindow
                 s_hwnd = hwnd;
             }
 
-            var btnW = Scale(96);
+            var btnW = Scale(100);
             var btnH = Scale(28);
             s_endBtn = CreateWindowExW(
                 0,
@@ -193,7 +196,7 @@ internal static partial class AssistIndicatorWindow
             ShowWindow(hwnd, SwShowNoActivate);
             SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoSizeNoMoveNoActivate);
 
-            while (GetMessageW(out var msg, IntPtr.Zero, 0, 0))
+            while (GetMessageW(out var msg, IntPtr.Zero, 0, 0) > 0)
             {
                 TranslateMessage(ref msg);
                 DispatchMessageW(ref msg);
@@ -215,20 +218,23 @@ internal static partial class AssistIndicatorWindow
 
     private static unsafe void EnsureClassRegistered(IntPtr inst)
     {
-        if (s_classRegistered) return;
-        fixed (char* clsPtr = ClassName)
+        lock (s_gate)
         {
-            var cls = new WNDCLASSEXW
+            if (s_classRegistered) return;
+            fixed (char* clsPtr = ClassName)
             {
-                cbSize = (uint)sizeof(WNDCLASSEXW),
-                lpfnWndProc = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, IntPtr, IntPtr>)&WndProc,
-                hInstance = inst,
-                hCursor = LoadCursorW(IntPtr.Zero, new IntPtr(CursorArrow)),
-                lpszClassName = (IntPtr)clsPtr,
-            };
-            if (RegisterClassExW(ref cls) != 0)
-            {
-                s_classRegistered = true;
+                var cls = new WNDCLASSEXW
+                {
+                    cbSize = (uint)sizeof(WNDCLASSEXW),
+                    lpfnWndProc = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, IntPtr, IntPtr>)&WndProc,
+                    hInstance = inst,
+                    hCursor = LoadCursorW(IntPtr.Zero, new IntPtr(CursorArrow)),
+                    lpszClassName = (IntPtr)clsPtr,
+                };
+                if (RegisterClassExW(ref cls) != 0 || Marshal.GetLastPInvokeError() == ErrorClassAlreadyExists)
+                {
+                    s_classRegistered = true;
+                }
             }
         }
     }
@@ -255,7 +261,10 @@ internal static partial class AssistIndicatorWindow
                 }
                 return IntPtr.Zero;
             case WmCommand:
-                var id = wParam.ToInt32() & 0xFFFF;
+                var notifyCode = (int)((wParam.ToInt64() >> 16) & 0xFFFF);
+                if (notifyCode != 0) // BN_CLICKED == 0
+                    break;
+                var id = (int)(wParam.ToInt64() & 0xFFFF);
                 if (id == IdEndSession)
                 {
                     Action<string>? cb;
@@ -274,7 +283,21 @@ internal static partial class AssistIndicatorWindow
                 // Cannot be dismissed while a support session is active.
                 return IntPtr.Zero;
             case WmHideAndDestroy:
-                DestroyWindow(hwnd);
+                // Guard against Update() arriving right after Hide() while this message was queued.
+                bool stillActive;
+                lock (s_gate)
+                {
+                    stillActive = s_state is not null && s_state.Active;
+                }
+                if (stillActive)
+                {
+                    InvalidateRect(hwnd, IntPtr.Zero, false);
+                    SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoSizeNoMoveNoActivate);
+                }
+                else
+                {
+                    DestroyWindow(hwnd);
+                }
                 return IntPtr.Zero;
             case WmDestroy:
                 PostQuitMessage(0);
@@ -309,6 +332,7 @@ internal static partial class AssistIndicatorWindow
             var deltaSec = Math.Max(0, (Environment.TickCount64 - receivedTick) / 1000);
             var elapsed = Math.Max(0, state.ElapsedSeconds + deltaSec);
             var remaining = Math.Max(0, state.RemainingSessionSeconds - deltaSec);
+            var isFrozen = string.Equals(state.State, "frozen_for_resumption", StringComparison.Ordinal);
 
             // Status accent dot
             var dotSize = Scale(8);
@@ -319,23 +343,40 @@ internal static partial class AssistIndicatorWindow
                 R = Scale(12) + dotSize,
                 B = (rc.B + dotSize) / 2,
             };
-            var dotBrush = CreateSolidBrush(DotColor);
+            var dotBrush = CreateSolidBrush(isFrozen ? FrozenDotColor : DotColor);
             FillRect(hdc, ref dotRect, dotBrush);
             DeleteObject(dotBrush);
 
             var textLeft = Scale(28);
-            var textRight = rc.R - Scale(114);
+            var textRight = rc.R - Scale(118);
 
-            var statusLine = ServiceText.Get("assist.indicatorViewing", state.BrandName);
-            DrawSingle(hdc, statusLine, s_titleFont, TitleColor, textLeft, Scale(5), textRight, Scale(18));
+            var statusLine = FormatStatusLine(state, isFrozen);
+            DrawSingle(hdc, statusLine, s_titleFont, TitleColor, textLeft, Scale(6), textRight, Scale(18));
 
             var timeLine = ServiceText.Get("assist.indicatorTime", FormatMmSs(elapsed), FormatMmSs(remaining));
-            DrawSingle(hdc, timeLine, s_timeFont, TimeColor, textLeft, Scale(23), textRight, Scale(18));
+            DrawSingle(hdc, timeLine, s_timeFont, TimeColor, textLeft, Scale(24), textRight, Scale(18));
         }
         finally
         {
             EndPaint(hwnd, ref ps);
         }
+    }
+
+    private static string FormatStatusLine(AssistIndicatorStatePayload state, bool isFrozen)
+    {
+        var brandWithRep = string.IsNullOrWhiteSpace(state.RepDisplayName)
+            ? state.BrandName
+            : $"{state.BrandName} ({state.RepDisplayName})";
+
+        if (isFrozen)
+        {
+            return ServiceText.Get("assist.indicatorReconnecting", brandWithRep);
+        }
+        if (!string.IsNullOrWhiteSpace(state.ActiveExportKind))
+        {
+            return ServiceText.Get("assist.indicatorExport", brandWithRep);
+        }
+        return ServiceText.Get("assist.indicatorViewing", brandWithRep);
     }
 
     internal static string FormatMmSs(long totalSeconds)
@@ -352,7 +393,7 @@ internal static partial class AssistIndicatorWindow
         SetBkMode(dc, TransparentBk);
         SetTextColor(dc, color);
         var r = new RECT { L = left, T = top, R = right, B = top + height };
-        DrawTextW(dc, text, -1, ref r, DtLeftVCenterSingleNoPrefix);
+        DrawTextW(dc, text, -1, ref r, DtLeftVCenterSingleEllipsis);
         SelectObject(dc, old);
     }
 
@@ -413,8 +454,7 @@ internal static partial class AssistIndicatorWindow
     private static partial IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GetMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+    private static partial int GetMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

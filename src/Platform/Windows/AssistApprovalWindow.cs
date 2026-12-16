@@ -1,5 +1,6 @@
 #if WINDOWS
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -12,19 +13,24 @@ namespace Nexus.Service.Platform.Windows;
 /// <summary>
 /// Pure Win32 native approval prompt for Nexus Assist (identity approval and single
 /// 30-minute extension). Runs in the interactive user's helper process outside any web
-/// origin, uses <c>LibraryImport</c> for Native AOT safety, and defaults to Decline
-/// (default button, initial keyboard focus, Escape, Enter, close button, and timeout).
+/// origin, uses <c>LibraryImport</c> for Native AOT safety, shows without stealing focus,
+/// keeps Approve disabled during a 900 ms anti-clickjacking grace period, maps Enter,
+/// Escape, Close, and Timeout to Decline, and computes height dynamically so localized
+/// text and RepId never clip.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static partial class AssistApprovalWindow
 {
     private const string ClassName = "NexusAssistApprovalDialog";
-    private const int LogicalWidth = 460;
-    private const int LogicalHeight = 330;
+    private const int LogicalWidth = 480;
+    private const int MinLogicalHeight = 280;
+    private const uint ApproveGraceMs = 900;
+    private const int ErrorClassAlreadyExists = 1410;
 
     private const int IdApprove = 1001;
     private const int IdDecline = 1002;
     private const ulong CountdownTimerId = 1;
+    private const ulong ApproveGraceTimerId = 2;
 
     private const int ExStyleTopmost = 0x00000008;
     private const int StyleDialog = unchecked((int)(0x80000000 | 0x00C00000 | 0x00080000)); // WS_POPUP | WS_CAPTION | WS_SYSMENU
@@ -32,19 +38,27 @@ internal static partial class AssistApprovalWindow
     private const int StyleTabStop = 0x00010000;
     private const int BsPushButton = 0x00000000;
     private const int BsDefPushButton = 0x00000001;
-    private const int SwShow = 5;
+    private const int SwShowNoActivate = 4;
     private const int CursorArrow = 32512;
     private const int LogPixelsX = 88;
     private const int DefaultCharset = 1;
     private const uint ClearTypeQuality = 5;
     private const int TransparentBk = 1;
-    private const uint DtLeftWordBreakNoPrefix = 0x0000 | 0x0010 | 0x0800;
-    private const uint DtLeftSingleLineNoPrefix = 0x0000 | 0x0020 | 0x0800;
+    private const uint DtLeft = 0x0000;
+    private const uint DtWordBreak = 0x0010;
+    private const uint DtSingleLine = 0x0020;
+    private const uint DtCalcRect = 0x0400;
+    private const uint DtNoPrefix = 0x0800;
+    private const uint DtEndEllipsis = 0x8000;
+    private const uint DtWrapFlags = DtLeft | DtWordBreak | DtNoPrefix;
+    private const uint DtSingleEllipsisFlags = DtLeft | DtSingleLine | DtNoPrefix | DtEndEllipsis;
 
     private const uint WmDestroy = 0x0002;
+    private const uint WmActivate = 0x0006;
     private const uint WmPaint = 0x000F;
     private const uint WmClose = 0x0010;
     private const uint WmEraseBkgnd = 0x0014;
+    private const uint WmShowWindow = 0x0018;
     private const uint WmSetFont = 0x0030;
     private const uint WmKeyDown = 0x0100;
     private const uint WmCommand = 0x0111;
@@ -53,6 +67,8 @@ internal static partial class AssistApprovalWindow
     private const int VkReturn = 0x0D;
     private const int SmCxScreen = 0;
     private const int SmCyScreen = 1;
+    private const uint FlashwAll = 0x00000003;
+    private const uint FlashwTimerNoFg = 0x0000000C;
 
     private readonly record struct Palette(uint Bg, uint Title, uint Body, uint Muted, uint Border, uint Accent);
 
@@ -74,24 +90,43 @@ internal static partial class AssistApprovalWindow
 
     private static uint Rgb(int r, int g, int b) => (uint)(r | (g << 8) | (b << 16));
 
-    private static readonly object s_gate = new();
-    private static IntPtr s_activeHwnd;
-    private static string? s_activeApprovalId;
-    private static bool s_cancelledExternally;
-    private static bool s_classRegistered;
+    private sealed class DialogInstance
+    {
+        public AssistShowPromptPayload Payload { get; }
+        public Action<string, string, bool> OnDecision { get; }
+        public IntPtr Hwnd;
+        public bool Cancelled;
+        public bool DecisionEmitted;
+        public int RemainingSeconds;
+        public bool ApproveEnabled;
+        public int Dpi = 96;
+        public Palette Pal;
+        public IntPtr TitleFont;
+        public IntPtr BodyFont;
+        public IntPtr MutedFont;
+        public IntPtr DeclineBtn;
+        public IntPtr ApproveBtn;
+        public string Headline = "";
+        public string RepLine = "";
+        public int HeadlineHeight;
+        public int RepHeight;
+        public int ProofHeight;
+        public int ScopeHeight;
 
-    // Active dialog UI state (owned by the dialog's STA thread while open).
-    private static AssistShowPromptPayload? s_payload;
-    private static Action<string, string, bool>? s_onDecision;
-    private static bool s_decisionEmitted;
-    private static int s_remainingSeconds;
-    private static int s_dpi = 96;
-    private static Palette s_pal;
-    private static IntPtr s_titleFont;
-    private static IntPtr s_bodyFont;
-    private static IntPtr s_mutedFont;
-    private static IntPtr s_declineBtn;
-    private static IntPtr s_approveBtn;
+        public DialogInstance(AssistShowPromptPayload payload, Action<string, string, bool> onDecision)
+        {
+            Payload = payload;
+            OnDecision = onDecision;
+            RemainingSeconds = Math.Max(1, payload.TimeoutSeconds);
+        }
+
+        public int Scale(int v) => v * Dpi / 96;
+    }
+
+    private static readonly object s_gate = new();
+    private static readonly Dictionary<IntPtr, DialogInstance> s_instances = new();
+    private static DialogInstance? s_current;
+    private static bool s_classRegistered;
 
     /// <summary>
     /// Shows a native approval dialog on a dedicated STA thread and invokes
@@ -103,10 +138,26 @@ internal static partial class AssistApprovalWindow
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentNullException.ThrowIfNull(onDecision);
 
-        // Cancel any prior prompt before opening a new one.
-        CancelCurrent();
+        var instance = new DialogInstance(payload, onDecision);
+        IntPtr previousHwnd = IntPtr.Zero;
+        lock (s_gate)
+        {
+            if (s_current is not null)
+            {
+                s_current.Cancelled = true;
+                previousHwnd = s_current.Hwnd;
+            }
+            // Record the new active instance before starting its STA thread so an early
+            // Cancel(approvalId) always marks it cancelled before CreateWindowExW runs.
+            s_current = instance;
+        }
 
-        var thread = new Thread(() => RunDialog(payload, onDecision))
+        if (previousHwnd != IntPtr.Zero)
+        {
+            PostMessageW(previousHwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        var thread = new Thread(() => RunDialog(instance))
         {
             IsBackground = true,
             Name = "NexusAssistApproval",
@@ -118,61 +169,107 @@ internal static partial class AssistApprovalWindow
     /// <summary>Dismisses the active prompt if its approvalId matches (without emitting a decision).</summary>
     public static void Cancel(string? approvalId)
     {
-        IntPtr hwnd;
+        IntPtr hwnd = IntPtr.Zero;
         lock (s_gate)
         {
-            if (s_activeHwnd == IntPtr.Zero)
+            if (s_current is null)
                 return;
             if (!string.IsNullOrEmpty(approvalId)
-                && !string.Equals(s_activeApprovalId, approvalId, StringComparison.Ordinal))
+                && !string.Equals(s_current.Payload.ApprovalId, approvalId, StringComparison.Ordinal))
             {
                 return;
             }
-            s_cancelledExternally = true;
-            hwnd = s_activeHwnd;
+            s_current.Cancelled = true;
+            hwnd = s_current.Hwnd;
         }
-        PostMessageW(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+        if (hwnd != IntPtr.Zero)
+        {
+            PostMessageW(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+        }
     }
 
     /// <summary>Dismisses any active prompt (e.g. on pipe disconnect).</summary>
     public static void CancelCurrent() => Cancel(null);
 
-    private static unsafe void RunDialog(AssistShowPromptPayload payload, Action<string, string, bool> onDecision)
+    private static unsafe void RunDialog(DialogInstance instance)
     {
+        var payload = instance.Payload;
+        IntPtr hwnd = IntPtr.Zero;
         try
         {
-            var hdc = GetDC(IntPtr.Zero);
-            s_dpi = hdc != IntPtr.Zero ? Math.Max(96, GetDeviceCaps(hdc, LogPixelsX)) : 96;
-            if (hdc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, hdc);
+            lock (s_gate)
+            {
+                if (instance.Cancelled)
+                    return;
+            }
 
-            s_pal = IsLightTheme() ? Light : Dark;
-            s_payload = payload;
-            s_onDecision = onDecision;
-            s_decisionEmitted = false;
-            s_remainingSeconds = Math.Max(1, payload.TimeoutSeconds);
+            var screenDc = GetDC(IntPtr.Zero);
+            instance.Dpi = screenDc != IntPtr.Zero ? Math.Max(96, GetDeviceCaps(screenDc, LogPixelsX)) : 96;
+            instance.Pal = IsLightTheme() ? Light : Dark;
 
             var inst = GetModuleHandleW(null);
             EnsureClassRegistered(inst);
 
-            s_titleFont = MakeFont(15, 600);
-            s_bodyFont = MakeFont(12, 400);
-            s_mutedFont = MakeFont(11, 400);
+            instance.TitleFont = MakeFont(instance, 15, 600);
+            instance.BodyFont = MakeFont(instance, 12, 400);
+            instance.MutedFont = MakeFont(instance, 11, 400);
 
-            var w = Scale(LogicalWidth);
-            var h = Scale(LogicalHeight);
-            var x = Math.Max(0, (GetSystemMetrics(SmCxScreen) - w) / 2);
-            var y = Math.Max(0, (GetSystemMetrics(SmCyScreen) - h) / 2);
+            instance.Headline = string.Equals(payload.Kind, AssistPipeMessages.KindExtension, StringComparison.Ordinal)
+                ? ServiceText.Get("assist.extensionHeadline", payload.BrandName, payload.ExtensionMinutes)
+                : ServiceText.Get("assist.identityHeadline", payload.RepDisplayName, payload.BrandName);
+            instance.RepLine = ServiceText.Get("assist.repIdentityLine", payload.RepDisplayName, payload.RepId);
+
+            var pad = instance.Scale(20);
+            var clientW = instance.Scale(LogicalWidth);
+            var textW = Math.Max(instance.Scale(200), clientW - pad * 2);
+
+            if (screenDc != IntPtr.Zero)
+            {
+                instance.HeadlineHeight = MeasureWrappedHeight(screenDc, instance.Headline, instance.TitleFont, textW, instance.Scale(22));
+                instance.RepHeight = MeasureWrappedHeight(screenDc, instance.RepLine, instance.BodyFont, textW, instance.Scale(20));
+                instance.ProofHeight = string.IsNullOrEmpty(payload.PcProofWording)
+                    ? 0
+                    : MeasureWrappedHeight(screenDc, payload.PcProofWording, instance.MutedFont, textW, instance.Scale(18));
+                instance.ScopeHeight = string.IsNullOrEmpty(payload.ScopeSummary)
+                    ? 0
+                    : MeasureWrappedHeight(screenDc, payload.ScopeSummary, instance.BodyFont, textW, instance.Scale(20));
+                ReleaseDC(IntPtr.Zero, screenDc);
+            }
+            else
+            {
+                instance.HeadlineHeight = instance.Scale(48);
+                instance.RepHeight = instance.Scale(36);
+                instance.ProofHeight = instance.Scale(24);
+                instance.ScopeHeight = instance.Scale(96);
+            }
+
+            var contentH = instance.Scale(16)
+                + instance.HeadlineHeight + instance.Scale(10)
+                + instance.RepHeight + instance.Scale(6)
+                + (instance.ProofHeight > 0 ? instance.ProofHeight + instance.Scale(10) : 0)
+                + (instance.ScopeHeight > 0 ? instance.ScopeHeight + instance.Scale(14) : 0)
+                + instance.Scale(34) + instance.Scale(12) // buttons
+                + instance.Scale(24) + instance.Scale(16); // countdown + bottom margin
+
+            var clientH = Math.Max(instance.Scale(MinLogicalHeight), contentH);
+            var winRect = new RECT { L = 0, T = 0, R = clientW, B = clientH };
+            AdjustWindowRectEx(ref winRect, StyleDialog, false, ExStyleTopmost);
+            var winW = winRect.R - winRect.L;
+            var winH = winRect.B - winRect.T;
+
+            var x = Math.Max(0, (GetSystemMetrics(SmCxScreen) - winW) / 2);
+            var y = Math.Max(0, (GetSystemMetrics(SmCyScreen) - winH) / 2);
 
             var title = string.Equals(payload.Kind, AssistPipeMessages.KindExtension, StringComparison.Ordinal)
                 ? ServiceText.Get("assist.extensionTitle")
                 : ServiceText.Get("assist.identityTitle");
 
-            var hwnd = CreateWindowExW(
+            hwnd = CreateWindowExW(
                 ExStyleTopmost,
                 ClassName,
                 title,
                 StyleDialog,
-                x, y, w, h,
+                x, y, winW, winH,
                 IntPtr.Zero,
                 IntPtr.Zero,
                 inst,
@@ -180,29 +277,37 @@ internal static partial class AssistApprovalWindow
 
             if (hwnd == IntPtr.Zero)
             {
-                EmitDecisionOnce(allowed: false);
+                EmitDecisionOnce(instance, allowed: false);
                 return;
             }
 
+            bool cancelledBeforeShow;
             lock (s_gate)
             {
-                s_activeHwnd = hwnd;
-                s_activeApprovalId = payload.ApprovalId;
-                s_cancelledExternally = false;
+                instance.Hwnd = hwnd;
+                s_instances[hwnd] = instance;
+                cancelledBeforeShow = instance.Cancelled;
             }
 
-            var btnW = Scale(120);
-            var btnH = Scale(34);
-            var pad = Scale(20);
-            var btnY = h - Scale(80);
+            if (cancelledBeforeShow)
+            {
+                DestroyWindow(hwnd);
+                return;
+            }
 
-            // Decline is the default button (BS_DEFPUSHBUTTON) and receives initial keyboard focus.
-            s_declineBtn = CreateWindowExW(
+            GetClientRect(hwnd, out var rc);
+            var btnW = instance.Scale(120);
+            var btnH = instance.Scale(34);
+            var btnY = rc.B - instance.Scale(74);
+
+            // Decline is the default button (BS_DEFPUSHBUTTON). Approve starts disabled for
+            // ApproveGraceMs to prevent accidental click-through when the window appears.
+            instance.DeclineBtn = CreateWindowExW(
                 0,
                 "BUTTON",
                 ServiceText.Get("assist.decline"),
                 StyleChildVisible | StyleTabStop | BsDefPushButton,
-                w - pad - btnW * 2 - Scale(12),
+                rc.R - pad - btnW * 2 - instance.Scale(12),
                 btnY,
                 btnW,
                 btnH,
@@ -211,12 +316,12 @@ internal static partial class AssistApprovalWindow
                 inst,
                 IntPtr.Zero);
 
-            s_approveBtn = CreateWindowExW(
+            instance.ApproveBtn = CreateWindowExW(
                 0,
                 "BUTTON",
                 ServiceText.Get("assist.approve"),
                 StyleChildVisible | StyleTabStop | BsPushButton,
-                w - pad - btnW,
+                rc.R - pad - btnW,
                 btnY,
                 btnW,
                 btnH,
@@ -225,122 +330,195 @@ internal static partial class AssistApprovalWindow
                 inst,
                 IntPtr.Zero);
 
-            if (s_declineBtn != IntPtr.Zero) SendMessageW(s_declineBtn, WmSetFont, s_bodyFont, new IntPtr(1));
-            if (s_approveBtn != IntPtr.Zero) SendMessageW(s_approveBtn, WmSetFont, s_bodyFont, new IntPtr(1));
+            if (instance.DeclineBtn != IntPtr.Zero) SendMessageW(instance.DeclineBtn, WmSetFont, instance.BodyFont, new IntPtr(1));
+            if (instance.ApproveBtn != IntPtr.Zero)
+            {
+                SendMessageW(instance.ApproveBtn, WmSetFont, instance.BodyFont, new IntPtr(1));
+                EnableWindow(instance.ApproveBtn, false);
+            }
 
             SetTimer(hwnd, new UIntPtr(CountdownTimerId), 1000, IntPtr.Zero);
-            ShowWindow(hwnd, SwShow);
-            SetForegroundWindow(hwnd);
-            if (s_declineBtn != IntPtr.Zero) SetFocus(s_declineBtn);
+            ArmApproveGrace(instance, hwnd);
 
-            while (GetMessageW(out var msg, IntPtr.Zero, 0, 0))
+            // Show without stealing focus from the user's current typing, and flash gently.
+            ShowWindow(hwnd, SwShowNoActivate);
+            var flash = new FLASHWINFO
+            {
+                cbSize = (uint)sizeof(FLASHWINFO),
+                hwnd = hwnd,
+                dwFlags = FlashwAll | FlashwTimerNoFg,
+                uCount = 3,
+                dwTimeout = 0,
+            };
+            FlashWindowEx(ref flash);
+
+            int gm;
+            while ((gm = GetMessageW(out var msg, IntPtr.Zero, 0, 0)) > 0)
             {
                 if (msg.message == WmKeyDown)
                 {
                     var vk = msg.wParam.ToInt32();
-                    if (vk == VkEscape)
+                    if (vk == VkEscape || vk == VkReturn)
                     {
-                        EmitDecisionOnce(allowed: false);
-                        DestroyWindow(hwnd);
-                        continue;
-                    }
-                    if (vk == VkReturn)
-                    {
-                        // Enter activates focused button; default is Decline.
-                        var focused = GetFocus();
-                        var allow = focused == s_approveBtn && s_approveBtn != IntPtr.Zero;
-                        EmitDecisionOnce(allowed: allow);
+                        // Escape and Enter both map to Decline so stray typing never approves.
+                        EmitDecisionOnce(instance, allowed: false);
                         DestroyWindow(hwnd);
                         continue;
                     }
                 }
+                if (IsDialogMessageW(hwnd, ref msg))
+                {
+                    continue;
+                }
                 TranslateMessage(ref msg);
                 DispatchMessageW(ref msg);
+            }
+            if (gm < 0)
+            {
+                EmitDecisionOnce(instance, allowed: false);
             }
         }
         catch
         {
-            EmitDecisionOnce(allowed: false);
+            EmitDecisionOnce(instance, allowed: false);
         }
         finally
         {
             lock (s_gate)
             {
-                s_activeHwnd = IntPtr.Zero;
-                s_activeApprovalId = null;
+                if (hwnd != IntPtr.Zero)
+                {
+                    s_instances.Remove(hwnd);
+                }
+                if (ReferenceEquals(s_current, instance))
+                {
+                    s_current = null;
+                }
             }
-            if (s_titleFont != IntPtr.Zero) { DeleteObject(s_titleFont); s_titleFont = IntPtr.Zero; }
-            if (s_bodyFont != IntPtr.Zero) { DeleteObject(s_bodyFont); s_bodyFont = IntPtr.Zero; }
-            if (s_mutedFont != IntPtr.Zero) { DeleteObject(s_mutedFont); s_mutedFont = IntPtr.Zero; }
-            s_declineBtn = IntPtr.Zero;
-            s_approveBtn = IntPtr.Zero;
-            s_payload = null;
-            s_onDecision = null;
+            if (instance.TitleFont != IntPtr.Zero) { DeleteObject(instance.TitleFont); instance.TitleFont = IntPtr.Zero; }
+            if (instance.BodyFont != IntPtr.Zero) { DeleteObject(instance.BodyFont); instance.BodyFont = IntPtr.Zero; }
+            if (instance.MutedFont != IntPtr.Zero) { DeleteObject(instance.MutedFont); instance.MutedFont = IntPtr.Zero; }
         }
+    }
+
+    private static void ArmApproveGrace(DialogInstance instance, IntPtr hwnd)
+    {
+        instance.ApproveEnabled = false;
+        if (instance.ApproveBtn != IntPtr.Zero)
+        {
+            EnableWindow(instance.ApproveBtn, false);
+        }
+        SetTimer(hwnd, new UIntPtr(ApproveGraceTimerId), ApproveGraceMs, IntPtr.Zero);
     }
 
     private static unsafe void EnsureClassRegistered(IntPtr inst)
     {
-        if (s_classRegistered) return;
-        fixed (char* clsPtr = ClassName)
+        lock (s_gate)
         {
-            var cls = new WNDCLASSEXW
+            if (s_classRegistered) return;
+            fixed (char* clsPtr = ClassName)
             {
-                cbSize = (uint)sizeof(WNDCLASSEXW),
-                lpfnWndProc = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, IntPtr, IntPtr>)&WndProc,
-                hInstance = inst,
-                hCursor = LoadCursorW(IntPtr.Zero, new IntPtr(CursorArrow)),
-                lpszClassName = (IntPtr)clsPtr,
-            };
-            if (RegisterClassExW(ref cls) != 0)
-            {
-                s_classRegistered = true;
+                var cls = new WNDCLASSEXW
+                {
+                    cbSize = (uint)sizeof(WNDCLASSEXW),
+                    lpfnWndProc = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, IntPtr, IntPtr>)&WndProc,
+                    hInstance = inst,
+                    hCursor = LoadCursorW(IntPtr.Zero, new IntPtr(CursorArrow)),
+                    lpszClassName = (IntPtr)clsPtr,
+                };
+                if (RegisterClassExW(ref cls) != 0 || Marshal.GetLastPInvokeError() == ErrorClassAlreadyExists)
+                {
+                    s_classRegistered = true;
+                }
             }
+        }
+    }
+
+    private static DialogInstance? LookupInstance(IntPtr hwnd)
+    {
+        lock (s_gate)
+        {
+            return s_instances.TryGetValue(hwnd, out var inst) ? inst : null;
         }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     private static IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
+        var instance = LookupInstance(hwnd);
         switch (msg)
         {
             case WmEraseBkgnd:
                 return new IntPtr(1);
             case WmPaint:
-                Paint(hwnd);
+                if (instance is not null) Paint(hwnd, instance);
+                return IntPtr.Zero;
+            case WmShowWindow:
+                // Re-arm short Approve grace period whenever window becomes visible again.
+                if (instance is not null && wParam != IntPtr.Zero)
+                {
+                    ArmApproveGrace(instance, hwnd);
+                }
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            case WmActivate:
+                if (instance is not null && (wParam.ToInt64() & 0xFFFF) != 0 && instance.DeclineBtn != IntPtr.Zero)
+                {
+                    SetFocus(instance.DeclineBtn);
+                }
                 return IntPtr.Zero;
             case WmTimer:
-                if ((ulong)wParam.ToInt64() == CountdownTimerId)
+                if (instance is not null)
                 {
-                    s_remainingSeconds--;
-                    if (s_remainingSeconds <= 0)
+                    var timerId = (ulong)wParam.ToInt64();
+                    if (timerId == ApproveGraceTimerId)
                     {
-                        EmitDecisionOnce(allowed: false);
-                        DestroyWindow(hwnd);
+                        KillTimer(hwnd, new UIntPtr(ApproveGraceTimerId));
+                        instance.ApproveEnabled = true;
+                        if (instance.ApproveBtn != IntPtr.Zero)
+                        {
+                            EnableWindow(instance.ApproveBtn, true);
+                        }
                     }
-                    else
+                    else if (timerId == CountdownTimerId)
                     {
-                        InvalidateRect(hwnd, IntPtr.Zero, false);
+                        instance.RemainingSeconds--;
+                        if (instance.RemainingSeconds <= 0)
+                        {
+                            EmitDecisionOnce(instance, allowed: false);
+                            DestroyWindow(hwnd);
+                        }
+                        else
+                        {
+                            InvalidateRect(hwnd, IntPtr.Zero, false);
+                        }
                     }
                 }
                 return IntPtr.Zero;
             case WmCommand:
-                var id = wParam.ToInt32() & 0xFFFF;
-                if (id == IdApprove)
+                if (instance is not null)
                 {
-                    EmitDecisionOnce(allowed: true);
-                    DestroyWindow(hwnd);
-                    return IntPtr.Zero;
-                }
-                if (id == IdDecline)
-                {
-                    EmitDecisionOnce(allowed: false);
-                    DestroyWindow(hwnd);
-                    return IntPtr.Zero;
+                    var notifyCode = (int)((wParam.ToInt64() >> 16) & 0xFFFF);
+                    if (notifyCode != 0) // BN_CLICKED == 0
+                        break;
+                    var id = (int)(wParam.ToInt64() & 0xFFFF);
+                    if (id == IdApprove)
+                    {
+                        if (!instance.ApproveEnabled)
+                            return IntPtr.Zero;
+                        EmitDecisionOnce(instance, allowed: true);
+                        DestroyWindow(hwnd);
+                        return IntPtr.Zero;
+                    }
+                    if (id == IdDecline)
+                    {
+                        EmitDecisionOnce(instance, allowed: false);
+                        DestroyWindow(hwnd);
+                        return IntPtr.Zero;
+                    }
                 }
                 break;
             case WmClose:
-                EmitDecisionOnce(allowed: false);
+                if (instance is not null) EmitDecisionOnce(instance, allowed: false);
                 DestroyWindow(hwnd);
                 return IntPtr.Zero;
             case WmDestroy:
@@ -350,65 +528,55 @@ internal static partial class AssistApprovalWindow
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
-    private static void EmitDecisionOnce(bool allowed)
+    private static void EmitDecisionOnce(DialogInstance instance, bool allowed)
     {
-        if (s_decisionEmitted) return;
-        s_decisionEmitted = true;
-
-        bool cancelled;
+        bool shouldEmit;
         lock (s_gate)
         {
-            cancelled = s_cancelledExternally;
+            if (instance.DecisionEmitted) return;
+            instance.DecisionEmitted = true;
+            shouldEmit = !instance.Cancelled;
         }
-        if (cancelled) return;
+        if (!shouldEmit) return;
 
-        var payload = s_payload;
-        var cb = s_onDecision;
-        if (payload is not null && cb is not null)
-        {
-            try { cb(payload.Kind, payload.ApprovalId, allowed); }
-            catch { /* best-effort */ }
-        }
+        try { instance.OnDecision(instance.Payload.Kind, instance.Payload.ApprovalId, allowed); }
+        catch { /* best-effort */ }
     }
 
-    private static void Paint(IntPtr hwnd)
+    private static void Paint(IntPtr hwnd, DialogInstance instance)
     {
         var hdc = BeginPaint(hwnd, out var ps);
         try
         {
             GetClientRect(hwnd, out var rc);
-            var bg = CreateSolidBrush(s_pal.Bg);
+            var bg = CreateSolidBrush(instance.Pal.Bg);
             FillRect(hdc, ref rc, bg);
             DeleteObject(bg);
 
-            var payload = s_payload;
-            if (payload is null) return;
-
-            var pad = Scale(20);
+            var payload = instance.Payload;
+            var pad = instance.Scale(20);
             var right = rc.R - pad;
-            var y = Scale(16);
+            var y = instance.Scale(16);
 
-            var headline = string.Equals(payload.Kind, AssistPipeMessages.KindExtension, StringComparison.Ordinal)
-                ? ServiceText.Get("assist.extensionHeadline", payload.BrandName, payload.ExtensionMinutes)
-                : ServiceText.Get("assist.identityHeadline", payload.RepDisplayName, payload.BrandName);
+            DrawWrapped(hdc, instance.Headline, instance.TitleFont, instance.Pal.Title, pad, y, right, instance.HeadlineHeight);
+            y += instance.HeadlineHeight + instance.Scale(10);
 
-            y += DrawWrapped(hdc, headline, s_titleFont, s_pal.Title, pad, y, right, Scale(44)) + Scale(10);
+            DrawWrapped(hdc, instance.RepLine, instance.BodyFont, instance.Pal.Body, pad, y, right, instance.RepHeight);
+            y += instance.RepHeight + instance.Scale(6);
 
-            var repLine = ServiceText.Get("assist.repIdentityLine", payload.RepDisplayName, payload.RepId);
-            y += DrawSingle(hdc, repLine, s_bodyFont, s_pal.Body, pad, y, right, Scale(22)) + Scale(4);
-
-            if (!string.IsNullOrEmpty(payload.PcProofWording))
+            if (instance.ProofHeight > 0 && !string.IsNullOrEmpty(payload.PcProofWording))
             {
-                y += DrawSingle(hdc, payload.PcProofWording, s_mutedFont, s_pal.Muted, pad, y, right, Scale(20)) + Scale(10);
+                DrawWrapped(hdc, payload.PcProofWording, instance.MutedFont, instance.Pal.Muted, pad, y, right, instance.ProofHeight);
+                y += instance.ProofHeight + instance.Scale(10);
             }
 
-            if (!string.IsNullOrEmpty(payload.ScopeSummary))
+            if (instance.ScopeHeight > 0 && !string.IsNullOrEmpty(payload.ScopeSummary))
             {
-                y += DrawWrapped(hdc, payload.ScopeSummary, s_bodyFont, s_pal.Body, pad, y, right, Scale(96)) + Scale(10);
+                DrawWrapped(hdc, payload.ScopeSummary, instance.BodyFont, instance.Pal.Body, pad, y, right, instance.ScopeHeight);
             }
 
-            var countdown = ServiceText.Get("assist.promptTimeout", Math.Max(0, s_remainingSeconds));
-            DrawSingle(hdc, countdown, s_mutedFont, s_pal.Muted, pad, rc.B - Scale(34), right, Scale(20));
+            var countdown = ServiceText.Get("assist.promptTimeout", Math.Max(0, instance.RemainingSeconds));
+            DrawSingleEllipsis(hdc, countdown, instance.MutedFont, instance.Pal.Muted, pad, rc.B - instance.Scale(32), right, instance.Scale(20));
         }
         finally
         {
@@ -416,32 +584,37 @@ internal static partial class AssistApprovalWindow
         }
     }
 
-    private static int DrawSingle(IntPtr dc, string text, IntPtr font, uint color, int left, int top, int right, int height)
+    private static int MeasureWrappedHeight(IntPtr dc, string text, IntPtr font, int width, int minHeight)
+    {
+        var old = SelectObject(dc, font);
+        var r = new RECT { L = 0, T = 0, R = width, B = 0 };
+        var h = DrawTextW(dc, text, -1, ref r, DtWrapFlags | DtCalcRect);
+        SelectObject(dc, old);
+        return Math.Max(minHeight, Math.Max(h, r.B - r.T));
+    }
+
+    private static void DrawSingleEllipsis(IntPtr dc, string text, IntPtr font, uint color, int left, int top, int right, int height)
     {
         var old = SelectObject(dc, font);
         SetBkMode(dc, TransparentBk);
         SetTextColor(dc, color);
         var r = new RECT { L = left, T = top, R = right, B = top + height };
-        var drawn = DrawTextW(dc, text, -1, ref r, DtLeftSingleLineNoPrefix);
+        DrawTextW(dc, text, -1, ref r, DtSingleEllipsisFlags);
         SelectObject(dc, old);
-        return Math.Max(drawn, height);
     }
 
-    private static int DrawWrapped(IntPtr dc, string text, IntPtr font, uint color, int left, int top, int right, int maxHeight)
+    private static void DrawWrapped(IntPtr dc, string text, IntPtr font, uint color, int left, int top, int right, int height)
     {
         var old = SelectObject(dc, font);
         SetBkMode(dc, TransparentBk);
         SetTextColor(dc, color);
-        var r = new RECT { L = left, T = top, R = right, B = top + maxHeight };
-        var drawn = DrawTextW(dc, text, -1, ref r, DtLeftWordBreakNoPrefix);
+        var r = new RECT { L = left, T = top, R = right, B = top + height };
+        DrawTextW(dc, text, -1, ref r, DtWrapFlags);
         SelectObject(dc, old);
-        return Math.Min(Math.Max(drawn, Scale(20)), maxHeight);
     }
 
-    private static IntPtr MakeFont(int px, int weight)
-        => CreateFontW(-Scale(px), 0, 0, 0, weight, 0, 0, 0, DefaultCharset, 0, 0, ClearTypeQuality, 0, "Segoe UI");
-
-    private static int Scale(int v) => v * s_dpi / 96;
+    private static IntPtr MakeFont(DialogInstance instance, int px, int weight)
+        => CreateFontW(-instance.Scale(px), 0, 0, 0, weight, 0, 0, 0, DefaultCharset, 0, 0, ClearTypeQuality, 0, "Segoe UI");
 
     private static bool IsLightTheme()
     {
@@ -490,6 +663,16 @@ internal static partial class AssistApprovalWindow
         public fixed byte rgbReserved[32];
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FLASHWINFO
+    {
+        public uint cbSize;
+        public IntPtr hwnd;
+        public uint dwFlags;
+        public uint uCount;
+        public uint dwTimeout;
+    }
+
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial IntPtr GetModuleHandleW(string? lpModuleName);
 
@@ -506,8 +689,11 @@ internal static partial class AssistApprovalWindow
     private static partial IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [LibraryImport("user32.dll")]
+    private static partial int GetMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GetMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+    private static partial bool IsDialogMessageW(IntPtr hDlg, ref MSG lpMsg);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -536,16 +722,25 @@ internal static partial class AssistApprovalWindow
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool SetForegroundWindow(IntPtr hWnd);
+    private static partial bool EnableWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool bEnable);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FlashWindowEx(ref FLASHWINFO pwfi);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AdjustWindowRectEx(ref RECT lpRect, int dwStyle, [MarshalAs(UnmanagedType.Bool)] bool bMenu, int dwExStyle);
 
     [LibraryImport("user32.dll")]
     private static partial IntPtr SetFocus(IntPtr hWnd);
 
     [LibraryImport("user32.dll")]
-    private static partial IntPtr GetFocus();
+    private static partial UIntPtr SetTimer(IntPtr hWnd, UIntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
 
     [LibraryImport("user32.dll")]
-    private static partial UIntPtr SetTimer(IntPtr hWnd, UIntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool KillTimer(IntPtr hWnd, UIntPtr uIDEvent);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

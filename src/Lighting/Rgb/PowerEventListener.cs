@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 
 #if WINDOWS
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Nexus.Service.Platform;
 #endif
@@ -22,7 +24,7 @@ namespace Nexus.Service.Lighting.Rgb;
 /// Linux has its own equivalent, <see cref="Nexus.Service.Platform.Linux.LinuxResumeListener"/>,
 /// subscribed to logind over D-Bus. macOS is a no-op here (no resume hook wired yet).
 /// </summary>
-public sealed class PowerEventListener : IHostedService, IDisposable
+public sealed partial class PowerEventListener : IHostedService, IDisposable
 {
     private readonly RgbBridge _bridge;
     private readonly SleepBlackoutCoordinator _blackout;
@@ -33,7 +35,10 @@ public sealed class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
 #if WINDOWS
+    private const uint DeviceNotifyCallback = 2;
+    private const uint PbtApmSuspend = 0x0004;
     private bool _subscribed;
+    private IntPtr _suspendResumeHandle;
 #endif
 
 #if WINDOWS
@@ -72,6 +77,12 @@ public sealed class PowerEventListener : IHostedService, IDisposable
             {
                 Console.Error.WriteLine($"[power-events] failed to subscribe: {ex.Message}");
             }
+
+            // Modern Standby (S0ix) does not deliver WM_POWERBROADCAST PBT_APMSUSPEND
+            // to SystemEvents; register PowerRegisterSuspendResumeNotification on this
+            // same listener so both S3 and S0ix suspend fire SystemSuspending without
+            // triggering on plain display-off.
+            RegisterModernStandbyNotification();
         }
 #endif
         return Task.CompletedTask;
@@ -128,13 +139,76 @@ public sealed class PowerEventListener : IHostedService, IDisposable
     private void Unsubscribe()
     {
 #if WINDOWS
-        if (_subscribed && OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
-            try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
-            _subscribed = false;
+            if (_subscribed)
+            {
+                try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
+                _subscribed = false;
+            }
+            var handle = Interlocked.Exchange(ref _suspendResumeHandle, IntPtr.Zero);
+            if (handle != IntPtr.Zero)
+            {
+                try { _ = PowerUnregisterSuspendResumeNotification(handle); } catch { }
+            }
         }
 #endif
     }
 
     public void Dispose() => Unsubscribe();
+
+#if WINDOWS
+    [SupportedOSPlatform("windows")]
+    private unsafe void RegisterModernStandbyNotification()
+    {
+        try
+        {
+            var recipient = new DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+            {
+                Callback = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint>)&OnSuspendResumeNotification,
+                Context = IntPtr.Zero,
+            };
+            var status = PowerRegisterSuspendResumeNotification(DeviceNotifyCallback, ref recipient, out var handle);
+            if (status == 0 && handle != IntPtr.Zero)
+            {
+                _suspendResumeHandle = handle;
+            }
+            else
+            {
+                ServiceLog.Warn($"[power-events] PowerRegisterSuspendResumeNotification failed (status={status})");
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[power-events] modern standby registration failed: {ex.Message}");
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static uint OnSuspendResumeNotification(IntPtr context, uint type, IntPtr setting)
+    {
+        if (type == PbtApmSuspend)
+        {
+            try { SystemSuspending?.Invoke(); }
+            catch { /* native callback must not throw */ }
+        }
+        return 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    {
+        public IntPtr Callback;
+        public IntPtr Context;
+    }
+
+    [LibraryImport("powrprof.dll")]
+    private static partial uint PowerRegisterSuspendResumeNotification(
+        uint flags,
+        ref DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS recipient,
+        out IntPtr registrationHandle);
+
+    [LibraryImport("powrprof.dll")]
+    private static partial uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
+#endif
 }

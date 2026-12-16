@@ -794,7 +794,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         {
             if (_state != AssistProtocolState.AwaitingIdentityApproval ||
                 string.IsNullOrEmpty(_pendingApprovalId) ||
-                !string.Equals(_pendingApprovalId, approvalId, StringComparison.Ordinal))
+                !CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(_pendingApprovalId),
+                    System.Text.Encoding.UTF8.GetBytes(approvalId)))
             {
                 return false;
             }

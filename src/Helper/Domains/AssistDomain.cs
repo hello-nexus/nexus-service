@@ -89,7 +89,7 @@ public sealed record AssistHelperPeer(
 public interface IAssistHelperPipeBridge
 {
     bool HasVerifiedHelper(string ownerUserSid, int ownerSessionId);
-    bool TrySendShowPrompt(string ownerUserSid, int ownerSessionId, AssistShowPromptPayload payload);
+    bool TrySendShowPrompt(string ownerUserSid, int ownerSessionId, AssistShowPromptPayload payload, Action<Exception>? onSendFault = null);
     bool TrySendCancelPrompt(string ownerUserSid, int ownerSessionId, AssistCancelPromptPayload payload);
     bool TrySendIndicatorState(string ownerUserSid, int ownerSessionId, AssistIndicatorStatePayload payload);
     void BroadcastIndicatorOff();
@@ -123,20 +123,22 @@ public sealed class WindowsHelperPipeBridge : IAssistHelperPipeBridge, IDisposab
     public bool HasVerifiedHelper(string ownerUserSid, int ownerSessionId)
         => TryGetVerifiedConnection(ownerUserSid, ownerSessionId) is not null;
 
-    public bool TrySendShowPrompt(string ownerUserSid, int ownerSessionId, AssistShowPromptPayload payload)
+    public bool TrySendShowPrompt(string ownerUserSid, int ownerSessionId, AssistShowPromptPayload payload, Action<Exception>? onSendFault = null)
     {
         var conn = TryGetVerifiedConnection(ownerUserSid, ownerSessionId);
         if (conn is null) return false;
         try
         {
-            conn.SendAsync(
+            var sendTask = conn.SendAsync(
                 AssistPipeMessages.ShowPromptType,
                 payload,
-                AppJsonContext.Default.AssistShowPromptPayload).ObserveFaults();
+                AppJsonContext.Default.AssistShowPromptPayload);
+            ObserveSendFault(sendTask, "showPrompt", onSendFault);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Nexus.Service.Platform.ServiceLog.Warn($"[assist-pipe] showPrompt send failed: {ex.Message}");
             return false;
         }
     }
@@ -147,14 +149,16 @@ public sealed class WindowsHelperPipeBridge : IAssistHelperPipeBridge, IDisposab
         if (conn is null) return false;
         try
         {
-            conn.SendAsync(
+            var sendTask = conn.SendAsync(
                 AssistPipeMessages.CancelPromptType,
                 payload,
-                AppJsonContext.Default.AssistCancelPromptPayload).ObserveFaults();
+                AppJsonContext.Default.AssistCancelPromptPayload);
+            ObserveSendFault(sendTask, "cancelPrompt", null);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Nexus.Service.Platform.ServiceLog.Warn($"[assist-pipe] cancelPrompt send failed: {ex.Message}");
             return false;
         }
     }
@@ -165,14 +169,16 @@ public sealed class WindowsHelperPipeBridge : IAssistHelperPipeBridge, IDisposab
         if (conn is null) return false;
         try
         {
-            conn.SendAsync(
+            var sendTask = conn.SendAsync(
                 AssistPipeMessages.IndicatorStateType,
                 payload,
-                AppJsonContext.Default.AssistIndicatorStatePayload).ObserveFaults();
+                AppJsonContext.Default.AssistIndicatorStatePayload);
+            ObserveSendFault(sendTask, "indicatorState", null);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Nexus.Service.Platform.ServiceLog.Warn($"[assist-pipe] indicatorState send failed: {ex.Message}");
             return false;
         }
     }
@@ -180,10 +186,29 @@ public sealed class WindowsHelperPipeBridge : IAssistHelperPipeBridge, IDisposab
     public void BroadcastIndicatorOff()
     {
         var off = new AssistIndicatorStatePayload { Active = false, State = "off" };
-        _registry.SendToAllAsync(conn => conn.SendAsync(
+        var sendTask = _registry.SendToAllAsync(conn => conn.SendAsync(
             AssistPipeMessages.IndicatorStateType,
             off,
-            AppJsonContext.Default.AssistIndicatorStatePayload)).ObserveFaults();
+            AppJsonContext.Default.AssistIndicatorStatePayload));
+        ObserveSendFault(sendTask, "indicatorOff", null);
+    }
+
+    private static void ObserveSendFault(Task sendTask, string op, Action<Exception>? onFault)
+    {
+        _ = sendTask.ContinueWith(
+            static (t, state) =>
+            {
+                if (!t.IsFaulted) return;
+                var (operation, callback) = ((string, Action<Exception>?))state!;
+                var ex = t.Exception?.GetBaseException() ?? new System.IO.IOException("Pipe send faulted.");
+                Nexus.Service.Platform.ServiceLog.Warn($"[assist-pipe] {operation} async send faulted: {ex.Message}");
+                try { callback?.Invoke(ex); }
+                catch { /* best-effort fail-closed callback */ }
+            },
+            (op, onFault),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private HelperConnection? TryGetVerifiedConnection(string ownerUserSid, int ownerSessionId)

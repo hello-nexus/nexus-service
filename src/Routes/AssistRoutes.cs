@@ -447,7 +447,7 @@ public static class AssistRoutes
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).LocalhostOnly().SupportNever();
 
-#if DEV_TOOLS
+#if MACOS && DEV_TOOLS
         app.MapGet("/assist/dev/pending-approval", (
             HttpContext ctx,
             IBrandDirectoryService directory,
@@ -458,40 +458,44 @@ public static class AssistRoutes
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
-
-            if (nativeApproval is DevNativeApprovalService dev)
+            if (nativeApproval is not DevNativeApprovalService dev)
             {
-                if (dev.PendingPrompt is { } prompt)
-                {
-                    return Results.Json(
-                        new AssistDevPendingApprovalResponse(
-                            Pending: true,
-                            Kind: "identity",
-                            ApprovalId: prompt.ApprovalId,
-                            SessionId: prompt.SessionId,
-                            BrandName: prompt.BrandName,
-                            RepDisplayName: prompt.RepDisplayName,
-                            RepId: prompt.RepId,
-                            TimeoutSeconds: prompt.TimeoutSeconds),
-                        AssistRouteJsonContext.Default.AssistDevPendingApprovalResponse);
-                }
+                return Results.Json(
+                    new AssistActionResponse(Ok: false, Error: "Dev approval harness is not active."),
+                    AssistRouteJsonContext.Default.AssistActionResponse,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
 
-                if (dev.PendingExtensionPrompt is { } extPrompt)
-                {
-                    return Results.Json(
-                        new AssistDevPendingApprovalResponse(
-                            Pending: true,
-                            Kind: "extension",
-                            ApprovalId: extPrompt.ApprovalId,
-                            SessionId: extPrompt.SessionId,
-                            BrandName: extPrompt.BrandName,
-                            RepDisplayName: extPrompt.RepDisplayName,
-                            RepId: extPrompt.RepId,
-                            ExtensionMinutes: extPrompt.ExtensionMinutes,
-                            NewMaxSessionExpUnixSeconds: extPrompt.NewMaxSessionExpUnixSeconds,
-                            TimeoutSeconds: extPrompt.TimeoutSeconds),
-                        AssistRouteJsonContext.Default.AssistDevPendingApprovalResponse);
-                }
+            if (dev.PendingPrompt is { } prompt)
+            {
+                return Results.Json(
+                    new AssistDevPendingApprovalResponse(
+                        Pending: true,
+                        Kind: "identity",
+                        ApprovalId: prompt.ApprovalId,
+                        SessionId: prompt.SessionId,
+                        BrandName: prompt.BrandName,
+                        RepDisplayName: prompt.RepDisplayName,
+                        RepId: prompt.RepId,
+                        TimeoutSeconds: prompt.TimeoutSeconds),
+                    AssistRouteJsonContext.Default.AssistDevPendingApprovalResponse);
+            }
+
+            if (dev.PendingExtensionPrompt is { } extPrompt)
+            {
+                return Results.Json(
+                    new AssistDevPendingApprovalResponse(
+                        Pending: true,
+                        Kind: "extension",
+                        ApprovalId: extPrompt.ApprovalId,
+                        SessionId: extPrompt.SessionId,
+                        BrandName: extPrompt.BrandName,
+                        RepDisplayName: extPrompt.RepDisplayName,
+                        RepId: extPrompt.RepId,
+                        ExtensionMinutes: extPrompt.ExtensionMinutes,
+                        NewMaxSessionExpUnixSeconds: extPrompt.NewMaxSessionExpUnixSeconds,
+                        TimeoutSeconds: extPrompt.TimeoutSeconds),
+                    AssistRouteJsonContext.Default.AssistDevPendingApprovalResponse);
             }
 
             return Results.Json(
@@ -510,6 +514,13 @@ public static class AssistRoutes
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
+            if (nativeApproval is not DevNativeApprovalService dev)
+            {
+                return Results.Json(
+                    new AssistActionResponse(Ok: false, Error: "Dev approval harness is not active."),
+                    AssistRouteJsonContext.Default.AssistActionResponse,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
 
             AssistDevIdentityDecisionRequest? body;
             try
@@ -533,7 +544,7 @@ public static class AssistRoutes
             }
 
             var approvalId = body.ApprovalId;
-            if (string.IsNullOrWhiteSpace(approvalId) && nativeApproval is DevNativeApprovalService dev)
+            if (string.IsNullOrWhiteSpace(approvalId))
             {
                 approvalId = dev.PendingPrompt?.ApprovalId;
             }
@@ -547,8 +558,8 @@ public static class AssistRoutes
             }
 
             var ok = await coordinator.SubmitIdentityDecisionAsync(approvalId, body.Allowed, ct).ConfigureAwait(false);
-            if (ok && nativeApproval is DevNativeApprovalService devClear)
-                devClear.ClearPending(approvalId);
+            if (ok)
+                dev.ClearPending(approvalId);
             return Results.Json(
                 new AssistActionResponse(Ok: ok, Error: ok ? null : "Identity decision was not accepted."),
                 AssistRouteJsonContext.Default.AssistActionResponse,
@@ -566,6 +577,13 @@ public static class AssistRoutes
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
+            if (nativeApproval is not DevNativeApprovalService dev)
+            {
+                return Results.Json(
+                    new AssistExtendResponseDto(Ok: false, Error: "Dev approval harness is not active."),
+                    AssistRouteJsonContext.Default.AssistExtendResponseDto,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
 
             AssistDevIdentityDecisionRequest? body;
             try
@@ -589,7 +607,7 @@ public static class AssistRoutes
             }
 
             var approvalId = body.ApprovalId;
-            if (string.IsNullOrWhiteSpace(approvalId) && nativeApproval is DevNativeApprovalService dev)
+            if (string.IsNullOrWhiteSpace(approvalId))
             {
                 approvalId = dev.PendingExtensionPrompt?.ApprovalId;
             }
@@ -603,8 +621,7 @@ public static class AssistRoutes
             }
 
             var result = await coordinator.SubmitExtensionDecisionAsync(approvalId, body.Allowed, ct).ConfigureAwait(false);
-            if (nativeApproval is DevNativeApprovalService devClearExt)
-                devClearExt.ClearPending(approvalId);
+            dev.ClearPending(approvalId);
             if (!result.Succeeded)
             {
                 return Results.Json(

@@ -225,6 +225,8 @@ public static class StrictJsonReader
             var cat = Rune.GetUnicodeCategory(rune);
             if (cat is System.Globalization.UnicodeCategory.Control
                 or System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator
+                or System.Globalization.UnicodeCategory.ParagraphSeparator
                 or System.Globalization.UnicodeCategory.Surrogate
                 or System.Globalization.UnicodeCategory.PrivateUse
                 or System.Globalization.UnicodeCategory.OtherNotAssigned)

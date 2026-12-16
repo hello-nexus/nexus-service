@@ -511,13 +511,15 @@ public static class TrayIcon
             }
 
             nid.hIcon = hIcon;
-            nid.szTip = "Nexus";
             // ByValTStr fields must be non-null before marshaling.
             nid.szInfo = string.Empty;
             nid.szInfoTitle = string.Empty;
 
             lock (_sync)
             {
+                nid.szTip = _assistActive && !string.IsNullOrWhiteSpace(_assistBrandName)
+                    ? ServiceText.Clip(ServiceText.Get("assist.trayTooltip", _assistBrandName), 127)
+                    : "Nexus";
                 _nid = nid;
                 _iconDataReady = true;
                 ApplyIconVisibilityNoThrow();
