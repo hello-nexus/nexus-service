@@ -372,8 +372,6 @@ public static class LightingRoutes
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.SleepBlackoutCoordinator blackout) =>
         {
-            // Turning it off mid-blackout (only reachable if a resume event was
-            // missed) must give the user their lighting back, not leave them dark.
             Nexus.Service.Settings.AppSettingOps.SetSleepBlackout(store, blackout, body.Enabled);
             return ApiResponse.Ok();
         }).LocalhostOnly();
@@ -385,8 +383,6 @@ public static class LightingRoutes
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.SleepBlackoutCoordinator blackout) =>
         {
-            // Turning it off while a lock blackout is engaged (a missed unlock
-            // event) must give the lighting back, not leave the user dark.
             Nexus.Service.Settings.AppSettingOps.SetLockBlackout(store, blackout, body.Enabled);
             return ApiResponse.Ok();
         }).LocalhostOnly();

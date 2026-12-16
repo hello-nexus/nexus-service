@@ -132,6 +132,8 @@ public sealed class McpUpdateStatusResult
     /// <summary>always | notify | download.</summary>
     public string UpdateMode { get; set; } = "";
     public List<McpFirmwareStatus> Devices { get; set; } = new();
+    /// <summary>True when check was asked for inside the 10-minute window, so the stored status was returned.</summary>
+    public bool CheckThrottled { get; set; }
 }
 
 /// <summary>Payload for the get_memory_info MCP tool.</summary>

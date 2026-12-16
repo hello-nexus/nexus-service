@@ -6,8 +6,12 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
+using Nexus.Service.Integrations.HomeAssistant;
+using Nexus.Service.Models.Obs;
+using Nexus.Service.Obs;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
@@ -75,6 +79,26 @@ public sealed class NexusActionToolTests : IDisposable
             Task.FromResult<IReadOnlyList<FanCalibration>>(new List<FanCalibration>());
     }
 
+    private sealed class StubObs : IObsProvider
+    {
+        public bool Connected = true;
+        public bool Streaming;
+        public bool Recording;
+        public ObsConfigResponse GetConfig() => new();
+        public void SetConfig(ObsConfigBody body) { }
+        public Task<ObsStatusResponse> GetStatusAsync(CancellationToken ct) =>
+            Task.FromResult(new ObsStatusResponse { Connected = Connected, Streaming = Streaming, Recording = Recording });
+        public Task<ObsStatusResponse> ToggleRecordingAsync(CancellationToken ct) => GetStatusAsync(ct);
+        public Task<ObsStatusResponse> ToggleStreamingAsync(CancellationToken ct) => GetStatusAsync(ct);
+        public Task<ObsStatusResponse> SetSceneAsync(string sceneName, CancellationToken ct) => GetStatusAsync(ct);
+        public Nexus.Service.Models.ApiResponse Launch() => new();
+    }
+
+    private sealed class NoHttp : System.Net.Http.IHttpClientFactory
+    {
+        public System.Net.Http.HttpClient CreateClient(string name) => new();
+    }
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "nexus-action-tool-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly JsonConfigStore _store;
     private readonly LightingEngine _engine = new();
@@ -89,6 +113,12 @@ public sealed class NexusActionToolTests : IDisposable
     private readonly List<Dictionary<string, JsonElement>> _stubCalls = new();
     private readonly NexusActionTool _tool;
     private readonly IServiceProvider _services;
+    private readonly StubObs _obs = new();
+    private readonly WingmanConfirmGate _confirm = new(null, TimeSpan.FromSeconds(5));
+    private readonly HomeAssistantHub _ha;
+
+    private static HaEntityDto Entity(string id, string name, bool codeRequired = false) =>
+        new() { Id = id, Name = name, Domain = id[..id.IndexOf('.')], State = "off", Reachable = true, CodeRequired = codeRequired };
 
     public NexusActionToolTests()
     {
@@ -114,7 +144,22 @@ public sealed class NexusActionToolTests : IDisposable
         _registry.Register("media.nowPlaying", (_, _, _) => Task.FromResult<JsonElement?>(JsonDocument.Parse(
             "{\"source\":\"Spotify\",\"title\":\"Song\",\"albumArt\":\"data:image/png;base64," + new string('A', 5000) + "\"," +
             "\"nested\":{\"thumbnail\":\"" + new string('Q', 3000) + "\",\"raw\":\"" + new string('Z', 4000) + "\"},\"keep\":\"hello\"}").RootElement.Clone()));
+        _store.Update(c =>
+        {
+            c.HomeAssistant.Url = "http://ha.test:8123";
+            c.HomeAssistant.Token = "token";
+        });
+        _ha = new HomeAssistantHub(_store, new HomeAssistantClient(new NoHttp()), hub, NullLogger<HomeAssistantHub>.Instance, TimeSpan.FromMilliseconds(300),
+            new HomeAssistantHub.InitialState(true, "", new[]
+            {
+                Entity("light.desk", "Desk lamp"), Entity("fan.office", "Office fan"), Entity("input_boolean.guest", "Guest mode"),
+                Entity("switch.heater", "Space heater"), Entity("script.garage", "Garage\u202E script"), Entity("scene.movie", "Movie"),
+                Entity("button.doorbell", "Doorbell"), Entity("input_button.reset", "Reset"), Entity("automation.night", "Night"),
+                Entity("cover.blind", "Blind"), Entity("lock.front_door", "Front door"), Entity("lock.coded", "Coded lock", codeRequired: true),
+            }));
         _services = new ServiceCollection()
+            .AddSingleton<IObsProvider>(_obs)
+            .AddSingleton(_ha)
             .AddSingleton<ILightingProvider>(_provider)
             .AddSingleton<IConfigStore>(_store)
             .AddSingleton(hub)
@@ -125,11 +170,12 @@ public sealed class NexusActionToolTests : IDisposable
             .AddSingleton(_curves)
             .AddSingleton(sp => new AppDeviceIds(sp.GetRequiredService<IConfigStore>()))
             .BuildServiceProvider();
-        _tool = new NexusActionTool(_registry, _services, _store, new WingmanAuthoringGate());
+        _tool = new NexusActionTool(_registry, _services, _store, new WingmanAuthoringGate(), _confirm);
     }
 
     public void Dispose()
     {
+        _ha.Dispose();
         _provider.Dispose();
         _gpu.Dispose();
         try { Directory.Delete(_dir, recursive: true); } catch { }
@@ -328,16 +374,213 @@ public sealed class NexusActionToolTests : IDisposable
         Assert.Empty(_stubCalls);
     }
 
-    [Fact]
-    public async Task Home_assistant_lights_switches_and_closing_reach_the_handler_and_a_non_string_command_does_not()
+    // Starts the call, waits for the prompt the gate raises (null when none comes), answers it, and returns both.
+    private async Task<(McpToolExecutionResult Result, WingmanConfirmRequest? Prompt)> RunAnswering(string action, object? args, bool approve, WingmanConfirmGate? gate = null)
+    {
+        var g = gate ?? _confirm;
+        var tool = ReferenceEquals(g, _confirm) ? _tool : new NexusActionTool(_registry, _services, _store, new WingmanAuthoringGate(), g);
+        var call = tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { action, args }), CancellationToken.None);
+        WingmanConfirmRequest? prompt = null;
+        for (var i = 0; i < 100 && prompt is null && !call.IsCompleted; i++)
+        {
+            prompt = g.Current;
+            if (prompt is null)
+            {
+                await Task.Delay(10);
+            }
+        }
+        if (prompt is not null)
+        {
+            Assert.True(g.Answer(prompt.Id, approve));
+        }
+        return (await call, prompt);
+    }
+
+    [Theory]
+    [InlineData("light.desk")]
+    [InlineData("fan.office")]
+    [InlineData("input_boolean.guest")]
+    public async Task Home_assistant_lights_fans_and_input_booleans_run_without_a_prompt(string id)
     {
         Record("homeAssistant.setEntity");
 
-        Assert.False((await Run("homeAssistant.setEntity", new { id = "light.desk", on = true, brightnessPct = 40 })).IsError);
-        Assert.False((await Run("homeAssistant.setEntity", new { id = "cover.blind", action = "close" })).IsError);
-        Assert.True((await Run("homeAssistant.setEntity", new { id = "cover.blind", action = 7 })).IsError);
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", new { id, on = true }, approve: true);
 
+        Assert.False(result.IsError);
+        Assert.Null(prompt);
+        Assert.Single(_stubCalls);
+    }
+
+    [Theory]
+    [InlineData("switch.heater", "on", true)]
+    [InlineData("script.garage", "action", "run")]
+    [InlineData("scene.movie", "action", "run")]
+    [InlineData("button.doorbell", "action", "run")]
+    [InlineData("input_button.reset", "action", "run")]
+    [InlineData("automation.night", "on", true)]
+    [InlineData("cover.blind", "action", "close")]
+    [InlineData("cover.blind", "action", "stop")]
+    [InlineData("lock.front_door", "action", "lock")]
+    public async Task Home_assistant_every_other_domain_asks_with_the_friendly_name_and_runs_only_when_approved(string id, string field, object value)
+    {
+        Record("homeAssistant.setEntity");
+        var args = new Dictionary<string, object?> { ["id"] = id, [field] = value };
+
+        var (approved, prompt) = await RunAnswering("homeAssistant.setEntity", args, approve: true);
+
+        Assert.False(approved.IsError);
+        Assert.Equal("wingman-action", prompt!.Kind);
+        Assert.Equal("ha.control", prompt.Action);
+        Assert.NotNull(prompt.Target);
+        Assert.DoesNotContain('\u202E', prompt.Target);
+        Assert.Single(_stubCalls);
+
+        _stubCalls.Clear();
+        var (declined, again) = await RunAnswering("homeAssistant.setEntity", args, approve: false);
+
+        Assert.True(declined.IsError);
+        Assert.NotNull(again);
+        Assert.Contains("declined", declined.Text);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Fact]
+    public async Task Home_assistant_prompt_names_the_entity_and_a_timeout_applies_nothing()
+    {
+        Record("homeAssistant.setEntity");
+
+        var (_, prompt) = await RunAnswering("homeAssistant.setEntity", new { id = "lock.front_door", action = "lock" }, approve: true);
+        Assert.Equal("Front door", prompt!.Target);
+
+        _stubCalls.Clear();
+        var quick = new WingmanConfirmGate(null, TimeSpan.FromMilliseconds(60));
+        var result = await new NexusActionTool(_registry, _services, _store, new WingmanAuthoringGate(), quick)
+            .ExecuteAsync(JsonSerializer.SerializeToElement(new { action = "homeAssistant.setEntity", args = new { id = "switch.heater", on = true } }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("did not answer in time", result.Text);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Theory]
+    [InlineData("lock.front_door", "unlock")]
+    [InlineData("cover.blind", "open")]
+    [InlineData("LOCK.FRONT_DOOR", "unlock")]
+    public async Task Home_assistant_unlock_and_open_stay_refused_by_the_resolved_service_and_never_prompt(string id, string command)
+    {
+        Record("homeAssistant.setEntity");
+
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", new { id, action = command }, approve: true);
+
+        Assert.True(result.IsError);
+        Assert.Null(prompt);
+        Assert.Contains("not available here", result.Text);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Theory]
+    [InlineData("script.garage")]
+    [InlineData("scene.movie")]
+    [InlineData("button.doorbell")]
+    [InlineData("switch.heater")]
+    public async Task Home_assistant_script_scene_button_and_switch_cannot_run_unprompted_with_any_argument_shape(string id)
+    {
+        Record("homeAssistant.setEntity");
+
+        var shapes = id.StartsWith("switch.", StringComparison.Ordinal)
+            ? new object[] { new { id, on = true }, new { id, on = false }, new { id, on = true, action = "run" } }
+            : new object[] { new { id, action = "run" }, new { id, action = "run", on = true } };
+        foreach (var args in shapes)
+        {
+            _stubCalls.Clear();
+            var (result, prompt) = await RunAnswering("homeAssistant.setEntity", args, approve: false);
+
+            Assert.NotNull(prompt);
+            Assert.True(result.IsError);
+            Assert.Empty(_stubCalls);
+        }
+    }
+
+    [Fact]
+    public async Task Home_assistant_a_call_the_hub_cannot_resolve_reaches_the_handler_which_refuses_it_without_a_prompt()
+    {
+        Record("homeAssistant.setEntity");
+
+        var (unknown, p1) = await RunAnswering("homeAssistant.setEntity", new { id = "light.nope", on = true }, approve: true);
+        var (badAction, p2) = await RunAnswering("homeAssistant.setEntity", new { id = "cover.blind", action = 7 }, approve: true);
+
+        Assert.Null(p1);
+        Assert.False(unknown.IsError);
+        Assert.Null(p2);
+        Assert.False(badAction.IsError);
         Assert.Equal(2, _stubCalls.Count);
+    }
+
+    [Theory]
+    [InlineData("obs.toggleStreaming", "obs.streaming", false, "start")]
+    [InlineData("obs.toggleStreaming", "obs.streaming", true, "stop")]
+    [InlineData("obs.toggleRecording", "obs.recording", false, "start")]
+    [InlineData("obs.toggleRecording", "obs.recording", true, "stop")]
+    public async Task Obs_toggles_ask_in_both_directions_and_say_whether_they_start_or_stop(string action, string code, bool running, string target)
+    {
+        Record(action);
+        _obs.Streaming = running;
+        _obs.Recording = running;
+
+        var (approved, prompt) = await RunAnswering(action, null, approve: true);
+
+        Assert.False(approved.IsError);
+        Assert.Equal("wingman-action", prompt!.Kind);
+        Assert.Equal(code, prompt.Action);
+        Assert.Equal(target, prompt.Target);
+        Assert.Single(_stubCalls);
+
+        _stubCalls.Clear();
+        var (declined, _) = await RunAnswering(action, null, approve: false);
+        Assert.True(declined.IsError);
+        Assert.Empty(_stubCalls);
+
+        var quick = new WingmanConfirmGate(null, TimeSpan.FromMilliseconds(60));
+        var timedOut = await new NexusActionTool(_registry, _services, _store, new WingmanAuthoringGate(), quick)
+            .ExecuteAsync(JsonSerializer.SerializeToElement(new { action }), CancellationToken.None);
+        Assert.Contains("did not answer in time", timedOut.Text);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Fact]
+    public async Task Obs_toggle_with_obs_unreachable_still_asks_and_omits_the_target()
+    {
+        Record("obs.toggleStreaming");
+        _obs.Connected = false;
+
+        var (_, prompt) = await RunAnswering("obs.toggleStreaming", null, approve: true);
+
+        Assert.Equal("obs.streaming", prompt!.Action);
+        Assert.Null(prompt.Target);
+    }
+
+    [Fact]
+    public async Task Obs_scene_and_status_and_notify_do_not_prompt()
+    {
+        Record("obs.setScene");
+        Record("obs.status");
+        Record("notify.show");
+
+        Assert.Null((await RunAnswering("obs.setScene", new { name = "Gaming" }, approve: true)).Prompt);
+        Assert.Null((await RunAnswering("obs.status", null, approve: true)).Prompt);
+        Assert.Null((await RunAnswering("notify.show", new { title = "x" }, approve: true)).Prompt);
+    }
+
+    [Fact]
+    public void The_confirm_target_is_stripped_of_control_and_invisible_characters_and_capped()
+    {
+        var cleaned = WingmanActionCodes.SanitizeTarget("A\u202Eb\u200Bc\nd" + new string('x', 200) + "  ");
+
+        Assert.DoesNotContain('\u202E', cleaned!);
+        Assert.DoesNotContain('\u200B', cleaned!);
+        Assert.DoesNotContain('\n', cleaned!);
+        Assert.True(cleaned!.Length <= WingmanActionCodes.MaxTargetChars);
+        Assert.Null(WingmanActionCodes.SanitizeTarget("\u200B \n"));
     }
 
     [Fact]
@@ -451,7 +694,7 @@ public sealed class NexusActionToolTests : IDisposable
     public void The_tool_is_wingman_only_and_needs_the_running_jobs_token()
     {
         var gate = new WingmanAuthoringGate();
-        var tool = new NexusActionTool(_registry, _services, _store, gate);
+        var tool = new NexusActionTool(_registry, _services, _store, gate, _confirm);
 
         Assert.IsAssignableFrom<IWingmanOnlyTool>(tool);
         Assert.False(tool.AcceptsToken("anything"));

@@ -37,7 +37,7 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
         "Turns the CPU thermal guard on or off (enabled), sets its CPU limit in degrees C (limitC), or returns the " +
         "limit to automatic (autoLimit). Send at least one; limitC and autoLimit together are refused. Turning the " +
         "guard off asks the user to confirm in the Nexus window and they may decline. Turning it on and changing the " +
-        "limit need no prompt, but raising the limit asks the user to confirm too. endFullSpeed ends full-speed cooling after a guard trip, " +
+        "limit need no prompt, but raising the limit asks the user to confirm too. endFullSpeed ends full-speed cooling after a guard trip (the user confirms in the Nexus window), " +
         "acknowledgeTrip dismisses an ended trip's notice; each is sent alone. Call get_cooling_state to see the current guard state.";
 
     public McpCapability Capability => McpCapability.Cooling;
@@ -72,6 +72,19 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
             if (enabled is not null || limitC is not null || auto || (endFullSpeed && acknowledge))
             {
                 return McpToolExecutionResult.Error("Send 'endFullSpeed' or 'acknowledgeTrip' alone, without the other guard arguments.");
+            }
+            if (endFullSpeed && !_guard.GetState().RestoreAvailable)
+            {
+                return McpToolExecutionResult.Error("Nothing to restore.");
+            }
+            if (endFullSpeed)
+            {
+                var declined = await WingmanActionCodes.AskAsync(_confirm, Name, WingmanActionCodes.GuardEndFullSpeed, null, "ending full-speed cooling", ct).ConfigureAwait(false);
+                if (declined is not null)
+                {
+                    ServiceLog.Info($"[thermal-guard] set_thermal_guard endFullSpeed not applied: {declined}");
+                    return McpToolExecutionResult.Error(declined);
+                }
             }
             var (state, problem) = endFullSpeed ? _guard.RestoreCurves() : _guard.AcknowledgeTrip();
             return problem is not null || state is null

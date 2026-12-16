@@ -6,12 +6,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Cooling;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Mcp.Tools;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Sensors;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
+using Nexus.Service.Wingman;
 using Xunit;
 
 namespace Nexus.Service.Tests.Cooling;
@@ -2472,6 +2474,69 @@ public class ThermalGuardEngineTests
         fans.Driven.Clear();
         guard.WatchdogCheck(mono[0] + 31_000);
         Assert.Equal(100, LastDuty(fans, "f1"));
+    }
+
+    [Fact]
+    public async Task WingmanEndFullSpeed_AsksFirst_AndAppliesOnlyWhenApproved()
+    {
+        var (_, fans, store, _) = Build();
+        fans.Channels.Add(new FanChannel { Id = "hw1", Name = "Board fan" });
+        var (e, guard, mono) = WatchdogRig(fans, store);
+        fans.CpuTemp = 89f;
+        Stall(fans, e, guard, mono);
+        Stall(fans, e, guard, mono);
+        Stall(fans, e, guard, mono);
+        Assert.True(guard.WatchdogLatched);
+        var gate = new WingmanConfirmGate(null, TimeSpan.FromSeconds(10));
+        var tool = new SetThermalGuardTool(guard, new FeatureGates(store), gate, new WingmanAuthoringGate());
+        var args = JsonSerializer.SerializeToElement(new { endFullSpeed = true });
+
+        var declinedRun = tool.ExecuteAsync(args, CancellationToken.None);
+        var prompt = await NextPrompt(gate);
+        Assert.Equal("wingman-action", prompt.Kind);
+        Assert.Equal("guard.endFullSpeed", prompt.Action);
+        gate.Answer(prompt.Id, approve: false);
+        var declined = await declinedRun;
+        Assert.True(declined.IsError);
+        Assert.True(guard.WatchdogLatched);
+
+        var timedOut = await new SetThermalGuardTool(guard, new FeatureGates(store), new WingmanConfirmGate(null, TimeSpan.FromMilliseconds(50)), new WingmanAuthoringGate())
+            .ExecuteAsync(args, CancellationToken.None);
+        Assert.True(timedOut.IsError);
+        Assert.Contains("did not answer in time", timedOut.Text);
+        Assert.True(guard.WatchdogLatched);
+
+        var approvedRun = tool.ExecuteAsync(args, CancellationToken.None);
+        gate.Answer((await NextPrompt(gate)).Id, approve: true);
+        Assert.False((await approvedRun).IsError);
+        Assert.False(guard.WatchdogLatched);
+    }
+
+    [Fact]
+    public async Task WingmanEndFullSpeed_WithNothingActive_SaysSoWithoutAPrompt()
+    {
+        var (_, _, store, _) = Build();
+        var guard = new ThermalGuardController(new Fans(), store, new MultiplexHub());
+        var gate = new WingmanConfirmGate(null, TimeSpan.FromMilliseconds(50));
+
+        var result = await new SetThermalGuardTool(guard, new FeatureGates(store), gate, new WingmanAuthoringGate())
+            .ExecuteAsync(JsonSerializer.SerializeToElement(new { endFullSpeed = true }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("Nothing to restore", result.Text);
+    }
+
+    private static async Task<WingmanConfirmRequest> NextPrompt(WingmanConfirmGate gate)
+    {
+        for (var i = 0; i < 500; i++)
+        {
+            if (gate.Current is { } prompt)
+            {
+                return prompt;
+            }
+            await Task.Delay(10);
+        }
+        throw new TimeoutException("no prompt");
     }
 
     [Fact]

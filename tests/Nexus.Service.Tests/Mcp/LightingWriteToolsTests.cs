@@ -259,6 +259,23 @@ public sealed class LightingWriteToolsTests : IDisposable
         Assert.False(store.Load().MasterScalesDevices);
     }
 
+    [Theory]
+    [InlineData("{\"percent\":10,\"masterScalesDevices\":\"yes\"}")]
+    [InlineData("{\"percent\":10,\"masterScalesDevices\":1}")]
+    [InlineData("{\"percent\":10,\"masterScalesDevices\":null}")]
+    public async Task SetBrightness_refuses_a_non_boolean_switch_and_applies_nothing(string json)
+    {
+        var store = NewStore();
+        var before = store.Load().Lighting.GlobalBrightness;
+        var tool = new SetBrightnessTool(store, new MultiplexHub());
+
+        var result = await tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("true or false", result.Text);
+        Assert.Equal(before, store.Load().Lighting.GlobalBrightness);
+    }
+
     // ── stop_lighting ───────────────────────────────────────────────────────
 
     [Fact]

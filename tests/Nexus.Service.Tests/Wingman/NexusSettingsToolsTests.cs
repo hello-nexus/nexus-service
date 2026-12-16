@@ -133,8 +133,28 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
         return doc.RootElement.GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("key").GetString() == key).GetProperty("value").Clone();
     }
 
-    private Task<McpToolExecutionResult> SetAsync(string key, object value, string? target = null) =>
-        _set.ExecuteAsync(target is null ? Args(new { key, value }) : Args(new { key, value, target }), CancellationToken.None);
+    private WingmanConfirmGate Gate => _host.Services.GetRequiredService<WingmanConfirmGate>();
+
+    /// <summary>The prompts the last SetAsync raised, each answered with <see cref="Approve"/>.</summary>
+    private readonly List<WingmanConfirmRequest> _prompts = new();
+    private bool Approve = true;
+
+    private async Task<McpToolExecutionResult> SetAsync(string key, object value, string? target = null)
+    {
+        _prompts.Clear();
+        var call = _set.ExecuteAsync(target is null ? Args(new { key, value }) : Args(new { key, value, target }), CancellationToken.None);
+        for (var i = 0; i < 200 && !call.IsCompleted; i++)
+        {
+            if (Gate.Current is { } prompt)
+            {
+                _prompts.Add(prompt);
+                Assert.True(Gate.Answer(prompt.Id, Approve));
+                break;
+            }
+            await Task.Delay(10);
+        }
+        return await call;
+    }
 
     private void Toggle(McpCapability capability, bool on) => Store.Update(s =>
     {
@@ -608,6 +628,146 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
         {
             Assert.True(registry.TryGet(action, out _), action);
             Assert.False(registry.RequiresConfirmation(action), action);
+        }
+    }
+
+    [Theory]
+    [InlineData("health.notifications", "notifications")]
+    [InlineData("health.highTemp", "highTemp")]
+    [InlineData("health.cooling", "cooling")]
+    [InlineData("health.storageHealth", "storageHealth")]
+    [InlineData("health.memoryTest", "memoryTest")]
+    [InlineData("health.systemDevices", "systemDevices")]
+    [InlineData("health.gpuThrottle", "gpuThrottle")]
+    public async Task Turning_a_health_alert_off_asks_and_turning_it_on_does_not(string key, string label)
+    {
+        await SetAsync(key, true);
+        Assert.Empty(_prompts);
+
+        var off = await SetAsync(key, false);
+        Assert.False(off.IsError, off.Text);
+        var prompt = Assert.Single(_prompts);
+        Assert.Equal("wingman-action", prompt.Kind);
+        Assert.Equal("health.alertsOff", prompt.Action);
+        Assert.Equal(label, prompt.Target);
+        Assert.False((await ReadAsync(key)).GetBoolean());
+
+        await SetAsync(key, true);
+        Assert.Empty(_prompts);
+        Assert.True((await ReadAsync(key)).GetBoolean());
+
+        Approve = false;
+        var declined = await SetAsync(key, false);
+        Assert.True(declined.IsError);
+        Assert.Contains("declined", declined.Text);
+        Assert.True((await ReadAsync(key)).GetBoolean());
+    }
+
+    [Fact]
+    public async Task Start_at_startup_off_asks_and_a_decline_or_timeout_leaves_it_on()
+    {
+        await SetAsync("app.startAtStartup", true);
+        Assert.Empty(_prompts);
+        Assert.True((await ReadAsync("app.startAtStartup")).GetBoolean());
+
+        Approve = false;
+        var declined = await SetAsync("app.startAtStartup", false);
+        Assert.True(declined.IsError);
+        Assert.Equal("startup.off", Assert.Single(_prompts).Action);
+        Assert.True((await ReadAsync("app.startAtStartup")).GetBoolean());
+
+        Approve = true;
+        Assert.False((await SetAsync("app.startAtStartup", false)).IsError);
+        Assert.False((await ReadAsync("app.startAtStartup")).GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_confirm_that_times_out_applies_nothing_and_says_so()
+    {
+        await SetAsync("app.startAtStartup", true);
+        var quick = new WingmanConfirmGate(null, TimeSpan.FromMilliseconds(60));
+        var tool = new SetNexusSettingTool(_host.Services, Store, new WingmanAuthoringGate(), quick);
+
+        var result = await tool.ExecuteAsync(Args(new { key = "app.startAtStartup", value = false }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("did not answer in time", result.Text);
+        Assert.True((await ReadAsync("app.startAtStartup")).GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("app.updateMode", "download")]
+    [InlineData("app.updateChannel", "beta")]
+    public async Task Changing_the_update_mode_or_channel_asks_with_the_new_value_and_the_same_value_does_not(string key, string value)
+    {
+        var current = (await ReadAsync(key)).GetString()!;
+
+        await SetAsync(key, current);
+        Assert.Empty(_prompts);
+
+        var target = value == current ? NexusSettingsCatalog.All.Single(e => e.Key == key).Choices!.First(c => c != current) : value;
+        Approve = false;
+        var declined = await SetAsync(key, target);
+        Assert.True(declined.IsError);
+        var prompt = Assert.Single(_prompts);
+        Assert.Equal("updates.change", prompt.Action);
+        Assert.Equal(target, prompt.Target);
+        Assert.Equal(current, (await ReadAsync(key)).GetString());
+
+        Approve = true;
+        Assert.False((await SetAsync(key, target)).IsError);
+        Assert.Equal(target, (await ReadAsync(key)).GetString());
+    }
+
+    [Fact]
+    public async Task Unprompted_settings_never_open_a_prompt()
+    {
+        foreach (var key in new[] { "sound.volume", "lighting.musicReactive", "tracking.fps", "app.themeMode", "overlay.enabled" })
+        {
+            var entry = NexusSettingsCatalog.All.Single(e => e.Key == key);
+            await PrepareAsync(entry);
+            var (value, _) = await ValidChangeAsync(entry);
+            Assert.False((await SetAsync(key, value)).IsError);
+            Assert.Empty(_prompts);
+        }
+    }
+
+    [Fact]
+    public async Task The_accent_system_value_is_case_insensitive()
+    {
+        Assert.False((await SetAsync("app.accent", "#112233")).IsError);
+        Assert.False((await SetAsync("app.accent", "SyStEm")).IsError);
+        Assert.Equal("system", (await ReadAsync("app.accent")).GetString());
+    }
+
+    [Fact]
+    public async Task A_fan_name_with_an_invisible_format_character_is_refused()
+    {
+        var result = await SetAsync("cooling.fanName", "Fan\u202E1", "f1");
+
+        Assert.True(result.IsError);
+        Assert.DoesNotContain("f1", Store.Load().Cooling.FanNames.Keys);
+    }
+
+    [Fact]
+    public async Task Idle_dim_fields_merge_inside_the_store_update_so_a_second_field_keeps_the_first()
+    {
+        Assert.False((await SetAsync("lighting.idleDim.level", 33)).IsError);
+        Assert.False((await SetAsync("lighting.idleDim.timeoutSeconds", 300)).IsError);
+        Assert.False((await SetAsync("lighting.idleDim.enabled", true)).IsError);
+
+        var dim = Store.Load().Lighting.IdleDim!;
+        Assert.Equal(33, dim.Level);
+        Assert.Equal(300, dim.TimeoutSeconds);
+        Assert.True(dim.Enabled);
+    }
+
+    [Fact]
+    public void Nothing_that_asks_the_user_can_be_rerun_from_the_actions_panel_without_a_fresh_confirm()
+    {
+        foreach (var tool in new[] { "set_nexus_setting", "nexus_action", "set_thermal_guard" })
+        {
+            Assert.DoesNotContain(tool, WingmanService.RerunnableTools);
         }
     }
 }

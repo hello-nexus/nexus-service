@@ -25,6 +25,75 @@ public sealed class WingmanConfirmRequest
     public double? FromC { get; set; }
     /// <summary>For kind "thermal-guard-limit": the limit that applies if approved, in C. Null for other kinds.</summary>
     public double? ToC { get; set; }
+    /// <summary>For kind "wingman-action": a code from <see cref="WingmanActionCodes"/>. Null for other kinds.</summary>
+    public string? Action { get; set; }
+    /// <summary>For kind "wingman-action": a sanitized display label (an entity name, "start" or "stop", a new value), never an instruction.</summary>
+    public string? Target { get; set; }
+}
+
+/// <summary>The closed set of actions the generic "wingman-action" prompt can ask about. The web renders each from its own strings.</summary>
+public static class WingmanActionCodes
+{
+    public const string Kind = "wingman-action";
+    public const string ObsStreaming = "obs.streaming";
+    public const string ObsRecording = "obs.recording";
+    public const string HomeAssistantControl = "ha.control";
+    public const string HealthAlertsOff = "health.alertsOff";
+    public const string StartupOff = "startup.off";
+    public const string UpdatesChange = "updates.change";
+    public const string GuardEndFullSpeed = "guard.endFullSpeed";
+
+    public const int MaxTargetChars = 80;
+
+    /// <summary>Control and invisible format characters dropped, runs of space collapsed, capped; null when nothing is left.</summary>
+    public static string? SanitizeTarget(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+        var sb = new System.Text.StringBuilder();
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var category = System.Text.Rune.GetUnicodeCategory(rune);
+            if (category is System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator)
+            {
+                if (sb.Length > 0 && sb[^1] != ' ')
+                {
+                    sb.Append(' ');
+                }
+                continue;
+            }
+            if (!(rune.Value == ' ' && sb.Length > 0 && sb[^1] == ' '))
+            {
+                sb.Append(rune.ToString());
+            }
+        }
+        var cleaned = sb.ToString().Trim();
+        if (cleaned.Length > MaxTargetChars)
+        {
+            cleaned = cleaned[..MaxTargetChars].TrimEnd();
+        }
+        return cleaned.Length == 0 ? null : cleaned;
+    }
+
+    /// <summary>
+    /// Asks the user one click for <paramref name="action"/> and returns null when approved, otherwise the plain
+    /// declined or timed-out message for the model. Nothing is applied by the caller on a non-null return.
+    /// </summary>
+    public static async Task<string?> AskAsync(WingmanConfirmGate gate, string tool, string action, string? target, string what, CancellationToken ct)
+    {
+        var request = new WingmanConfirmRequest { Kind = Kind, Tool = tool, Action = action, Target = SanitizeTarget(target) };
+        var outcome = await gate.RequestAsync(request, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (outcome == WingmanConfirmOutcome.Approved)
+        {
+            return null;
+        }
+        var why = outcome == WingmanConfirmOutcome.TimedOut ? "did not answer in time, so it counts as declined" : "declined";
+        return $"The user {why} {what}. Nothing was changed; do not ask again unless they do.";
+    }
 }
 
 public sealed class WingmanConfirmChangedFrame

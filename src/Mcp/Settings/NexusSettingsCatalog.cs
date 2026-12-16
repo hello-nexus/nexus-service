@@ -18,6 +18,7 @@ using Nexus.Service.Persistence;
 using Nexus.Service.Routes;
 using Nexus.Service.Settings;
 using Nexus.Service.Sockets;
+using Nexus.Service.Wingman;
 
 namespace Nexus.Service.Mcp.Settings;
 
@@ -49,6 +50,9 @@ internal sealed class SettingEntry
     public string? Note { get; init; }
     public bool NeedsTarget { get; init; }
     public required Func<SettingContext, object?> Read { get; init; }
+
+    /// <summary>The one-click prompt this value needs (a code from <see cref="Nexus.Service.Wingman.WingmanActionCodes"/> and its display label), or null to run unprompted. Takes the validated value.</summary>
+    public Func<SettingContext, object, (string Code, string? Target)?>? Confirm { get; init; }
 
     /// <summary>Gets the validated value (bool, int or string) and the target; returns null on success or the refusal text.</summary>
     public required Func<SettingContext, object, string?, string?> Write { get; init; }
@@ -94,9 +98,9 @@ internal static partial class NexusSettingsCatalog
 
     public static bool TryGet(string key, out SettingEntry entry) => ByKey.TryGetValue(key, out entry!);
 
-    private static SettingEntry Flag(string key, string group, McpCapability cap, Func<SettingContext, bool?> read, Func<SettingContext, bool, string?> write, string? note = null) => new()
+    private static SettingEntry Flag(string key, string group, McpCapability cap, Func<SettingContext, bool?> read, Func<SettingContext, bool, string?> write, string? note = null, Func<SettingContext, object, (string Code, string? Target)?>? confirm = null) => new()
     {
-        Key = key, Group = group, Capability = cap, Type = SettingType.Bool, Note = note,
+        Key = key, Group = group, Capability = cap, Type = SettingType.Bool, Note = note, Confirm = confirm,
         Read = c => read(c),
         Write = (c, v, _) => write(c, (bool)v),
     };
@@ -108,9 +112,9 @@ internal static partial class NexusSettingsCatalog
         Write = (c, v, _) => write(c, (int)v),
     };
 
-    private static SettingEntry Pick(string key, string group, McpCapability cap, IReadOnlyList<string> choices, Func<SettingContext, string?> read, Func<SettingContext, string, string?> write, string? note = null) => new()
+    private static SettingEntry Pick(string key, string group, McpCapability cap, IReadOnlyList<string> choices, Func<SettingContext, string?> read, Func<SettingContext, string, string?> write, string? note = null, Func<SettingContext, object, (string Code, string? Target)?>? confirm = null) => new()
     {
-        Key = key, Group = group, Capability = cap, Type = SettingType.Choice, Choices = choices, Note = note,
+        Key = key, Group = group, Capability = cap, Type = SettingType.Choice, Choices = choices, Note = note, Confirm = confirm,
         Read = c => read(c),
         Write = (c, v, _) => write(c, (string)v),
     };
@@ -143,11 +147,8 @@ internal static partial class NexusSettingsCatalog
 
     private static IdleDimSettings IdleNow(SettingContext c) => c.Store.Load().Lighting.IdleDim ?? new();
 
-    private static string? IdleDimWrite(SettingContext c, bool? enabled = null, int? timeout = null, int? level = null)
-    {
-        var now = IdleNow(c);
-        return AppSettingOps.SetIdleDim(c.Store, c.Get<MultiplexHub>(), enabled ?? now.Enabled, timeout ?? now.TimeoutSeconds, level ?? now.Level);
-    }
+    private static string? IdleDimWrite(SettingContext c, bool? enabled = null, int? timeout = null, int? level = null) =>
+        AppSettingOps.SetIdleDim(c.Store, c.Get<MultiplexHub>(), enabled, timeout, level);
 
     private static int? VolumePercent(VolumeState state) => state.Supported ? (int)Math.Round(state.Volume * 100.0) : null;
 
@@ -293,7 +294,7 @@ internal static partial class NexusSettingsCatalog
                 },
                 (c, v, _) =>
                 {
-                    if (v == "system")
+                    if (string.Equals(v, "system", StringComparison.OrdinalIgnoreCase))
                     {
                         return Prefs(c, new PreferencesPatch { Theme = new ThemeSettingsPatch { AccentSource = "system" } });
                     }
@@ -325,17 +326,21 @@ internal static partial class NexusSettingsCatalog
                     return ServiceControlRoutes.WriteAutoStart(v, provider) && ServiceControlRoutes.ReadAutoStart(provider) == v
                         ? null
                         : "The startup setting could not be changed on this PC.";
-                }, "start Nexus when the PC starts"),
+                }, "start Nexus when the PC starts; turning it off asks the user to confirm",
+                confirm: (_, v) => (bool)v ? null : (WingmanActionCodes.StartupOff, null)),
             Number("app.startupDelaySeconds", App, Dev, 0, StartupDelayGate.MaxSeconds,
                 c => c.Store.Load().StartupDelaySeconds,
                 (c, v) => Prefs(c, new PreferencesPatch { StartupDelaySeconds = v }), "takes effect at the next start"),
             Pick("app.updateMode", App, Dev, new[] { "notify", "download", "always" },
                 c => c.Store.Load().Update.UpdateMode,
                 (c, v) => Prefs(c, new PreferencesPatch { Update = new UpdatePrefsPatch { UpdateMode = v } }),
-                "notify only tells; download fetches; always installs when ready"),
+                "notify only tells; download fetches; always installs when ready; any change asks the user to confirm",
+                confirm: (c, v) => string.Equals((string)v, c.Store.Load().Update.UpdateMode, StringComparison.Ordinal) ? null : (WingmanActionCodes.UpdatesChange, (string)v)),
             Pick("app.updateChannel", App, Dev, new[] { "production", "beta" },
                 c => c.Store.Load().Update.UpdateChannel,
-                (c, v) => Prefs(c, new PreferencesPatch { Update = new UpdatePrefsPatch { UpdateChannel = v } })),
+                (c, v) => Prefs(c, new PreferencesPatch { Update = new UpdatePrefsPatch { UpdateChannel = v } }),
+                "any change asks the user to confirm",
+                confirm: (c, v) => string.Equals((string)v, c.Store.Load().Update.UpdateChannel, StringComparison.Ordinal) ? null : (WingmanActionCodes.UpdatesChange, (string)v)),
             Number("app.historyRetentionDays", App, Dev, MetricsHistory.RetentionChoicesDays.Min(), MetricsHistory.RetentionChoicesDays.Max(),
                 c => c.Store.Load().Monitoring.HistoryRetentionDays,
                 (c, v) =>
@@ -392,9 +397,9 @@ internal static partial class NexusSettingsCatalog
                     {
                         return "target must be a fan channel id from get_cooling_state.";
                     }
-                    if (v.Length > MaxFanNameChars || v.Any(char.IsControl))
+                    if (v.Length > MaxFanNameChars || v.Any(char.IsControl) || Nexus.Service.Widgets.AppActions.AppActionHelpers.HasInvisibleFormat(v))
                     {
-                        return $"A fan name is at most {MaxFanNameChars} characters with no line breaks.";
+                        return $"A fan name is at most {MaxFanNameChars} characters with no line breaks or invisible characters.";
                     }
                     AppSettingOps.SetFanName(c.Store, c.Get<MultiplexHub>(), target, v);
                     return null;
@@ -406,5 +411,6 @@ internal static partial class NexusSettingsCatalog
         key, Health, McpCapability.Devices,
         c => read(c.Store.Load().Diagnostics.Notifications),
         (c, v) => Prefs(c, new PreferencesPatch { Diagnostics = new DiagnosticsSettingsPatch { Notifications = patch(v) } }),
-        note);
+        note,
+        confirm: (c, v) => (bool)v || !read(c.Store.Load().Diagnostics.Notifications) ? null : (WingmanActionCodes.HealthAlertsOff, key["health.".Length..]));
 }

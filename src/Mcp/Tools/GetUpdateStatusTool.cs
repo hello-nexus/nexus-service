@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
@@ -5,6 +6,7 @@ using System.Threading.Tasks;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Models.Mcp;
+using Nexus.Service.Models.Update;
 using Nexus.Service.Serialization;
 using Nexus.Service.Update;
 
@@ -16,6 +18,10 @@ public sealed class GetUpdateStatusTool : IMcpTool
     private readonly UpdateService _update;
     private readonly DeviceManager _devices;
     private readonly BundledFirmwareCatalog _catalog;
+    private long _lastCheckTicks = long.MinValue;
+
+    internal static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(10);
+    internal Func<long> NowTicks { get; set; } = () => Environment.TickCount64;
 
     public GetUpdateStatusTool(UpdateService update, DeviceManager devices, BundledFirmwareCatalog catalog)
     {
@@ -32,7 +38,8 @@ public sealed class GetUpdateStatusTool : IMcpTool
         "is available, the last check error if any, and the update mode) plus firmware status for " +
         "every connected device that has a bundled firmware image (device, current version, available " +
         "version, whether an update is available). Call this when asked whether Nexus or a device's " +
-        "firmware is up to date. Pass check:true to ask the update server again first; it never installs anything.";
+        "firmware is up to date. Pass check:true to ask the update server again first, at most once every 10 minutes (checkThrottled says it was skipped). " +
+        "It is the Check now button: in the user's download or always mode a newer version may be downloaded and staged, as it would be anyway; it never installs or restarts.";
 
     public McpCapability Capability => McpCapability.Telemetry;
     public bool ReadOnly => true;
@@ -43,7 +50,27 @@ public sealed class GetUpdateStatusTool : IMcpTool
 
     public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
-        var status = McpArgs.BoolArg(args, "check") ? await _update.CheckNowAsync(ct).ConfigureAwait(false) : _update.Status;
+        var throttled = false;
+        UpdateStatusResponse status;
+        if (McpArgs.BoolArg(args, "check"))
+        {
+            var now = NowTicks();
+            var last = Interlocked.Read(ref _lastCheckTicks);
+            if (last != long.MinValue && now - last < (long)CheckInterval.TotalMilliseconds)
+            {
+                throttled = true;
+                status = _update.Status;
+            }
+            else
+            {
+                Interlocked.Exchange(ref _lastCheckTicks, now);
+                status = await _update.CheckNowAsync(ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            status = _update.Status;
+        }
         var devices = new List<McpFirmwareStatus>();
         foreach (var d in _devices.GetAll())
         {
@@ -75,6 +102,7 @@ public sealed class GetUpdateStatusTool : IMcpTool
             LastCheckError = status.LastCheckError,
             UpdateMode = status.UpdateMode,
             Devices = devices,
+            CheckThrottled = throttled,
         };
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpUpdateStatusResult);
         return McpToolExecutionResult.Ok(json);

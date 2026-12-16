@@ -58,7 +58,8 @@ public static class NotifyActions
             var apps = services.GetRequiredService<AppRegistry>();
             var shown = apps.TryGet(appId, out var entry) ? DisplayName(entry.Manifest.Name ?? "", MaxNameLength) : "";
             // The leading word is not the app's to choose, so the toast cannot read as one of Nexus's own whatever the app is called.
-            var name = $"{AppNoticePrefix} {(shown.Length > 0 ? shown : appId)}";
+            // Wingman is Nexus's own assistant, not an installed app, so its notice reads "Wingman".
+            var name = appId == Mcp.Tools.NexusActionTool.CallerId ? "Wingman" : $"{AppNoticePrefix} {(shown.Length > 0 ? shown : appId)}";
             // The diagnostics master switch is for diagnostics alerts; this is the app's own notice.
             services.GetRequiredService<DiagnosticsAlertService>()
                 .Raise(new DiagnosticsAlertNotice($"{name}: {title}", body, NoticeKind), ignoreMaster: true);

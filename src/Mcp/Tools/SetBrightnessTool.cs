@@ -42,9 +42,15 @@ public sealed class SetBrightnessTool : IMcpTool
     public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
         var percent = McpArgs.NumberArg(args, "percent");
-        var hasScale = args is { ValueKind: JsonValueKind.Object } a && a.TryGetProperty("masterScalesDevices", out var scaleEl)
-            && scaleEl.ValueKind is JsonValueKind.True or JsonValueKind.False;
-        bool? scales = hasScale ? McpArgs.BoolArg(args, "masterScalesDevices") : null;
+        bool? scales = null;
+        if (args is { ValueKind: JsonValueKind.Object } scaleArgs && scaleArgs.TryGetProperty("masterScalesDevices", out var scaleEl))
+        {
+            if (scaleEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                return Task.FromResult(McpToolExecutionResult.Error("'masterScalesDevices' must be true or false."));
+            }
+            scales = scaleEl.ValueKind == JsonValueKind.True;
+        }
         if (args is { ValueKind: JsonValueKind.Object } given && given.TryGetProperty("percent", out _) && percent is null)
         {
             return Task.FromResult(McpToolExecutionResult.Error("'percent' must be a number between 0 and 100."));

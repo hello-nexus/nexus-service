@@ -243,6 +243,28 @@ public sealed class DiagnosticsToolsTests : IDisposable
         Assert.Empty(doc.RootElement.GetProperty("devices").EnumerateArray());
     }
 
+    [Fact]
+    public async Task GetUpdateStatus_check_is_throttled_to_once_per_ten_minutes_and_says_so()
+    {
+        var store = NewStore();
+        long now = 1_000;
+        var tool = new GetUpdateStatusTool(BuildUpdateService(store), BuildEmptyDeviceManager(store), new BundledFirmwareCatalog()) { NowTicks = () => now };
+        var check = JsonDocument.Parse("{\"check\":true}").RootElement;
+
+        static bool Throttled(McpToolExecutionResult r)
+        {
+            using var doc = JsonDocument.Parse(r.Text);
+            return doc.RootElement.GetProperty("checkThrottled").GetBoolean();
+        }
+
+        Assert.False(Throttled(await tool.ExecuteAsync(check, CancellationToken.None)));
+        now += 9 * 60_000;
+        Assert.True(Throttled(await tool.ExecuteAsync(check, CancellationToken.None)));
+        Assert.False(Throttled(await tool.ExecuteAsync(null, CancellationToken.None)));
+        now += 2 * 60_000;
+        Assert.False(Throttled(await tool.ExecuteAsync(check, CancellationToken.None)));
+    }
+
     // ── get_memory_info ─────────────────────────────────────────────────────
 
     [NonWindowsFact]

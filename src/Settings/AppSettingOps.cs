@@ -47,6 +47,7 @@ public static class AppSettingOps
         return null;
     }
 
+    /// <summary>Turning it off mid-blackout (a missed resume event) gives the lighting back rather than leaving the user dark.</summary>
     public static void SetSleepBlackout(IConfigStore store, SleepBlackoutCoordinator blackout, bool enabled)
     {
         store.Update(s => s.Lighting.SleepBlackout = enabled);
@@ -56,6 +57,7 @@ public static class AppSettingOps
         }
     }
 
+    /// <summary>Turning it off while a lock blackout is engaged (a missed unlock event) gives the lighting back.</summary>
     public static void SetLockBlackout(IConfigStore store, SleepBlackoutCoordinator blackout, bool enabled)
     {
         store.Update(s => s.Lighting.LockBlackout = enabled);
@@ -65,17 +67,25 @@ public static class AppSettingOps
         }
     }
 
-    /// <summary>Null on success; otherwise the refusal text. The settings object is replaced, never mutated: the controller reads a snapshot.</summary>
-    public static string? SetIdleDim(IConfigStore store, MultiplexHub hub, bool enabled, int timeoutSeconds, int level)
+    /// <summary>Null on success; otherwise the refusal text. A null argument keeps the stored value, merged inside the store update so two writers cannot overwrite each other's field. The settings object is replaced, never mutated: the controller reads a snapshot.</summary>
+    public static string? SetIdleDim(IConfigStore store, MultiplexHub hub, bool? enabled, int? timeoutSeconds, int? level)
     {
         var min = Lighting.IdleDim.IdleDimController.MinTimeoutSeconds;
         var max = Lighting.IdleDim.IdleDimController.MaxTimeoutSeconds;
-        if (timeoutSeconds != 0 && (timeoutSeconds < min || timeoutSeconds > max))
+        if (timeoutSeconds is { } t && t != 0 && (t < min || t > max))
         {
             return $"timeoutSeconds must be 0 or {min}..{max}";
         }
-        var clamped = Math.Clamp(level, 0, 100);
-        store.Update(s => s.Lighting.IdleDim = new() { Enabled = enabled, TimeoutSeconds = timeoutSeconds, Level = clamped });
+        store.Update(s =>
+        {
+            var current = s.Lighting.IdleDim ?? new();
+            s.Lighting.IdleDim = new()
+            {
+                Enabled = enabled ?? current.Enabled,
+                TimeoutSeconds = timeoutSeconds ?? current.TimeoutSeconds,
+                Level = Math.Clamp(level ?? current.Level, 0, 100),
+            };
+        });
         PanelTopics.BroadcastLighting(hub);
         return null;
     }

@@ -24,9 +24,11 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
     private readonly IServiceProvider _services;
     private readonly IConfigStore _store;
     private readonly WingmanAuthoringGate _jobs;
+    private readonly WingmanConfirmGate _confirm;
 
-    public SetNexusSettingTool(IServiceProvider services, IConfigStore store, WingmanAuthoringGate jobs)
+    public SetNexusSettingTool(IServiceProvider services, IConfigStore store, WingmanAuthoringGate jobs, WingmanConfirmGate confirm)
     {
+        _confirm = confirm;
         _services = services;
         _store = store;
         _jobs = jobs;
@@ -57,7 +59,7 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
         "\"target\":{\"type\":\"string\",\"description\":\"Fan channel id, for cooling.fanName only.\"}" +
         "},\"required\":[\"key\",\"value\"],\"additionalProperties\":false}";
 
-    public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
+    public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
         var key = McpArgs.StringArg(args, "key");
         if (string.IsNullOrEmpty(key) || !NexusSettingsCatalog.TryGet(key, out var entry))
@@ -93,6 +95,14 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
         }
 
         var context = new SettingContext(_services, _store);
+        if (entry.Confirm?.Invoke(context, value!) is { } ask)
+        {
+            var declined = await WingmanActionCodes.AskAsync(_confirm, Name, ask.Code, ask.Target, $"changing {entry.Key}", ct).ConfigureAwait(false);
+            if (declined is not null)
+            {
+                return McpToolExecutionResult.Error(declined);
+            }
+        }
         error = entry.Write(context, value!, target);
         if (error is not null)
         {
@@ -112,7 +122,7 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
             }
             w.WriteEndObject();
         }
-        return Task.FromResult(McpToolExecutionResult.Ok(Encoding.UTF8.GetString(stream.ToArray())));
+        return McpToolExecutionResult.Ok(Encoding.UTF8.GetString(stream.ToArray()));
     }
 
     private static string? TryParse(SettingEntry entry, JsonElement raw, out object? value)
@@ -153,5 +163,5 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
         }
     }
 
-    private static Task<McpToolExecutionResult> Fail(string message) => Task.FromResult(McpToolExecutionResult.Error(message));
+    private static McpToolExecutionResult Fail(string message) => McpToolExecutionResult.Error(message);
 }

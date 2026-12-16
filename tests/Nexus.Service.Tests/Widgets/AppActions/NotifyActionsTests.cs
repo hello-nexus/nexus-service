@@ -64,6 +64,32 @@ public sealed class NotifyActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task Wingmans_notice_reads_Wingman_not_App_wingman_and_keeps_the_rate_limit()
+    {
+        var first = await Call(_registry, _services, "notify.show", "{\"__appId\":\"wingman\",\"title\":\"Done\"}");
+        Assert.True(first!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal("Wingman: Done", Assert.Single(_shown).Title);
+
+        await Call(_registry, _services, "notify.show", "{\"__appId\":\"wingman\",\"title\":\"Two\"}");
+        await Call(_registry, _services, "notify.show", "{\"__appId\":\"wingman\",\"title\":\"Three\"}");
+        var fourth = await Call(_registry, _services, "notify.show", "{\"__appId\":\"wingman\",\"title\":\"Four\"}");
+
+        Assert.False(fourth!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal(3, _shown.Count);
+    }
+
+    [Theory]
+    [InlineData("\"title\":\"Do\\u202Ene\"")]
+    [InlineData("\"title\":\"Done\",\"body\":\"a\\u200Bb\"")]
+    public async Task Invisible_format_characters_in_the_title_or_body_are_refused(string args)
+    {
+        var result = await Show(args);
+
+        Assert.False(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Empty(_shown);
+    }
+
+    [Fact]
     public async Task A_hostile_app_name_is_cleaned_and_capped_and_the_toast_still_starts_with_the_fixed_word()
     {
         var id = "com.test.named." + Guid.NewGuid().ToString("N")[..8];
