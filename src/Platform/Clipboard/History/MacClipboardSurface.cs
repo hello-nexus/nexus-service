@@ -92,10 +92,8 @@ internal sealed unsafe class MacClipboardSurface : IClipboardSurface
             if (types.Contains(TypeFileUrl))
             {
                 var files = ReadFileUrls(pb);
-                if (files.Count > 0)
-                {
-                    return new FilesContent(files, false);
-                }
+                // Finder also offers the bare file name as text; with every reference dead that must not become an item.
+                return files.Count > 0 ? new FilesContent(files, false) : null;
             }
             if (types.Contains(TypeText))
             {
@@ -221,7 +219,7 @@ internal sealed unsafe class MacClipboardSurface : IClipboardSurface
         => uri.IsFile && uri.AbsolutePath.StartsWith("/.file/id=", StringComparison.Ordinal);
 
     // NSURL's filePathURL turns a file reference URL into the path URL it currently points at; null when the file is gone.
-    private static string? ResolveReferenceUrl(string url)
+    internal static string? ResolveReferenceUrl(string url)
     {
         var nsUrl = Msg(Class("NSURL"), Sel("URLWithString:"), NsString(url));
         var resolved = nsUrl == IntPtr.Zero ? IntPtr.Zero : Msg(nsUrl, Sel("filePathURL"));
