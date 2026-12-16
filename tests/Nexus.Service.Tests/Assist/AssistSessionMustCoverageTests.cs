@@ -48,7 +48,7 @@ public sealed class AssistSessionMustCoverageTests
         for (var i = 1; i <= 6; i++)
         {
             var id = i;
-            sendTasks.Add(console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(
+            sendTasks.Add(console.SendSealedAsync(TunnelTestWire.Req(
                 new RelayHttpRequest { Id = id, Method = "GET", Path = "/e2e/view" })));
         }
         await Task.WhenAll(sendTasks);
@@ -1263,7 +1263,7 @@ public sealed class AssistSessionMustCoverageTests
             console.RestAead!.SetRecvCountersForTest(headroomBoundary, 0);
 
             // Trigger an outbound REST response through the coordinator's RunOutboundRestWriterAsync.
-            var reqBytes = Encoding.UTF8.GetBytes("{\"id\":77,\"method\":\"GET\",\"path\":\"/e2e/read\"}");
+            var reqBytes = TunnelTestWire.Req(new RelayHttpRequest { Id = 77, Method = "GET", Path = "/e2e/read" });
             await console.SendSealedAsync(reqBytes);
 
             var rekeyDoc = await console.ReadNextSealedJsonAsync();

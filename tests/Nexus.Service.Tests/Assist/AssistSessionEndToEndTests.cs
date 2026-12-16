@@ -72,35 +72,37 @@ public sealed class AssistSessionEndToEndTests
             liveness.RootElement.GetProperty("challenge_id").GetString()!,
             liveness.RootElement.GetProperty("nonce").GetString()!);
 
-        // View route succeeds and triggers real SupportResponseRedactor (strips ForAccountId)
+        // Route succeeds and secret-named fields are redacted before leaving
         var viewResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 1, Method = "GET", Path = "/e2e/view" });
         Assert.Equal(200, viewResp.Status);
         Assert.Contains("\"ok\":true", viewResp.Body);
         Assert.DoesNotContain("acct-secret-e2e", viewResp.Body);
 
-        // rid_live + MultiplexHub + SupportTopicAllowlist: allowed topic ("cpu") delivered, disallowed ("monitoring") blocked
+        // rid_live + MultiplexHub + denylist: ordinary topic ("cpu") delivered, denied topic ("assist/x") blocked
         await console.AttachLiveAsync();
-        await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\",\"monitoring\"]}");
+        await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\",\"assist/x\"]}");
         await env.WaitForTopicSubscriberAsync("cpu");
-        await env.LiveHub!.BroadcastTopicAsync("monitoring", Encoding.UTF8.GetBytes("{\"topic\":\"monitoring\",\"secret\":1}"));
+        await env.LiveHub!.BroadcastTopicAsync("assist/x", Encoding.UTF8.GetBytes("{\"topic\":\"assist/x\",\"secret\":1}"));
         await env.LiveHub.BroadcastTopicAsync("cpu", Encoding.UTF8.GetBytes("{\"topic\":\"cpu\",\"temp\":42}"));
         var liveMsg = await console.ReadNextLiveSealedTextAsync();
         Assert.Contains("\"topic\":\"cpu\"", liveMsg);
-        Assert.DoesNotContain("monitoring", liveMsg);
+        Assert.DoesNotContain("assist/x", liveMsg);
 
-        // Change route denied with 403 WriteGrantRequired in this track
+        // Change routes work once the customer has allowed the session
         var changeResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 2, Method = "POST", Path = "/e2e/change" });
-        Assert.Equal(403, changeResp.Status);
-        Assert.Contains("WriteGrantRequired", changeResp.Body);
+        Assert.Equal(200, changeResp.Status);
 
-        // Never route denied with 403
-        var neverResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 3, Method = "GET", Path = "/e2e/never" });
-        Assert.Equal(403, neverResp.Status);
+        // Denylisted route denied with 403
+        var deniedResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 3, Method = "GET", Path = "/system/open-path" });
+        Assert.Equal(403, deniedResp.Status);
 
-        // Oversized ordinary non-export response rejected cleanly with sealed 413 response_too_large
-        var oversizeResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 4, Method = "GET", Path = "/e2e/oversize" });
-        Assert.Equal(413, oversizeResp.Status);
-        Assert.Equal("{\"error\":\"response_too_large\"}", oversizeResp.Body);
+        // A body larger than one frame streams as chunks and reassembles whole
+        await console.SendSealedAsync(TunnelTestWire.Req(new RelayHttpRequest { Id = 4, Method = "GET", Path = "/e2e/large" }));
+        var (largeResp, largeBytes, frameTypes) = await TunnelTestWire.ReadResponseAsync(console.ReadNextSealedJsonAsync, console.SendSealedAsync);
+        Assert.Equal(200, largeResp.Status);
+        Assert.Equal(SupportTunnelWire.ChunkMaxRawBytes * 3 + 512, largeBytes.Length);
+        Assert.Equal(4, frameTypes.Count(t => t == SupportTunnelTypes.Chunk));
+        Assert.Equal(SupportTunnelTypes.End, frameTypes[^1]);
 
         // Lease renewal (seq = 2) advances lease_deadline_mono
         var oldDeadline = env.Coordinator.LeaseDeadlineMonoSeconds;
@@ -246,7 +248,7 @@ public sealed class AssistSessionEndToEndTests
         // Now test counter skip: seal two frames, drop the first, send the second (counter gap -> freeze!)
         var prevRestHost2 = env.Relay.GetHostConnection(env.Api.LastRidRest!);
         var skippedFrame = console.RestAead!.Seal(AssistControlMessages.SerializeLivenessResponse(1, "skip", "skip"));
-        var nextFrame = console.RestAead.Seal(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest { Id = 77, Method = "GET", Path = "/e2e/view" }));
+        var nextFrame = console.RestAead.Seal(TunnelTestWire.Req(new RelayHttpRequest { Id = 77, Method = "GET", Path = "/e2e/view" }));
         Assert.NotEmpty(skippedFrame);
         await console.RestConn!.SendBinaryAsync(nextFrame, CancellationToken.None);
 
@@ -580,16 +582,15 @@ public sealed class AssistSessionEndToEndTests
             app.UseNexusPathAuth();
 
             TestHarness? harnessRef = null;
-            app.MapGet("/e2e/view", (HttpContext ctx) =>
+            app.MapGet("/e2e/view", () =>
             {
                 if (harnessRef is not null)
                     Interlocked.Increment(ref harnessRef._viewRouteCalls);
-                var redacted = SupportResponseRedactor.Redact(ctx, new ListProfilesResponse { ForAccountId = "acct-secret-e2e" });
-                return Results.Text($"{{\"ok\":true,\"acct\":\"{redacted.ForAccountId ?? ""}\"}}", "application/json");
-            }).SupportView();
-            app.MapPost("/e2e/change", () => Results.Ok()).SupportChange();
-            app.MapGet("/e2e/never", () => Results.Ok()).SupportNever();
-            app.MapGet("/e2e/oversize", () => Results.Text(new string('A', SupportHttpDispatcher.MaxPlaintextFrameBytes + 512), "text/plain")).SupportView();
+                return Results.Text("{\"ok\":true,\"apiKey\":\"acct-secret-e2e\"}", "application/json");
+            });
+            app.MapPost("/e2e/change", () => Results.Ok());
+            app.MapGet("/system/open-path", () => Results.Ok());
+            app.MapGet("/e2e/large", () => Results.Text(new string('A', SupportTunnelWire.ChunkMaxRawBytes * 3 + 512), "text/plain"));
             mapExtraRoutes?.Invoke(app);
 
             await app.StartAsync();
@@ -1019,17 +1020,29 @@ public sealed class AssistSessionEndToEndTests
 
         public async Task<RelayHttpResponse> SendRestRequestAsync(RelayHttpRequest req)
         {
-            await SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(req));
-            using var doc = await ReadNextSealedJsonAsync();
-            var root = doc.RootElement;
-            return new RelayHttpResponse
+            await SendSealedAsync(TunnelTestWire.Req(req));
+            var (response, _, _) = await TunnelTestWire.ReadResponseAsync(ReadNextSealedJsonAsync, SendSealedAsync);
+            return response;
+        }
+
+        /// <summary>Reads only this request's frames, ignoring frames of other streams.</summary>
+        public async Task<RelayHttpResponse> SendRestRequestAsyncWhileStalled(RelayHttpRequest req)
+        {
+            await SendSealedAsync(TunnelTestWire.Req(req));
+            while (true)
             {
-                Id = root.GetProperty("id").GetInt32(),
-                Status = root.GetProperty("status").GetInt32(),
-                Body = root.GetProperty("body").GetString() ?? string.Empty,
-                ContentType = root.TryGetProperty("contentType", out var ct) ? ct.GetString() : null,
-                Base64 = root.TryGetProperty("base64", out var b64) && b64.GetBoolean(),
-            };
+                using var doc = await ReadNextSealedJsonAsync();
+                var root = doc.RootElement;
+                if (root.GetProperty("t").GetString() == SupportTunnelTypes.Res && root.GetProperty("id").GetInt32() == req.Id)
+                {
+                    return new RelayHttpResponse
+                    {
+                        Id = req.Id,
+                        Status = root.GetProperty("status").GetInt32(),
+                        Body = root.TryGetProperty("body", out var b) ? Encoding.UTF8.GetString(b.GetBytesFromBase64()) : string.Empty,
+                    };
+                }
+            }
         }
     }
 

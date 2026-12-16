@@ -100,7 +100,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public void Every_assist_customer_route_is_LocalhostOnly_SupportNever_and_never_AllowPanel_or_Public()
+    public void Every_assist_customer_route_is_LocalhostOnly_denylisted_and_never_AllowPanel_or_Public()
     {
         AssertAssistRegistrationMatchesBuildFlags();
         if (!ShouldAssistBeRegisteredInCurrentBuild())
@@ -116,10 +116,10 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
         foreach (var ep in assistEndpoints)
         {
-            Assert.NotNull(ep.Metadata.GetMetadata<LocalhostOnlyAccess>());
-            var cap = ep.Metadata.GetMetadata<SupportCapabilityAccess>();
-            Assert.NotNull(cap);
-            Assert.Equal(SupportCapability.Never, cap!.Capability);
+            var isRepRoute = (ep.RoutePattern.RawText ?? "").StartsWith("/assist/support/", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(isRepRoute, !RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
+            if (!isRepRoute)
+                Assert.NotNull(ep.Metadata.GetMetadata<LocalhostOnlyAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPanelAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPublicAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowQueryTokenAccess>());
@@ -238,9 +238,9 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             });
             Assert.Equal(StatusCodes.Status403Forbidden, relayCtx.Response.StatusCode);
 
-            // 4. Support lane dispatch -> 403 (SupportNever)
+            // 4. Support lane dispatch -> 403 (denylisted)
             var supportMgr = provisionedFactory.Services.GetRequiredService<SupportSessionManager>();
-            supportMgr.ActivateViewOnly("11111111-1111-1111-1111-111111111111");
+            supportMgr.Activate("11111111-1111-1111-1111-111111111111");
             var supportCtx = await server.SendAsync(ctx =>
             {
                 ctx.Connection.RemoteIpAddress = IPAddress.Loopback;

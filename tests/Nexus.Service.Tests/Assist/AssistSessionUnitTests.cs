@@ -407,11 +407,11 @@ public sealed class AssistSessionUnitTests : IDisposable
     }
 
     [Fact]
-    public async Task SupportHttpDispatcher_EnforcesViewOnlyAuthOversizeCapAndRedaction()
+    public async Task SupportHttpDispatcher_RedactsStreamsLargeBodiesAndDeniesDenylistedRoutes()
     {
         using var authMgr = new SupportSessionManager();
         var sessionId = Guid.NewGuid().ToString("D");
-        authMgr.ActivateViewOnly(sessionId);
+        authMgr.Activate(sessionId);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -430,13 +430,14 @@ public sealed class AssistSessionUnitTests : IDisposable
         app.UseNexusPathAuth();
 
         app.MapGet("/test/view", () => Results.Text(
-            "{\"email\":\"alice@example.com\",\"path\":\"C:\\\\Users\\\\Alice\\\\doc\",\"key\":\"BBBBB-CCCCC-DDDDD-FFFFF-GGGGG\",\"ip\":\"192.168.1.42\"}",
-            "application/json")).SupportView();
-        app.MapPost("/test/change", () => Results.Ok()).SupportChange();
-        app.MapGet("/test/never", () => Results.Ok()).SupportNever();
-        app.MapGet("/test/oversize", () => Results.Text(new string('x', SupportHttpDispatcher.MaxPlaintextFrameBytes + 100), "text/plain")).SupportView();
+            "{\"email\":\"alice@example.com\",\"path\":\"C:\\\\Users\\\\Alice\\\\doc\",\"key\":\"BBBBB-CCCCC-DDDDD-FFFFF-GGGGG\",\"ip\":\"192.168.1.42\",\"apiKey\":\"sk-secret\"}",
+            "application/json"));
+        app.MapPost("/test/change", () => Results.Ok());
+        app.MapPost("/system/open-path", () => Results.Ok());
+        app.MapGet("/test/large-text", () => Results.Text(new string('x', SupportTunnelWire.ChunkMaxRawBytes * 2 + 7), "text/plain"));
+        app.MapGet("/test/large-binary", () => Results.Bytes(new byte[SupportTunnelWire.ChunkMaxRawBytes * 2 + 7], "application/octet-stream"));
+        app.MapGet("/test/small-binary", () => Results.Bytes(new byte[10], "application/octet-stream"));
 
-        // Start host so WebApplication appends the endpoint execution terminal before priming
         await app.StartAsync();
         var primeCtx = new DefaultHttpContext { RequestServices = app.Services };
         primeCtx.Request.Method = "GET";
@@ -446,34 +447,39 @@ public sealed class AssistSessionUnitTests : IDisposable
         var appDelegate = ((IApplicationBuilder)app).Build();
         await appDelegate(primeCtx);
 
-        var principal = new SupportSessionPrincipal(sessionId, "ibuypower", "rep-1", GrantEpoch: 0);
+        var principal = new SupportSessionPrincipal(sessionId, "ibuypower", "rep-1");
 
-        // View route succeeds and redacts sensitive fields
-        var viewOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 1, Method = "GET", Path = "/test/view" }, principal, CancellationToken.None);
-        Assert.Equal(200, viewOut.Response.Status);
-        Assert.DoesNotContain("alice@example.com", viewOut.Response.Body);
-        Assert.DoesNotContain("Alice", viewOut.Response.Body);
-        Assert.DoesNotContain("BBBBB-CCCCC-DDDDD-FFFFF-GGGGG", viewOut.Response.Body);
-        Assert.DoesNotContain("192.168.1.42", viewOut.Response.Body);
+        var view = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 1, Method = "GET", Path = "/test/view" }, principal);
+        Assert.Equal(200, view.Response.Status);
+        Assert.DoesNotContain("alice@example.com", view.Response.Body);
+        Assert.DoesNotContain("Alice", view.Response.Body);
+        Assert.DoesNotContain("BBBBB-CCCCC-DDDDD-FFFFF-GGGGG", view.Response.Body);
+        Assert.DoesNotContain("192.168.1.42", view.Response.Body);
+        Assert.DoesNotContain("sk-secret", view.Response.Body);
 
-        // Change route denied with 403 WriteGrantRequired
-        var changeOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 2, Method = "POST", Path = "/test/change" }, principal, CancellationToken.None);
-        Assert.Equal(403, changeOut.Response.Status);
-        Assert.Contains("WriteGrantRequired", changeOut.Response.Body);
+        var change = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 2, Method = "POST", Path = "/test/change" }, principal);
+        Assert.Equal(200, change.Response.Status);
 
-        // Never route denied with 403
-        var neverOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 3, Method = "GET", Path = "/test/never" }, principal, CancellationToken.None);
-        Assert.Equal(403, neverOut.Response.Status);
+        var denied = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 3, Method = "POST", Path = "/system/open-path" }, principal);
+        Assert.Equal(403, denied.Response.Status);
 
-        // Oversized non-export response rejected cleanly with 413 {"error":"response_too_large"}
-        var overOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 4, Method = "GET", Path = "/test/oversize" }, principal, CancellationToken.None);
-        Assert.Equal(413, overOut.Response.Status);
-        Assert.Equal("{\"error\":\"response_too_large\"}", overOut.Response.Body);
-        Assert.True(overOut.SerializedPlaintextUtf8.Length <= SupportHttpDispatcher.MaxPlaintextFrameBytes);
+        var largeText = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 4, Method = "GET", Path = "/test/large-text" }, principal);
+        Assert.Equal(200, largeText.Response.Status);
+        Assert.Equal(SupportTunnelWire.ChunkMaxRawBytes * 2 + 7, largeText.Body.Length);
+        Assert.Equal(3, largeText.FrameTypes.Count(t => t == SupportTunnelTypes.Chunk));
+        Assert.Equal(SupportTunnelTypes.End, largeText.FrameTypes[^1]);
+
+        var largeBinary = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 5, Method = "GET", Path = "/test/large-binary" }, principal);
+        Assert.Equal(SupportTunnelWire.ChunkMaxRawBytes * 2 + 7, largeBinary.Body.Length);
+        Assert.Equal(3, largeBinary.FrameTypes.Count(t => t == SupportTunnelTypes.Chunk));
+
+        var small = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 6, Method = "GET", Path = "/test/small-binary" }, principal);
+        Assert.Equal(new[] { SupportTunnelTypes.Res }, small.FrameTypes);
+        Assert.Equal(10, small.Body.Length);
     }
 
     [Fact]
-    public void AssistControlMessages_RejectsNonCanonicalBase64UrlAndMixedControlHttpFrames()
+    public void AssistControlMessages_RejectsNonCanonicalBase64UrlAndUntypedFrames()
     {
         // Canonical base64url for single byte 0xFF is "_w" (trailing 4 bits are 0).
         // "_x" has non-zero unused trailing bits and MUST be rejected (L3).
@@ -482,12 +488,9 @@ public sealed class AssistSessionUnitTests : IDisposable
         Assert.False(AssistControlMessages.TryBase64UrlDecode("_x", out _));
         Assert.False(AssistControlMessages.TryBase64UrlDecode("_w==", out _));
 
-        // Frame carrying both control "t" and HTTP request fields MUST be rejected (L3).
-        var mixed = Encoding.UTF8.GetBytes("{\"t\":\"session_end\",\"reason\":\"x\",\"id\":1,\"method\":\"GET\",\"path\":\"/ping\"}");
-        Assert.False(AssistControlMessages.TryParseSealedRestFrame(mixed, out _, out _));
-
-        var mixedReverse = Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"GET\",\"path\":\"/ping\",\"epoch\":0}");
-        Assert.False(AssistControlMessages.TryParseSealedRestFrame(mixedReverse, out _, out _));
+        // A frame without a control "t" is not a control message.
+        var untyped = Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"GET\",\"path\":\"/ping\",\"epoch\":0}");
+        Assert.False(AssistControlMessages.TryParseSealedRestFrame(untyped, out _, out _));
     }
 
     [Fact]
@@ -808,16 +811,16 @@ public sealed class AssistSessionUnitTests : IDisposable
     }
 
     [Fact]
-    public async Task SupportHttpDispatcher_EnforcesInvalidPathExport501Request413AdminLocalhostDenyRedactorAndConcurrency32()
+    public async Task SupportHttpDispatcher_RejectsInvalidPathsDeniesAdminLocalhostAndCapsConcurrency()
     {
         using var authMgr = new SupportSessionManager();
         var sessionId = Guid.NewGuid().ToString("D");
-        authMgr.ActivateViewOnly(sessionId);
+        authMgr.Activate(sessionId);
 
         var gateRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var inFlight = 0;
         var maxObserved = 0;
-        var all32Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -837,19 +840,8 @@ public sealed class AssistSessionUnitTests : IDisposable
 
         app.MapGet("/admin/secret", () => Results.Ok()).RequireAdmin();
         app.MapGet("/local/only", () => Results.Ok()).LocalhostOnly();
-        app.MapGet("/diagnostics/support-bundle/download", () => Results.Ok("bundle")).LocalhostOnly().SupportView();
-        app.MapGet("/diagnostics/report.pdf", () => Results.Ok("pdf")).LocalhostOnly().SupportView();
-        app.MapGet("/test/redacted-route", (HttpContext ctx) =>
-        {
-            var redacted = SupportResponseRedactor.Redact(ctx, new ListProfilesResponse
-            {
-                ForAccountId = "acct-secret-123",
-                LibraryDecisionAccountId = "lib-secret-456",
-            });
-            return Results.Text(
-                $"{{\"forAccountId\":\"{redacted.ForAccountId ?? ""}\",\"libAccountId\":\"{redacted.LibraryDecisionAccountId ?? ""}\"}}",
-                "application/json");
-        }).SupportView();
+        app.MapGet("/diagnostics/support-bundle/download", () => Results.Ok("bundle")).LocalhostOnly();
+        app.MapGet("/diagnostics/report.pdf", () => Results.Ok("pdf")).LocalhostOnly();
         app.MapGet("/test/slow", async () =>
         {
             var cur = Interlocked.Increment(ref inFlight);
@@ -859,12 +851,12 @@ public sealed class AssistSessionUnitTests : IDisposable
                 if (cur <= prev || Interlocked.CompareExchange(ref maxObserved, cur, prev) == prev)
                     break;
             }
-            if (cur == SupportHttpDispatcher.MaxConcurrentViewRequests)
-                all32Entered.TrySetResult();
+            if (cur == SupportHttpDispatcher.MaxConcurrentRequests)
+                allEntered.TrySetResult();
             await gateRelease.Task;
             Interlocked.Decrement(ref inFlight);
             return Results.Ok();
-        }).SupportView();
+        });
 
         await app.StartAsync();
         var primeCtx = new DefaultHttpContext { RequestServices = app.Services };
@@ -874,64 +866,33 @@ public sealed class AssistSessionUnitTests : IDisposable
         SupportSessionContext.AttachPrincipal(primeCtx, new SupportSessionPrincipal("prime", "prime", "prime"));
         await ((IApplicationBuilder)app).Build()(primeCtx);
 
-        var principal = new SupportSessionPrincipal(sessionId, "ibuypower", "rep-1", GrantEpoch: 0);
+        var principal = new SupportSessionPrincipal(sessionId, "ibuypower", "rep-1");
 
-        // 1. Invalid paths without leading '/' or with backslash/control chars return bounded 400 (H11)
         foreach (var badPath in new[] { "ping", "http://127.0.0.1/admin", "/a\\b", "/a\nb", "" })
         {
-            var badOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 10, Method = "GET", Path = badPath }, principal, CancellationToken.None);
+            var badOut = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 10, Method = "GET", Path = badPath }, principal);
             Assert.Equal(400, badOut.Response.Status);
             Assert.Equal("{\"error\":\"invalid_path\"}", badOut.Response.Body);
         }
 
-        // 2. Chunked export routes require DispatchChunkedExportAsync (never return 501) and emit export_start + export_chunk
-        var bundleFrames = new List<byte[]>();
-        var bundleExport = await dispatcher.DispatchChunkedExportAsync(
-            new RelayHttpRequest { Id = 11, Method = "GET", Path = "/diagnostics/support-bundle/download" },
-            principal,
-            leaseMaxBytes: SupportHttpDispatcher.MaxSupportBundleBytes,
-            sendFrameAsync: (frame, _) => { bundleFrames.Add(frame); return Task.FromResult(true); },
-            ct: CancellationToken.None);
-        Assert.Equal(SupportExportOutcomeStatus.Completed, bundleExport.Status);
-        Assert.Equal(2, bundleFrames.Count);
-        var pdfFrames = new List<byte[]>();
-        var pdfExport = await dispatcher.DispatchChunkedExportAsync(
-            new RelayHttpRequest { Id = 12, Method = "GET", Path = "/diagnostics/report.pdf" },
-            principal,
-            leaseMaxBytes: SupportHttpDispatcher.MaxDiagnosticsReportBytes,
-            sendFrameAsync: (frame, _) => { pdfFrames.Add(frame); return Task.FromResult(true); },
-            ct: CancellationToken.None);
-        Assert.Equal(SupportExportOutcomeStatus.Completed, pdfExport.Status);
-        Assert.Equal(2, pdfFrames.Count);
-
-        // 3. Oversized request body returns 413 request_too_large
-        var bigReqOut = await dispatcher.DispatchAsync(
-            new RelayHttpRequest { Id = 13, Method = "POST", Path = "/test/redacted-route", Body = new string('x', SupportHttpDispatcher.MaxRequestBodyBytes + 1) },
-            principal,
-            CancellationToken.None);
-        Assert.Equal(413, bigReqOut.Response.Status);
-        Assert.Equal("{\"error\":\"request_too_large\"}", bigReqOut.Response.Body);
-
-        // 4. RequireAdmin and LocalhostOnly denied with 403
-        var adminOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 14, Method = "GET", Path = "/admin/secret" }, principal, CancellationToken.None);
+        var adminOut = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 14, Method = "GET", Path = "/admin/secret" }, principal);
         Assert.Equal(403, adminOut.Response.Status);
-        var localOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 15, Method = "GET", Path = "/local/only" }, principal, CancellationToken.None);
+        var localOut = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 15, Method = "GET", Path = "/local/only" }, principal);
         Assert.Equal(403, localOut.Response.Status);
 
-        // 5. Real SupportResponseRedactor integration triggers via SupportSessionPrincipal
-        var redOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 16, Method = "GET", Path = "/test/redacted-route" }, principal, CancellationToken.None);
-        Assert.Equal(200, redOut.Response.Status);
-        Assert.DoesNotContain("acct-secret-123", redOut.Response.Body);
-        Assert.DoesNotContain("lib-secret-456", redOut.Response.Body);
+        // The diagnostics exports are the only LocalhostOnly routes a support session reaches.
+        var bundleOut = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 16, Method = "GET", Path = "/diagnostics/support-bundle/download" }, principal);
+        Assert.Equal(200, bundleOut.Response.Status);
+        var pdfOut = await TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 17, Method = "GET", Path = "/diagnostics/report.pdf" }, principal);
+        Assert.Equal(200, pdfOut.Response.Status);
 
-        // 6. MaxConcurrentViewRequests = 32 enforced
-        var tasks = new Task<SupportDispatchOutcome>[SupportHttpDispatcher.MaxConcurrentViewRequests + 4];
+        var tasks = new Task<(SupportStreamOutcome Outcome, RelayHttpResponse Response, byte[] Body, List<string> FrameTypes)>[SupportHttpDispatcher.MaxConcurrentRequests + 4];
         for (var i = 0; i < tasks.Length; i++)
-            tasks[i] = dispatcher.DispatchAsync(new RelayHttpRequest { Id = 100 + i, Method = "GET", Path = "/test/slow" }, principal, CancellationToken.None);
+            tasks[i] = TunnelTestWire.DispatchAsync(dispatcher, new RelayHttpRequest { Id = 100 + i, Method = "GET", Path = "/test/slow" }, principal);
 
-        await all32Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await allEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Task.Delay(50);
-        Assert.Equal(SupportHttpDispatcher.MaxConcurrentViewRequests, Volatile.Read(ref maxObserved));
+        Assert.Equal(SupportHttpDispatcher.MaxConcurrentRequests, Volatile.Read(ref maxObserved));
 
         gateRelease.TrySetResult();
         var outcomes = await Task.WhenAll(tasks);
