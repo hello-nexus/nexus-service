@@ -606,15 +606,21 @@ public static class AuditChainVerifier
 
     public static AuditVerificationResult VerifyReceiptJson(
         ReadOnlySpan<byte> receiptJson,
-        ReadOnlySpan<byte> expectedDeviceSpkiDer = default,
+        ReadOnlySpan<byte> expectedDeviceSpkiDer,
         bool requireFinalCheckpoint = true,
         bool requireTerminalEvent = true)
     {
+        if (!PinnedKeyEntry.IsValidCanonicalP256Spki(expectedDeviceSpkiDer))
+        {
+            return AuditVerificationResult.Fail(
+                AuditVerificationFailure.DeviceKeyMismatch,
+                "Expected device public key SPKI is required and must be a canonical 91-byte P-256 key.");
+        }
+
         if (!TryParseReceiptJson(receiptJson, out var receipt, out var error) || receipt is null)
             return AuditVerificationResult.Fail(AuditVerificationFailure.InvalidJson, error ?? "Invalid receipt JSON.");
 
-        if (!expectedDeviceSpkiDer.IsEmpty &&
-            !CryptographicOperations.FixedTimeEquals(receipt.DeviceKeySpkiDer, expectedDeviceSpkiDer))
+        if (!CryptographicOperations.FixedTimeEquals(receipt.DeviceKeySpkiDer, expectedDeviceSpkiDer))
         {
             return AuditVerificationResult.Fail(
                 AuditVerificationFailure.DeviceKeyMismatch,

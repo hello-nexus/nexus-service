@@ -70,6 +70,10 @@ public static class AuditRouteClasses
         routeClass is None or View or Change or Never;
 }
 
+/// <summary>
+/// Input payload for appending a local audit entry. Callers must ensure
+/// <paramref name="RedactedSummary"/> is already redacted and contains no secrets or PII.
+/// </summary>
 public sealed record AuditEntryInput(
     string EventType,
     ulong TimestampMonoMs,

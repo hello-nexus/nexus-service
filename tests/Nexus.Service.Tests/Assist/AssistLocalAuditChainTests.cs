@@ -218,16 +218,26 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         Assert.False(truncOpenRes.IsValid);
         Assert.Equal(AuditVerificationFailure.MissingTerminalEvent, truncOpenRes.Failure);
 
-        // 2. Unsigned receipt header tampering (entry_count, chain_head, local_session_id).
-        var validJson = Encoding.UTF8.GetString(AuditChainVerifier.SerializeReceiptJson(receipt));
+        // 2. Unsigned receipt header tampering (entry_count, chain_head, local_session_id) and pinned SPKI enforcement.
+        var validJsonBytes = AuditChainVerifier.SerializeReceiptJson(receipt);
+        var validJson = Encoding.UTF8.GetString(validJsonBytes);
         var badCountJson = Encoding.UTF8.GetBytes(validJson.Replace("\"entry_count\": 5", "\"entry_count\": 4", StringComparison.Ordinal));
-        Assert.Equal(AuditVerificationFailure.InvalidJson, AuditChainVerifier.VerifyReceiptJson(badCountJson).Failure);
+        Assert.Equal(AuditVerificationFailure.InvalidJson, AuditChainVerifier.VerifyReceiptJson(badCountJson, deviceKey.PublicKeySpkiDer.Span).Failure);
 
         var badHeadJson = Encoding.UTF8.GetBytes(validJson.Replace(
             $"\"chain_head\": \"{receipt.ChainHeadHex}\"",
             $"\"chain_head\": \"{new string('0', 64)}\"",
             StringComparison.Ordinal));
-        Assert.Equal(AuditVerificationFailure.InvalidJson, AuditChainVerifier.VerifyReceiptJson(badHeadJson).Failure);
+        Assert.Equal(AuditVerificationFailure.InvalidJson, AuditChainVerifier.VerifyReceiptJson(badHeadJson, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // Empty or mismatched expectedDeviceSpkiDer must fail with DeviceKeyMismatch.
+        Assert.Equal(AuditVerificationFailure.DeviceKeyMismatch,
+            AuditChainVerifier.VerifyReceiptJson(validJsonBytes, ReadOnlySpan<byte>.Empty).Failure);
+        using (var wrongKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+        {
+            Assert.Equal(AuditVerificationFailure.DeviceKeyMismatch,
+                AuditChainVerifier.VerifyReceiptJson(validJsonBytes, wrongKey.ExportSubjectPublicKeyInfo()).Failure);
+        }
 
         // 3. EmptyChain, InvalidGenesisPrevHash, SequenceMismatch, LocalSessionIdMismatch.
         Assert.Equal(AuditVerificationFailure.EmptyChain,
@@ -339,7 +349,7 @@ public sealed class AssistLocalAuditChainTests : IDisposable
     }
 
     [Fact]
-    public void AuditChain_RecoverUnclosedSessions_HandlesValidPrefixTruncationCorruptJsonAndKeyMismatch()
+    public void AuditChain_RecoverUnclosedSessions_RecoversCleanChainAndFailsClosedOnTamperingOrCorruptJson()
     {
         using var keyStore = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
         var auditStore = new LocalAuditChainStore(keyStore, _tempRoot);
@@ -350,18 +360,9 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         auditStore.StartSession(cleanSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
         auditStore.Append(cleanSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200, RedactedSummary: "allowed"));
 
-        // 2. Partial-prefix corruption (entry 2 tampered, entries 0..1 intact with valid checkpoint at 1).
-        var partialSid = "77777777-4444-5555-6666-777777777777";
-        auditStore.StartSession(partialSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
-        auditStore.Append(partialSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200, RedactedSummary: "allowed"));
-        auditStore.Append(partialSid, new AuditEntryInput(AuditEventTypes.RouteRequest, 300, 1_790_000_000_300, RouteClass: AuditRouteClasses.View, RedactedSummary: "ok_view"));
-        var partialFile = Path.Combine(auditStore.AuditDirectoryPath, partialSid + ".json");
-        File.WriteAllText(partialFile, File.ReadAllText(partialFile).Replace("ok_view", "corrupt_tail", StringComparison.Ordinal));
-
-        var recovered = auditStore.RecoverUnclosedSessions(timestampMonoMs: 500, timestampUtcMs: 1_790_000_005_000);
-        Assert.Equal(2, recovered.Count);
-        Assert.Contains(cleanSid, recovered);
-        Assert.Contains(partialSid, recovered);
+        var cleanRecovered = auditStore.RecoverUnclosedSessions(timestampMonoMs: 500, timestampUtcMs: 1_790_000_005_000);
+        Assert.Single(cleanRecovered);
+        Assert.Contains(cleanSid, cleanRecovered);
         Assert.False(auditStore.IsChainIntegrityCompromised);
 
         var loadedClean = auditStore.LoadSession(cleanSid)!;
@@ -371,13 +372,22 @@ public sealed class AssistLocalAuditChainTests : IDisposable
             loadedClean.Entries, loadedClean.Checkpoints, deviceKey.PublicKeySpkiDer.Span,
             requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
 
-        var loadedPartial = auditStore.LoadSession(partialSid)!;
-        Assert.True(loadedPartial.IsClosed);
-        Assert.Equal(AuditEventTypes.SessionAbrupted, loadedPartial.Entries[^1].EventType);
-        Assert.Contains("truncated_from_3", loadedPartial.Entries[^1].RedactedSummary, StringComparison.Ordinal);
-        Assert.True(AuditChainVerifier.VerifyChain(
-            loadedPartial.Entries, loadedPartial.Checkpoints, deviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
+        // 2. Tampered unclosed session with a signed checkpoint after an earlier milestone MUST NOT be
+        //    silently truncated or resigned; it must be flagged compromised and fail closed.
+        var tamperedSid = "77777777-4444-5555-6666-777777777777";
+        auditStore.StartSession(tamperedSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        auditStore.Append(tamperedSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200, RedactedSummary: "allowed"));
+        auditStore.Append(tamperedSid, new AuditEntryInput(AuditEventTypes.Download, 300, 1_790_000_000_300, RedactedSummary: "support_bundle"));
+        var tamperedFile = Path.Combine(auditStore.AuditDirectoryPath, tamperedSid + ".json");
+        var tamperedContent = File.ReadAllText(tamperedFile).Replace("support_bundle", "laundered_tail", StringComparison.Ordinal);
+        File.WriteAllText(tamperedFile, tamperedContent);
+
+        var tamperedRecovered = auditStore.RecoverUnclosedSessions(timestampMonoMs: 550, timestampUtcMs: 1_790_000_005_500);
+        Assert.Empty(tamperedRecovered);
+        Assert.True(auditStore.IsChainIntegrityCompromised);
+        Assert.Contains(tamperedFile, auditStore.CompromisedSessionFiles);
+        // Tampered file must not be overwritten with a clean closed session_abrupted receipt.
+        Assert.Equal(tamperedContent, File.ReadAllText(tamperedFile));
 
         // 3. Corrupt JSON file in audit directory is NOT silently skipped; marks store compromised and blocks new sessions.
         var corruptFile = Path.Combine(auditStore.AuditDirectoryPath, "88888888-4444-5555-6666-777777777777.json");
@@ -388,6 +398,47 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         Assert.Throws<InvalidOperationException>(() =>
             auditStore.StartSession("99999999-4444-5555-6666-777777777777",
                 new AuditEntryInput(AuditEventTypes.OfferCreated, 700, 1_790_000_007_000)));
+    }
+
+    [Fact]
+    public void AuditChain_AppendRejectsNonUuidSessionIdAndSessionOrTranscriptMutationBeforePersisting()
+    {
+        using var keyStore = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
+        var auditStore = new LocalAuditChainStore(keyStore, _tempRoot);
+        var deviceKey = keyStore.GetOrCreateKey();
+
+        var localSid = "abababab-4444-5555-6666-777777777777";
+        var cloudSid1 = "11111111-aaaa-bbbb-cccc-111111111111";
+        var cloudSid2 = "22222222-aaaa-bbbb-cccc-222222222222";
+        var tHash1 = SHA256.HashData("transcript-1"u8);
+        var tHash2 = SHA256.HashData("transcript-2"u8);
+
+        // Non-UUID sessionId on StartSession rejected.
+        Assert.Throws<ArgumentException>(() =>
+            auditStore.StartSession(localSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100, SessionId: "not-a-uuid")));
+
+        auditStore.StartSession(localSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.HandshakeComplete, 200, 1_790_000_000_200, SessionId: cloudSid1, TranscriptHash: tHash1));
+
+        // Non-UUID sessionId on Append rejected.
+        Assert.Throws<ArgumentException>(() =>
+            auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 250, 1_790_000_000_250, SessionId: "UPPERCASE-NOT-UUID")));
+
+        // Changing established session_id rejected without corrupting chain.
+        Assert.Throws<ArgumentException>(() =>
+            auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 250, 1_790_000_000_250, SessionId: cloudSid2)));
+
+        // Changing established t_hash or passing wrong length rejected without corrupting chain.
+        Assert.Throws<ArgumentException>(() =>
+            auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 250, 1_790_000_000_250, TranscriptHash: tHash2)));
+        Assert.Throws<ArgumentException>(() =>
+            auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 250, 1_790_000_000_250, TranscriptHash: new byte[16])));
+
+        // Chain remains intact and can still be finalized cleanly.
+        var finalized = auditStore.FinalizeSession(localSid, 300, 1_790_000_000_300, cloudSid1, tHash1, "customer_end");
+        Assert.True(AuditChainVerifier.VerifyChain(
+            finalized.Entries, finalized.Checkpoints, deviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
     }
 
     [Fact]
