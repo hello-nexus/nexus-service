@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Nexus.Service.Widgets.AppActions;
 
 namespace Nexus.Service.Mcp.Tools;
 
@@ -28,16 +29,17 @@ internal static class McpArgs
     public static int? IntArg(JsonElement? args, string name) =>
         NumberArg(args, name) is { } d && double.IsFinite(d) ? (int)System.Math.Round(d) : null;
 
+    private const int EchoChars = 24;
+
     /// <summary>Names a received JSON value for a refusal the model can correct itself from, such as the text "false".</summary>
     public static string Describe(JsonElement el)
     {
         switch (el.ValueKind)
         {
             case JsonValueKind.String:
-                var text = el.GetString() ?? "";
-                return "the text \"" + (text.Length > 24 ? text[..24] + "..." : text) + "\"";
+                return "the text \"" + AppActionHelpers.DisplayName(el.GetString() ?? "", EchoChars) + "\"";
             case JsonValueKind.Number:
-                return "the number " + el.GetRawText();
+                return "the number " + AppActionHelpers.DisplayName(el.GetRawText(), EchoChars);
             case JsonValueKind.True:
             case JsonValueKind.False:
                 return "a JSON boolean";
@@ -61,14 +63,14 @@ internal static class McpArgs
     /// <summary>Null when the arg is absent or a JSON boolean; otherwise the refusal.</summary>
     public static string? CheckBool(JsonElement? args, string name) =>
         args is { } a && a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v)
-            && v.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null)
+            && v.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
             ? NotBoolean(name, v)
             : null;
 
     /// <summary>Null when the arg is absent or a JSON number; otherwise the refusal.</summary>
     public static string? CheckNumber(JsonElement? args, string name) =>
         args is { } a && a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v)
-            && v.ValueKind is not (JsonValueKind.Number or JsonValueKind.Null)
+            && v.ValueKind != JsonValueKind.Number
             ? NotNumber(name, v)
             : null;
 

@@ -12,6 +12,7 @@ using Nexus.Service.Obs;
 using Nexus.Service.Persistence;
 using Nexus.Service.Routes;
 using Nexus.Service.Widgets;
+using Nexus.Service.Widgets.AppActions;
 using Nexus.Service.Wingman;
 
 namespace Nexus.Service.Mcp.Tools;
@@ -190,6 +191,11 @@ public sealed class NexusActionTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error("media.transport needs action: play, pause, playpause, next or prev.");
         }
 
+        if (WrongKind(actionArgs) is { } wrong)
+        {
+            return McpToolExecutionResult.Error(wrong);
+        }
+
         var declined = await ConfirmAsync(action, actionArgs, ct).ConfigureAwait(false);
         if (declined is not null)
         {
@@ -205,6 +211,22 @@ public sealed class NexusActionTool : IWingmanOnlyTool
 
         var result = await handler(_services, enriched, ct).ConfigureAwait(false);
         return Shape(action, actionArgs, result);
+    }
+
+    /// <summary>
+    /// Refusal for percent, brightnessPct or colorTempK that is not a JSON number, or on that is not a JSON boolean, naming what
+    /// arrived. Runs before any prompt, so a wrong kind is never confirmed and never coerced.
+    /// </summary>
+    private static string? WrongKind(Dictionary<string, JsonElement> args)
+    {
+        foreach (var name in new[] { "percent", "brightnessPct", "colorTempK" })
+        {
+            if (args.TryGetValue(name, out var el) && el.ValueKind != JsonValueKind.Number)
+            {
+                return McpArgs.NotNumber(name, el);
+            }
+        }
+        return args.TryGetValue("on", out var on) && on.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ? McpArgs.NotBoolean("on", on) : null;
     }
 
     /// <summary>Null when the action may run: it needs no prompt, or the user approved it. Otherwise the refusal or declined result.</summary>
@@ -297,6 +319,12 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         if (!args.TryGetValue("id", out var idEl) || idEl.ValueKind != JsonValueKind.String || idEl.GetString()?.Trim() is not { Length: > 0 } id)
         {
             return HomeAssistantDecision.Run;
+        }
+        // The handler's own argument checks run first, so a wrong kind or range is refused here and never shown as a prompt.
+        if (!HomeAssistantActions.TryBuild(args, out _, out var invalid))
+        {
+            refusal = $"homeAssistant.setEntity: {invalid}.";
+            return HomeAssistantDecision.Refuse;
         }
         var snapshot = _services.GetRequiredService<HomeAssistantHub>().GetEntitiesResponse();
         if (!snapshot.Configured)

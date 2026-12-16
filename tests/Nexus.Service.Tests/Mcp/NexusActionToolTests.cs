@@ -517,8 +517,42 @@ public sealed class NexusActionToolTests : IDisposable
 
         Assert.Null(p2);
         Assert.True(badAction.IsError);
-        Assert.Contains("does not apply", badAction.Text);
+        Assert.Contains("action must be one of", badAction.Text);
         Assert.Empty(_stubCalls);
+    }
+
+    [Theory]
+    [InlineData("switch.heater", "{\"on\":\"false\"}", "on takes a JSON boolean (true or false), not the text \"false\"")]
+    [InlineData("switch.heater", "{\"on\":0}", "on takes a JSON boolean (true or false), not the number 0")]
+    [InlineData("switch.heater", "{\"on\":null}", "on takes a JSON boolean (true or false), not null")]
+    [InlineData("light.desk", "{\"brightnessPct\":\"50\"}", "brightnessPct takes a JSON number, not the text \"50\"")]
+    [InlineData("light.desk", "{\"colorTempK\":\"3000\"}", "colorTempK takes a JSON number, not the text \"3000\"")]
+    [InlineData("light.desk", "{\"rgb\":\"#ff0000\"}", "rgb must be three whole numbers")]
+    [InlineData("light.desk", "{\"brightnessPct\":150}", "brightnessPct must be a number from 0 to 100")]
+    public async Task Home_assistant_a_wrong_kind_is_refused_before_any_prompt_and_nothing_is_sent(string id, string extra, string message)
+    {
+        Record("homeAssistant.setEntity");
+        var args = new Dictionary<string, JsonElement> { ["id"] = JsonSerializer.SerializeToElement(id) };
+        foreach (var p in JsonDocument.Parse(extra).RootElement.EnumerateObject())
+        {
+            args[p.Name] = p.Value.Clone();
+        }
+
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", args, approve: true);
+
+        Assert.Null(prompt);
+        Assert.True(result.IsError);
+        Assert.Contains(message, result.Text);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Fact]
+    public async Task Fan_speed_percent_as_text_is_refused_naming_both_kinds()
+    {
+        var result = await Run("cooling.setFanSpeed", new { channel = "f2", percent = "30" });
+
+        Assert.True(result.IsError);
+        Assert.Contains("percent takes a JSON number, not the text \"30\"", result.Text);
     }
 
     [Theory]

@@ -79,7 +79,7 @@ public static class WingmanToolScope
         ["place_widget"] = "Adds an existing Wingman widget to the user's desktop dashboard at its first free spot, at one of its sizes.",
         ["nexus_action"] = "Runs one Nexus host action: per-device lighting color and effect, lighting sync mode, presets, per-fan speed, audio, media, focus, panel and Stream Deck pages, OBS, Home Assistant, a notification. List actions return the ids write actions take.",
         ["list_nexus_settings"] = "Settings Wingman can change, with current value, type and range: sound, lighting switches, tracking, app preferences, health notifications, performance overlay, fan names. 'group' narrows it. Call before set_nexus_setting.",
-        ["set_nexus_setting"] = "Changes one setting by key from list_nexus_settings; some changes ask the user first (noted there). value: true/false, a whole number or a listed option; target: fan channel id for cooling.fanName. Unlisted keys and bad values are refused.",
+        ["set_nexus_setting"] = "Changes one setting by key from list_nexus_settings; some changes ask the user first (noted there). send one of on (boolean), number (integer) or option (string), per sendAs; target: fan channel id for cooling.fanName. Unlisted keys and bad values are refused.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",
     };
 

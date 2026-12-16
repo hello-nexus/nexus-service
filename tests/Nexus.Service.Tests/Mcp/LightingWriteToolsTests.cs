@@ -248,6 +248,7 @@ public sealed class LightingWriteToolsTests : IDisposable
     [InlineData("{\"percent\":\"50\"}", "percent takes a JSON number, not the text \"50\"")]
     [InlineData("{\"masterScalesDevices\":\"true\"}", "masterScalesDevices takes a JSON boolean (true or false), not the text \"true\"")]
     [InlineData("{\"masterScalesDevices\":1}", "masterScalesDevices takes a JSON boolean (true or false), not the number 1")]
+    [InlineData("{\"percent\":null}", "percent takes a JSON number, not null")]
     public async Task SetBrightness_wrong_kind_is_refused_naming_both_kinds_and_changes_nothing(string json, string message)
     {
         var store = NewStore();

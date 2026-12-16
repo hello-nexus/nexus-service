@@ -415,6 +415,7 @@ public sealed class SetThermalGuardToolTests : IDisposable
     public async Task A_wrong_kind_is_refused_naming_both_kinds_with_no_prompt_and_no_change(string json, string message)
     {
         var before = _guard.GetState().Enabled;
+        var limitBefore = _guard.GetState().LimitC;
 
         var result = await _tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
 
@@ -423,6 +424,18 @@ public sealed class SetThermalGuardToolTests : IDisposable
         Assert.Equal(0, _opened.CurrentCount);
         Assert.Null(_gate.Current);
         Assert.Equal(before, _guard.GetState().Enabled);
+        Assert.Equal(limitBefore, _guard.GetState().LimitC);
+    }
+
+    [Theory]
+    [InlineData("{\"enabled\":null}", "enabled takes a JSON boolean (true or false), not null")]
+    [InlineData("{\"limitC\":null}", "limitC takes a JSON number, not null")]
+    public async Task A_null_typed_field_is_refused(string json, string message)
+    {
+        var result = await _tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains(message, result.Text);
     }
 
     [Fact]

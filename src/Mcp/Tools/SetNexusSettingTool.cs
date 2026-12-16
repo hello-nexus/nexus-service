@@ -40,8 +40,9 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
     public string Description =>
         "Changes one Nexus setting by key from list_nexus_settings: sound levels, lighting switches (pause, music reactive, " +
         "lights off on sleep or lock, idle dim, brightness schedule on/off), tracking, app preferences (theme, language, " +
-        "accent, units, startup, updates), health notifications, the performance overlay, and fan names. 'value' is a JSON boolean (true or false) for on/off settings, " +
-        "a JSON number in the listed range for number settings (never text such as \"false\" or \"10\"), or one of the listed options; 'target' is the fan channel id for cooling.fanName.";
+        "accent, units, startup, updates), health notifications, the performance overlay, and fan names. Send exactly one of " +
+        "'on' (JSON boolean, for on/off settings), 'number' (JSON integer, for number settings) or 'option' (string, for choice and text " +
+        "settings), the one list_nexus_settings names for the key; 'target' is the fan channel id for cooling.fanName.";
 
     public McpCapability Capability => McpCapability.Devices;
 
@@ -55,9 +56,11 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
         "\"key\":{\"type\":\"string\",\"description\":\"A key from list_nexus_settings.\"}," +
-        "\"value\":{\"type\":[\"boolean\",\"integer\",\"string\"],\"description\":\"A JSON boolean for on/off settings, a JSON number for number settings (never text such as \\\"false\\\" or \\\"10\\\"), an option string for choice settings, as list_nexus_settings shows for the key.\"}," +
+        "\"on\":{\"type\":\"boolean\",\"description\":\"For on/off settings: true or false.\"}," +
+        "\"number\":{\"type\":\"integer\",\"description\":\"For number settings: a whole number in the listed range.\"}," +
+        "\"option\":{\"type\":\"string\",\"description\":\"For choice and text settings: one of the listed options, or the text.\"}," +
         "\"target\":{\"type\":\"string\",\"description\":\"Fan channel id, for cooling.fanName only.\"}" +
-        "},\"required\":[\"key\",\"value\"],\"additionalProperties\":false}";
+        "},\"required\":[\"key\"],\"additionalProperties\":false}";
 
     public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
@@ -74,9 +77,9 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
             return Fail($"{entry.Capability.ToggleLabel()} is turned off in AI Integration settings. Enable it to change {entry.Key}.");
         }
 
-        if (args is not { ValueKind: JsonValueKind.Object } given || !given.TryGetProperty("value", out var raw))
+        if (PickField(entry, args, out var raw) is { } fieldError)
         {
-            return Fail($"'value' is required for {entry.Key}.");
+            return Fail(fieldError);
         }
         var target = McpArgs.StringArg(args, "target");
         if (!entry.NeedsTarget && target is not null)
@@ -123,6 +126,37 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
             w.WriteEndObject();
         }
         return McpToolExecutionResult.Ok(Encoding.UTF8.GetString(stream.ToArray()));
+    }
+
+    /// <summary>
+    /// Finds the one typed field the key takes: on for a boolean, number for an integer, option for a choice or text. Another
+    /// field, two fields, none, or the old 'value' are refused naming the field to use; the kind inside it is checked by TryParse.
+    /// </summary>
+    private static string? PickField(SettingEntry entry, JsonElement? args, out JsonElement raw)
+    {
+        raw = default;
+        var (field, hint) = entry.Type switch
+        {
+            SettingType.Bool => ("on", "an on/off setting: send it as on: true or false."),
+            SettingType.Int => ("number", $"a number setting: send it as number, a whole number from {entry.Min:0} to {entry.Max:0}."),
+            SettingType.Choice => ("option", $"a choice setting: send it as option, one of: {string.Join(", ", entry.Choices!)}."),
+            _ => ("option", $"a text setting: send it as option, text of at most {MaxTextChars} characters."),
+        };
+        var ok = args is { ValueKind: JsonValueKind.Object } given;
+        var found = false;
+        foreach (var name in new[] { "on", "number", "option", "value" })
+        {
+            if (ok && args!.Value.TryGetProperty(name, out var el) && el.ValueKind != JsonValueKind.Null)
+            {
+                if (name != field || found)
+                {
+                    return $"{entry.Key} is {hint} Send only '{field}'.";
+                }
+                found = true;
+                raw = el;
+            }
+        }
+        return found ? null : $"{entry.Key} is {hint}";
     }
 
     private static string? TryParse(SettingEntry entry, JsonElement raw, out object? value)

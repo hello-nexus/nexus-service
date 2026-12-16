@@ -32,6 +32,7 @@ public sealed class ListNexusSettingsTool : IWingmanOnlyTool
     public string Description =>
         "Lists the Nexus settings Wingman can change (sound levels, lighting switches, tracking, app preferences, health notifications, " +
         "the performance overlay, fan names) with their current values, types and ranges. Pass 'group' to list one group. " +
+        "Each key's type says which set_nexus_setting field takes it (see sendAs): bool is 'on', int is 'number', choice and text are 'option'. " +
         "Call it before set_nexus_setting and to answer whether a setting is on.";
 
     public McpCapability Capability => McpCapability.Devices;
@@ -64,6 +65,12 @@ public sealed class ListNexusSettingsTool : IWingmanOnlyTool
         using (var w = new Utf8JsonWriter(stream))
         {
             w.WriteStartObject();
+            w.WriteStartObject("sendAs");
+            w.WriteString("bool", "on");
+            w.WriteString("int", "number");
+            w.WriteString("choice", "option");
+            w.WriteString("text", "option");
+            w.WriteEndObject();
             w.WriteStartArray("settings");
             foreach (var entry in NexusSettingsCatalog.All)
             {

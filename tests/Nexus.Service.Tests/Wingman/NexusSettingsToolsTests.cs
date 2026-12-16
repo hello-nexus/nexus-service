@@ -139,10 +139,27 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
     private readonly List<WingmanConfirmRequest> _prompts = new();
     private bool Approve = true;
 
-    private async Task<McpToolExecutionResult> SetAsync(string key, object value, string? target = null)
+    private static string FieldFor(string key) => !NexusSettingsCatalog.TryGet(key, out var entry) ? "on" : entry.Type switch
+    {
+        SettingType.Bool => "on",
+        SettingType.Int => "number",
+        _ => "option",
+    };
+
+    /// <summary>Sends the value in the typed field the key takes (on, number or option).</summary>
+    private Task<McpToolExecutionResult> SetAsync(string key, object? value, string? target = null) =>
+        SendAsync(key, new Dictionary<string, object?> { [FieldFor(key)] = value }, target);
+
+    /// <summary>Sends exactly the given fields, so a test can pick the wrong field, two fields or none.</summary>
+    private async Task<McpToolExecutionResult> SendAsync(string key, Dictionary<string, object?> fields, string? target = null)
     {
         _prompts.Clear();
-        var call = _set.ExecuteAsync(target is null ? Args(new { key, value }) : Args(new { key, value, target }), CancellationToken.None);
+        var body = new Dictionary<string, object?>(fields) { ["key"] = key };
+        if (target is not null)
+        {
+            body["target"] = target;
+        }
+        var call = _set.ExecuteAsync(Args(body), CancellationToken.None);
         for (var i = 0; i < 200 && !call.IsCompleted; i++)
         {
             if (Gate.Current is { } prompt)
@@ -664,20 +681,80 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
     }
 
     [Fact]
-    public void The_value_schema_declares_its_types_and_says_never_text()
+    public void The_schema_has_three_typed_fields_and_only_key_is_required()
     {
         using var schema = JsonDocument.Parse(_set.InputSchemaJson);
-        var value = schema.RootElement.GetProperty("properties").GetProperty("value");
-        var types = value.GetProperty("type").EnumerateArray().Select(t => t.GetString()).ToList();
-        Assert.Equal(new[] { "boolean", "integer", "string" }, types);
-        Assert.Contains("never text", value.GetProperty("description").GetString());
-        Assert.Contains("JSON boolean", _set.Description);
-        Assert.Contains("never text", _set.Description);
+        var props = schema.RootElement.GetProperty("properties");
+        Assert.Equal("boolean", props.GetProperty("on").GetProperty("type").GetString());
+        Assert.Equal("integer", props.GetProperty("number").GetProperty("type").GetString());
+        Assert.Equal("string", props.GetProperty("option").GetProperty("type").GetString());
+        Assert.False(props.TryGetProperty("value", out _));
+        Assert.Equal(new[] { "key" }, schema.RootElement.GetProperty("required").EnumerateArray().Select(r => r.GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task The_list_says_which_field_each_type_takes()
+    {
+        var result = await _list.ExecuteAsync(Args(new { group = "sound" }), CancellationToken.None);
+        using var doc = JsonDocument.Parse(result.Text);
+        var sendAs = doc.RootElement.GetProperty("sendAs");
+        Assert.Equal("on", sendAs.GetProperty("bool").GetString());
+        Assert.Equal("number", sendAs.GetProperty("int").GetString());
+        Assert.Equal("option", sendAs.GetProperty("choice").GetString());
+        Assert.Equal("option", sendAs.GetProperty("text").GetString());
+    }
+
+    public static IEnumerable<object[]> WrongShapes() => new[]
+    {
+        new object[] { "app.startAtStartup", "{\"number\":0}", "send it as on: true or false" },
+        new object[] { "app.startAtStartup", "{\"option\":\"false\"}", "send it as on: true or false" },
+        new object[] { "app.startAtStartup", "{\"value\":false}", "send it as on: true or false" },
+        new object[] { "app.startAtStartup", "{\"on\":false,\"number\":1}", "Send only 'on'" },
+        new object[] { "app.startAtStartup", "{}", "send it as on: true or false" },
+        new object[] { "health.cooling", "{\"option\":\"off\"}", "send it as on: true or false" },
+        new object[] { "health.cooling", "{\"on\":null}", "send it as on: true or false" },
+        new object[] { "app.updateMode", "{\"on\":true}", "send it as option" },
+        new object[] { "app.updateChannel", "{\"value\":\"beta\"}", "send it as option" },
+        new object[] { "app.updateMode", "{\"option\":\"always\",\"on\":true}", "Send only 'option'" },
+        new object[] { "sound.volume", "{\"on\":true}", "send it as number" },
+        new object[] { "sound.volume", "{\"value\":10}", "send it as number" },
+    };
+
+    [Fact]
+    public async Task A_refusal_echoes_a_received_value_capped_and_without_control_characters()
+    {
+        var longNumber = JsonDocument.Parse(new string('9', 60)).RootElement.Clone();
+        var number = await SetAsync("app.startAtStartup", longNumber);
+        Assert.True(number.IsError);
+        Assert.DoesNotContain(new string('9', 40), number.Text);
+
+        var text = await SetAsync("app.startAtStartup", "fa\nl\u202Ese\"" + new string('x', 80));
+        Assert.True(text.IsError);
+        Assert.DoesNotContain('\n', text.Text);
+        Assert.DoesNotContain('\u202E', text.Text);
+        Assert.DoesNotContain(new string('x', 40), text.Text);
+    }
+
+    [Theory]
+    [MemberData(nameof(WrongShapes))]
+    public async Task A_wrong_field_two_fields_or_none_is_refused_naming_the_field_with_no_prompt_and_no_change(string key, string json, string expected)
+    {
+        var before = (await ReadAsync(key)).GetRawText();
+        Approve = true;
+        var fields = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)!
+            .ToDictionary(p => p.Key, p => (object?)p.Value);
+
+        var result = await SendAsync(key, fields);
+
+        Assert.True(result.IsError);
+        Assert.Contains(expected, result.Text);
+        Assert.Empty(_prompts);
+        Assert.Equal(before, (await ReadAsync(key)).GetRawText());
     }
 
     [Theory]
     [InlineData("app.startAtStartup", "false", "the text \"false\"")]
-    [InlineData("app.startAtStartup", " TRUE ", "the text \" TRUE \"")]
+    [InlineData("app.startAtStartup", " TRUE ", "the text \"TRUE\"")]
     [InlineData("health.highTemp", "true", "the text \"true\"")]
     [InlineData("sound.volume", "10", "the text \"10\"")]
     public async Task Text_for_a_boolean_or_number_setting_is_refused_naming_both_kinds_and_changes_nothing(string key, string text, string received)
@@ -718,7 +795,6 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
     public async Task A_confirm_gated_setting_is_never_applied_unasked_whatever_the_value_kind(string key)
     {
         var entry = NexusSettingsCatalog.All.Single(e => e.Key == key);
-        // Start from the state a risky change would leave: on for flags, a different choice for update settings.
         if (entry.Type == SettingType.Bool)
         {
             await SetAsync(key, true);
@@ -728,30 +804,27 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
 
         foreach (var wrong in new object?[] { "false", "off", " FALSE ", "0", 0, null, new object[] { false }, new { } })
         {
-            var result = await SetAsync(key, wrong!);
-            if (entry.Type == SettingType.Bool || wrong is not string)
-            {
-                Assert.True(result.IsError, $"{key} accepted {wrong}");
-            }
+            var result = await SetAsync(key, wrong);
+            Assert.True(result.IsError, $"{key} accepted {wrong}");
+            Assert.Empty(_prompts);
             Assert.Equal(before, (await ReadAsync(key)).GetRawText());
-            if (result.IsError)
+        }
+
+        // The right kind in the wrong field, alone or beside the right one.
+        var right = FieldFor(key);
+        foreach (var field in new[] { "on", "number", "option", "value" }.Where(f => f != right))
+        {
+            foreach (var disabling in new object?[] { false, 0, "off" })
             {
+                var alone = await SendAsync(key, new Dictionary<string, object?> { [field] = disabling });
+                Assert.True(alone.IsError, $"{key} accepted {field}={disabling}");
                 Assert.Empty(_prompts);
+                var both = await SendAsync(key, new Dictionary<string, object?> { [field] = disabling, [right] = entry.Type == SettingType.Bool ? false : "notify" });
+                Assert.True(both.IsError, $"{key} accepted {field}={disabling} with {right}");
+                Assert.Empty(_prompts);
+                Assert.Equal(before, (await ReadAsync(key)).GetRawText());
             }
         }
-    }
-
-    [Fact]
-    public async Task A_JSON_false_for_start_at_startup_asks_and_a_decline_changes_nothing()
-    {
-        await SetAsync("app.startAtStartup", true);
-        Approve = false;
-
-        var declined = await SetAsync("app.startAtStartup", false);
-
-        Assert.True(declined.IsError);
-        Assert.Equal("startup.off", Assert.Single(_prompts).Action);
-        Assert.True((await ReadAsync("app.startAtStartup")).GetBoolean());
     }
 
     [Fact]
@@ -779,7 +852,7 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
         var quick = new WingmanConfirmGate(null, TimeSpan.FromMilliseconds(60));
         var tool = new SetNexusSettingTool(_host.Services, Store, new WingmanAuthoringGate(), quick);
 
-        var result = await tool.ExecuteAsync(Args(new { key = "app.startAtStartup", value = false }), CancellationToken.None);
+        var result = await tool.ExecuteAsync(Args(new { key = "app.startAtStartup", on = false }), CancellationToken.None);
 
         Assert.True(result.IsError);
         Assert.Contains("did not answer in time", result.Text);

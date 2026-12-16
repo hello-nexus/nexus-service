@@ -71,7 +71,7 @@ public static class HomeAssistantActions
         => ToElement(new AppHomeAssistantSetDto { Ok = ok, Message = message, Entity = entity }, AppJsonContext.Default.AppHomeAssistantSetDto);
 
     /// <summary>Reads the arguments into the route's body, refusing a wrong type or a value outside what Home Assistant accepts rather than clamping it.</summary>
-    private static bool TryBuild(Dictionary<string, JsonElement>? args, out HaSetEntityBody body, out string message)
+    internal static bool TryBuild(Dictionary<string, JsonElement>? args, out HaSetEntityBody body, out string message)
     {
         body = new HaSetEntityBody();
         message = "";
