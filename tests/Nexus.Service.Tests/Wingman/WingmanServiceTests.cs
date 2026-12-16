@@ -344,10 +344,12 @@ public sealed class WingmanServiceTests : IDisposable
             Actions = { new WingmanAction { Tool = "set_brightness", Ok = true } },
         };
 
-        var turn = Assert.Single(WingmanPrompt.BuildContext(new[] { ex }));
+        var turn = Assert.Single(WingmanPrompt.BuildContext(new[] { ex }, ts.AddMinutes(5)));
 
         var local = ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
         Assert.EndsWith($"[answered {local}; actions: set_brightness ok]", turn.Answer);
+        Assert.Empty(WingmanPrompt.BuildContext(new[] { ex }, ts.Add(WingmanPrompt.MaxContextAge).AddMinutes(1)));
+        Assert.Contains("a difference from an earlier answer is not a failed action", WingmanPrompt.System);
     }
 
     [Fact]

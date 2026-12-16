@@ -12,6 +12,10 @@ public static class WingmanPrompt
 {
     public const int MaxContextExchanges = 3;
     public const int ContextCharBudget = 1500;
+
+    /// <summary>The main chat is one long-lived stream, so a turn older than this is no longer the conversation:
+    /// settings drift outside Wingman, and an old "now 40%" next to a live 100% reads as a failed action.</summary>
+    public static readonly TimeSpan MaxContextAge = TimeSpan.FromMinutes(30);
     private const int MaxAnswerCharsInContext = 300;
 
     public const int MaxOptions = 4;
@@ -31,7 +35,7 @@ public static class WingmanPrompt
         "Close apps via end_process (user approves). " +
         "One job per request. The request opens with a PC snapshot: answer from it when enough; call " +
         "tools only for history, missing details, or changes. " +
-        "Use only the snapshot and tool results, never invent values. Tool JSON omits empty, false and zero fields. " +
+        "Use only the snapshot and tool results, never invent values. Settings can change outside Wingman between turns: a difference from an earlier answer is not a failed action. Tool JSON omits empty, false and zero fields. " +
         "Reply in 1 to 3 short sentences: no preamble, no restating, no lists unless needed. " +
         "Say what changed. If you cannot do something or a tool is refused, say so plainly. " +
         "Only help with this PC and Nexus; decline anything else in one sentence. " +
@@ -41,7 +45,6 @@ public static class WingmanPrompt
         "{\"label\":\"...\",\"open\":\"<id>\",\"with\":{...}} to open a place in Nexus; ids: " + string.Join(", ", OpenDestinations) + ". " +
         "Always use open, never prompt, for a choice naming a Nexus place (Open Cooling). " +
         "Add with to land on the thing you discussed (key=values): " + WingmanOpenTargets.PromptHints() + ". " +
-        "Example: {\"label\":\"Unity CPU, 7d\",\"open\":\"monitoring\",\"with\":{\"metric\":\"cpu\",\"range\":\"7d\",\"app\":\"Unity\"}}. " +
         "Omit if none fit.";
 
     private const string AuthoringNote =
@@ -132,15 +135,21 @@ public static class WingmanPrompt
             : new WingmanOption { Label = label, Prompt = prompt.Length > MaxOptionPromptChars ? prompt[..MaxOptionPromptChars] : prompt };
     }
 
-    /// <summary>Newest exchanges that fit the count and character budgets,
+    /// <summary>Newest exchanges within <see cref="MaxContextAge"/> that fit the count and character budgets,
     /// returned oldest first. Failed exchanges carry no answer and are skipped.</summary>
-    public static List<WingmanTurn> BuildContext(IReadOnlyList<WingmanExchange> recentOldestFirst)
+    public static List<WingmanTurn> BuildContext(IReadOnlyList<WingmanExchange> recentOldestFirst, DateTimeOffset? now = null)
     {
+        var cutoff = (now ?? DateTimeOffset.UtcNow) - MaxContextAge;
         var picked = new List<WingmanTurn>();
         var used = 0;
         for (var i = recentOldestFirst.Count - 1; i >= 0 && picked.Count < MaxContextExchanges; i--)
         {
             var ex = recentOldestFirst[i];
+            // Everything before this one is older still; an unstamped row has no age to judge.
+            if (ex.Ts != default && ex.Ts < cutoff)
+            {
+                break;
+            }
             if (ex.Error is not null || string.IsNullOrWhiteSpace(ex.Answer))
             {
                 continue;

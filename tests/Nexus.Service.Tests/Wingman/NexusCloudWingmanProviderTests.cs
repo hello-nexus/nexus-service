@@ -837,6 +837,100 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         public void Record(McpAuditEntry entry) { }
     }
 
+    // ── repeated brightness ask, as recorded on T1 ──────────────────────
+
+    private const string RepeatQuestion = "Set my RGB brightness to 40%";
+
+    /// <summary>The 19:34 repeat ask: a read, then a write and a read in one turn, requested right before the model's final text.</summary>
+    private async Task<string> RepeatAskFinalRequestAsync(bool legacy)
+    {
+        var at = new DateTimeOffset(2026, 12, 16, 19, 34, 0, TimeSpan.Zero);
+        var earlier = new WingmanExchange
+        {
+            Question = RepeatQuestion,
+            Answer = "Your RGB brightness is now 40%. The master cap applies to all synced devices, and the cap is set without scaling each device's own brightness.",
+            Ts = at.AddMinutes(-61),
+            Actions = { new WingmanAction { Tool = "set_brightness", Ok = true } },
+        };
+        // legacy is the shape before the fix: no stamp, no age limit, no outside-change sentence.
+        var history = legacy
+            ? new List<WingmanTurn> { new(earlier.Question, earlier.Answer + "\n[actions: set_brightness ok]") }
+            : WingmanPrompt.BuildContext(new[] { earlier }, at);
+        var system = WingmanPrompt.For(true);
+        if (legacy)
+        {
+            system = system.Replace("Settings can change outside Wingman between turns: a difference from an earlier answer is not a failed action. ", "");
+        }
+        _store.Update(s => s.Lighting.GlobalBrightness = 1f);
+        var read = new StateReadTool(_store);
+        var write = new Nexus.Service.Mcp.Tools.SetBrightnessTool(_store, new Nexus.Service.Sockets.MultiplexHub());
+        var tools = new IMcpTool[] { read, write };
+        var snapshot = "Time: 2026-12-16T19:34:00Z (Wednesday) PC local, UTC+00:00\nLighting: sync lavalamp, effect lavalamp, brightness 100%, static color #ff0000";
+        var job = new WingmanJob(
+            RepeatQuestion, system, history, NexusCloudWingmanProvider.ModelId, "medium",
+            new McpToolRegistry(tools, _store, new NullAudit()), Snapshot: snapshot, AdvertisedTools: tools);
+
+        _server.EnqueueStream(Start(), ToolUse(0, "toolu_1", "get_lighting_state", "{}"), End("tool_use"));
+        _server.EnqueueStream(
+            Start(), ToolUse(0, "toolu_2", "set_brightness", "{\"percent\":40,\"masterScalesDevices\":false}"), ToolUse(1, "toolu_3", "get_lighting_state", "{}"), End("tool_use"));
+        _server.EnqueueStream(Start(), Text(0, "Done."), End("end_turn"));
+
+        var result = await Provider().RunAsync(job, CancellationToken.None);
+
+        Assert.Null(result.Error);
+        Assert.Equal(new[] { "get_lighting_state", "set_brightness", "get_lighting_state" }, result.Actions.Select(a => a.Tool).ToArray());
+        Assert.Contains("\"globalBrightness\":1", result.Actions[0].Summary);
+        Assert.Contains("\"globalBrightness\":0.4", result.Actions[2].Summary);
+        Assert.Equal(3, _server.Requests.Count);
+        return _server.Requests[2].Body;
+    }
+
+    [Fact]
+    public async Task A_repeat_ask_an_hour_later_sends_no_stale_history_and_tells_the_model_settings_change_outside_wingman()
+    {
+        var before = await RepeatAskFinalRequestAsync(legacy: true);
+        using var legacyDoc = JsonDocument.Parse(before);
+        // First message is the old "now 40%" turn, the shape that read as a failed first attempt.
+        Assert.Contains("now 40%", legacyDoc.RootElement.GetProperty("messages")[1].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.DoesNotContain("Settings can change outside Wingman", before);
+
+        using var fresh = new NexusCloudWingmanProviderTests();
+        var after = await fresh.RepeatAskFinalRequestAsync(legacy: false);
+        using var afterDoc = JsonDocument.Parse(after);
+        var first = afterDoc.RootElement.GetProperty("messages")[0];
+        Assert.StartsWith("PC snapshot:", first.GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.DoesNotContain("now 40%", after);
+        Assert.Contains("Settings can change outside Wingman", after);
+
+        if (Environment.GetEnvironmentVariable("NEXUS_DUMP_REQ_DIR") is { Length: > 0 } dir)
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "brightness-req-before.json"), before);
+            File.WriteAllText(Path.Combine(dir, "brightness-req-after.json"), after);
+        }
+    }
+
+    /// <summary>Reads the master level the way get_lighting_state reports it (fraction, empty fields omitted).</summary>
+    private sealed class StateReadTool : IMcpTool
+    {
+        private readonly IConfigStore _store;
+
+        public StateReadTool(IConfigStore store) => _store = store;
+
+        public string Name => "get_lighting_state";
+        public string Title => "Lighting State";
+        public string Description => "Returns the current lighting sync mode, active effect, global brightness, static color, saved presets with the active one, and every lighting device.";
+        public McpCapability Capability => McpCapability.Telemetry;
+        public bool ReadOnly => true;
+        public string InputSchemaJson => "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";
+
+        public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct) =>
+            Task.FromResult(McpToolExecutionResult.Ok(
+                "{\"sync\":\"lavalamp\",\"currentEffect\":\"lavalamp\",\"globalBrightness\":" +
+                _store.Load().Lighting.GlobalBrightness.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) +
+                ",\"staticColor\":\"#ff0000\"}"));
+    }
+
     private sealed class RecordingTool : IMcpTool
     {
         public string Name { get; init; } = "";
