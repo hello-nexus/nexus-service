@@ -236,6 +236,8 @@ public static class AssistControlMessages
                 w.WriteString("contentType", response.ContentType);
             if (response.Base64)
                 w.WriteBoolean("base64", true);
+            if (response.Gzip)
+                w.WriteBoolean("gzip", true);
             w.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();

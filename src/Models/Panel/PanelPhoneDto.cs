@@ -317,6 +317,8 @@ public sealed class RelayHttpResponse
     public string? ContentType { get; set; }
     /// <summary>True when <see cref="Body"/> is base64-encoded bytes (vs raw UTF-8 text).</summary>
     public bool Base64 { get; set; }
+    /// <summary>True when the base64 <see cref="Body"/> is gzip-compressed (assist reads larger than one frame).</summary>
+    public bool Gzip { get; set; }
 }
 
 /// <summary>Wi-Fi discoverability (mDNS) preference; AirDrop-style three-state.</summary>

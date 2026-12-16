@@ -92,6 +92,12 @@ public static class SupportAuthPolicy
                 else
                 {
                     capability = capabilities[0].Capability;
+                    if (capability == SupportCapability.Never
+                        && HttpMethods.IsGet(ctx.Request.Method)
+                        && !IsReadDenied((endpoint as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText))
+                    {
+                        capability = SupportCapability.View;
+                    }
                     if (isDiagnosticsExport)
                         downloadKind = kind;
                 }
@@ -113,6 +119,27 @@ public static class SupportAuthPolicy
         uint? requiredEpoch = principal.GrantEpoch > 0 ? principal.GrantEpoch : null;
         var effectiveDownloadKind = SupportSessionContext.IsChunkedExportManaged(ctx) ? null : downloadKind;
         return sessionState.TryAuthorize(principal.SessionId, capability, effectiveDownloadKind, requiredEpoch);
+    }
+
+    // Reads stay closed for pairing, accounts, cloud, other apps' storage, the desktop and SPA fallbacks.
+    private static readonly string[] ReadDeniedPrefixes =
+    {
+        "/pair", "/panel/phone", "/panel/streams/", "/panel/desktop-wallpaper", "/cloud/", "/session/",
+        "/sentry", "/openapi", "/assist/", "/telemetry", "/apps-api/data/", "/apps-api/code/",
+        "/api/steam/config", "/api/obs/config", "/home-assistant/config", "/{", "/system/{", "/store/{",
+    };
+
+    internal static bool IsReadDenied(string? template)
+    {
+        if (string.IsNullOrEmpty(template))
+            return true;
+        var t = template[0] == '/' ? template : "/" + template;
+        foreach (var prefix in ReadDeniedPrefixes)
+        {
+            if (t.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     internal static string NormalizePath(string? raw)

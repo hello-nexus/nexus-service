@@ -55,6 +55,20 @@ public static class SupportTopicAllowlist
 
     public static IReadOnlySet<string> Allowed => AllowedTopics;
 
+    // Every Nexus topic is readable by the rep except pairing, cloud accounts and the assist session itself.
+    private static readonly string[] DeniedTopicPrefixes = { "panel/phone", "pair", "cloud", "account", "assist" };
+
     public static bool IsAllowed(string? topic)
-        => !string.IsNullOrWhiteSpace(topic) && AllowedTopics.Contains(topic);
+    {
+        if (string.IsNullOrWhiteSpace(topic))
+            return false;
+        if (AllowedTopics.Contains(topic))
+            return true;
+        foreach (var prefix in DeniedTopicPrefixes)
+        {
+            if (topic.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
+    }
 }

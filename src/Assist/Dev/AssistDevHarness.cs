@@ -133,62 +133,6 @@ public sealed class AssistDevHarness
 }
 
 /// <summary>
-/// Dev-only <see cref="INativeApprovalService"/> that captures the current pending identity
-/// approval prompt so the dev identity-decision route on the desktop caller can approve or decline it
-/// during macOS integration tests.
-/// </summary>
-public sealed class DevNativeApprovalService : INativeApprovalService
-{
-    private readonly object _gate = new();
-    private NativeIdentityPromptRequest? _pending;
-    private NativeExtensionPromptRequest? _pendingExtension;
-
-    public NativeIdentityPromptRequest? PendingPrompt
-    {
-        get { lock (_gate) return _pending; }
-    }
-
-    public NativeExtensionPromptRequest? PendingExtensionPrompt
-    {
-        get { lock (_gate) return _pendingExtension; }
-    }
-
-    public void ShowIdentityPrompt(NativeIdentityPromptRequest request)
-    {
-        lock (_gate)
-        {
-            _pending = request;
-        }
-    }
-
-    public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
-    {
-        lock (_gate)
-        {
-            _pendingExtension = request;
-            return true;
-        }
-    }
-
-    public void CancelPrompt(string approvalId, string reason) => ClearPending(approvalId);
-
-    internal void ClearPending(string approvalId)
-    {
-        lock (_gate)
-        {
-            if (_pending is not null && string.Equals(_pending.ApprovalId, approvalId, StringComparison.Ordinal))
-            {
-                _pending = null;
-            }
-            if (_pendingExtension is not null && string.Equals(_pendingExtension.ApprovalId, approvalId, StringComparison.Ordinal))
-            {
-                _pendingExtension = null;
-            }
-        }
-    }
-}
-
-/// <summary>
 /// Dev-only wrapper over <see cref="MarketplaceAppEligibilityChecker"/> that optionally allows
 /// a single configured <c>NEXUS_ASSIST_DEV_ELIGIBLE_APP_ID</c> (still requiring that app id to be
 /// listed in the K_dir-signed brand directory) for macOS integration testing.

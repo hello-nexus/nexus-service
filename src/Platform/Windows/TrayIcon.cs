@@ -42,7 +42,6 @@ public static class TrayIcon
     private const int IDM_OPEN_DEVICES = 4;
     private const int IDM_PERF_OVERLAY = 5;
     private const int IDM_INSTALL_PROBLEM = 6;
-    private const int IDM_ASSIST_END_SESSION = 7;
     // Profile command ids occupy [IDM_PROFILE_BASE, IDM_PROFILE_BASE + count).
     // 0x100 stays well clear of the fixed IDM_* ids above.
     private const int IDM_PROFILE_BASE = 0x100;
@@ -276,44 +275,6 @@ public static class TrayIcon
     /// <summary>Show or remove the damaged-install menu item, which opens the download page.</summary>
     public static void SetInstallProblem(bool active) => _installProblem = active;
 
-    private static volatile bool _assistActive;
-    private static volatile string? _assistBrandName;
-    private static Action? _onEndAssistSession;
-
-    /// <summary>Wire the "End session" tray menu item for an active Nexus Assist session.</summary>
-    public static void ConfigureAssistSession(Action onEndSession)
-    {
-        _onEndAssistSession = onEndSession;
-    }
-
-    /// <summary>
-    /// Update the tray icon's active remote-assist state (tooltip and "End session" menu item).
-    /// </summary>
-    public static void SetAssistActive(bool active, string? brandName)
-    {
-        _assistActive = active;
-        _assistBrandName = active ? brandName : null;
-
-        lock (_sync)
-        {
-            if (!_iconDataReady) return;
-            var tip = active && !string.IsNullOrWhiteSpace(brandName)
-                ? ServiceText.Clip(ServiceText.Get("assist.trayTooltip", brandName), 127)
-                : "Nexus";
-            _nid.szTip = tip;
-            if (_visible)
-            {
-                try
-                {
-                    var nid = _nid;
-                    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-                    Shell_NotifyIcon(NIM_MODIFY, ref nid);
-                }
-                catch { /* tray is non-critical */ }
-            }
-        }
-    }
-
     private const string InstallProblemUrl = "https://hellonexus.com/download";
 
     public static void Show(int servicePort, Action onExit, Action? onTogglePanel = null, Func<bool>? isPanelRunning = null)
@@ -517,9 +478,7 @@ public static class TrayIcon
 
             lock (_sync)
             {
-                nid.szTip = _assistActive && !string.IsNullOrWhiteSpace(_assistBrandName)
-                    ? ServiceText.Clip(ServiceText.Get("assist.trayTooltip", _assistBrandName), 127)
-                    : "Nexus";
+                nid.szTip = "Nexus";
                 _nid = nid;
                 _iconDataReady = true;
                 ApplyIconVisibilityNoThrow();
@@ -658,11 +617,6 @@ public static class TrayIcon
                     // in Settings flow through without restarting the service.
                     ApplyImmersiveTheme();
                     var menu = CreatePopupMenu();
-                    if (_assistActive)
-                    {
-                        AppendMenu(menu, MF_STRING, IDM_ASSIST_END_SESSION, ServiceText.Get("assist.trayEndSession"));
-                        AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-                    }
                     if (_installProblem)
                     {
                         AppendMenu(menu, MF_STRING, IDM_INSTALL_PROBLEM, ServiceText.Get("tray.installProblem"));
@@ -813,10 +767,6 @@ public static class TrayIcon
                 else if (id == IDM_OPEN_DEVICES)
                 {
                     OpenLocalWindow(servicePort: 0, path: "/system/hardware");
-                }
-                else if (id == IDM_ASSIST_END_SESSION)
-                {
-                    try { _onEndAssistSession?.Invoke(); } catch { }
                 }
                 else if (id == IDM_INSTALL_PROBLEM)
                 {

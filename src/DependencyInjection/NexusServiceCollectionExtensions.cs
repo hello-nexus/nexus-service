@@ -3547,39 +3547,22 @@ public static class NexusServiceCollectionExtensions
         });
 
 #if WINDOWS
-        services.AddSingleton<Nexus.Service.Helper.Domains.IAssistHelperPipeBridge>(sp =>
-            new Nexus.Service.Helper.Domains.WindowsHelperPipeBridge(
-                sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>()));
         services.AddSingleton<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>(sp =>
             new Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor(
                 sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
                 sp.GetService<Nexus.Service.Update.UpdateService>()));
         services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(sp =>
             sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>());
-        services.AddSingleton<Nexus.Service.Assist.Session.PipeNativeApprovalService>(sp =>
-            new Nexus.Service.Assist.Session.PipeNativeApprovalService(
-                sp.GetRequiredService<Nexus.Service.Helper.Domains.IAssistHelperPipeBridge>(),
-                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>()));
-        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService>(sp =>
-            sp.GetRequiredService<Nexus.Service.Assist.Session.PipeNativeApprovalService>());
-        services.AddSingleton<Nexus.Service.Assist.Session.AssistIndicatorController>(sp =>
-            new Nexus.Service.Assist.Session.AssistIndicatorController(
-                sp.GetRequiredService<Nexus.Service.Helper.Domains.IAssistHelperPipeBridge>()));
-        services.AddSingleton<Nexus.Service.Assist.Session.ISupportHostUiSink>(sp =>
-            sp.GetRequiredService<Nexus.Service.Assist.Session.AssistIndicatorController>());
 #else
-        // Mac and Linux keep fail-closed; DEV_TOOLS harness is on the Mac only.
         services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(
             Nexus.Service.Assist.Session.NullSessionEnvironmentMonitor.Instance);
+#endif
         services.AddSingleton<Nexus.Service.Assist.Session.ISupportHostUiSink>(
             Nexus.Service.Assist.Session.NullSupportHostUiSink.Instance);
-#if MACOS && DEV_TOOLS
-        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService, Nexus.Service.Assist.Dev.DevNativeApprovalService>();
-#else
-        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService>(
-            Nexus.Service.Assist.Session.FailClosedNativeApprovalService.Instance);
-#endif
-#endif
+        services.AddSingleton<Nexus.Service.Assist.Session.InAppApprovalService>();
+        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.InAppApprovalService>());
+        services.AddSingleton<Nexus.Service.Assist.Session.AssistViewingState>();
 
         services.AddSingleton<Nexus.Service.Assist.Session.AssistSessionCoordinator>(sp =>
         {
@@ -3616,8 +3599,6 @@ public static class NexusServiceCollectionExtensions
             var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
             coordinator.AttachProvenanceStore(provenance);
 #if WINDOWS
-            sp.GetRequiredService<Nexus.Service.Assist.Session.PipeNativeApprovalService>().AttachCoordinator(coordinator);
-            sp.GetRequiredService<Nexus.Service.Assist.Session.AssistIndicatorController>().AttachCoordinator(coordinator);
             sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>().AttachCoordinator(coordinator);
 #endif
 

@@ -1074,12 +1074,6 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(HelperEnvelope))]
 [JsonSerializable(typeof(HelperResult))]
 [JsonSerializable(typeof(HelperHello))]
-// Remote Assist native approval and indicator helper IPC payloads (compiled on all platforms for tests)
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AssistShowPromptPayload))]
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AssistCancelPromptPayload))]
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AssistIndicatorStatePayload))]
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AssistPromptDecisionPayload))]
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AssistEndSessionPayload))]
 #if WINDOWS
 // Helper IPC payload types live under `#if WINDOWS` so they only register
 // where the helper actually runs. Same gate as the per-domain files under

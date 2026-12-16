@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -72,6 +73,8 @@ public sealed partial class SupportHttpDispatcher
     public const int MaxConcurrentViewRequests = 32;
     public const int MaxPlaintextFrameBytes = SupportAeadChannel.MaxFramePlaintextBytes; // 262,116
     public const int MaxRequestBodyBytes = MaxPlaintextFrameBytes;
+    // Reads up to this size are gzip-compressed into one frame instead of refused.
+    public const int MaxCompressibleResponseBytes = 16 * 1024 * 1024;
     public const int MaxExportChunkRawBytes = 184_320; // 180 KiB raw -> 245,760 standard base64 chars
     public const int MaxSupportBundleBytes = 64 * 1024 * 1024; // 64 MiB
     public const int MaxDiagnosticsReportBytes = 16 * 1024 * 1024; // 16 MiB
@@ -151,9 +154,7 @@ public sealed partial class SupportHttpDispatcher
             await using var scope = _services.CreateAsyncScope();
             var ctx = BuildContext(request, pathOnly, query, principal, scope.ServiceProvider, ct);
 
-            // Capture at most MaxPlaintextFrameBytes + 1 bytes in memory so a huge handler response
-            // cannot force unbounded allocation before being rejected as response_too_large.
-            using var responseBody = new BoundedMemoryStream(MaxPlaintextFrameBytes);
+            using var responseBody = new BoundedMemoryStream(MaxCompressibleResponseBytes);
             ctx.Response.Body = responseBody;
 
             try
@@ -189,6 +190,11 @@ public sealed partial class SupportHttpDispatcher
 
             var response = BuildResponse(request.Id, ctx, responseBody.ToArray());
             var serialized = AssistControlMessages.SerializeRelayHttpResponse(response);
+            if (serialized.Length > MaxPlaintextFrameBytes)
+            {
+                response = CompressResponse(response);
+                serialized = AssistControlMessages.SerializeRelayHttpResponse(response);
+            }
             if (serialized.Length > MaxPlaintextFrameBytes)
             {
                 return BuildBoundedRejection(
@@ -646,6 +652,23 @@ public sealed partial class SupportHttpDispatcher
         };
     }
 
+    private static RelayHttpResponse CompressResponse(RelayHttpResponse response)
+    {
+        var raw = response.Base64 ? Convert.FromBase64String(response.Body) : Encoding.UTF8.GetBytes(response.Body);
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+            gz.Write(raw, 0, raw.Length);
+        return new RelayHttpResponse
+        {
+            Id = response.Id,
+            Status = response.Status,
+            Body = Convert.ToBase64String(ms.GetBuffer(), 0, (int)ms.Length),
+            ContentType = response.ContentType,
+            Base64 = true,
+            Gzip = true,
+        };
+    }
+
     /// <summary>
     /// Redacts support-sensitive PII/secret patterns from text/JSON responses per PLAN Section 5 item 4:
     /// Windows product keys, email addresses, Windows/Unix user home paths, and non-loopback IPv4 addresses.
@@ -655,7 +678,8 @@ public sealed partial class SupportHttpDispatcher
         if (string.IsNullOrEmpty(text))
             return text;
 
-        var result = WindowsProductKeyRegex().Replace(text, "[REDACTED_PRODUCT_KEY]");
+        var result = SecretJsonFieldRegex().Replace(text, "$1\"[REDACTED]\"");
+        result = WindowsProductKeyRegex().Replace(result, "[REDACTED_PRODUCT_KEY]");
         result = EmailRegex().Replace(result, "[REDACTED_EMAIL]");
         result = WindowsUserPathRegex().Replace(result, "$1[REDACTED_USER]");
         result = UnixUserPathRegex().Replace(result, "$1[REDACTED_USER]");
@@ -726,6 +750,9 @@ public sealed partial class SupportHttpDispatcher
 
     [GeneratedRegex(@"\b[BCDFGHJKMPQRTVWXY2346789]{5}-[BCDFGHJKMPQRTVWXY2346789]{5}-[BCDFGHJKMPQRTVWXY2346789]{5}-[BCDFGHJKMPQRTVWXY2346789]{5}-[BCDFGHJKMPQRTVWXY2346789]{5}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WindowsProductKeyRegex();
+
+    [GeneratedRegex(@"(""[A-Za-z0-9_]*(?:[Tt]oken|[Ss]ecret|[Pp]assword|[Pp]asswd|[Aa]pi[_]?[Kk]ey|[Cc]redential|[Cc]ookie)[A-Za-z0-9_]*""\s*:\s*)""(?:[^""\\]|\\.)*""", RegexOptions.CultureInvariant)]
+    private static partial Regex SecretJsonFieldRegex();
 
     [GeneratedRegex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.CultureInvariant)]
     private static partial Regex EmailRegex();
