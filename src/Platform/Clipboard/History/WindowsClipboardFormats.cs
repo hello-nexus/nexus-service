@@ -43,7 +43,7 @@ internal static class WindowsClipboardFormats
         var bitCount = BinaryPrimitives.ReadInt16LittleEndian(dib[14..]);
         var compression = BinaryPrimitives.ReadInt32LittleEndian(dib[16..]);
         var clrUsed = BinaryPrimitives.ReadInt32LittleEndian(dib[32..]);
-        if (headerSize < 40 || w <= 0 || rawHeight == 0 || rawHeight == int.MinValue || (bitCount != 24 && bitCount != 32))
+        if (headerSize < 40 || clrUsed < 0 || w <= 0 || rawHeight == 0 || rawHeight == int.MinValue || (bitCount != 24 && bitCount != 32))
         {
             return false;
         }
