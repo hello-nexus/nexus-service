@@ -216,6 +216,9 @@ public static class LightingDevicesCatalog
         "NollieController",           // Nollie ARGB channel controllers + Prism8
     };
 
+    internal static readonly SupportedDeviceDto EdgeHubAdvRow =
+        Native("Lian Li", "EDGE Hub ADV", "controller", "0x39B0", "0x0101", screen: false, rgb: false, sensors: true);
+
     /// <summary>
     /// Devices Nexus drives natively, curated so they carry the correct model,
     /// category, and VID/PID independent of how the OpenRGB fork happens to register
@@ -224,9 +227,6 @@ public static class LightingDevicesCatalog
     /// VID:PID); a native lighting/cooling driver adds its rows here so the device
     /// shows in the Supported Devices UI.
     /// </summary>
-    internal static readonly SupportedDeviceDto EdgeHubAdvRow =
-        Native("Lian Li", "EDGE Hub ADV", "controller", "0x39B0", "0x0101", screen: false, rgb: false, sensors: true);
-
     private static readonly IReadOnlyList<SupportedDeviceDto> FirstPartyDevices = new List<SupportedDeviceDto>
     {
         // HYTE - PIDs from src/Peripherals/Hyte/*. Q60/Q80 are LCD-screen AIOs.

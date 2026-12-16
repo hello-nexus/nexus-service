@@ -45,6 +45,7 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
     private readonly byte[] _pollReport = LianLiEdgeHubAdvProtocol.BuildHidOutputReport();
     private readonly byte[] _readBuffer = new byte[LianLiEdgeHubAdvProtocol.WindowsReportLength];
 
+    private readonly object _handleLock = new();
     private IHidDevice? _device;
     private Snapshot? _snapshot;
     private int _ioFailures;
@@ -196,12 +197,21 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        IHidDevice? dev;
+        lock (_handleLock)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            dev = Interlocked.Exchange(ref _device, null);
         }
-        _disposed = true;
-        CloseHandle();
+        if (dev is not null)
+        {
+            try { dev.Dispose(); }
+            catch { /* teardown */ }
+        }
         Volatile.Write(ref _snapshot, null);
     }
 
@@ -240,11 +250,19 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
                 return false;
             }
 
-            // Write handle before re-checking _disposed so a racing Dispose cannot miss and leak it.
-            Volatile.Write(ref _device, opened);
-            if (_disposed)
+            bool disposeImmediately;
+            lock (_handleLock)
             {
-                CloseHandle();
+                disposeImmediately = _disposed;
+                if (!disposeImmediately)
+                {
+                    Volatile.Write(ref _device, opened);
+                }
+            }
+            if (disposeImmediately)
+            {
+                try { opened.Dispose(); }
+                catch { /* teardown */ }
                 return false;
             }
 

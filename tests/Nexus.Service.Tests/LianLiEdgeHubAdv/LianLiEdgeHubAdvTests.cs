@@ -14,6 +14,7 @@ using Xunit;
 
 namespace Nexus.Service.Tests.LianLiEdgeHubAdv;
 
+[Collection("ExperimentalUnlock")]
 public class LianLiEdgeHubAdvTests
 {
     private static byte[] FromHex(string hex)
