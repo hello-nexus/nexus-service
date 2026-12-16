@@ -154,6 +154,7 @@ public class LightingDevicesCatalogTests
     [InlineData("Lian Li", "HydroShift II OLED Curved", "0x1CBE", "0xA068")]
     [InlineData("Lian Li", "Strimer Wireless", "-", "-")]
     [InlineData("Lian Li", "LANCOOL 217 INF", "-", "-")]
+    [InlineData("Asiahorse", "Umbra V1", "0x1A86", "0xFE05")]
     [InlineData("Asiahorse", "Umbra V2", "0x1A86", "0xFE04")]
     [InlineData("Tryx", "Panorama", "0x391A", "0x1011")]
     [InlineData("Aftershock", "Glacier Matrix 360", "0x38C1", "0x0026")]
@@ -170,6 +171,7 @@ public class LightingDevicesCatalogTests
     // DDC-only panels: EDID identity, no USB function, so no VID/PID.
     [InlineData("HYTE", "Y70 Touch GW", "-", "-")]
     [InlineData("HYTE", "Y70 Ina Touch", "-", "-")]
+    [InlineData("ASUS", "ROG STRIX LC III LCD", "0x0B05", "0x1B4F")]
     [InlineData("iBUYPOWER", "MiniHub", "0x3402", "0x0900")]
     public void Catalog_ListsNativelyDrivenFirstPartyDevices(string vendor, string model, string vid, string pid)
     {
@@ -180,6 +182,19 @@ public class LightingDevicesCatalogTests
         Assert.Equal("nexus", device!.Source);
         Assert.Equal(vid, device.VendorId);
         Assert.Equal(pid, device.ProductId);
+    }
+
+    [Theory]
+    [InlineData("Umbra V1", "0xFE05")]
+    [InlineData("Umbra V2", "0xFE04")]
+    public void Catalog_ListsBothAsiahorseUmbraModelsAsFanControllers(string model, string pid)
+    {
+        var device = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.Source == "nexus" && d.Vendor == "Asiahorse" && d.VendorId == "0x1A86" && d.ProductId == pid);
+
+        Assert.Equal(model, device.Model);
+        Assert.Equal("fan", device.Category);
     }
 
     [Theory]

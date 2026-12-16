@@ -112,7 +112,7 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
             // Read before the device blocks: GetConflicts forces the watcher's first
             // scan, whose own line would otherwise land inside another section.
             var installed = _conflictInstalls.InstalledAppIds();
-            var running = _conflicts.GetConflicts();
+            var running = _conflicts.GetAllRunning();
             Emit($"conflicts ({installed.Count} installed, {running.Count} running):");
             foreach (var def in ConflictAppCatalog.All)
             {

@@ -28,6 +28,12 @@ public interface IConflictDetector
     /// <summary>Every competing app currently running that matters under the current pillars, for callers that report the set rather than test one id.</summary>
     IReadOnlyList<DetectedConflict> GetConflicts();
 
+    /// <summary>Every catalog app currently running, before pillar and device-presence filters, for diagnostics and exit detection.</summary>
+    IReadOnlyList<DetectedConflict> GetAllRunning();
+
+    /// <summary>Whether an automatic end path may terminate <paramref name="def"/> right now (always true for non-handler-gated apps; for dedicated-device apps, requires a connected device with Nexus Control on).</summary>
+    bool CanAutoEnd(ConflictAppDefinition def);
+
     /// <summary>Ids of every catalog app running at the last scan, before the pillar filter; a consumer tracking launches uses it to tell an app that was running all along from one that just started.</summary>
     IReadOnlyCollection<string> RunningIds => GetConflicts().Select(c => c.Id).ToArray();
 
@@ -55,6 +61,7 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     private readonly FeatureGates _gates;
     private readonly Func<string, bool>? _displayInUse;
     private readonly Func<string, bool>? _handlerInUse;
+    private readonly Func<string, bool>? _handlerPresent;
     private readonly Func<Dictionary<string, List<(int Pid, string? Path)>>>? _processIndex;
     private readonly ConflictSignerGate _signerGate;
     private readonly Func<WindowsDynamicLightingState> _dynamicLighting;
@@ -105,8 +112,14 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     private readonly object _scanLock = new();
     private long _lastScanTicks = long.MinValue / 2;
 
-    public ConflictWatcher(MultiplexHub hub, OpenRgbProcessManager? openRgb = null, FeatureGates? gates = null, Func<string, bool>? displayInUse = null, Func<string, bool>? handlerInUse = null)
-        : this(hub, openRgb, gates, displayInUse, null, handlerInUse)
+    public ConflictWatcher(
+        MultiplexHub hub,
+        OpenRgbProcessManager? openRgb = null,
+        FeatureGates? gates = null,
+        Func<string, bool>? displayInUse = null,
+        Func<string, bool>? handlerInUse = null,
+        Func<string, bool>? handlerPresent = null)
+        : this(hub, openRgb, gates, displayInUse, null, handlerInUse, null, null, handlerPresent)
     {
     }
 
@@ -118,13 +131,15 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         Func<Dictionary<string, List<(int Pid, string? Path)>>>? processIndex,
         Func<string, bool>? handlerInUse = null,
         ConflictSignerGate? signerGate = null,
-        Func<WindowsDynamicLightingState>? dynamicLighting = null)
+        Func<WindowsDynamicLightingState>? dynamicLighting = null,
+        Func<string, bool>? handlerPresent = null)
     {
         // An injected process index means a test is driving the scan, which must not read the host's registry.
         _dynamicLighting = dynamicLighting
             ?? (processIndex is null && WindowsDynamicLighting.IsSupported() ? ReadDynamicLighting : () => new WindowsDynamicLightingState());
         _signerGate = signerGate ?? ConflictSignerGate.Default;
         _handlerInUse = handlerInUse;
+        _handlerPresent = handlerPresent;
         _hub = hub;
         _openRgb = openRgb;
         _gates = gates ?? FeatureGates.AllEnabled;
@@ -138,6 +153,24 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     {
         EnsureFresh();
         return Filtered();
+    }
+
+    /// <summary>Unfiltered running catalog apps, for diagnostics and exit recovery.</summary>
+    public IReadOnlyList<DetectedConflict> GetAllRunning()
+    {
+        EnsureFresh();
+        return _all;
+    }
+
+    /// <summary>Whether an automatic end path may terminate <paramref name="def"/> right now.</summary>
+    public bool CanAutoEnd(ConflictAppDefinition def)
+    {
+        if (def.Handlers.Length == 0) return true;
+        lock (_filterLock)
+        {
+            var handlers = HandlerSnapshot();
+            return ConflictAppCatalog.CanAutoEnd(def, h => handlers.TryGetValue("h:" + h, out var inUse) && inUse);
+        }
     }
 
     /// <summary>Unfiltered, like <see cref="IsAppRunning"/>.</summary>
@@ -156,8 +189,9 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     /// <summary>How long the display- and handler-in-use answers are reused, since each can cost a USB enumeration. Tests set 0.</summary>
     internal long HandlerCacheMs { get; set; } = 2000;
 
-    private static readonly string[] DisplayHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.DisplayHandlers).Distinct().ToArray();
-    private static readonly string[] AlsoHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.AlsoHandlers).Distinct().ToArray();
+    private static readonly string[] DisplayHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.DisplayHandlers).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    private static readonly string[] HandlerIds = ConflictAppCatalog.All.SelectMany(a => a.Handlers.Concat(a.AlsoHandlers)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    private static readonly string[] PresentHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.Handlers).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     private readonly object _filterLock = new();
     private Dictionary<string, bool> _handlerCache = new();
     private long _handlerCacheAt = long.MinValue / 2;
@@ -171,9 +205,14 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         {
             snapshot["d:" + id] = _displayInUse?.Invoke(id) == true;
         }
-        foreach (var id in AlsoHandlerIds)
+        foreach (var id in HandlerIds)
         {
             snapshot["h:" + id] = _handlerInUse?.Invoke(id) == true;
+        }
+        var presentProbe = _handlerPresent ?? _handlerInUse;
+        foreach (var id in PresentHandlerIds)
+        {
+            snapshot["p:" + id] = presentProbe?.Invoke(id) == true;
         }
         _handlerCache = snapshot;
         _handlerCacheAt = now;
@@ -186,17 +225,17 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         {
             var lighting = _gates.Lighting;
             var cooling = _gates.Cooling;
-            // Handler state only matters while a pillar is off; with both on nothing is filtered.
-            var handlers = lighting && cooling ? null : HandlerSnapshot();
             var all = _all;
+            // Lazily snapshotted so USB enumeration only runs when a running app actually checks handler state.
+            Dictionary<string, bool>? handlers = null;
+            bool DisplayInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("d:" + h, out var inUse) && inUse;
+            bool HandlerInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("h:" + h, out var inUse) && inUse;
+            bool HandlerPresent(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("p:" + h, out var present) && present;
             var kept = new List<DetectedConflict>(all.Count);
             foreach (var d in all)
             {
                 if (FindById(d.Id) is { } def
-                    && ConflictAppCatalog.Competes(
-                        def, lighting, cooling,
-                        h => handlers is not null && handlers.TryGetValue("d:" + h, out var inUse) && inUse,
-                        h => handlers is not null && handlers.TryGetValue("h:" + h, out var inUse) && inUse))
+                    && ConflictAppCatalog.Competes(def, lighting, cooling, DisplayInUse, HandlerInUse, HandlerPresent))
                 {
                     kept.Add(d);
                 }

@@ -797,6 +797,7 @@ app.MapMediaLibraryEndpoints();
 app.MapPanelBgEndpoints();
 app.MapGalleryEndpoints();
 app.MapTransferEndpoints();
+app.MapClipboardHistoryEndpoints();
 app.MapProfileEndpoints();
 app.MapLoadProblemEndpoints();
 app.MapDashboardPresetEndpoints();
@@ -1128,13 +1129,7 @@ static void FastServiceShutdown(WebApplication app)
                 var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
                 if (rgb is not null)
                 {
-                    // What is left of the teardown cap, less the kill tail of a missed deadline; too little left
-                    // for a graceful stop means a plain kill, so the cap holds.
-                    var cap = osShutdown
-                        ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
-                        : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
-                    var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
-                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: deadline is not null && Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
+                    await rgb.StopDaemonForShutdownAsync(osShutdown, sw.Elapsed).ConfigureAwait(false);
                 }
             }
             catch { }
@@ -1323,12 +1318,12 @@ static void OpenInAppMode(string url)
             };
             psi.ArgumentList.Add($"--app={url}");
             psi.ArgumentList.Add($"--user-data-dir={dataDir}");
-            System.Diagnostics.Process.Start(psi);
+            Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             return;
         }
 
         // Fallback: open in default browser
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = url,
             UseShellExecute = true,

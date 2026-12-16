@@ -1,9 +1,13 @@
 using System;
+using System.Linq;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Auth;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Peripherals.LogitechAudio;
+using Nexus.Service.Persistence;
+using Nexus.Service.Profiles;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Routes;
@@ -38,6 +42,55 @@ public static partial class DevicesRoutes
 
         app.MapDelete("/devices/logitech-speaker/presets/{name}", (string name, IServiceProvider sp) =>
             SpeakerChange(sp, s => s.DeletePreset(name)));
+
+        app.MapGet("/devices/logitech-speaker/presets/{name}/export", (string name, IServiceProvider sp) =>
+        {
+            if (Speaker(sp) is not { } speaker)
+            {
+                return SpeakerError("no Logitech speaker support on this platform", StatusCodes.Status404NotFound);
+            }
+            var preset = speaker.GetState().Presets.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (preset is null)
+            {
+                return SpeakerError("no such speaker or preset", StatusCodes.Status404NotFound);
+            }
+            var payload = new LogitechEqPreset { Name = preset.Name, Bands = new System.Collections.Generic.List<float>(preset.Bands) };
+            var bytes = PresetPackage.WriteSpeakerEq(payload);
+            var fileName = PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/devices/logitech-speaker/presets/import", async (HttpContext ctx, IServiceProvider sp) =>
+        {
+            if (Speaker(sp) is not { } speaker)
+            {
+                return SpeakerError("no Logitech speaker support on this platform", StatusCodes.Status404NotFound);
+            }
+            using var body = await PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+            {
+                return SpeakerError(PresetPackageError.InvalidFile, StatusCodes.Status400BadRequest);
+            }
+            var read = PresetPackage.Read(body, PresetPackageKind.LogitechSpeaker);
+            if (!read.Ok)
+            {
+                return SpeakerError(read.ErrorCode!, StatusCodes.Status400BadRequest);
+            }
+            var eq = read.Manifest!.SpeakerEq!;
+            if (eq.Bands.Count != LogitechSpeakerProtocol.BandCount)
+            {
+                return SpeakerError(PresetPackageError.InvalidFile, StatusCodes.Status400BadRequest);
+            }
+            var state = speaker.GetState();
+            var uniqueName = PresetPackage.DedupeName(read.Manifest.Name, state.Presets.Select(p => p.Name), maxLength: 20);
+            var saved = speaker.SavePreset(uniqueName, eq.Bands);
+            if (!saved.Ok)
+            {
+                return Failure(saved.Status);
+            }
+            speaker.SetEq(true, null, uniqueName);
+            return Results.Json(speaker.GetState(), AppJsonContext.Default.LogitechSpeakerStateDto);
+        }).LocalhostOnly();
 
         app.MapPost("/devices/logitech-speaker/test", (LogitechSpeakerTestRequest body, IServiceProvider sp) =>
         {

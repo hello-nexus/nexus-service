@@ -66,6 +66,21 @@ public sealed class PanelDeviceRegistry
             || string.Equals(recordFamily, family, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Single-instance pool match: same canonical surface, or any single-instance Kraken-family pair (0x300E moved
+    /// from legacy round to square, and a round Kraken report may also reuse a square Kraken record).
+    /// </summary>
+    internal static bool SameSurfacePool(PanelDeviceCapabilities? record, PanelDeviceCapabilities? incoming)
+    {
+        if (string.Equals(PanelSurfaces.Canonical(record?.Surface), PanelSurfaces.Canonical(incoming?.Surface), StringComparison.Ordinal))
+        {
+            return true;
+        }
+        return string.Equals(incoming?.Family, KrakenHub.DeviceId, StringComparison.Ordinal)
+            && string.Equals(ReuseFamily(record), KrakenHub.DeviceId, StringComparison.Ordinal)
+            && PanelSurfaces.IsSingleInstance(record?.Surface);
+    }
+
     /// <param name="canReuse">Narrows which record a single-instance surface may reuse; null allows any.</param>
     public PanelDeviceRecord Allocate(string? displayName, PanelDeviceCapabilities? capabilities, Func<PanelDeviceRecord, bool>? canReuse = null)
     {
@@ -86,7 +101,7 @@ public sealed class PanelDeviceRegistry
             {
                 var existing = s.PanelDevices.Values
                     .Where(d => string.IsNullOrEmpty(d.DisplayId)
-                        && string.Equals(PanelSurfaces.Canonical(d.Capabilities?.Surface), PanelSurfaces.Canonical(surface), StringComparison.Ordinal)
+                        && SameSurfacePool(d.Capabilities, capabilities)
                         && CanShareRecord(d.Capabilities, capabilities?.Family)
                         && (canReuse is null || canReuse(d)))
                     .OrderByDescending(d => d.LastSeenAt)
@@ -847,6 +862,8 @@ public sealed class PanelDeviceRegistry
                 record.WidgetLabels = patch.WidgetLabels.Value;
             if (patch.WidgetPadding.HasValue)
                 record.WidgetPadding = patch.WidgetPadding.Value;
+            if (patch.FitToSpace.HasValue)
+                record.FitToSpace = patch.FitToSpace.Value;
             if (patch.TextColorMode is not null)
                 record.TextColorMode = patch.TextColorMode;
             if (patch.TextColor is not null)
@@ -987,6 +1004,7 @@ public sealed class PanelDeviceRegistry
             record.WidgetOpacity = null;
             record.WidgetLabels = null;
             record.WidgetPadding = null;
+            record.FitToSpace = null;
             record.TextColorMode = null;
             record.TextColor = null;
             record.Font = null;
@@ -1155,6 +1173,63 @@ public sealed class PanelDeviceRegistry
             record.ActivePresetId = target.Id;
             result = PanelPresets.ToResponse(record);
         });
+        return result;
+    }
+
+    /// <summary>Returns a deep copy of <paramref name="presetId"/> for export (capturing live edits when it is active), plus the panel's surface.</summary>
+    public PanelPreset? GetPresetForExport(string id, string presetId, out string? surface)
+    {
+        var record = _store.Load().PanelDevices.GetValueOrDefault(id);
+        surface = record?.Capabilities?.Surface;
+        var preset = record?.Presets?.Find(p => p.Id == presetId);
+        if (record is null || preset is null)
+        {
+            return null;
+        }
+        var snapshot = new PanelPreset { Id = preset.Id, Name = preset.Name };
+        if (record.ActivePresetId == presetId)
+        {
+            PanelPresets.Copy(record, snapshot);
+            PanelPresets.Stamp(record, snapshot);
+        }
+        else
+        {
+            PanelPresets.Copy(preset, snapshot);
+        }
+        return snapshot;
+    }
+
+    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list.</summary>
+    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped)
+    {
+        PanelPresetsResponse? result = null;
+        var hitCap = false;
+        _store.Update(s =>
+        {
+            if (!s.PanelDevices.TryGetValue(id, out var record))
+            {
+                return;
+            }
+            record.Presets ??= new List<PanelPreset>();
+            if (record.Presets.Count >= PanelPresets.Cap)
+            {
+                hitCap = true;
+                return;
+            }
+            PanelPresets.CaptureActive(record);
+            var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                name,
+                record.Presets.Select(p => p.Name),
+                maxLength: 20);
+            var created = new PanelPreset { Id = Guid.NewGuid().ToString("n"), Name = uniqueName };
+            PanelPresets.Copy(imported, created);
+            created.Apps = null;
+            record.Presets.Add(created);
+            PanelPresets.Copy(created, record, toLive: true);
+            record.ActivePresetId = created.Id;
+            result = PanelPresets.ToResponse(record);
+        });
+        capped = hitCap;
         return result;
     }
 
@@ -1370,6 +1445,7 @@ public sealed class PanelDeviceRegistry
             WidgetOpacity = r.WidgetOpacity,
             WidgetLabels = r.WidgetLabels,
             WidgetPadding = r.WidgetPadding,
+            FitToSpace = r.FitToSpace,
             TextColorMode = r.TextColorMode,
             TextColor = r.TextColor,
             Font = r.Font,

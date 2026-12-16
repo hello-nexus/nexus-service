@@ -585,6 +585,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferItemsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferClipboardBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferReceivedFrame))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardHistoryPayload))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardPausedBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardHistoryError))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaPlayResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaPlayBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaCurrentResponse))]
@@ -795,6 +798,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(FirmwareVersionResponse))]
 [JsonSerializable(typeof(GetCnvsSettingsResponse))]
 [JsonSerializable(typeof(SetCnvsSettingsBody))]
+[JsonSerializable(typeof(DeviceSettingWriteRequest))]
 [JsonSerializable(typeof(UpdateBody))]
 [JsonSerializable(typeof(CheckForUpdateResponse))]
 [JsonSerializable(typeof(UpdateResponse))]
@@ -817,6 +821,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(OpenRgbManualDevicesResponse))]
 [JsonSerializable(typeof(OpenRgbZonesResponse))]
 [JsonSerializable(typeof(SetOpenRgbZoneSizeBody))]
+[JsonSerializable(typeof(DpiStagesResponse))]
+[JsonSerializable(typeof(SetDpiStagesBody))]
 [JsonSerializable(typeof(AddQmkDeviceBody))]
 [JsonSerializable(typeof(AddE131DeviceBody))]
 [JsonSerializable(typeof(RemoveManualDeviceBody))]
@@ -997,9 +1003,12 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(SetAudioDeviceOrderBody))]
 [JsonSerializable(typeof(SetAudioSpatialBody))]
 [JsonSerializable(typeof(PlayAudioBody))]
+[JsonSerializable(typeof(Nexus.Service.Soundpad.SoundpadListResult))]
+[JsonSerializable(typeof(Nexus.Service.Soundpad.SoundpadPlayBody))]
 // Per-app volume mixer
 [JsonSerializable(typeof(AudioSessionDto))]
 [JsonSerializable(typeof(List<AudioSessionDto>))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSnapshotPayload))]
 [JsonSerializable(typeof(AudioMixerState))]
 [JsonSerializable(typeof(AudioMixerFrame))]
 [JsonSerializable(typeof(AudioMixerLevelDto))]
@@ -1109,6 +1118,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ConflictEndPayload))]
 // Clipboard
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardSetTextPayload))]
+// Soundpad remote control
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.SoundpadRcRequest))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.SoundpadRcReply))]
 // Screen-time
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ScreenTimeSessionPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ScreenTimeFocusPayload))]
@@ -1172,7 +1184,6 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OpenFilePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.FocusWindowPayload))]
 // Per-app audio mixer (Core Audio session walk runs in the user-session helper)
-[JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSnapshotPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerStreamPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioMixerSetPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.AudioDeviceDefaultPayload))]
@@ -1185,6 +1196,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
 // UI language push to the user-session helper
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.UiLanguagePayload))]
+// Clipboard history RPC to the user-session helper
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardHistoryRequest))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardHistoryRpcResult))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)
@@ -1353,6 +1367,8 @@ namespace Nexus.Service.Serialization;
 // Fleet events (install / specs / opt_out / opt_in) posted to nexus-api.
 [JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventPayload))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventSpecs))]
+[JsonSerializable(typeof(Nexus.Service.Telemetry.FleetEventOpenRgbController))]
+[JsonSerializable(typeof(System.Collections.Generic.List<Nexus.Service.Telemetry.FleetEventOpenRgbController>))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ErrorReportPayload))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ErrorReportItem))]
 [JsonSerializable(typeof(Nexus.Service.Telemetry.ClientErrorsBody))]

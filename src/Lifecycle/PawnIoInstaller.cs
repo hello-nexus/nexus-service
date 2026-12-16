@@ -274,7 +274,7 @@ public static class PawnIoInstaller
         Process? proc;
         try
         {
-            proc = Process.Start(psi);
+            proc = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {

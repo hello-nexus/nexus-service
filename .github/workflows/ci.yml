@@ -21,6 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The dashboard route-collision test reads the page list from nexus-web; a dot folder stays out of the SDK globs.
+      - uses: actions/checkout@v5
+        with:
+          repository: hello-nexus/nexus-web
+          path: .nexus-web
+          sparse-checkout: src/app/dashboardRoutes.json
+          sparse-checkout-cone-mode: false
+
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
@@ -35,6 +43,8 @@ jobs:
       # passes on a re-run; the hang timeout bounds a wedged attempt. The
       # runner is single-tenant, so sweeping every testhost is safe here.
       - name: tests
+        env:
+          NEXUS_WEB_DIR: ${{ github.workspace }}/.nexus-web
         run: |
           set +e
           for attempt in 1 2 3; do

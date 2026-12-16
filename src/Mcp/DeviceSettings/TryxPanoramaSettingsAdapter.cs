@@ -27,14 +27,18 @@ public sealed class TryxHubSettingsPort : ITryxSettingsPort
 {
     private readonly TryxPanoramaHub _hub;
     private readonly IConfigStore _store;
+    private readonly Nexus.Service.Devices.DeviceControlGate _gate;
 
-    public TryxHubSettingsPort(TryxPanoramaHub hub, IConfigStore store)
+    public TryxHubSettingsPort(TryxPanoramaHub hub, IConfigStore store, Nexus.Service.Devices.DeviceControlGate gate)
     {
         _hub = hub;
         _store = store;
+        _gate = gate;
     }
 
-    public bool Connected => _hub.IsConnected;
+    // The panel drops and re-enumerates its USB link on its own, and every write reopens it, so a panel between
+    // links is still listed. Only a read of state: listing settings never opens the port.
+    public bool Connected => _hub.IsConnected || (_gate.IsEnabled("tryx") && _hub.PanelPresent);
     public int Brightness => _hub.State.Brightness;
     public bool ScreenEnabled => _hub.State.ScreenEnabled;
     public int Rotation => _hub.State.Rotation;

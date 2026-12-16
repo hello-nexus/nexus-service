@@ -68,10 +68,13 @@ public sealed class ConflictLaunchNotifier : BackgroundService
         // Inside the kill window the startup shutdown ends the app and says so in its own notice.
         var killWindow = _startupShutdown?.InLaunchKillWindow == true;
         var windowOpen = _startupShutdown?.LaunchWindowOpen == true;
-        bool Silent(DetectedConflict app) =>
-            killWindow
-            || (windowOpen && ConflictWatcher.FindById(app.Id)?.AlwaysEnded == true)
-            || ui.ConflictAutoKillExclusions.Exists(id => string.Equals(id, app.Id, StringComparison.OrdinalIgnoreCase));
+        bool Silent(DetectedConflict app)
+        {
+            var def = ConflictWatcher.FindById(app.Id);
+            return (killWindow && (def is null || _detector.CanAutoEnd(def)))
+                || (windowOpen && def?.AlwaysEnded == true)
+                || ui.ConflictAutoKillExclusions.Exists(id => string.Equals(id, app.Id, StringComparison.OrdinalIgnoreCase));
+        }
 
         foreach (var app in _tracker.Observe(running, nowMs, Silent))
         {

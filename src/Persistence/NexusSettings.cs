@@ -120,6 +120,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// <summary>Folder where phone→PC transfers land. Empty means auto-resolve (interactive user's Downloads/Nexus, falling back to CommonApplicationData/Nexus/inbox - see <see cref="Nexus.Service.Transfer.TransferInbox"/>). NOT profile-scoped.</summary>
     public string TransferInboxPath { get; set; } = "";
 
+    /// <summary>Clipboard history capture is paused. Only this flag persists; the history itself is memory-only. Whole-PC, not profile-scoped.</summary>
+    public bool ClipboardHistoryPaused { get; set; }
+
     /// <summary>Profile id designated as the source for any category currently in <c>SharedCategories</c>. When a category is shared, switching profiles still loads its values from this profile, and edits to that category save back here. NOT profile-scoped: this routing decision is workstation-level and survives profile switches. Null means no Primary; shared categories then fall back to the active profile.</summary>
     public string? PrimaryProfileId { get; set; }
 
@@ -165,8 +168,8 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// NOT profile-scoped: workstation-level.</summary>
     public bool DisableGpuMonitoring { get; set; }
 
-    /// <summary>False stops LHM from reading DIMM SPD temperatures, independent of the memory device's Nexus Control toggle. Applies live. NOT profile-scoped: workstation-level.</summary>
-    public bool ReadRamTemperatures { get; set; } = true;
+    /// <summary>False stops LHM from reading DIMM SPD temperatures, independent of the memory device's Nexus Control toggle. Defaults off on new installs (migrated to true for pre-existing settings files that lack the key). Applies live. NOT profile-scoped: workstation-level.</summary>
+    public bool ReadRamTemperatures { get; set; }
 
     /// <summary>False stops LHM from opening matching STM32 serial ports to probe for a WireView Pro II. Applies live. NOT profile-scoped: workstation-level.</summary>
     public bool PowerMonitorsEnabled { get; set; } = true;
@@ -400,6 +403,12 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     /// <summary>Hash of the specs summary last delivered to nexus-api; a changed hash triggers a re-send.</summary>
     public string FleetSpecsHash { get; set; } = "";
 
+    /// <summary>Hash of (version, detected OpenRGB controllers) last delivered to nexus-api; a changed hash triggers a re-send once the daily rate limit allows.</summary>
+    public string FleetOpenRgbHash { get; set; } = "";
+
+    /// <summary>Round-trip UTC timestamp of the last specs send that included OpenRGB controllers; bounds OpenRGB controller updates to at most once per 24 hours per install.</summary>
+    public string FleetOpenRgbSentAt { get; set; } = "";
+
     /// <summary>Hash of the profile signature last sent as the nexus-api profile event; persisted so a restart does not resend an unchanged profile.</summary>
     public string ProfileSignature { get; set; } = "";
 
@@ -561,7 +570,11 @@ public sealed class AudioMixerSettings : System.Text.Json.Serialization.IJsonOnD
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+        Levels?.Remove(Nexus.Service.Models.Activity.AudioMixerIds.SystemSounds);
+    }
 
     /// <summary>Re-apply a remembered level when that app next opens a session.
     /// On by default: Windows resets app levels on relaunch and reboot, which is
@@ -1065,6 +1078,9 @@ public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDes
     /// login screen comes up lit.
     /// </summary>
     public bool LockBlackout { get; set; } = InstallDefaults.Lighting.LockBlackout;
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards whose saved lighting zone keys were remapped once after the phantom JAF zone was removed. Travels with profiles so an older profile remaps once on load.</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
 }
 
 /// <summary>
@@ -1831,6 +1847,9 @@ public sealed class TryxSettings
     /// <summary>Last-selected preset id or custom filename, re-applied on connect.</summary>
     public string CurrentMedia { get; set; } = "";
     public bool CurrentMediaIsCustom { get; set; }
+    /// <summary>The built-in preset and the custom clip most recently on screen, whichever path put them there; the Deck source key returns to them.</summary>
+    public string LastPresetMedia { get; set; } = "";
+    public string LastCustomMedia { get; set; } = "";
     public int Brightness { get; set; } = 100;
     /// <summary>Clockwise degrees (0, 90, 180, 270) the overlay layout and new uploads are turned for a screen mounted rotated.</summary>
     public int ScreenRotation { get; set; }
@@ -1983,7 +2002,20 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+        OpenRgbMouseDpiStages ??= new();
+        foreach (var key in new List<string>(OpenRgbMouseDpiStages.Keys))
+        {
+            var list = OpenRgbMouseDpiStages[key];
+            list?.RemoveAll(e => e is null || !Nexus.Service.Lighting.Rgb.DpiStage.TryParseColor(e.Color, out _, out _, out _));
+            if (list is null || list.Count == 0)
+            {
+                OpenRgbMouseDpiStages.Remove(key);
+            }
+        }
+    }
 
     /// <summary>
     /// Hidden, no UI. Pacing of the Glacial LCD picture upload as a percent of the gaps copied
@@ -2164,6 +2196,28 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>Devices OpenRGB cannot auto-detect and only finds through a user registration in its own config; written into the daemon's OpenRGB.json at launch.</summary>
     public OpenRgbManualDevices OpenRgbManualDevices { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards already settled for the JAF-removal migration (stops per-refresh scanning on new-layout installs too).</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards that actually upgraded from the old layout, used so older saved profiles without a trailing zone key still remap once on load.</summary>
+    public List<string> Msi761JafRemovedRemapped { get; set; } = new();
+
+    /// <summary>
+    /// User DPI stages per OpenRGB device stable id, for mice that refuse the stage properties so the stages live here.
+    /// Absence of a key means the daemon-reported default stages apply.
+    /// </summary>
+    public Dictionary<string, List<MouseDpiStageEntry>> OpenRgbMouseDpiStages { get; set; } = new();
+}
+
+/// <summary>One stored DPI stage: the DPI and the <c>#rrggbb</c> color of the DPI indicator dots.</summary>
+public sealed class MouseDpiStageEntry
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int Dpi { get; set; }
+    public string Color { get; set; } = "#00ffff";
 }
 
 /// <summary>
@@ -3277,6 +3331,8 @@ public sealed class AsiahorseUmbraSettings
     public Dictionary<string, UmbraEffectGroupSettings> Async { get; set; } = new();
     /// <summary>True lets the fans follow the motherboard PWM header, which withholds the cooling channel.</summary>
     public bool FanSyncMb { get; set; }
+    /// <summary>True on an install upgraded from a build without V1 fan control: the first V1 connect turns FanSyncMb on so its fans stay on the motherboard header.</summary>
+    public bool V1KeepMbOnConnect { get; set; }
 }
 
 public sealed class UmbraEffectGroupSettings

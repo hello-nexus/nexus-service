@@ -42,7 +42,7 @@ public sealed class DiscordProvider : IDiscordProvider
         {
             if (OperatingSystem.IsMacOS())
             {
-                Process.Start(new ProcessStartInfo("open")
+                Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("open")
                 {
                     UseShellExecute = false,
                     ArgumentList = { "-a", "Discord" },
@@ -50,7 +50,7 @@ public sealed class DiscordProvider : IDiscordProvider
             }
             else
             {
-                Process.Start(new ProcessStartInfo("discord://-/")
+                Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("discord://-/")
                 {
                     UseShellExecute = true,
                 });
@@ -80,7 +80,7 @@ public sealed class DiscordProvider : IDiscordProvider
         {
             if (OperatingSystem.IsMacOS())
             {
-                Process.Start(new ProcessStartInfo("open")
+                Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("open")
                 {
                     UseShellExecute = false,
                     ArgumentList = { uri },
@@ -88,7 +88,7 @@ public sealed class DiscordProvider : IDiscordProvider
             }
             else
             {
-                Process.Start(new ProcessStartInfo(uri)
+                Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo(uri)
                 {
                     UseShellExecute = true,
                 });

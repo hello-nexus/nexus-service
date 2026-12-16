@@ -180,4 +180,47 @@ public sealed class GetSensorsToolTests
         await RunAsync(sensors, "storage");
         Assert.Equal(1, sensors.BeforeSmartReadCalls);
     }
+
+    private sealed class StubConfigStore(bool readRamTemperatures) : Nexus.Service.Persistence.IConfigStore
+    {
+        private readonly Nexus.Service.Persistence.NexusSettings _doc = new() { ReadRamTemperatures = readRamTemperatures };
+        public string SettingsPath => "";
+        public event System.Action? OnChanged { add { } remove { } }
+        public Nexus.Service.Persistence.NexusSettings Load() => _doc;
+        public void Update(System.Action<Nexus.Service.Persistence.NexusSettings> mutator) => mutator(_doc);
+        public bool TryUpdate(System.Func<Nexus.Service.Persistence.NexusSettings, bool> mutator) => mutator(_doc);
+        public void Read(System.Action<Nexus.Service.Persistence.NexusSettings> reader) => reader(_doc);
+        public void Reload() { }
+        public void FlushNow() { }
+        public bool TryFlushNow() => true;
+    }
+
+    [Fact]
+    public async Task Memory_WhenReadRamTemperaturesOff_IncludesSettingsHintNote()
+    {
+        var sensors = new McpTestHarness.StubSensorProvider();
+        var tool = new GetSensorsTool(sensors, new StubConfigStore(readRamTemperatures: false));
+        using var args = JsonDocument.Parse("{\"device\":\"memory\"}");
+
+        var res = await tool.ExecuteAsync(args.RootElement, default);
+
+        Assert.False(res.IsError);
+        using var doc = JsonDocument.Parse(res.Text);
+        Assert.True(doc.RootElement.TryGetProperty("note", out var note));
+        Assert.Contains("Settings > Monitoring", note.GetString());
+    }
+
+    [Fact]
+    public async Task Memory_WhenReadRamTemperaturesOn_OmitsNote()
+    {
+        var sensors = new McpTestHarness.StubSensorProvider();
+        var tool = new GetSensorsTool(sensors, new StubConfigStore(readRamTemperatures: true));
+        using var args = JsonDocument.Parse("{\"device\":\"memory\"}");
+
+        var res = await tool.ExecuteAsync(args.RootElement, default);
+
+        Assert.False(res.IsError);
+        using var doc = JsonDocument.Parse(res.Text);
+        Assert.False(doc.RootElement.TryGetProperty("note", out _));
+    }
 }

@@ -7,6 +7,7 @@ using Nexus.Service.Diagnostics.Cooling;
 using Nexus.Service.Diagnostics.Gpu;
 using Nexus.Service.Diagnostics.Storage;
 using Nexus.Service.Diagnostics.SystemInfo;
+using Nexus.Service.Models.Sensors;
 using Xunit;
 
 namespace Nexus.Service.Tests.Diagnostics;
@@ -26,7 +27,7 @@ public class HostHealthTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: PnpProblemSnapshot.Unsupported,
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: windows,
             generatedAtUtc: new DateTime(2026, 1, 2, 12, 0, 0, DateTimeKind.Utc),
             host: host);

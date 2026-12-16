@@ -26,6 +26,8 @@ public class ConflictWhitelistTests
         public IReadOnlyList<DetectedConflict> Conflicts = Array.Empty<DetectedConflict>();
         public bool IsAppRunning(string appId) => Conflicts.Any(c => c.Id == appId);
         public IReadOnlyList<DetectedConflict> GetConflicts() => Conflicts;
+        public IReadOnlyList<DetectedConflict> GetAllRunning() => Conflicts;
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
     }
 

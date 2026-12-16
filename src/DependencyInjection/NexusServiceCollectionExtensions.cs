@@ -73,7 +73,8 @@ public static class NexusServiceCollectionExtensions
                 sp.GetService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>(),
                 sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
                 handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsDisplayInUse(handler) == true,
-                handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsHandlerInUse(handler) == true));
+                handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsHandlerInUse(handler) == true,
+                handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsHandlerPresent(handler) == true));
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Conflicts.ConflictWatcher>());
         services.AddSingleton<Nexus.Service.Conflicts.IConflictDetector>(
             sp => sp.GetRequiredService<Nexus.Service.Conflicts.ConflictWatcher>());
@@ -813,6 +814,12 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.IOpenRgbWriteHealthTransport
                     ?? new Nexus.Service.Lighting.Rgb.NoOpenRgbWriteHealthTransport()));
             services.AddHostedService<Nexus.Service.Lighting.Rgb.OpenRgbWriteHealthWorker>();
+            services.AddSingleton(sp => new Nexus.Service.Lighting.Rgb.MouseDpiStageService(
+                () => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>().Devices,
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.IOpenRgbDpiTransport
+                    ?? new Nexus.Service.Lighting.Rgb.NoOpenRgbDpiTransport()));
+            services.AddHostedService<Nexus.Service.Lighting.Rgb.MouseDpiStageWorker>();
             // The conflict catalog is Windows-only; elsewhere the poll would enumerate processes for nothing.
             if (OperatingSystem.IsWindows())
             {
@@ -1146,8 +1153,13 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton(sp => new System.Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(
             () => sp.GetRequiredService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()));
         services.AddSingleton<Nexus.Service.Audio.AudioFilePlayer>();
+        services.AddSingleton(sp => new Nexus.Service.Soundpad.SoundpadService(sp));
         services.AddSingleton<Nexus.Service.Audio.AudioMixerService>();
         services.AddSingleton<Nexus.Service.Activity.VolumeTargetResolver>();
+        // The Deck's device setting key and the device settings routes write through the
+        // adapter registry (the IDeviceSettingsAdapter singletons AddNexusMcp registers); the
+        // MCP tools keep their own instance so their consent filter stays on their path only.
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>();
         // Explicit factory, not convention: RgbBridge is registered on the
         // desktop platforms only, so the executor's layout-preset branch has to
         // resolve it optionally the way AppPresetSwitcher and the route do.
@@ -1168,7 +1180,10 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
             sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
-            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>()));
+            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
+            sp.GetRequiredService<Nexus.Service.Soundpad.SoundpadService>(),
+            sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>(),
+            sp.GetRequiredService<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>()));
         services.AddSingleton<Nexus.Service.Deck.IDeckActionExecutor>(sp =>
             sp.GetRequiredService<Nexus.Service.Deck.DeckActionExecutor>());
         // Global hotkeys: OS-level registration only (Carbon on macOS, the user
@@ -1329,7 +1344,8 @@ public static class NexusServiceCollectionExtensions
 #else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3Transport(port.PortName, port.Role),
 #endif
-                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>());
+                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>(),
+                holderLookup: Nexus.Service.Conflicts.AccessDeniedHolder.Find);
 #if WINDOWS
             wirelessHub.TxPortCycler = new Nexus.Service.Peripherals.LianLiWireless.WindowsSlv3TxPortCycler();
             wirelessHub.DisplayWatch = new Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch(wirelessHub.OnDisplayState);
@@ -2461,6 +2477,42 @@ public static class NexusServiceCollectionExtensions
 
         services.AddSingleton<Nexus.Service.Transfer.TransferInbox>();
 
+        // Clipboard history lives where the user's clipboard is visible: the user-session helper on a
+        // Windows service, this process everywhere else (interactive Windows, macOS agent, Linux daemon
+        // reaching the session user's clipboard tools).
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            if (!System.Environment.UserInteractive)
+            {
+                return new Nexus.Service.Platform.Clipboard.History.HelperRoutedClipboardHistory(
+                    sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>(),
+                    sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            }
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.WindowsClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#elif MACOS
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.MacClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#elif LINUX
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.LinuxClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#else
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(
+            _ => new Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory(new Nexus.Service.Platform.Clipboard.History.NullClipboardSurface()));
+#endif
+        services.AddHostedService<Nexus.Service.Platform.Clipboard.History.ClipboardHistoryPublisher>();
+
         // Real Y70 control (serial brightness/power + DDC/CI fallback). Degrades
         // to persist-only when no panel is attached (hub disconnected + no DDC
         // match), so it works cross-platform.
@@ -2764,6 +2816,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IPawnIoSystem, WindowsPawnIoSystem>();
         services.AddSingleton<PawnIoGate>();
 
+        services.AddSingleton<Nexus.Service.Platform.IShellLauncher>(Nexus.Service.Platform.ShellLauncher.Default);
         // Extracted body of SystemRoutes.cs so the Stream Deck executor can
         // drive the same OS-level actions headless (no loopback HTTP call).
         services.AddSingleton<Nexus.Service.Actions.SystemActions>();
@@ -3116,14 +3169,16 @@ public static class NexusServiceCollectionExtensions
             },
             () => sp.GetRequiredService<Nexus.Service.Panel.DisplayIdentifyService>().IsActive,
             settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings),
-            sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>()));
+            sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>(),
+            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayEditing>()));
         services.AddSingleton<Nexus.Service.PerfOverlay.PerfOverlayEditing>();
         services.AddSingleton(sp => new Nexus.Service.PerfOverlay.PerfOverlayFeed(
             sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
             sp.GetRequiredService<Nexus.Service.Fps.IFpsProvider>(),
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             sp.GetService<Nexus.Service.Activity.IFocusDetailsProvider>(),
-            sp.GetService<Nexus.Service.Games.GameCatalog>()));
+            sp.GetService<Nexus.Service.Games.GameCatalog>(),
+            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayEditing>()));
         services.AddSingleton<Nexus.Service.Panel.PanelPhonePairingService>();
 
         // Registered on every OS so GET /sentry can answer supported:false where
@@ -3439,7 +3494,8 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(
                 new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(
                     sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>(),
-                    sp.GetRequiredService<IConfigStore>())));
+                    sp.GetRequiredService<IConfigStore>(),
+                    sp.GetRequiredService<DeviceControlGate>())));
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
             new Nexus.Service.Mcp.DeviceSettings.QSeriesCoolerSettingsAdapter(
                 new Nexus.Service.Mcp.DeviceSettings.QSeriesHubSettingsPort(

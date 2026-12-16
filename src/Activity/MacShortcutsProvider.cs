@@ -199,7 +199,7 @@ public sealed class MacShortcutsProvider : IShortcutsProvider
             psi.ArgumentList.Add("-a");
             psi.ArgumentList.Add(shortcut.Path);
 
-            using var proc = Process.Start(psi);
+            using var proc = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             proc?.WaitForExit(3000);
             return proc?.ExitCode == 0;
         }

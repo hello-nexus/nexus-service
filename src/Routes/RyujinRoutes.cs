@@ -93,9 +93,11 @@ public static partial class DevicesRoutes
                     await input.ReadExactlyAsync(source, ctx.RequestAborted);
                 }
                 var profile = RyujinDisplayProfile.For(pid);
-                var encoded = profile.IsWhite
-                    ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
-                    : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
+                var encoded = profile.IsStrixLc3
+                    ? await StrixLc3ImageEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
+                    : profile.IsWhite
+                        ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
+                        : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
                 if (!encoded.Ok)
                 {
                     return Results.BadRequest(ApiResponse.Fail(encoded.Error ?? "Conversion failed"));
@@ -115,9 +117,11 @@ public static partial class DevicesRoutes
                     ServiceLog.Warn($"[ryujin-upload] encoded file not saved: {ex.Message}");
                     return Results.Json(ApiResponse.Fail("The stored file is in use; try again in a moment"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
                 }
-                ServiceLog.Info(profile.IsWhite
-                    ? $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} GIF"
-                    : $"[ryujin-upload] picked {file.Length} byte source as {encoded.Frames} frame(s), {avi.Length} byte AVI");
+                ServiceLog.Info(profile.IsStrixLc3
+                    ? $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} JPEG"
+                    : profile.IsWhite
+                        ? $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} GIF"
+                        : $"[ryujin-upload] picked {file.Length} byte source as {encoded.Frames} frame(s), {avi.Length} byte AVI");
                 var name = Path.GetFileName(file.FileName);
                 if (name.Length > RyujinMediaNameMax)
                 {
@@ -151,9 +155,11 @@ public static partial class DevicesRoutes
 
     /// <summary>A pick is encoded for the attached model, so none can be taken without one.</summary>
     internal static IResult? RefuseMediaPick(RyujinCoolingHub hub) =>
-        hub.IsConnected
-            ? null
-            : Results.Json(ApiResponse.Fail(NoCoolerCode), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+        !hub.IsConnected
+            ? Results.Json(ApiResponse.Fail(NoCoolerCode), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict)
+            : !RyujinDisplayProfile.For(hub.ProductId).HasDisplay
+                ? Results.BadRequest(ApiResponse.Fail("this model's screen is not supported"))
+                : null;
 
     private const string ReasonWrongCooler = "wrongCooler";
     private const long RyujinMediaBodyLimit = 50L * 1024 * 1024;
@@ -192,6 +198,10 @@ public static partial class DevicesRoutes
     internal static string? ValidateRyujinDisplay(RyujinDisplayRequest body, RyujinDisplayProfile? profile = null)
     {
         profile ??= RyujinDisplayProfile.Extreme;
+        if (!profile.HasDisplay)
+        {
+            return "this model's screen is not supported";
+        }
         if (!profile.HasHardwareMonitor)
         {
             if (body.Rotation is not null || body.SensorCount is not null || body.Slots is not null)
@@ -202,6 +212,10 @@ public static partial class DevicesRoutes
             {
                 return "screenMode must be default or image";
             }
+        }
+        if (!profile.HasBrightness && body.Brightness is not null)
+        {
+            return "this model's screen does not support brightness control";
         }
         if (body.Brightness is int brightness && (brightness < RyujinMonitorProtocol.MinBrightness || brightness > RyujinMonitorProtocol.MaxBrightness))
         {

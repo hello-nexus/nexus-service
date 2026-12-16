@@ -20,7 +20,7 @@ public static class LightingSceneRoutes
     private const long MaxImportBodyBytes = SceneValidation.MaxModelBytes / 3 * 4 + 4 * 1024 * 1024;
 
     // Every read-modify-write of the scene (an editor save racing a Build import) runs under this.
-    private static readonly object SceneWriteLock = new();
+    internal static readonly object SceneWriteLock = new();
 
     public static void MapLightingSceneEndpoints(this WebApplication app)
     {

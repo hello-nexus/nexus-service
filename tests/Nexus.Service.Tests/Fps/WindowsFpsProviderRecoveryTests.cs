@@ -139,11 +139,11 @@ public class WindowsFpsProviderRecoveryTests
         return counted;
     }
 
-    private static (FakeRunner Runner, ManualTime Time, WindowsFpsProvider Provider) Create()
+    private static (FakeRunner Runner, ManualTime Time, WindowsFpsProvider Provider) Create(bool isElevated = false)
     {
         var runner = new FakeRunner();
         var time = new ManualTime();
-        return (runner, time, new WindowsFpsProvider(new FakeScreenTime(), runner, BaseBackoff, time));
+        return (runner, time, new WindowsFpsProvider(new FakeScreenTime(), runner, BaseBackoff, time, isElevated));
     }
 
     // Kills the logger and waits until the provider has registered the failure.
@@ -297,9 +297,9 @@ public class WindowsFpsProviderRecoveryTests
     }
 
     [Fact]
-    public void AccessDenied_BacksOffPermanently()
+    public void AccessDenied_NotElevated_BacksOffPermanently()
     {
-        var (runner, time, provider) = Create();
+        var (runner, time, provider) = Create(isElevated: false);
         runner.ThrowOnRun = new UnauthorizedAccessException("denied");
         using (provider)
         {
@@ -310,6 +310,46 @@ public class WindowsFpsProviderRecoveryTests
             time.Advance(60 * 60 * 24 * 365);
             provider.SetDemand("t", true);
             Assert.Empty(provider.GetComponent().Sensors);
+            Assert.Equal(0, time.LiveTimers);
+        }
+    }
+
+    [Fact]
+    public void AccessDenied_WhenElevated_RetriesWithCappedExponentialBackoffAndRecovers()
+    {
+        var (runner, time, provider) = Create(isElevated: true);
+        runner.ThrowOnRun = new UnauthorizedAccessException("denied");
+        using (provider)
+        {
+            provider.SetDemand("t", true);
+            Assert.True(WaitFor(() => runner.StartedCount == 1));
+            // Each failed attempt stops twice (FailCapture, then TraceLoop's finally).
+            Assert.True(WaitFor(() => runner.Stopped.Count >= 2));
+            Assert.Equal(1, time.LiveTimers);
+
+            // Inside the base backoff: does not retry yet.
+            time.Advance(9);
+            provider.SetDemand("t", true);
+            Assert.Equal(1, runner.StartedCount);
+
+            // Past the base backoff: retries (attempt 2) and the backoff doubles.
+            time.Advance(2);
+            provider.SetDemand("t", true);
+            Assert.True(WaitFor(() => runner.StartedCount == 2));
+            Assert.True(WaitFor(() => runner.Stopped.Count >= 4));
+
+            // Inside the doubled backoff: does not retry yet.
+            time.Advance(15);
+            provider.SetDemand("t", true);
+            Assert.Equal(2, runner.StartedCount);
+
+            // Clear the fault and advance past the doubled backoff: attempt 3 succeeds and delivers presents.
+            runner.ThrowOnRun = null;
+            time.Advance(6);
+            provider.SetDemand("t", true);
+            Assert.True(WaitFor(() => runner.StartedCount == 3));
+            Assert.True(FeedUntilCounted(runner, provider));
+            Assert.True(provider.TryReadCurrentFps(out _));
         }
     }
 

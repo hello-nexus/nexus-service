@@ -215,7 +215,7 @@ public static class SystemRoutes
         {
             if (string.Equals(body.Kind, "app", StringComparison.OrdinalIgnoreCase))
             {
-                mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true);
+                mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true, "volume-target");
             }
             else
             {
@@ -229,7 +229,7 @@ public static class SystemRoutes
         {
             if (string.Equals(body.Kind, "app", StringComparison.OrdinalIgnoreCase))
             {
-                mixer.SetMuted(body.Id, body.Muted);
+                mixer.SetMuted(body.Id, body.Muted, "volume-target");
             }
             else
             {
@@ -340,6 +340,21 @@ public static class SystemRoutes
             return ApiResponse.Ok();
         });
 
+        app.MapGet("/system/soundpad/sounds", async (Nexus.Service.Soundpad.SoundpadService soundpad, CancellationToken ct) =>
+            await soundpad.ListAsync(ct).ConfigureAwait(false)).AllowPanel();
+
+        app.MapPost("/system/soundpad/play", async (Nexus.Service.Soundpad.SoundpadPlayBody body, Nexus.Service.Soundpad.SoundpadService soundpad, CancellationToken ct) =>
+        {
+            var result = await soundpad.PlayAsync(body.Index, body.Path, ct).ConfigureAwait(false);
+            return result == "ok" ? ApiResponse.Ok() : ApiResponse.Fail(result);
+        }).AllowPanel();
+
+        app.MapPost("/system/soundpad/stop", async (Nexus.Service.Soundpad.SoundpadService soundpad, CancellationToken ct) =>
+        {
+            var result = await soundpad.StopAsync(ct).ConfigureAwait(false);
+            return result == "ok" ? ApiResponse.Ok() : ApiResponse.Fail(result);
+        }).AllowPanel();
+
         // ── Per-app volume mixer ──
         // Strips are pushed on the audio/mixer topic while a mixer is open; these
         // cover the first paint and every write.
@@ -348,13 +363,13 @@ public static class SystemRoutes
 
         app.MapPost("/system/audio/mixer/volume", (SetSessionVolumeBody body, Nexus.Service.Audio.AudioMixerService mixer) =>
         {
-            mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true);
+            mixer.SetVolume(body.Id, body.Volume, body.Commit ?? true, "mixer");
             return ApiResponse.Ok();
         }).AllowPanel();
 
         app.MapPost("/system/audio/mixer/mute", (SetSessionMutedBody body, Nexus.Service.Audio.AudioMixerService mixer) =>
         {
-            mixer.SetMuted(body.Id, body.Muted);
+            mixer.SetMuted(body.Id, body.Muted, "mixer");
             return ApiResponse.Ok();
         }).AllowPanel();
 

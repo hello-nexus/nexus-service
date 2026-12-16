@@ -1,7 +1,9 @@
+using Nexus.Service.Auth;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
 
@@ -96,5 +98,39 @@ public static class DashboardPresetRoutes
             PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
         });
+
+        app.MapGet("/dashboard/presets/{presetId}/export", (string presetId, IConfigStore store) =>
+        {
+            var preset = DashboardPresets.GetForExport(store.Load().Panel, presetId);
+            if (preset is null)
+                return Results.NotFound(ApiResponse.Fail("preset not found"));
+            var bytes = PresetPackage.WriteDashboard(preset);
+            var fileName = PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/dashboard/presets/import", async (HttpContext ctx, IConfigStore store, MultiplexHub hub) =>
+        {
+            using var body = await PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+                return Results.BadRequest(ApiResponse.Fail(PresetPackageError.InvalidFile));
+
+            var read = PresetPackage.Read(body, PresetPackageKind.Dashboard);
+            if (!read.Ok)
+                return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+
+            var imported = false;
+            DashboardPresetsResponse result = new();
+            store.Update(s =>
+            {
+                imported = DashboardPresets.Import(s.Panel, read.Manifest!.Dashboard!, read.Manifest.Name);
+                result = DashboardPresets.ToResponse(s.Panel);
+            });
+            if (!imported)
+                return Results.BadRequest(ApiResponse.Fail(PresetPackageError.CapReached));
+
+            PanelTopics.BroadcastPrefs(hub);
+            return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
+        }).LocalhostOnly();
     }
 }

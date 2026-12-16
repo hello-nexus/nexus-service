@@ -24,6 +24,10 @@ public static class DeckLayoutPolicy
         "openFile", "openFolder", "hotkey", "hotkeySwitch", "text", "playAudio",
     };
 
+    // A nexus action is privileged by its op, not its type: writing a device's own settings has no panel-safe route.
+    private static bool IsPrivilegedNexusOp(DeckAction action) =>
+        action.Type == "nexus" && action.NexusAction?.Op == "deviceSetting";
+
     private static bool IsPrivilegedLaunchApp(DeckAction action, Func<string, bool>? isListed) =>
         action.Type == "launchApp" &&
         Nexus.Service.Activity.ShortcutTargets.IsDirectTarget(action.AppId) &&
@@ -167,7 +171,7 @@ public static class DeckLayoutPolicy
         {
             yield break;
         }
-        if (PrivilegedTypes.Contains(action.Type) || IsPrivilegedLaunchApp(action, isListed))
+        if (PrivilegedTypes.Contains(action.Type) || IsPrivilegedNexusOp(action) || IsPrivilegedLaunchApp(action, isListed))
         {
             yield return action;
             yield break;

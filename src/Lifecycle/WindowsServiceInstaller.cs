@@ -410,7 +410,7 @@ internal static class WindowsServiceInstaller
         };
         try
         {
-            var p = Process.Start(psi);
+            var p = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             if (p is null) return 101;
             p.WaitForExit();
             return p.ExitCode;

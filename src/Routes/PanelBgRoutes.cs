@@ -369,7 +369,7 @@ public static class PanelBgRoutes
 #endif
                     }
 
-                    System.Diagnostics.Process.Start(psi);
+                    Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
                     return Results.Ok(new PanelBgResponse());
                 }
                 catch (Exception ex)
