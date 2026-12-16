@@ -145,6 +145,8 @@
   <!-- WINGMAN: the one switch for Wingman, Scan and the account billing surface (routes, workers,
        services, the /mcp/wingman scope and the tools only it can drive). Every source gate is
        `#if WINGMAN` or BuildFlavor.Wingman; no gate repeats the DevTools / InternalAlpha pair.
+       The one intended exception is CloudApiEndpoint's `INTERNAL_ALPHA && !DEV_TOOLS`, which
+       picks the API base URL rather than gating a surface.
        The test project mirrors this expression. -->
   <PropertyGroup Condition="'$(DevTools)' == 'true' OR '$(InternalAlpha)' == 'true'">
     <DefineConstants>$(DefineConstants);WINGMAN</DefineConstants>

@@ -103,40 +103,55 @@ public sealed class McpWingmanFlavorTests
     }
 
     [Fact]
-    public void The_flavor_flag_matches_the_compiled_define()
-    {
-#if WINGMAN
-        Assert.True(BuildFlavor.Wingman);
-#else
-        Assert.False(BuildFlavor.Wingman);
-#endif
-    }
-
-    [Fact]
-    public void Wingman_only_tools_and_gates_are_registered_only_in_a_wingman_build()
+    public void Wingman_only_tools_and_gates_follow_the_build_flavor()
     {
         var services = new ServiceCollection();
         services.AddNexusMcp();
 
         bool Has(Type impl) => services.Any(d => d.ImplementationType == impl);
 
-        Assert.Equal(BuildFlavor.Wingman, Has(typeof(NexusActionTool)));
-        Assert.Equal(BuildFlavor.Wingman, Has(typeof(ListNexusSettingsTool)));
-        Assert.Equal(BuildFlavor.Wingman, Has(typeof(SetNexusSettingTool)));
-        Assert.Equal(BuildFlavor.Wingman, Has(typeof(WingmanConfirmGate)));
-        Assert.Equal(BuildFlavor.Wingman, Has(typeof(EndProcessTool)));
-        Assert.Equal(BuildFlavor.Wingman, Has(typeof(SetThermalGuardTool)));
-        Assert.Equal(BuildFlavor.Wingman, Has(typeof(GetScanFindingsTool)));
         Assert.True(Has(typeof(SetBrightnessTool)), "the regular MCP tools stay in every build");
+#if WINGMAN
+        Assert.True(BuildFlavor.Wingman);
+        Assert.True(Has(typeof(NexusActionTool)));
+        Assert.True(Has(typeof(ListNexusSettingsTool)));
+        Assert.True(Has(typeof(SetNexusSettingTool)));
+        Assert.True(Has(typeof(WingmanConfirmGate)));
+        Assert.True(Has(typeof(EndProcessTool)));
+        Assert.True(Has(typeof(SetThermalGuardTool)));
+        Assert.True(Has(typeof(GetScanFindingsTool)));
+#else
+        Assert.False(BuildFlavor.Wingman);
+        Assert.False(Has(typeof(NexusActionTool)));
+        Assert.False(Has(typeof(ListNexusSettingsTool)));
+        Assert.False(Has(typeof(SetNexusSettingTool)));
+        Assert.False(Has(typeof(WingmanConfirmGate)));
+        Assert.False(Has(typeof(EndProcessTool)));
+        Assert.False(Has(typeof(SetThermalGuardTool)));
+        Assert.False(Has(typeof(GetScanFindingsTool)));
+#endif
     }
 
     [Fact]
-    public void The_authoring_gate_is_registered_only_in_a_wingman_build()
+    public void Wingman_widget_services_follow_the_build_flavor()
     {
         var services = new ServiceCollection();
         services.AddNexusWidgets();
 
-        Assert.Equal(BuildFlavor.Wingman, services.Any(d => d.ImplementationType == typeof(WingmanAuthoringGate)));
+        bool Has(Type impl) => services.Any(d => d.ImplementationType == impl);
+
+        Assert.True(Has(typeof(Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer)), "public routes use the placer");
+#if WINGMAN
+        Assert.True(Has(typeof(WingmanAuthoringGate)));
+        Assert.True(Has(typeof(Nexus.Service.Widgets.Wingman.WingmanWidgetStore)));
+        Assert.True(Has(typeof(Nexus.Service.Widgets.Wingman.WingmanWidgetErrors)));
+        Assert.True(Has(typeof(Nexus.Service.Widgets.Wingman.BuiltinWidgetNames)));
+#else
+        Assert.False(Has(typeof(WingmanAuthoringGate)));
+        Assert.False(Has(typeof(Nexus.Service.Widgets.Wingman.WingmanWidgetStore)));
+        Assert.False(Has(typeof(Nexus.Service.Widgets.Wingman.WingmanWidgetErrors)));
+        Assert.False(Has(typeof(Nexus.Service.Widgets.Wingman.BuiltinWidgetNames)));
+#endif
     }
 
     private sealed class Stub : IMcpTool
