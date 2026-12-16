@@ -2480,6 +2480,42 @@ public static class NexusServiceCollectionExtensions
 
         services.AddSingleton<Nexus.Service.Transfer.TransferInbox>();
 
+        // Clipboard history lives where the user's clipboard is visible: the user-session helper on a
+        // Windows service, this process everywhere else (interactive Windows, macOS agent, Linux daemon
+        // reaching the session user's clipboard tools).
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            if (!System.Environment.UserInteractive)
+            {
+                return new Nexus.Service.Platform.Clipboard.History.HelperRoutedClipboardHistory(
+                    sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>(),
+                    sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            }
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.WindowsClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#elif MACOS
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.MacClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#elif LINUX
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.LinuxClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#else
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(
+            _ => new Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory(new Nexus.Service.Platform.Clipboard.History.NullClipboardSurface()));
+#endif
+        services.AddHostedService<Nexus.Service.Platform.Clipboard.History.ClipboardHistoryPublisher>();
+
         // Real Y70 control (serial brightness/power + DDC/CI fallback). Degrades
         // to persist-only when no panel is attached (hub disconnected + no DDC
         // match), so it works cross-platform.

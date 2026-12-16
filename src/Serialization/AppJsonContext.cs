@@ -582,6 +582,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferItemsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferClipboardBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferReceivedFrame))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardHistoryPayload))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardPausedBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardHistoryError))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaPlayResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaPlayBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaCurrentResponse))]
@@ -1190,6 +1193,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
 // UI language push to the user-session helper
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.UiLanguagePayload))]
+// Clipboard history RPC to the user-session helper
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardHistoryRequest))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardHistoryRpcResult))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)
