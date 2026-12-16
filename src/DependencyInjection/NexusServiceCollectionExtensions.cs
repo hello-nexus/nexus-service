@@ -2887,11 +2887,17 @@ public static class NexusServiceCollectionExtensions
         // our own API host, so the widget receives the 3xx instead.
         services.AddHttpClient(Nexus.Service.Widgets.AppProxyService.ClientName)
             .ConfigurePrimaryHttpMessageHandler(static () => Nexus.Service.Widgets.AppProxyService.CreateHandler());
-        services.AddSingleton<Nexus.Service.Widgets.AppInstaller>();
+        services.AddSingleton<Nexus.Service.Store.StoreProvenanceStore>();
+        services.AddSingleton<Nexus.Service.Widgets.AppInstaller>(sp => new Nexus.Service.Widgets.AppInstaller(
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<OemInfo>(),
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            provenance: sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>()));
         services.AddSingleton<Nexus.Service.Store.StoreInstaller>(sp => new Nexus.Service.Store.StoreInstaller(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("StoreInstall"),
             sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
-            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>()));
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>()));
         services.AddSingleton<Nexus.Service.Telemetry.AppUsageTracker>(sp => new Nexus.Service.Telemetry.AppUsageTracker(
             sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>()));
         services.AddSingleton<Nexus.Service.Store.StoreCatalogProxy>(sp => new Nexus.Service.Store.StoreCatalogProxy(
@@ -3421,6 +3427,191 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<LocalAssistant>();
         return services;
     }
+
+#if OFFICIAL_BUILD || DEV_TOOLS
+    /// <summary>
+    /// Registers the Nexus Assist host (Phase 1 view-only).
+    /// Compiled only into official builds (with ClientCredential) or DEV_TOOLS builds (PLAN.md Section 7.3).
+    /// Remains completely inert when unprovisioned (empty K_dir root keys or no eligible app):
+    /// zero network traffic, zero reachable routes, fail-closed everywhere.
+    /// </summary>
+    public static IServiceCollection AddNexusAssist(this IServiceCollection services)
+    {
+#if !DEV_TOOLS
+        if (!Nexus.Service.Common.ClientCredential.IsOfficial)
+            return services;
+#endif
+
+#if DEV_TOOLS
+        var devHarness = Nexus.Service.Assist.Dev.AssistDevHarness.LoadFromEnvironment();
+        services.AddSingleton(devHarness);
+#endif
+
+        services.AddSingleton<Nexus.Service.Assist.Session.IAssistClock>(
+            Nexus.Service.Assist.Session.SystemAssistClock.Instance);
+
+        services.AddSingleton<Nexus.Service.Assist.Directory.IBrandDirectoryService>(_ =>
+        {
+#if DEV_TOOLS
+            return new Nexus.Service.Assist.Directory.BrandDirectoryService(
+                directoryRootKeys: devHarness.DirectoryRootKeys,
+                pinnedMinVersion: devHarness.PinnedMinVersion);
+#else
+            // Production default: empty K_dir keyset (fail closed until offline root keys are provisioned).
+            return new Nexus.Service.Assist.Directory.BrandDirectoryService(
+                directoryRootKeys: Nexus.Service.Assist.Envelope.PinnedKeySet.Empty,
+                pinnedMinVersion: 1);
+#endif
+        });
+
+        services.AddSingleton<Nexus.Service.Assist.Directory.IBrandDirectoryFetcher>(sp =>
+        {
+#if DEV_TOOLS
+            var dirUrl = devHarness.DirectoryUrl;
+#else
+            string? dirUrl = null;
+#endif
+            return new Nexus.Service.Assist.Directory.HttpBrandDirectoryFetcher(
+                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
+                dirUrl,
+                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>());
+        });
+
+        services.AddSingleton<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(_ =>
+            Nexus.Service.Assist.Identity.DeviceIdentityKeyProviderFactory.CreateDefault());
+
+        services.AddSingleton<Nexus.Service.Assist.Enrollment.ISmbiosProofChecker>(sp =>
+        {
+            var oemInfo = sp.GetRequiredService<OemInfo>();
+#if DEV_TOOLS
+            if (!string.IsNullOrEmpty(devHarness.SmbiosManufacturerOverride))
+            {
+                return new Nexus.Service.Assist.Enrollment.SmbiosProofChecker(
+                    () => (devHarness.SmbiosManufacturerOverride, devHarness.SmbiosModelOverride ?? oemInfo.Model));
+            }
+#endif
+            return new Nexus.Service.Assist.Enrollment.SmbiosProofChecker(oemInfo);
+        });
+
+        services.AddSingleton<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(sp =>
+            new Nexus.Service.Assist.Audit.LocalAuditChainStore(
+                sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>()));
+
+        services.AddSingleton<Nexus.Service.Assist.Session.IAssistApiClient>(_ =>
+        {
+#if DEV_TOOLS
+            var apiBase = devHarness.ApiBaseUrl;
+#else
+            var apiBase = Nexus.Service.Cloud.CloudApiEndpoint.DefaultBaseUrl;
+#endif
+            return new Nexus.Service.Assist.Session.HttpAssistApiClient(apiBase);
+        });
+
+        services.AddSingleton<Nexus.Service.Assist.Session.ISupportRelayTransport>(sp =>
+            new Nexus.Service.Assist.Session.WebSocketSupportRelayTransport(
+                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
+                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>()));
+
+        services.AddSingleton<Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker>(sp =>
+            new Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker(
+                sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+                sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>(),
+                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
+                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>()));
+
+        services.AddSingleton<Nexus.Service.Assist.Session.IAppEligibilityChecker>(sp =>
+        {
+            var marketplace = sp.GetRequiredService<Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker>();
+#if DEV_TOOLS
+            return new Nexus.Service.Assist.Dev.DevAppEligibilityChecker(
+                marketplace,
+                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
+                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>(),
+                devHarness.EligibleAppIdOverride);
+#else
+            return marketplace;
+#endif
+        });
+
+        // ISessionEnvironmentMonitor and INativeApprovalService remain interfaces; Windows
+        // implementations land in a separate track. On Windows, NullSessionEnvironmentMonitor
+        // and FailClosedNativeApprovalService cause AssistSessionCoordinator to refuse offers.
+        services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(
+            Nexus.Service.Assist.Session.NullSessionEnvironmentMonitor.Instance);
+
+#if DEV_TOOLS
+        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService, Nexus.Service.Assist.Dev.DevNativeApprovalService>();
+#else
+        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService>(
+            Nexus.Service.Assist.Session.FailClosedNativeApprovalService.Instance);
+#endif
+
+        services.AddSingleton<Nexus.Service.Assist.Session.AssistSessionCoordinator>(sp =>
+        {
+            var serviceVersion = BuildInfo.Version.TrimStart('v', 'V');
+#if DEV_TOOLS
+            var webCommit = devHarness.WebCommit;
+            var relayCred = devHarness.RelayBuildCredentialOverride ?? Nexus.Service.Common.ClientCredential.Token;
+#else
+            var webCommit = "0000000000000000000000000000000000000000";
+            var relayCred = Nexus.Service.Common.ClientCredential.Token;
+#endif
+            var options = new Nexus.Service.Assist.Session.AssistCoordinatorOptions(
+                ServiceVersion: string.IsNullOrWhiteSpace(serviceVersion) ? "0.0.0" : serviceVersion,
+                WebCommit: webCommit,
+                RelayBuildCredential: relayCred ?? string.Empty);
+
+            var coordinator = new Nexus.Service.Assist.Session.AssistSessionCoordinator(
+                directoryService: sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
+                deviceKeyProvider: sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(),
+                smbiosProofChecker: sp.GetRequiredService<Nexus.Service.Assist.Enrollment.ISmbiosProofChecker>(),
+                auditStore: sp.GetRequiredService<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(),
+                apiClient: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistApiClient>(),
+                relayTransport: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportRelayTransport>(),
+                httpDispatcher: sp.GetRequiredService<Nexus.Service.Assist.Session.SupportHttpDispatcher>(),
+                authSessionManager: sp.GetRequiredService<SupportSessionManager>(),
+                options: options,
+                multiplexHub: sp.GetRequiredService<MultiplexHub>(),
+                uiSink: Nexus.Service.Assist.Session.NullSupportHostUiSink.Instance,
+                nativeApproval: sp.GetRequiredService<Nexus.Service.Assist.Session.INativeApprovalService>(),
+                environmentMonitor: sp.GetRequiredService<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(),
+                appEligibility: sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>(),
+                clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>());
+
+            var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
+            provenance.CapabilityRevokedOrRemoved += (appId, reason) =>
+                coordinator.NotifyAppCapabilityRevokedOrRemoved(appId, string.Equals(reason, "app_removed", StringComparison.Ordinal));
+
+            return coordinator;
+        });
+
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Assist.Session.AssistSessionCoordinator>());
+
+        services.AddSingleton<Nexus.Service.Assist.Directory.BrandDirectoryPoller>(sp =>
+        {
+            var directory = sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>();
+            var fetcher = sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryFetcher>();
+            var marketplace = sp.GetRequiredService<Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker>();
+            var coordinator = sp.GetRequiredService<Nexus.Service.Assist.Session.AssistSessionCoordinator>();
+#if DEV_TOOLS
+            Func<bool> hasEligibleApp = () =>
+                sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>() is Nexus.Service.Assist.Dev.DevAppEligibilityChecker devChecker
+                    ? devChecker.HasAnyEligibleOrDevApp()
+                    : marketplace.HasAnyInstalledSupportAssistApp();
+#else
+            Func<bool> hasEligibleApp = () => marketplace.HasAnyInstalledSupportAssistApp();
+#endif
+            return new Nexus.Service.Assist.Directory.BrandDirectoryPoller(
+                directory,
+                fetcher,
+                hasEligibleApp,
+                () => coordinator.EvaluateDirectoryPolicyAsync());
+        });
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Assist.Directory.BrandDirectoryPoller>());
+
+        return services;
+    }
+#endif
 
     private static Nexus.Service.Peripherals.FanLcd.FanLcdStreamingWorker NewFanLcdStreamingWorker(
         IServiceProvider sp, Nexus.Service.Peripherals.FanLcd.IFanLcdScreens screens) =>

@@ -204,6 +204,38 @@ A `DEBUG` build also serves the document at `/openapi/v1.json`. The committed co
 the release flavour; dev-tools-only routes appear only when regenerated with
 `-p:DevTools=true`.
 
+### Remote Assist customer routes (host element contract)
+
+The host-owned `ui-support-assist` element in `nexus-web` drives Remote Assist
+through the local service's desktop REST API (`fetchService` / `postService`
+with the OS-bound desktop bearer token from `GET /pair`). These routes are
+compiled only into `OFFICIAL_BUILD` or `DEV_TOOLS` builds, are marked
+`LocalhostOnly` and `SupportNever`, require an OS-verified interactive desktop
+caller (`DesktopCallerAuthority`, refusing phone, panel, relay, MCP, opaque-origin
+SDK workers and the support lane), and return `404` when unprovisioned (empty
+pinned `K_dir` root keyset).
+
+| Method & path | Request | Response |
+| --- | --- | --- |
+| `POST /assist/offers` | `{ "appId": "com.ibuypower.control" }` | `{ "ok": true, "localSessionId", "sessionId", "brandId", "brandName", "locator4", "displayCode", "offerTtlSeconds", "offerRemainingSeconds" }` (or `403` with `{ "ok": false, "error" }`) |
+| `POST /assist/offers/cancel` | none | `{ "ok": true }` |
+| `GET /assist/status` | none | `{ "state", "localSessionId", "sessionId", "brandId", "brandName", "displayCode", "offerRemainingSeconds", "repDisplayName", "repId", "elapsedSeconds", "remainingSessionSeconds", "mode", "canExtend", "extended" }` (`displayCode` only while `offer_open`; `repDisplayName`/`repId` only after identity approval) |
+| `POST /assist/session/end` | none | `{ "ok": true }` |
+| `POST /assist/session/extend` | none | `{ "ok": true, "newMaxSessionExpUnixSeconds", "remainingSessionSeconds" }` (single customer-approved 30-minute extension, or `409` with `{ "ok": false, "error" }`) |
+| `GET /assist/receipts` | none | `{ "receipts": [{ "localSessionId", "sessionId", "isClosed", "startedAtUtcMs", "endedAtUtcMs", "entryCount", "checkpointCount", "endReason" }], "integrityCompromised" }` |
+| `GET /assist/receipts/{localSessionId}/export` | none | Signed local audit receipt JSON (`application/json`, `Content-Disposition: attachment`), or `404`/`409` |
+| `POST /assist/apps/{appId}/approve` | none | `{ "ok": true }` (records explicit user approval for a Marketplace app's `support.assist` capability) |
+| `DELETE /assist/apps/{appId}/approve` | none | `{ "ok": true }` (withdraws `support.assist` approval and terminates any active session for that app) |
+
+In `DEV_TOOLS` builds only (`-p:DevTools=true`), `GET /assist/dev/pending-approval`
+and `POST /assist/dev/identity-decision` (`{ "approvalId"?, "allowed": true|false }`)
+are mapped on the same desktop caller, and `NEXUS_ASSIST_DEV_DIR_KEYS_JSON` (or
+`NEXUS_ASSIST_DEV_DIR_KEY_ID` + `NEXUS_ASSIST_DEV_DIR_KEY_SPKI`),
+`NEXUS_ASSIST_DEV_DIR_URL`, `NEXUS_ASSIST_DEV_API_URL`,
+`NEXUS_ASSIST_DEV_SMBIOS_MANUFACTURER`, `NEXUS_ASSIST_DEV_SMBIOS_MODEL`,
+`NEXUS_ASSIST_DEV_WEB_COMMIT`, `NEXUS_ASSIST_DEV_RELAY_CRED` and
+`NEXUS_ASSIST_DEV_ELIGIBLE_APP_ID` configure a local integration test host.
+
 ## Installers
 
 - **Windows**: `powershell -File installer/build-installer.ps1` wraps the

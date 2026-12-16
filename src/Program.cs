@@ -538,6 +538,10 @@ Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusMcp");
 builder.Services.AddNexusAssistant();
 Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusAssistant");
 #endif
+#if OFFICIAL_BUILD || DEV_TOOLS
+builder.Services.AddNexusAssist();
+Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusAssist");
+#endif
 
 // mDNS / Bonjour advertiser for the iOS companion app's Wi-Fi discovery.
 // Reads HttpsPort + SpkiFingerprint + MachineName off PanelPhonePairingService
@@ -872,6 +876,9 @@ app.MapDevSimEndpoints();
 #endif
 app.MapWebSocketEndpoints();
 app.MapRtcEndpoints();
+#if OFFICIAL_BUILD || DEV_TOOLS
+app.MapAssistEndpoints();
+#endif
 Nexus.Service.Lifecycle.BootTimer.Mark("after route mapping");
 
 #if DEBUG
