@@ -10,7 +10,7 @@ using Nexus.Service.Routes;
 namespace Nexus.Service.Diagnostics;
 
 /// <summary>Plain string replacement and filtering for bundle contents: user names in paths and as account names, host names where they carry a machine identity, other apps' crashes, NEXUS_* environment. MAC addresses, device serials and LAN IPs are deliberately left alone: they are diagnostic keys.</summary>
-public sealed class BundleRedactor
+public sealed partial class BundleRedactor
 {
     private static readonly HashSet<string> GenericMachineNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -22,11 +22,14 @@ public sealed class BundleRedactor
     private readonly List<string> _freeText = new();
     private readonly List<string> _users = new();
     private readonly List<(Regex Rule, string Replacement)> _rules = new();
+    private readonly bool _stripSessionAppNames;
 
     /// <param name="userNames">Every profile and account name: redacted in home paths (the generic path rule also catches names not listed), never as a bare word.</param>
     /// <param name="accountNames">Logon names that logs print outside paths. A distinctive one (a digit or separator in it) is redacted as a whole token anywhere; a word-like one (User, Owner, Dell) only in carrier contexts, in its real case: after "as ", "user=", as the value of an identity JSON key (user, account, owner, login) or as HOST\name for a known host. A bare word would corrupt diagnostics.</param>
-    public BundleRedactor(IEnumerable<string> userNames, string machineName, IEnumerable<string>? otherHostNames = null, IEnumerable<string>? accountNames = null)
+    /// <param name="stripSessionAppNames">When true (Remote Assist session downloads only, PLAN R1), strips non-crash app, game, process, and console-user display names from service/helper log lines while preserving local user-saved bundles.</param>
+    public BundleRedactor(IEnumerable<string> userNames, string machineName, IEnumerable<string>? otherHostNames = null, IEnumerable<string>? accountNames = null, bool stripSessionAppNames = false)
     {
+        _stripSessionAppNames = stripSessionAppNames;
         var hosts = new[] { machineName }.Concat(otherHostNames ?? Array.Empty<string>())
             .Where(h => h.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(h => h.Length).ToList();
         // AzureAD\\name and MicrosoftAccount\\name are how Windows prints Entra and Microsoft-account logons; WORKGROUP is the default domain of an unjoined PC.
@@ -125,8 +128,70 @@ public sealed class BundleRedactor
             text = ReplaceBounded(text, name, "<pc>", pathSegment: false);
         }
         // Account names this machine never reported still sit under a user directory.
-        return Telemetry.ErrorReporter.RedactUserPaths(text);
+        text = Telemetry.ErrorReporter.RedactUserPaths(text);
+        if (_stripSessionAppNames)
+        {
+            text = StripSupportSessionLogIdentities(text);
+        }
+        return text;
     }
+
+    /// <summary>
+    /// Strips non-crash app names, process names, game names, browser URLs/paths, and console-user
+    /// display names logged into service/helper text files during Remote Assist session downloads
+    /// only (PLAN Section 11 R1). Crash entries in diagnostics/incidents.json are unaffected.
+    /// </summary>
+    internal static string StripSupportSessionLogIdentities(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        text = GameReportSavedRegex().Replace(text, "$1<redacted-game>$3");
+        text = ProcessMonitorMetaRegex().Replace(text, "$1<redacted-process>$3");
+        text = ProcessActionsKillRegex().Replace(text, "$1<redacted-process>");
+        text = ProcessInfoResolveRegex().Replace(text, "$1<redacted-process>$3");
+        text = MediaPusherSessionRegex().Replace(text, "$1<redacted-app>$3");
+        text = MediaSeekFailedRegex().Replace(text, "$1<redacted-app>$3");
+        text = MediaLinuxPlayerRegex().Replace(text, "$1<redacted-app>$3");
+        text = MediaLinuxSeekRegex().Replace(text, "$1<redacted-app>$3");
+        text = MediaMacSeekRegex().Replace(text, "$1<redacted-app>$3");
+        text = LinuxBrowserOpenedRegex().Replace(text, "$1<redacted-url>$3<redacted-app>");
+        text = ProfileConsoleUserChangedRegex().Replace(text, "$1<user>$3");
+        return text;
+    }
+
+    [GeneratedRegex(@"(\[game-reports\] saved )(.+?)( \(\d+ s\))", RegexOptions.CultureInvariant)]
+    private static partial Regex GameReportSavedRegex();
+
+    [GeneratedRegex(@"(\[process-monitor\] meta resolve failed for )([^:\r\n]+)(:)", RegexOptions.CultureInvariant)]
+    private static partial Regex ProcessMonitorMetaRegex();
+
+    [GeneratedRegex(@"(\[process-actions\] kill requested name=)(\S+)", RegexOptions.CultureInvariant)]
+    private static partial Regex ProcessActionsKillRegex();
+
+    [GeneratedRegex(@"(\[process-info\] resolve failed for )([^:\r\n]+)(:)", RegexOptions.CultureInvariant)]
+    private static partial Regex ProcessInfoResolveRegex();
+
+    [GeneratedRegex(@"(\[media-pusher\] session )(.+?)( skipped:)", RegexOptions.CultureInvariant)]
+    private static partial Regex MediaPusherSessionRegex();
+
+    [GeneratedRegex(@"(\[media\] seek on )(.+?)( failed:)", RegexOptions.CultureInvariant)]
+    private static partial Regex MediaSeekFailedRegex();
+
+    [GeneratedRegex(@"(\[media-linux\] player )(.+?)( skipped:)", RegexOptions.CultureInvariant)]
+    private static partial Regex MediaLinuxPlayerRegex();
+
+    [GeneratedRegex(@"(\[media-linux\] Seek on )(.+?)( skipped:)", RegexOptions.CultureInvariant)]
+    private static partial Regex MediaLinuxSeekRegex();
+
+    [GeneratedRegex(@"(\[media-mac\] seek on )(.+?)( was not accepted)", RegexOptions.CultureInvariant)]
+    private static partial Regex MediaMacSeekRegex();
+
+    [GeneratedRegex(@"(\[browser\] opened )(\S+)( via )([^\r\n]+)", RegexOptions.CultureInvariant)]
+    private static partial Regex LinuxBrowserOpenedRegex();
+
+    [GeneratedRegex(@"(\[profiles\] console user changed to )(.+?)( \(admin=)", RegexOptions.CultureInvariant)]
+    private static partial Regex ProfileConsoleUserChangedRegex();
 
     // A path segment ends at any character that cannot be part of a name or the end; a machine name is a whole token, so letters, digits, '-' and '_' on either side keep it.
     private static string ReplaceBounded(string text, string needle, string replacement, bool pathSegment)

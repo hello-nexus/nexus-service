@@ -884,11 +884,25 @@ public sealed class AssistSessionUnitTests : IDisposable
             Assert.Equal("{\"error\":\"invalid_path\"}", badOut.Response.Body);
         }
 
-        // 2. Deferred chunked export routes return 501 before pipeline/quota (M5)
-        var bundleOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 11, Method = "GET", Path = "/diagnostics/support-bundle/download" }, principal, CancellationToken.None);
-        Assert.Equal(501, bundleOut.Response.Status);
-        var pdfOut = await dispatcher.DispatchAsync(new RelayHttpRequest { Id = 12, Method = "GET", Path = "/diagnostics/report.pdf" }, principal, CancellationToken.None);
-        Assert.Equal(501, pdfOut.Response.Status);
+        // 2. Chunked export routes require DispatchChunkedExportAsync (never return 501) and emit export_start + export_chunk
+        var bundleFrames = new List<byte[]>();
+        var bundleExport = await dispatcher.DispatchChunkedExportAsync(
+            new RelayHttpRequest { Id = 11, Method = "GET", Path = "/diagnostics/support-bundle/download" },
+            principal,
+            leaseMaxBytes: SupportHttpDispatcher.MaxSupportBundleBytes,
+            sendFrameAsync: (frame, _) => { bundleFrames.Add(frame); return Task.FromResult(true); },
+            ct: CancellationToken.None);
+        Assert.Equal(SupportExportOutcomeStatus.Completed, bundleExport.Status);
+        Assert.Equal(2, bundleFrames.Count);
+        var pdfFrames = new List<byte[]>();
+        var pdfExport = await dispatcher.DispatchChunkedExportAsync(
+            new RelayHttpRequest { Id = 12, Method = "GET", Path = "/diagnostics/report.pdf" },
+            principal,
+            leaseMaxBytes: SupportHttpDispatcher.MaxDiagnosticsReportBytes,
+            sendFrameAsync: (frame, _) => { pdfFrames.Add(frame); return Task.FromResult(true); },
+            ct: CancellationToken.None);
+        Assert.Equal(SupportExportOutcomeStatus.Completed, pdfExport.Status);
+        Assert.Equal(2, pdfFrames.Count);
 
         // 3. Oversized request body returns 413 request_too_large
         var bigReqOut = await dispatcher.DispatchAsync(

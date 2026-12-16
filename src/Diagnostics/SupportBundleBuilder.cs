@@ -88,6 +88,8 @@ public static class SupportBundleBuilder
         public long MaxBundleBytes { get; init; } = DefaultMaxBundleBytes;
         /// <summary>Uncompressed bytes for the logs outside the time-windowed ones, newest files first.</summary>
         public long LogBudgetBytes { get; init; } = DefaultLogBudgetBytes;
+        /// <summary>When true (Remote Assist session download), strips non-crash app, game, process, and display names from log text (PLAN R1). Local user-saved bundles keep them.</summary>
+        public bool IsSupportSession { get; init; }
     }
 
     internal const long DefaultLogBudgetBytes = 72L * 1024 * 1024;
@@ -427,7 +429,7 @@ public static class SupportBundleBuilder
     {
         var now = src.NowUtc ?? DateTime.UtcNow;
         using var ms = new MemoryStream();
-        var r = new BundleRedactor(src.UserNames, src.MachineName, src.OtherHostNames, src.AccountNames);
+        var r = new BundleRedactor(src.UserNames, src.MachineName, src.OtherHostNames, src.AccountNames, stripSessionAppNames: src.IsSupportSession);
         var logs = new List<LogCandidate>();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
