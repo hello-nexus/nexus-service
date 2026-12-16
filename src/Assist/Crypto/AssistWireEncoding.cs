@@ -112,4 +112,56 @@ internal static class AssistWireEncoding
         if (bytes.Length != expectedLength)
             throw new ArgumentException($"Expected {expectedLength} bytes.", paramName);
     }
+
+    public static string Base64UrlEncode(ReadOnlySpan<byte> data)
+    {
+        var b64 = Convert.ToBase64String(data);
+        return b64.TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    /// <summary>
+    /// Strict RFC 4648 Section 5 unpadded canonical base64url decoder (Spec Section 0.1).
+    /// Rejects '=', '+', '/', whitespace, invalid lengths, and non-zero unused trailing bits.
+    /// </summary>
+    public static bool TryBase64UrlDecode(string? input, out byte[] bytes)
+    {
+        bytes = Array.Empty<byte>();
+        if (string.IsNullOrEmpty(input))
+            return false;
+
+        for (var i = 0; i < input.Length; i++)
+        {
+            var c = input[i];
+            var ok = (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '-'
+                || c == '_';
+            if (!ok)
+                return false;
+        }
+
+        var rem = input.Length % 4;
+        if (rem == 1)
+            return false;
+
+        var padded = input.Replace('-', '+').Replace('_', '/');
+        if (rem == 2)
+            padded += "==";
+        else if (rem == 3)
+            padded += "=";
+
+        try
+        {
+            var decoded = Convert.FromBase64String(padded);
+            if (!string.Equals(Base64UrlEncode(decoded), input, StringComparison.Ordinal))
+                return false;
+            bytes = decoded;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
 }

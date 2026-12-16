@@ -35,7 +35,7 @@ public readonly record struct RelayEndpoint(string Host, int Port, string Path)
     public static bool TryParseStrictWss(string? rawUrl, out RelayEndpoint endpoint)
     {
         endpoint = default;
-        if (string.IsNullOrWhiteSpace(rawUrl))
+        if (string.IsNullOrWhiteSpace(rawUrl) || rawUrl.Length > 512)
             return false;
 
         // Reject any ASCII control chars, whitespace, non-ASCII, backslashes, or percent-encoding.
@@ -108,7 +108,10 @@ public readonly record struct RelayEndpoint(string Host, int Port, string Path)
         }
 
         var path = uri.AbsolutePath;
-        if (string.IsNullOrEmpty(path) || !path.StartsWith('/') || !string.Equals(path, rawPath, StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(path) ||
+            !path.StartsWith('/') ||
+            string.Equals(path, "/", StringComparison.Ordinal) ||
+            !string.Equals(path, rawPath, StringComparison.Ordinal))
         {
             return false;
         }

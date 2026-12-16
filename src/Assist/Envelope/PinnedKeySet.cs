@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
+using Nexus.Service.Assist.Crypto;
 
 namespace Nexus.Service.Assist.Envelope;
 
@@ -104,6 +105,31 @@ public sealed class PinnedKeyEntry
         return true;
     }
 
+    /// <summary>
+    /// Strict directory key identifier charset (/^[a-zA-Z0-9._-]{1,64}$/) for
+    /// K_dir keyring kids, api_keys[].kid, and revoked_api_kids[].
+    /// </summary>
+    public static bool IsValidDirectoryKid(string? kid)
+    {
+        if (string.IsNullOrEmpty(kid) || kid.Length > SignedEnvelope.MaxKidLength)
+            return false;
+
+        for (var i = 0; i < kid.Length; i++)
+        {
+            var ch = kid[i];
+            var ok = (ch >= 'a' && ch <= 'z')
+                || (ch >= 'A' && ch <= 'Z')
+                || (ch >= '0' && ch <= '9')
+                || ch == '.'
+                || ch == '_'
+                || ch == '-';
+            if (!ok)
+                return false;
+        }
+
+        return true;
+    }
+
     public static bool IsValidCanonicalP256Spki(ReadOnlySpan<byte> spkiDer)
     {
         if (spkiDer.Length != CanonicalP256SpkiLength)
@@ -148,6 +174,21 @@ public sealed class PinnedKeyEntry
             return false;
         }
     }
+
+    /// <summary>
+    /// Decodes a canonical 91-byte P-256 SPKI DER encoded as strict unpadded canonical base64url
+    /// (Spec Section 0.1; 122 base64url characters, no '=', '+', or '/').
+    /// </summary>
+    public static bool TryDecodeSpkiBase64Url(string? base64Url, out byte[] spkiDer)
+    {
+        spkiDer = Array.Empty<byte>();
+        if (!AssistWireEncoding.TryBase64UrlDecode(base64Url, out var decoded))
+            return false;
+        if (!IsValidCanonicalP256Spki(decoded))
+            return false;
+        spkiDer = decoded;
+        return true;
+    }
 }
 
 /// <summary>
@@ -161,6 +202,7 @@ public sealed class PinnedKeySet
     public static PinnedKeySet Empty { get; } = new(Array.Empty<PinnedKeyEntry>());
 
     public int Count => _keys.Count;
+    public IReadOnlyCollection<string> Kids => _keys.Keys;
     public IReadOnlyCollection<string> RevokedKids => _revokedKids;
 
     public PinnedKeySet(IEnumerable<PinnedKeyEntry> keys, IEnumerable<string>? revokedKids = null)

@@ -134,7 +134,7 @@ internal static class BrandDirectoryParser
                         }
                         for (var i = 0; i < revokedApiKids.Count; i++)
                         {
-                            if (!PinnedKeyEntry.IsValidKid(revokedApiKids[i]))
+                            if (!PinnedKeyEntry.IsValidDirectoryKid(revokedApiKids[i]))
                             {
                                 failure = BrandDirectoryFailure.InvalidSchema;
                                 error = $"Invalid revoked_api_kids entry '{revokedApiKids[i]}'.";
@@ -231,6 +231,11 @@ internal static class BrandDirectoryParser
         {
             if (reader.TokenType == JsonTokenType.EndArray)
             {
+                if (endpoints.Count == 0)
+                {
+                    error = "relay_allowlist must be non-empty.";
+                    return false;
+                }
                 error = null;
                 return true;
             }
@@ -270,6 +275,11 @@ internal static class BrandDirectoryParser
         {
             if (reader.TokenType == JsonTokenType.EndArray)
             {
+                if (keys.Count == 0)
+                {
+                    error = "api_keys must be non-empty.";
+                    return false;
+                }
                 error = null;
                 return true;
             }
@@ -347,9 +357,9 @@ internal static class BrandDirectoryParser
                 }
             }
 
-            if (!PinnedKeyEntry.IsValidKid(kid) ||
-                !PinnedKeyEntry.TryDecodeSpkiBase64(spkiBase64, out var spkiDer) ||
-                notBefore is null || notAfter is null || notAfter.Value < notBefore.Value ||
+            if (!PinnedKeyEntry.IsValidDirectoryKid(kid) ||
+                !PinnedKeyEntry.TryDecodeSpkiBase64Url(spkiBase64, out var spkiDer) ||
+                notBefore is null || notAfter is null || notAfter.Value <= notBefore.Value ||
                 purposes is null || purposes.Count == 0)
             {
                 error = "Invalid api_keys entry.";
@@ -562,6 +572,11 @@ internal static class BrandDirectoryParser
         {
             if (reader.TokenType == JsonTokenType.EndArray)
             {
+                if (brands.Count == 0)
+                {
+                    error = "brands must be non-empty.";
+                    return false;
+                }
                 error = null;
                 return true;
             }
@@ -656,12 +671,13 @@ internal static class BrandDirectoryParser
 
             if (string.IsNullOrWhiteSpace(brandId) ||
                 string.IsNullOrWhiteSpace(brandName) ||
+                brandName.Length > 64 ||
                 status is null ||
                 entryPointAppIds is null ||
                 pcProof is null ||
                 sessionPolicy is null)
             {
-                error = "Brand entry is missing required fields.";
+                error = "Brand entry is missing required fields or exceeds length limits.";
                 return false;
             }
 
@@ -715,9 +731,9 @@ internal static class BrandDirectoryParser
             switch (prop)
             {
                 case "min_level":
-                    if (!StrictJsonReader.TryReadSafeInt32(ref reader, out var ml) || ml < 1)
+                    if (!StrictJsonReader.TryReadSafeInt32(ref reader, out var ml) || ml < 1 || ml > 4)
                     {
-                        error = "pc_proof.min_level must be an integer >= 1.";
+                        error = "pc_proof.min_level must be an integer between 1 and 4.";
                         return false;
                     }
                     minLevel = ml;
@@ -731,6 +747,14 @@ internal static class BrandDirectoryParser
                 case "attestation_pubkeys":
                     if (!TryReadStringArray(ref reader, "pc_proof.attestation_pubkeys", allowEmptyItems: false, out attestationPubkeys, out error))
                         return false;
+                    for (var i = 0; i < attestationPubkeys.Count; i++)
+                    {
+                        if (attestationPubkeys[i].Length > 256)
+                        {
+                            error = "pc_proof.attestation_pubkeys entries must be <= 256 characters.";
+                            return false;
+                        }
+                    }
                     break;
 
                 default:
