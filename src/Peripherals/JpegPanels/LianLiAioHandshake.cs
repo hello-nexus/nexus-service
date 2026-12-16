@@ -156,7 +156,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     private const int ResetTimeoutMs = 1000;
     private const int ResetMaxReads = 20;
     private const int PostResetDelayMs = 500;
-    private const int MaxStaleReads = 16;
+    private const int MaxStaleReads = 64;
     private const int InputBufferLength = 512;
 
     /// <summary>An availability check is skipped while frames flow, as the reference driver does for an active stream.</summary>
@@ -394,6 +394,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         _lastKeepaliveMs = _clock();
         _lastRecoveryMs = _lastKeepaliveMs;
         _unavailableCount = 0;
+        Interlocked.Increment(ref _recoveryGeneration);
         _sessionHealth = LianLiSessionHealth.Healthy;
         return true;
     }
@@ -936,7 +937,9 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
                 ? LcdAvailabilityResult.Available
                 : LcdAvailabilityResult.Unavailable;
         }
-        return LcdAvailabilityResult.TimeoutOrUnknown;
+        return treatSilenceAsAvailable
+            ? LcdAvailabilityResult.Available
+            : LcdAvailabilityResult.TimeoutOrUnknown;
     }
 
     private bool ResetDevice(IHidDevice device, byte[] report)

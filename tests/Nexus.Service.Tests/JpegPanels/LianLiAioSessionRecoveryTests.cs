@@ -485,6 +485,26 @@ public class LianLiAioSessionRecoveryTests
     }
 
     [Fact]
+    public void Idle_0x17_probe_draining_many_stale_replies_does_not_drop_healthy_handle()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+
+        // Simulate 25 stale status packets queued ahead of the 0x17 availability reply
+        // (more than the old 16-read cap, within the 64-entry Windows HID IN ring buffer).
+        device.StaleStatusReadsBeforeReply = 25;
+
+        for (int i = 0; i < 4; i++)
+        {
+            advance(2500);
+            hub.Tick();
+        }
+
+        Assert.True(hub.IsConnected);
+        Assert.Equal(LianLiSessionHealth.Healthy, handshake.SessionHealth);
+    }
+
+    [Fact]
     public void Dead_handle_detach_skips_local_ui_write()
     {
         var (hub, handshake, device, advance) = CreateAttachedHub();
@@ -553,6 +573,7 @@ public class LianLiAioSessionRecoveryTests
         public int NextWriteError { get; set; }
         public int ReadResult { get; set; } = 64;
         public bool LcdUnavailable { get; set; }
+        public int StaleStatusReadsBeforeReply { get; set; }
 
         private int _lastWriteError;
         public int LastWriteError => _lastWriteError;
@@ -604,6 +625,11 @@ public class LianLiAioSessionRecoveryTests
             }
             if (last[0] == 0x02 && last[1] == 0x17)
             {
+                if (StaleStatusReadsBeforeReply > 0)
+                {
+                    StaleStatusReadsBeforeReply--;
+                    return AResponse(0x81, "stale");
+                }
                 var b = new byte[512];
                 b[0] = 0x02;
                 b[1] = 0x17;
