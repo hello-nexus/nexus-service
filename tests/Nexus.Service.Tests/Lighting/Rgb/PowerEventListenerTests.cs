@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Platform;
 using Xunit;
@@ -45,5 +46,19 @@ public class PowerEventListenerTests
         Assert.True(curveRan);
         Assert.True(aioRan);
         Assert.Contains($"[power-events] Galleon dials resume failed: {marker}", ServiceLog.RecentLines());
+    }
+
+    [Fact]
+    public void HydroShift_resume_handlers_run_before_galleon_handlers()
+    {
+        var order = new List<string>();
+
+        PowerEventListener.RunPeripheralResume(
+            galleon: () => order.Add("galleon"),
+            galleonDials: () => order.Add("galleonDials"),
+            curve: () => order.Add("curve"),
+            aio: () => order.Add("aio"));
+
+        Assert.Equal(new[] { "curve", "aio", "galleon", "galleonDials" }, order);
     }
 }

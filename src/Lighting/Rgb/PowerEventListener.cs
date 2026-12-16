@@ -127,10 +127,11 @@ public sealed class PowerEventListener : IHostedService, IDisposable
         Action? curve,
         Action? aio)
     {
-        TryResume("Galleon", galleon);
-        TryResume("Galleon dials", galleonDials);
         TryResume("HydroShift II Curve", curve);
         TryResume("HydroShift II", aio);
+        // Galleon handlers take the HID I/O lock, which a stalled transfer can hold; run them last.
+        TryResume("Galleon", galleon);
+        TryResume("Galleon dials", galleonDials);
     }
 
     private static void TryResume(string label, Action? resume)
