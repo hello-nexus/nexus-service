@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Nexus.Service.Models.Conflicts;
 
@@ -30,6 +31,10 @@ public sealed class DetectedConflict
 
     /// <summary>True for an OS setting (Windows Dynamic Lighting): it is turned off rather than ended as a task, and carries no process.</summary>
     public bool IsSetting { get; set; }
+
+    /// <summary>True when only a background-service process matched (no window app running); gated to driven handlers rather than reported globally.</summary>
+    [JsonIgnore]
+    internal bool ServiceProcessOnly { get; set; }
 }
 
 /// <summary>One enabled autostart entry of a conflicting app, as the UI names it back on disable.</summary>

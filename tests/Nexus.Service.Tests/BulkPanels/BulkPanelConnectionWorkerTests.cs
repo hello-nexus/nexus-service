@@ -165,6 +165,102 @@ public class BulkPanelConnectionWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData(2, true)]    // ERROR_FILE_NOT_FOUND
+    [InlineData(6, true)]    // ERROR_INVALID_HANDLE
+    [InlineData(433, true)]  // ERROR_NO_SUCH_DEVICE
+    [InlineData(1167, true)] // ERROR_DEVICE_NOT_CONNECTED
+    [InlineData(0, false)]
+    [InlineData(121, false)] // ERROR_SEM_TIMEOUT
+    [InlineData(995, false)] // ERROR_OPERATION_ABORTED
+    [InlineData(31, false)]  // ERROR_GEN_FAILURE
+    [InlineData(22, false)]  // ERROR_BAD_COMMAND
+    public void BulkPipeLiveness_ClassifiesDeviceGoneWin32Errors(int errorCode, bool expectedGone)
+    {
+        Assert.Equal(expectedGone, BulkPipeLiveness.IsDeviceGoneError(errorCode));
+    }
+
+    [Fact]
+    public void BulkPipeLiveness_DetectsMovedOrAbsentDevnodeArrival_AndIgnoresUnknownAtOpen()
+    {
+        Assert.False(BulkPipeLiveness.IsArrivalStale(openedArrival: 0, currentlyPresent: false, currentArrival: 0));
+        Assert.False(BulkPipeLiveness.IsArrivalStale(openedArrival: 1000, currentlyPresent: true, currentArrival: 1000));
+        Assert.True(BulkPipeLiveness.IsArrivalStale(openedArrival: 1000, currentlyPresent: true, currentArrival: 1001));
+        Assert.True(BulkPipeLiveness.IsArrivalStale(openedArrival: 1000, currentlyPresent: false, currentArrival: 0));
+    }
+
+    [Fact]
+    public async Task A_usb_removal_notification_for_the_open_path_reopens_without_presence_missing()
+    {
+        const string path = @"\\?\usb#vid_1cbe&pid_a034#hs2-resume-test#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var pipes = new PathTrackedPipeFactory(path);
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), pipes, hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            Assert.Equal(1, hub.AttachGeneration);
+            Assert.Single(pipes.Opened);
+
+            // An unrelated USB device leaving must not disturb the open pipe.
+            BulkPipeLiveness.ObserveUsbRemoval(@"\\?\USB#VID_1234&PID_9999#other#{a5dcbf10-6530-11d2-901f-00c04fb951ed}");
+            await Task.Delay(150);
+            Assert.Single(pipes.Opened);
+            Assert.Equal(1, hub.AttachGeneration);
+
+            // Removal matching the opened path (case-insensitive, as CM_Register_Notification reports)
+            // reopens the pipe on the new device instance even while UsbPresent stays true.
+            BulkPipeLiveness.ObserveUsbRemoval(path.ToUpperInvariant());
+            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected && hub.AttachGeneration == 2));
+            Assert.Equal(1, driver.Disconnects);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class PathTrackedPipeFactory : IBulkUsbPipeFactory
+    {
+        private readonly string _path;
+        public readonly ConcurrentQueue<PathTrackedPipe> Opened = new();
+
+        public PathTrackedPipeFactory(string path) => _path = path;
+
+        public IBulkUsbPipe? Open(int vendorId, int productId, byte writePipeId, byte readPipeId)
+        {
+            var pipe = new PathTrackedPipe(_path);
+            Opened.Enqueue(pipe);
+            return pipe;
+        }
+    }
+
+    private sealed class PathTrackedPipe : IBulkUsbPipe
+    {
+        private readonly string _path;
+        private readonly int _openedEpoch;
+
+        public PathTrackedPipe(string path)
+        {
+            _path = path;
+            _openedEpoch = BulkPipeLiveness.RemovalEpoch(path);
+        }
+
+        public bool IsGone => BulkPipeLiveness.RemovalEpoch(_path) != _openedEpoch;
+        public bool Write(ReadOnlySpan<byte> data) => true;
+        public bool Write(byte pipeId, ReadOnlySpan<byte> data) => true;
+        public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public void Dispose() { }
+    }
+
     private static async Task<bool> Eventually(Func<bool> condition, int timeoutMs = 4000)
     {
         var sw = Stopwatch.StartNew();
