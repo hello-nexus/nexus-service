@@ -598,11 +598,9 @@ public class Slv3BootDarkTests
         Assert.Equal(0, Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(0));
         var one = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(1);
         var two = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(2);
-        var three = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(3);
         var many = Slv3LightingFrameWriter.ComputeSuspendBlackoutBudgetMs(10);
         Assert.True(one >= Slv3LightingFrameWriter.SuspendBlackoutMinMs);
         Assert.True(two > one);
-        Assert.True(three > two);
         Assert.Equal(Slv3LightingFrameWriter.SuspendBlackoutCapMs, many);
 
         var extraMacs = new[]

@@ -2088,7 +2088,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal const int SuspendBlackoutPerChainMs = 250;
     internal const int SuspendBlackoutOverheadMs = 100;
     internal const int SuspendBlackoutMinMs = 350;
-    internal const int SuspendBlackoutCapMs = 850;
+    internal const int SuspendBlackoutCapMs = 600;
 
     internal static int ComputeSuspendBlackoutBudgetMs(int pendingChains) =>
         pendingChains <= 0
