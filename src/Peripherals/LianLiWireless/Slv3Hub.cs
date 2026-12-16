@@ -150,6 +150,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>Whether sleep blackout is enabled; read on suspend outside the hub lock.</summary>
     public Func<bool>? SleepBlackoutEnabled { get; set; }
+    private volatile bool _suspendZeroAioBrightness;
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -1351,6 +1352,7 @@ public sealed partial class Slv3Hub : IDisposable
     public void OnSystemResumed()
     {
         Diag.Event("resume");
+        _suspendZeroAioBrightness = false;
         Volatile.Write(ref _powerQuietUntilMs, _nowMs() + PortCycleResumeQuietMs);
     }
 
@@ -2533,7 +2535,10 @@ public sealed partial class Slv3Hub : IDisposable
                 : _lockSleep is not null && _lockSleep.IsSleeping(key, () => shown.SleepWhenLocked);
             // One screen can carry two schedule keys (this one and its streamed panel's); the panel's applies while it owns the glass.
             var level = !panelOwnsGlass && scaled is not null && scaled.TryGetValue(key, out var capped) ? (byte)capped : shown.Brightness;
-            shown = shown with { Brightness = AioLockBrightness(key, level, sleeping, instantDrop: panelOwnsGlass) };
+            var brightness = _suspendZeroAioBrightness
+                ? (byte)0
+                : AioLockBrightness(key, level, sleeping, instantDrop: panelOwnsGlass);
+            shown = shown with { Brightness = brightness };
             var block = Slv3Protocol.BuildAioParamBlock(
                 sensors, Slv3Protocol.HydroShiftPumpTimer(rpm, record.DevType),
                 shown,
@@ -5127,7 +5132,6 @@ public sealed partial class Slv3Hub : IDisposable
             List<string>? skippedAlreadyBlack = null;
             try
             {
-                TrySuspendZeroAioBrightness();
                 var suspendBlackout = SuspendBlackout;
                 var wantBlackout = suspendBlackout is not null && (ShouldSuspendBlackout is null || ShouldSuspendBlackout());
                 var blackWindowEnd = inlineDeadline - TimeSpan.FromMilliseconds(SuspendSaveCfgAllowanceMs);
@@ -5172,6 +5176,8 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     OnSuspendBlackSaved?.Invoke(skippedAlreadyBlack);
                 }
+                // Zero AIO RF brightness only after the last SaveCfg so SaveCfg never captures 0 into flash.
+                TrySuspendZeroAioBrightness();
                 ServiceLog.Info($"[lianli-wireless] suspend SaveCfg sent {sent}/{SuspendSaveCfgSends}");
             }
             catch (Exception ex)
@@ -5209,6 +5215,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return;
         }
+        _suspendZeroAioBrightness = true;
         var aioSensors = ReadAioSensors();
         var aioScreens = ReadAioScreens();
         if (!Monitor.TryEnter(_lock, SuspendLockWaitMs))
