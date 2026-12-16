@@ -277,7 +277,6 @@ public static class LightingEffectActions
             Name = name,
             Kind = ShaderLibrary.IsCustomKey(key) ? "custom" : StaticEffectCatalog.Contains(key) ? "static" : "animate",
             Audio = ShaderLibrary.IsAudioEffect(key),
-            Animates = !StaticEffectCatalog.Contains(key),
             Look = EffectLooks.For(key),
         };
         var colorSlots = 0;
@@ -344,7 +343,7 @@ public static class LightingEffectActions
             // Clamped in double: a value past the float range would cast to infinity and fall back to the default.
             if (name == "speed" && StaticEffectCatalog.Contains(key))
             {
-                problem = $"effect '{key}' is a still pattern: it never moves, so speed does nothing. Pick an effect with animates true (for example clockfill or breathing) to get motion.";
+                problem = $"effect '{key}' is a still pattern: it never moves, so speed does nothing. Pick an effect whose kind is animate (for example clockfill or breathing) to get motion.";
                 return result;
             }
             result.Add(new KeyValuePair<string, float>(name, (float)Math.Clamp(number, spec.Min, spec.Max)));

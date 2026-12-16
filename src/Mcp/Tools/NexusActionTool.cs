@@ -126,9 +126,9 @@ public sealed class NexusActionTool : IWingmanOnlyTool
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
         "\"action\":{\"type\":\"string\",\"description\":\"" +
-        "Read (no args unless shown): lighting.devices, lighting.effects {key?} (entries carry animates, colors when 2 or more, and a short look; false and 1 are left out; key adds params and ranges), lighting.presets, cooling.presets, " +
+        "Read (no args unless shown): lighting.devices, lighting.effects {key?} (entries carry kind, colors when 2 or more (else 1), and a short look; key adds params and ranges), lighting.presets, cooling.presets, " +
         "audio.volume, audio.mic, audio.mixer, audio.devices, media.nowPlaying, focus.state, panel.pages, streamdeck.pages, fps.current, obs.status, homeAssistant.entities. " +
-        "Write: lighting.setColor {hex, devices?}; lighting.setEffect {key, params?{hue,speed,...}, devices?} or {followGlobal:true, devices} to unpin (animates missing or false = still pattern, never moves and speed is refused; for motion pick animates true; for two-color looks pick colors >= 2 and set aHue and bHue; hue values run 0..1 around the color wheel: red 0, yellow 0.17, green 0.33, cyan 0.5, blue 0.67, magenta 0.83); " +
+        "Write: lighting.setColor {hex, devices?}; lighting.setEffect {key, params?{hue,speed,...}, devices?} or {followGlobal:true, devices} to unpin (kind static = still pattern, never moves and speed is refused; for motion pick kind animate; for two-color looks pick colors >= 2 and set aHue and bHue; hue values run 0..1 around the color wheel: red 0, yellow 0.17, green 0.33, cyan 0.5, blue 0.67, magenta 0.83); " +
         "lighting.applyPreset {id}; lighting.setMode {mode: static|music|screen|media}; cooling.applyPreset {id}; cooling.setFanSpeed {channel, percent} (thermal guard may hold it faster); cooling.releaseFan {channel}; " +
         "audio.setMute {muted}; audio.setMicMute {muted}; audio.setAppVolume {id, volume 0-1}; audio.setAppMute {id, muted}; audio.setDefaultOutput {id}; audio.setDefaultInput {id}; " +
         "media.transport {action: play|pause|playpause|next|prev}; media.seek {positionMs}; media.setVolume {value 0-1}; focus.setActive {id|null}; " +

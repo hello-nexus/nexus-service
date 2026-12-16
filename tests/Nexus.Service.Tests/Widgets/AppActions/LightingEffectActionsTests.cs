@@ -131,7 +131,7 @@ public class LightingEffectActionsTests : IDisposable
         Assert.False(Ok(result));
         var message = result!.Value.GetProperty("message").GetString()!;
         Assert.Contains("never moves", message);
-        Assert.Contains("animates true", message);
+        Assert.Contains("kind is animate", message);
         Assert.Null(_engine.CurrentEffect);
     }
 
@@ -160,11 +160,11 @@ public class LightingEffectActionsTests : IDisposable
 
         var effects = result!.Value.GetProperty("effects").EnumerateArray().ToDictionary(e => e.GetProperty("key").GetString()!);
         var clock = effects["clockfill"];
-        Assert.True(clock.GetProperty("animates").GetBoolean());
+        Assert.Equal("animate", clock.GetProperty("kind").GetString());
         Assert.Equal(2, clock.GetProperty("colors").GetInt32());
         Assert.Contains("rotates", clock.GetProperty("look").GetString());
         var conic = effects["gradientconic"];
-        Assert.False(conic.GetProperty("animates").GetBoolean());
+        Assert.Equal("static", conic.GetProperty("kind").GetString());
         Assert.Equal(2, conic.GetProperty("colors").GetInt32());
         Assert.Equal(4, effects["corners"].GetProperty("colors").GetInt32());
         Assert.False(effects["radar"].TryGetProperty("colors", out _));
