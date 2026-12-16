@@ -328,7 +328,7 @@ public static class AuditChainVerifier
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass) &&
+            if (AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass, entry.ResultCode) &&
                 !verifiedCheckpointSeqs.Contains(entry.EventSeq))
             {
                 return AuditVerificationResult.Fail(

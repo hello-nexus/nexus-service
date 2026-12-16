@@ -45,7 +45,7 @@ public static class AuditEventTypes
     public static bool IsValid(string? eventType) =>
         !string.IsNullOrEmpty(eventType) && ValidTypes.Contains(eventType);
 
-    public static bool RequiresCheckpoint(string eventType, string routeClass) =>
+    public static bool RequiresCheckpoint(string eventType, string routeClass, ushort resultCode = 200) =>
         eventType is IdentityDecision
             or WriteGrantDecision
             or WriteGrantRevoked
@@ -53,7 +53,9 @@ public static class AuditEventTypes
             or SessionExtended
             or SessionAbrupted
             or SessionEnd
-        || (eventType == RouteRequest && string.Equals(routeClass, AuditRouteClasses.Change, StringComparison.Ordinal));
+        || (eventType == RouteRequest
+            && string.Equals(routeClass, AuditRouteClasses.Change, StringComparison.Ordinal)
+            && resultCode is >= 200 and < 300);
 
     public static bool IsTerminal(string eventType) =>
         eventType is SessionEnd or SessionAbrupted;
