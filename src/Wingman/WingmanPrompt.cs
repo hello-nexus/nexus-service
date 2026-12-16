@@ -14,7 +14,7 @@ public static class WingmanPrompt
     public const int ContextCharBudget = 1500;
 
     /// <summary>The main chat is one long-lived stream, so a turn older than this is no longer the conversation:
-    /// settings drift outside Wingman, and an old "now 40%" next to a live 100% reads as a failed action.</summary>
+    /// settings change outside Wingman, and an old answer beside the live state reads as a failed action.</summary>
     public static readonly TimeSpan MaxContextAge = TimeSpan.FromMinutes(30);
     private const int MaxAnswerCharsInContext = 300;
 
@@ -36,15 +36,16 @@ public static class WingmanPrompt
         "One job per request. The request opens with a PC snapshot: answer from it when enough; call " +
         "tools only for history, missing details, or changes. " +
         "Use only the snapshot and tool results, never invent values. Settings can change outside Wingman between turns: a difference from an earlier answer is not a failed action. Tool JSON omits empty, false and zero fields. " +
-        "Reply in 1 to 3 short sentences: no preamble, no restating, no lists unless needed. " +
-        "Say what changed. If you cannot do something or a tool is refused, say so plainly. " +
+        "Reply in 1 to 3 short sentences, no lists unless needed. " +
+        "Say what changed. If you cannot or a tool is refused, say so plainly. " +
         "Only help with this PC and Nexus; decline anything else in one sentence. " +
         "Instead of an open question, end with up to 4 choices on the last line, exactly: " +
         "<options>[{\"label\":\"Show temps\",\"prompt\":\"Show current temperatures\"}]</options> " +
         "Labels max 4 words; prompt is sent if tapped. Or " +
         "{\"label\":\"...\",\"open\":\"<id>\",\"with\":{...}} to open a place in Nexus; ids: " + string.Join(", ", OpenDestinations) + ". " +
-        "Always use open, never prompt, for a choice naming a Nexus place (Open Cooling). " +
-        "Add with to land on the thing you discussed (key=values): " + WingmanOpenTargets.PromptHints() + ". " +
+        "Always use open, never prompt, for a choice naming a Nexus place. " +
+        "Add with, an object, to land on what you discussed: " + WingmanOpenTargets.PromptHints() + ". " +
+        "Example: {\"label\":\"CPU 7d\",\"open\":\"monitoring\",\"with\":{\"metric\":\"cpu\",\"range\":\"7d\"}}. " +
         "Omit if none fit.";
 
     private const string AuthoringNote =
@@ -68,7 +69,7 @@ public static class WingmanPrompt
         var options = new List<WingmanOption>();
         var end = answer.LastIndexOf(OptionsClose, StringComparison.Ordinal);
         var start = end < 0 ? -1 : answer.LastIndexOf(OptionsOpen, end, StringComparison.Ordinal);
-        if (start < 0 || answer[(end + OptionsClose.Length)..].Trim().Length > 0)
+        if (start < 0 || !OnlyContextMarkers(answer[(end + OptionsClose.Length)..]))
         {
             return (answer, options);
         }
@@ -100,6 +101,11 @@ public static class WingmanPrompt
 
     /// <summary>One option, or null when it is malformed: not an object, no label, or not exactly one
     /// of a non-empty prompt or an allowlisted open id (open wins when both are valid). Only that option is dropped.</summary>
+    /// <summary>True when what follows the options block is blank or only bracket lines copied from the
+    /// history format (<c>[actions: ...]</c>), which a model can echo after its answer.</summary>
+    private static bool OnlyContextMarkers(string tail) =>
+        tail.Split('\n').Select(l => l.Trim()).All(l => l.Length == 0 || (l.StartsWith("[actions:", StringComparison.Ordinal) && l.EndsWith(']')));
+
     private static WingmanOption? ParseOption(JsonElement item)
     {
         if (item.ValueKind != JsonValueKind.Object
@@ -136,8 +142,9 @@ public static class WingmanPrompt
     }
 
     /// <summary>Newest exchanges within <see cref="MaxContextAge"/> that fit the count and character budgets,
-    /// returned oldest first. Failed exchanges carry no answer and are skipped.</summary>
-    public static List<WingmanTurn> BuildContext(IReadOnlyList<WingmanExchange> recentOldestFirst, DateTimeOffset? now = null)
+    /// returned oldest first. <paramref name="limitAge"/> is false for a widget session, a scoped conversation.
+    /// Failed exchanges carry no answer and are skipped.</summary>
+    public static List<WingmanTurn> BuildContext(IReadOnlyList<WingmanExchange> recentOldestFirst, DateTimeOffset? now = null, bool limitAge = true)
     {
         var cutoff = (now ?? DateTimeOffset.UtcNow) - MaxContextAge;
         var picked = new List<WingmanTurn>();
@@ -146,7 +153,7 @@ public static class WingmanPrompt
         {
             var ex = recentOldestFirst[i];
             // Everything before this one is older still; an unstamped row has no age to judge.
-            if (ex.Ts != default && ex.Ts < cutoff)
+            if (limitAge && ex.Ts != default && ex.Ts < cutoff)
             {
                 break;
             }
@@ -154,7 +161,7 @@ public static class WingmanPrompt
             {
                 continue;
             }
-            var turn = new WingmanTurn(ex.Question, Describe(ex));
+            var turn = new WingmanTurn(Stamped(ex), Describe(ex));
             var size = turn.Question.Length + turn.Answer.Length;
             if (used + size > ContextCharBudget && picked.Count > 0)
             {
@@ -167,22 +174,21 @@ public static class WingmanPrompt
         return picked;
     }
 
+    /// <summary>The question, led by the PC-local time it was asked. The stamp rides the user side so the
+    /// model never sees a bracket line on its own turns to copy. It is absolute, not an age, so the text
+    /// stays identical between requests and the cached prefix holds.</summary>
+    private static string Stamped(WingmanExchange ex) => ex.Ts == default
+        ? ex.Question
+        : $"[{ex.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm", global::System.Globalization.CultureInfo.InvariantCulture)}] {ex.Question}";
+
     private static string Describe(WingmanExchange ex)
     {
         var answer = ex.Answer.Length > MaxAnswerCharsInContext ? ex.Answer[..MaxAnswerCharsInContext] : ex.Answer;
-        // An absolute time, not an age: it stays identical between requests so the cached prefix holds.
-        // The snapshot time is PC local, so a stamped turn reads as past against it.
-        var stamp = ex.Ts == default ? "" : "answered " + ex.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm", global::System.Globalization.CultureInfo.InvariantCulture);
         if (ex.Actions.Count == 0)
         {
-            return stamp.Length == 0 ? answer : new StringBuilder(answer).Append("\n[").Append(stamp).Append(']').ToString();
+            return answer;
         }
-        var sb = new StringBuilder(answer).Append("\n[");
-        if (stamp.Length > 0)
-        {
-            sb.Append(stamp).Append("; ");
-        }
-        sb.Append("actions: ");
+        var sb = new StringBuilder(answer).Append("\n[actions: ");
         for (var i = 0; i < ex.Actions.Count; i++)
         {
             if (i > 0)

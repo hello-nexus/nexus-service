@@ -837,11 +837,11 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         public void Record(McpAuditEntry entry) { }
     }
 
-    // ── repeated brightness ask, as recorded on T1 ──────────────────────
+    // ── repeated brightness ask ─────────────────────────────────────────
 
     private const string RepeatQuestion = "Set my RGB brightness to 40%";
 
-    /// <summary>The 19:34 repeat ask: a read, then a write and a read in one turn, requested right before the model's final text.</summary>
+    /// <summary>A repeat ask: a read, then a write and a read in one turn; returns the request body sent right before the final text.</summary>
     private async Task<string> RepeatAskFinalRequestAsync(bool legacy)
     {
         var at = new DateTimeOffset(2026, 12, 16, 19, 34, 0, TimeSpan.Zero);
@@ -852,7 +852,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
             Ts = at.AddMinutes(-61),
             Actions = { new WingmanAction { Tool = "set_brightness", Ok = true } },
         };
-        // legacy is the shape before the fix: no stamp, no age limit, no outside-change sentence.
+        // legacy: history unstamped and unlimited, prompt without the outside-change sentence.
         var history = legacy
             ? new List<WingmanTurn> { new(earlier.Question, earlier.Answer + "\n[actions: set_brightness ok]") }
             : WingmanPrompt.BuildContext(new[] { earlier }, at);
@@ -865,7 +865,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         var read = new StateReadTool(_store);
         var write = new Nexus.Service.Mcp.Tools.SetBrightnessTool(_store, new Nexus.Service.Sockets.MultiplexHub());
         var tools = new IMcpTool[] { read, write };
-        var snapshot = "Time: 2026-12-16T19:34:00Z (Wednesday) PC local, UTC+00:00\nLighting: sync lavalamp, effect lavalamp, brightness 100%, static color #ff0000";
+        var snapshot = "Time: " + at.ToLocalTime().ToString("yyyy-MM-dd'T'HH:mm:ssK (dddd)", System.Globalization.CultureInfo.InvariantCulture) + " PC local\nLighting: sync lavalamp, effect lavalamp, brightness 100%, static color #ff0000";
         var job = new WingmanJob(
             RepeatQuestion, system, history, NexusCloudWingmanProvider.ModelId, "medium",
             new McpToolRegistry(tools, _store, new NullAudit()), Snapshot: snapshot, AdvertisedTools: tools);
@@ -890,8 +890,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
     {
         var before = await RepeatAskFinalRequestAsync(legacy: true);
         using var legacyDoc = JsonDocument.Parse(before);
-        // First message is the old "now 40%" turn, the shape that read as a failed first attempt.
-        Assert.Contains("now 40%", legacyDoc.RootElement.GetProperty("messages")[1].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Contains("brightness is now", legacyDoc.RootElement.GetProperty("messages")[1].GetProperty("content")[0].GetProperty("text").GetString());
         Assert.DoesNotContain("Settings can change outside Wingman", before);
 
         using var fresh = new NexusCloudWingmanProviderTests();
@@ -899,7 +898,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         using var afterDoc = JsonDocument.Parse(after);
         var first = afterDoc.RootElement.GetProperty("messages")[0];
         Assert.StartsWith("PC snapshot:", first.GetProperty("content")[0].GetProperty("text").GetString());
-        Assert.DoesNotContain("now 40%", after);
+        Assert.DoesNotContain("brightness is now", after);
         Assert.Contains("Settings can change outside Wingman", after);
 
         if (Environment.GetEnvironmentVariable("NEXUS_DUMP_REQ_DIR") is { Length: > 0 } dir)

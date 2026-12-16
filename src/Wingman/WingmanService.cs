@@ -383,7 +383,7 @@ public sealed class WingmanService
         try
         {
             Volatile.Write(ref _pending, new WingmanPending { Id = id, Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow, SessionId = sessionId });
-            var history = WingmanPrompt.BuildContext(target.Recent(WingmanPrompt.MaxContextExchanges * 2));
+            var history = WingmanPrompt.BuildContext(target.Recent(WingmanPrompt.MaxContextExchanges * 2), limitAge: sessionId is null);
             var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
             snapshot = WithSessionWidget(snapshot, sessionId);
             var authoringToken = provider.SupportsAuthoring ? _gate.Open() : null;

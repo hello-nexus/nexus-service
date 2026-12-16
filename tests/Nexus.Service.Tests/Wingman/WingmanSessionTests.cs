@@ -45,6 +45,8 @@ public sealed class WingmanSessionTests : IDisposable
         Ts = DateTimeOffset.UnixEpoch,
     };
 
+    private static string Unstamped(string question) => question.StartsWith('[') ? question[(question.IndexOf("] ", StringComparison.Ordinal) + 2)..] : question;
+
     private static WingmanExchange Ex(string id, params WingmanAction[] actions)
     {
         var e = new WingmanExchange { Id = id, Ts = DateTimeOffset.UnixEpoch, Question = "q-" + id, Answer = "a-" + id, Provider = "p", Model = "m", Effort = "medium" };
@@ -63,6 +65,21 @@ public sealed class WingmanSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task The_age_limit_drops_old_turns_for_the_main_stream_but_not_for_a_widget_session()
+    {
+        // Both stores hold a turn from the distant past.
+        _main.Append(Ex("m"));
+        _sessions.Get(WidgetA).Append(Ex("w"));
+        var (service, provider) = NewService();
+
+        await service.AskAsync("main ask", CancellationToken.None);
+        Assert.Empty(provider.LastJob!.History);
+
+        await service.AskAsync("widget ask", CancellationToken.None, sessionId: WidgetA);
+        Assert.Equal(new[] { "q-w" }, provider.LastJob!.History.Select(h => Unstamped(h.Question)));
+    }
+
+    [Fact]
     public async Task History_from_one_widget_session_is_never_sent_for_another()
     {
         var (service, provider) = NewService();
@@ -72,9 +89,9 @@ public sealed class WingmanSessionTests : IDisposable
         await service.AskAsync("about B", CancellationToken.None, sessionId: WidgetB);
         await service.AskAsync("about B again", CancellationToken.None, sessionId: WidgetB);
 
-        Assert.Equal(new[] { "about B" }, provider.LastJob!.History.Select(h => h.Question));
+        Assert.Equal(new[] { "about B" }, provider.LastJob!.History.Select(h => Unstamped(h.Question)));
         await service.AskAsync("about A again", CancellationToken.None, sessionId: WidgetA);
-        Assert.Equal(new[] { "about A" }, provider.LastJob!.History.Select(h => h.Question));
+        Assert.Equal(new[] { "about A" }, provider.LastJob!.History.Select(h => Unstamped(h.Question)));
 
         Assert.Empty(_main.Recent(10));
         Assert.Equal(2, _sessions.Get(WidgetA).Recent(10).Count);
@@ -120,7 +137,7 @@ public sealed class WingmanSessionTests : IDisposable
 
         provider.Next = () => new WingmanJobResult { Answer = "tweaked" };
         await service.AskAsync("make it blue", CancellationToken.None, sessionId: WidgetA);
-        Assert.Equal(new[] { "make a cpu widget" }, provider.LastJob!.History.Select(h => h.Question));
+        Assert.Equal(new[] { "make a cpu widget" }, provider.LastJob!.History.Select(h => Unstamped(h.Question)));
     }
 
     [Fact]
@@ -133,7 +150,7 @@ public sealed class WingmanSessionTests : IDisposable
 
         Assert.Equal("draft-abc12345", first.SessionId);
         Assert.Equal("draft-abc12345", second.SessionId);
-        Assert.Equal(new[] { "make a widget" }, provider.LastJob!.History.Select(h => h.Question));
+        Assert.Equal(new[] { "make a widget" }, provider.LastJob!.History.Select(h => Unstamped(h.Question)));
     }
 
     [Fact]

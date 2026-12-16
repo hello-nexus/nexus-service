@@ -126,8 +126,8 @@ public sealed class WingmanServiceTests : IDisposable
         await service.AskAsync("third", CancellationToken.None);
 
         var turn = Assert.Single(provider.LastJob!.History);
-        Assert.Equal("first", turn.Question);
-        Assert.StartsWith("first answer\n[answered ", turn.Answer);
+        Assert.Matches(@"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] first$", turn.Question);
+        Assert.Equal("first answer", turn.Answer);
         Assert.Equal(WingmanPrompt.For(false), provider.LastJob.SystemPrompt);
     }
 
@@ -332,14 +332,14 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
-    public void Context_stamps_a_past_answer_with_its_time_so_a_repeat_ask_is_not_read_as_a_failed_retry()
+    public void Context_stamps_the_question_not_the_answer_and_drops_turns_past_the_age_limit()
     {
-        // The model saw "now 40%" from an hour earlier next to a snapshot reading 100% and called that earlier turn a failed attempt.
+        // A past answer beside a live state that differs must not read as a failed action: the answer stays unmarked, the age limit drops stale turns.
         var ts = new DateTimeOffset(2026, 12, 16, 18, 33, 0, TimeSpan.Zero);
         var ex = new WingmanExchange
         {
             Question = "Set my RGB brightness to 40%",
-            Answer = "Your RGB brightness is now 40%.",
+            Answer = "Done.",
             Ts = ts,
             Actions = { new WingmanAction { Tool = "set_brightness", Ok = true } },
         };
@@ -347,9 +347,33 @@ public sealed class WingmanServiceTests : IDisposable
         var turn = Assert.Single(WingmanPrompt.BuildContext(new[] { ex }, ts.AddMinutes(5)));
 
         var local = ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        Assert.EndsWith($"[answered {local}; actions: set_brightness ok]", turn.Answer);
+        Assert.Equal($"[{local}] Set my RGB brightness to 40%", turn.Question);
+        Assert.Equal("Done.\n[actions: set_brightness ok]", turn.Answer);
+        Assert.DoesNotContain("answered", turn.Answer);
         Assert.Empty(WingmanPrompt.BuildContext(new[] { ex }, ts.Add(WingmanPrompt.MaxContextAge).AddMinutes(1)));
+        Assert.Single(WingmanPrompt.BuildContext(new[] { ex }, ts.Add(WingmanPrompt.MaxContextAge).AddMinutes(1), limitAge: false));
         Assert.Contains("a difference from an earlier answer is not a failed action", WingmanPrompt.System);
+    }
+
+    [Fact]
+    public void A_bracket_line_copied_after_the_options_block_is_stripped_not_a_failure()
+    {
+        var block = "<options>[{\"label\":\"A\",\"prompt\":\"pa\"}]</options>";
+        foreach (var tail in new[] { "\n[actions: set_brightness ok]", "\n[actions: a ok, b failed]\n" })
+        {
+            var r = WingmanPrompt.ExtractOptions("Done. " + block + tail);
+            Assert.Equal("Done.", r.Answer);
+            Assert.Single(r.Options);
+        }
+        var prose = WingmanPrompt.ExtractOptions("Done. " + block + " thanks");
+        Assert.Contains("thanks", prose.Answer);
+        Assert.Empty(prose.Options);
+    }
+
+    [Fact]
+    public void The_system_prompt_shows_with_as_an_object_of_several_keys()
+    {
+        Assert.Contains("\"with\":{\"metric\":\"cpu\",\"range\":\"7d\"}", WingmanPrompt.System);
     }
 
     [Fact]
