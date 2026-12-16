@@ -42,6 +42,7 @@ public static class ScanMerge
     public static void ApplyScan(ScanFindingsFile file, IReadOnlyList<ScanItem> scanned, long now, bool userHiveAvailable = true)
     {
         var baseline = file.LastScanUtcMs == 0;
+        MigrateSoftLandingKeys(file, scanned);
         var byKey = new Dictionary<string, ScanItem>(StringComparer.Ordinal);
         foreach (var existing in file.Items)
         {
@@ -115,6 +116,124 @@ public static class ScanMerge
         if (baseline)
         {
             file.BaselineUtcMs = now;
+        }
+    }
+
+    private const string TaskSourcePrefix = "Scheduled task: ";
+
+    /// <summary>Soft Landing tasks used to be keyed by their GUID-suffixed name. A stored item moves to its new key only when the scan no longer produces its old key (a live item is never a source), it is not already a Windows-owned item, every source is a task, and its task paths all map to one Windows-owned target key. The store keeps no action command or author, so those two parts of the shape are checked at scan time only. Several old items for one new key fold into one: present beats gone, first-seen is the earliest, the seen time is the earliest non-zero one, the mark with the latest time wins (ties keep the earlier key), and explanation, startup undo records and history move over. Does nothing once no old keys remain.</summary>
+    private static void MigrateSoftLandingKeys(ScanFindingsFile file, IReadOnlyList<ScanItem> scanned)
+    {
+        var fresh = scanned.Select(i => i.Key).ToHashSet(StringComparer.Ordinal);
+        var byTarget = new SortedDictionary<string, List<ScanItem>>(StringComparer.Ordinal);
+        foreach (var old in file.Items.Where(i => !i.Key.StartsWith("wintask:", StringComparison.Ordinal) && !fresh.Contains(i.Key)))
+        {
+            var targets = old.Sources
+                .Select(s => s.Kind == ScanSourceKinds.Task && s.Detail.StartsWith(TaskSourcePrefix, StringComparison.Ordinal)
+                    ? ScanGrouper.WindowsTaskKeyForPath(s.Detail[TaskSourcePrefix.Length..])
+                    : null)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (targets.Count != 1 || targets[0] is not { } newKey || !fresh.Contains(newKey))
+            {
+                continue;
+            }
+            if (!byTarget.TryGetValue(newKey, out var list))
+            {
+                byTarget[newKey] = list = new List<ScanItem>();
+            }
+            list.Add(old);
+        }
+
+        foreach (var (newKey, olds) in byTarget)
+        {
+            var ordered = olds
+                .OrderByDescending(i => i.Status == "present")
+                .ThenByDescending(i => i.LastSeenUtcMs)
+                .ThenBy(i => i.Key, StringComparer.Ordinal)
+                .ToList();
+            var into = file.Items.FirstOrDefault(i => i.Key == newKey);
+            var sources = ordered.Select(i => i.Key).ToList();
+            if (into is null)
+            {
+                into = ordered[0];
+                ordered.RemoveAt(0);
+                into.Key = newKey;
+            }
+            foreach (var old in ordered)
+            {
+                FoldItem(into, old);
+                file.Items.Remove(old);
+            }
+            foreach (var oldKey in sources.OrderBy(k => k, StringComparer.Ordinal))
+            {
+                MoveRecords(file, oldKey, newKey);
+            }
+        }
+    }
+
+    private static void FoldItem(ScanItem into, ScanItem old)
+    {
+        if (old.Status == "present" && into.Status != "present")
+        {
+            into.Status = "present";
+        }
+        into.LastSeenUtcMs = Math.Max(into.LastSeenUtcMs, old.LastSeenUtcMs);
+        into.FirstSeenUtcMs = Math.Min(into.FirstSeenUtcMs, old.FirstSeenUtcMs);
+        into.SeenUtcMs = (into.SeenUtcMs, old.SeenUtcMs) switch
+        {
+            (> 0, > 0) => Math.Min(into.SeenUtcMs!.Value, old.SeenUtcMs!.Value),
+            (> 0, _) => into.SeenUtcMs,
+            (_, > 0) => old.SeenUtcMs,
+            _ => into.SeenUtcMs ?? old.SeenUtcMs,
+        };
+        into.Ai ??= old.Ai;
+    }
+
+    private static void MoveRecords(ScanFindingsFile file, string oldKey, string newKey)
+    {
+        foreach (var record in file.Startup.Where(r => r.Key == oldKey).ToList())
+        {
+            var home = file.Startup.FirstOrDefault(r => r.Key == newKey);
+            if (home is null)
+            {
+                record.Key = newKey;
+                continue;
+            }
+            home.Entries.AddRange(record.Entries.Where(e => !home.Entries.Any(h => h.Kind == e.Kind && h.Id == e.Id)));
+            file.Startup.Remove(record);
+        }
+        foreach (var mark in file.Marks.Where(m => m.Key == oldKey).ToList())
+        {
+            var home = file.Marks.FirstOrDefault(m => m.Key == newKey);
+            if (home is null)
+            {
+                mark.Key = newKey;
+            }
+            else if (mark.MarkedUtcMs > home.MarkedUtcMs)
+            {
+                file.Marks.Remove(home);
+                mark.Key = newKey;
+            }
+            else
+            {
+                file.Marks.Remove(mark);
+            }
+        }
+        foreach (var change in file.Changes.Where(c => c.Key == oldKey))
+        {
+            change.Key = newKey;
+        }
+        foreach (var pending in file.PendingUninstalls.Where(p => p.Key == oldKey).ToList())
+        {
+            if (file.PendingUninstalls.Any(p => p.Key == newKey))
+            {
+                file.PendingUninstalls.Remove(pending);
+            }
+            else
+            {
+                pending.Key = newKey;
+            }
         }
     }
 

@@ -1766,6 +1766,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanFindingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanMarksResponse))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanMarkBody))]
+[JsonSerializable(typeof(Nexus.Service.Scan.ScanSeenBody))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanStartupBody))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanStartupResponse))]
 [JsonSerializable(typeof(Nexus.Service.Scan.ScanUninstallResponse))]

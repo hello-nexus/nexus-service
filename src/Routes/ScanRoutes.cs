@@ -1,4 +1,7 @@
+using System;
 using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
@@ -42,6 +45,14 @@ public static class ScanRoutes
         app.MapPost("/scan/first-review", (ScanService scan) =>
             scan.MarkFirstScanReviewed() ? Results.Ok(ApiResponse.Ok()) : Results.Conflict(ApiResponse.Fail("the first scan has not completed")));
 
+        app.MapPost("/scan/seen", async (HttpContext ctx, ScanService scan) =>
+        {
+            var body = await ReadSeenBodyAsync(ctx);
+            return scan.MarkSeen(body?.Keys)
+                ? Results.Ok(ApiResponse.Ok())
+                : Results.BadRequest(ApiResponse.Fail($"keys must be up to {ScanService.SeenKeysMax} strings of at most {ScanService.SeenKeyMaxLength} characters"));
+        });
+
         app.MapPost("/scan/cleanup", (ScanCleanupBody? body, ScanService scan) =>
         {
             var started = scan.StartCleanup(body);
@@ -68,5 +79,29 @@ public static class ScanRoutes
             var result = await scan.UninstallAsync(key, ct);
             return result.Error ? Results.BadRequest(result) : Results.Json(result, AppJsonContext.Default.ScanUninstallResponse);
         });
+    }
+
+    /// <summary>Sized for the most keys of the longest length when they are ASCII, plus JSON framing; non-ASCII keys that escape larger are refused.</summary>
+    internal const int SeenBodyLimitBytes = 512 * 1024;
+
+    // The service-wide body limit is sized for media uploads, so this route sets its own before reading; a declared length over it is refused up front, a chunked body by Kestrel.
+    private static async Task<ScanSeenBody?> ReadSeenBodyAsync(HttpContext ctx)
+    {
+        if (ctx.Request.ContentLength > SeenBodyLimitBytes)
+        {
+            return null;
+        }
+        if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
+        {
+            size.MaxRequestBodySize = SeenBodyLimitBytes;
+        }
+        try
+        {
+            return await System.Text.Json.JsonSerializer.DeserializeAsync(ctx.Request.Body, AppJsonContext.Default.ScanSeenBody, ctx.RequestAborted);
+        }
+        catch (Exception e) when (e is System.Text.Json.JsonException or BadHttpRequestException)
+        {
+            return null;
+        }
     }
 }

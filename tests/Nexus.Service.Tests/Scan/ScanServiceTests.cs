@@ -203,6 +203,319 @@ public sealed class ScanServiceTests : IDisposable
         Assert.DoesNotContain(service.Findings().Items, i => i.IsNew);
     }
 
+    private async Task<ScanService> ServiceWithOneNewItem()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        var service = NewService(platform);
+        await RunScan(service);
+        platform.Build = _ =>
+        {
+            var inv = ScanFixtures.Sample();
+            inv.Runs.Add(new ScanRunEntry("run-machine", "Fresh", @"""C:\Program Files\Fresh\fresh.exe""", true));
+            return inv;
+        };
+        await RunScan(service);
+        return service;
+    }
+
+    private void Flag(string key) => new ScanFindingsStore(StorePath).Update(f => f.Items.Single(i => i.Key == key).Ai = new ScanAi { What = "x", Category = "bloat" });
+
+    private ScanService ReloadedService() => ScanFixtures.NewService(ScanFixtures.SamplePlatform(), new ScanFindingsStore(StorePath), null, () => Interlocked.Add(ref _clock, 10));
+
+    private static ScanItem Item(ScanService service, string key) => service.Findings().Items.Single(i => i.Key == key);
+
+    [Fact]
+    public async Task Seen_marks_only_the_named_items_and_ignores_unknown_keys()
+    {
+        var service = await ServiceWithOneNewItem();
+        Flag("|fresh.exe");
+        Assert.True(Item(ReloadedService(), "|fresh.exe").Unseen);
+
+        Assert.True(ReloadedService().MarkSeen(new List<string?> { "|nothing.exe" }));
+        Assert.True(Item(ReloadedService(), "|fresh.exe").Unseen);
+
+        Assert.True(ReloadedService().MarkSeen(new List<string?> { "|fresh.exe", "|nothing.exe" }));
+        var after = ReloadedService().Findings();
+        Assert.True(after.Items.Single(i => i.Key == "|fresh.exe").IsNew);
+        Assert.False(after.Items.Single(i => i.Key == "|fresh.exe").Unseen);
+        Assert.DoesNotContain(after.Items, i => i.Key == "|nothing.exe");
+        Assert.NotNull(service);
+    }
+
+    [Fact]
+    public async Task A_second_seen_call_keeps_the_first_value_and_it_survives_a_reload()
+    {
+        await ServiceWithOneNewItem();
+        new ScanFindingsStore(StorePath).Update(f => { });
+        Assert.True(ReloadedService().MarkSeen(new List<string?> { "|fresh.exe" }));
+        var first = new ScanFindingsStore(StorePath).Read(f => f.Items.Single(i => i.Key == "|fresh.exe").SeenUtcMs);
+        Assert.True(first > 0);
+
+        Assert.True(ReloadedService().MarkSeen(new List<string?> { "|fresh.exe" }));
+        Assert.Equal(first, new ScanFindingsStore(StorePath).Read(f => f.Items.Single(i => i.Key == "|fresh.exe").SeenUtcMs));
+    }
+
+    [Fact]
+    public async Task Bad_seen_requests_are_refused_and_change_nothing()
+    {
+        await ServiceWithOneNewItem();
+        var service = ReloadedService();
+        var tooMany = Enumerable.Repeat("|fresh.exe", 501).Cast<string?>().ToList();
+        var tooLong = new List<string?> { "|fresh.exe", new string('k', ScanService.SeenKeyMaxLength + 1) };
+
+        Assert.False(service.MarkSeen(null));
+        Assert.False(service.MarkSeen(new List<string?> { "|fresh.exe", null }));
+        Assert.False(service.MarkSeen(tooMany));
+        Assert.False(service.MarkSeen(tooLong));
+        Assert.Null(new ScanFindingsStore(StorePath).Read(f => f.Items.Single(i => i.Key == "|fresh.exe").SeenUtcMs));
+        Assert.True(service.MarkSeen(Enumerable.Repeat("|fresh.exe", 500).Cast<string?>().ToList()));
+    }
+
+    [Fact]
+    public async Task An_item_that_becomes_flagged_after_its_neighbors_were_marked_is_unseen_then()
+    {
+        await ServiceWithOneNewItem();
+        new ScanFindingsStore(StorePath).Update(f => { var i = f.Items.Single(x => x.Key == "|fresh.exe"); i.Orphan = false; i.MissingFile = false; });
+        Assert.False(Item(ReloadedService(), "|fresh.exe").Flagged);
+        Assert.False(Item(ReloadedService(), "|fresh.exe").Unseen);
+        Assert.True(ReloadedService().MarkSeen(new List<string?> { "|qos.exe" }));
+
+        new ScanFindingsStore(StorePath).Update(f => f.Items.Single(x => x.Key == "|fresh.exe").Orphan = true);
+        Assert.True(Item(ReloadedService(), "|fresh.exe").Unseen);
+    }
+
+    [Fact]
+    public async Task A_kept_item_and_an_item_past_the_new_window_are_not_unseen()
+    {
+        var service = await ServiceWithOneNewItem();
+        Flag("|fresh.exe");
+        Assert.True(service.SetMark("|fresh.exe", "known", null));
+        Assert.False(Item(service, "|fresh.exe").Unseen);
+        Assert.True(service.RemoveMark("|fresh.exe"));
+        Assert.True(Item(service, "|fresh.exe").Unseen);
+
+        Interlocked.Add(ref _clock, (long)TimeSpan.FromDays(8).TotalMilliseconds);
+        Assert.False(Item(service, "|fresh.exe").Unseen);
+    }
+
+    [Fact]
+    public async Task Unseen_serializes_per_item_with_no_top_level_marker_and_no_stored_seen_time()
+    {
+        var service = await ServiceWithOneNewItem();
+        Flag("|fresh.exe");
+        Assert.True(service.MarkSeen(new List<string?> { "|qos.exe" }));
+        var json = System.Text.Json.JsonSerializer.Serialize(ReloadedService().Findings(), Nexus.Service.Serialization.AppJsonContext.Default.ScanFindingsResponse);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+
+        Assert.False(doc.RootElement.TryGetProperty("seenUtcMs", out _));
+        Assert.Contains(doc.RootElement.GetProperty("items").EnumerateArray(), e => e.GetProperty("key").GetString() == "|fresh.exe" && e.GetProperty("unseen").GetBoolean());
+        Assert.All(doc.RootElement.GetProperty("items").EnumerateArray(), e => Assert.False(e.TryGetProperty("seenUtcMs", out _)));
+        var file = File.ReadAllText(StorePath);
+        Assert.DoesNotContain("\"unseen\"", file, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"seenUtcMs\"", file);
+    }
+
+    [Fact]
+    public void The_seen_body_binds_a_keys_array_and_rejects_non_strings()
+    {
+        var ok = System.Text.Json.JsonSerializer.Deserialize("{\"keys\":[\"a\",\"b\"],\"other\":1}", Nexus.Service.Serialization.AppJsonContext.Default.ScanSeenBody);
+        Assert.Equal(new[] { "a", "b" }, ok!.Keys);
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => System.Text.Json.JsonSerializer.Deserialize("{\"keys\":[1]}", Nexus.Service.Serialization.AppJsonContext.Default.ScanSeenBody));
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => System.Text.Json.JsonSerializer.Deserialize("{\"keys\":\"a\"}", Nexus.Service.Serialization.AppJsonContext.Default.ScanSeenBody));
+    }
+
+    private const string OldGuidName = "SoftLandingDeferralTask-{faeab878-8b20-4d73-93ae-b16db449fd7c}";
+    private const string TaskPath = @"\SoftLanding\S-1-5-21-1-2-3-1001\" + OldGuidName;
+
+    [Fact]
+    public async Task Old_soft_landing_items_move_to_the_new_key_and_re_enable_still_works()
+    {
+        var oldKey = "|" + OldGuidName.ToLowerInvariant();
+        var control = ScanKey.ForUnowned(null, "VendorSync-{455759c4-7e51-439f-8b1a-49e6f2d9bbec}", "VendorSync-{455759c4-7e51-439f-8b1a-49e6f2d9bbec}");
+        var store = new ScanFindingsStore(StorePath);
+        store.Update(f =>
+        {
+            f.LastScanUtcMs = 50;
+            f.BaselineUtcMs = 50;
+            f.Items.Add(new ScanItem
+            {
+                Key = oldKey, Name = OldGuidName, Status = "present", FirstSeenUtcMs = 100, LastSeenUtcMs = 100, SeenUtcMs = 105, PrimaryKind = ScanKinds.Task, Kinds = { ScanKinds.Task },
+                Sources = { new ScanSource { Kind = ScanSourceKinds.Task, Detail = "Scheduled task: " + TaskPath, Enabled = false } },
+                Ai = new ScanAi { What = "kept explanation", Category = "essential" },
+            });
+            f.Marks.Add(new ScanMarkEntry { Key = oldKey, Name = OldGuidName, Mark = "known", MarkedUtcMs = 120 });
+            f.Startup.Add(new ScanStartupRecord { Key = oldKey, Entries = { new ScanStartupRecordEntry { Kind = "task", Id = TaskPath, PreviousEnabled = true, ChangedUtcMs = 110 } } });
+            f.Changes.Add(new ScanChange { TUtcMs = 110, Key = oldKey, Name = OldGuidName, Type = ScanChangeTypes.StartupDisabled });
+        });
+        var platform = ScanFixtures.SamplePlatform();
+        platform.Disabled.Add(TaskPath);
+        platform.Build = p =>
+        {
+            var inv = ScanFixtures.Sample();
+            inv.Tasks.Add(new ScanTaskEntry(TaskPath, "", "comhandler:{a}", "", p.IsEnabled(TaskPath), false));
+            return inv;
+        };
+        var service = ScanFixtures.NewService(platform, store, null, () => Interlocked.Add(ref _clock, 10));
+        await RunScan(service);
+
+        var newKey = @"wintask:\softlanding\s-1-5-21-1-2-3-1001\softlandingdeferraltask";
+        var findings = service.Findings();
+        var item = findings.Items.Single(i => i.Key == newKey);
+        Assert.Equal(100, item.FirstSeenUtcMs);
+        Assert.Equal(105, store.Read(f => f.Items.Single(i => i.Key == newKey).SeenUtcMs));
+        Assert.Equal("kept explanation", item.Ai?.What);
+        Assert.Equal("known", item.Mark?.Mark);
+        Assert.DoesNotContain(findings.Items, i => i.Key == oldKey);
+        Assert.DoesNotContain(findings.Changes, c => c.Type == ScanChangeTypes.Appeared && c.Key == newKey);
+        Assert.Contains(findings.Changes, c => c.Key == newKey && c.Type == ScanChangeTypes.StartupDisabled);
+        Assert.Equal(newKey, store.Read(f => f.Startup.Single().Key));
+        Assert.DoesNotContain(findings.Items, i => i.Key.Contains("vendorsync") || i.Key == control);
+
+        var on = await service.SetStartupAsync(newKey, true, CancellationToken.None);
+        Assert.False(on.Error);
+        Assert.Equal(1, on.Changed);
+        Assert.Empty(platform.Disabled);
+
+        await RunScan(service);
+        Assert.Single(service.Findings().Items, i => i.Key == newKey);
+    }
+
+    private const string Sid = "S-1-5-21-1-2-3-1001";
+    private static string SoftTask(string guid) => @"\SoftLanding\" + Sid + @"\SoftLandingDeferralTask-{" + guid + "}";
+    private const string NewSoftKey = @"wintask:\softlanding\s-1-5-21-1-2-3-1001\softlandingdeferraltask";
+
+    private static ScanItem OldTaskItem(string key, string path, string status, long lastSeen, long? seen = null) => new()
+    {
+        Key = key, Name = key, Status = status, FirstSeenUtcMs = 100, LastSeenUtcMs = lastSeen, SeenUtcMs = seen, PrimaryKind = ScanKinds.Task, Kinds = { ScanKinds.Task },
+        Sources = { new ScanSource { Kind = ScanSourceKinds.Task, Detail = "Scheduled task: " + path } },
+    };
+
+    private FakeScanPlatform SoftLandingPlatform(params ScanTaskEntry[] tasks)
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        platform.Build = _ =>
+        {
+            var inv = ScanFixtures.Sample();
+            foreach (var t in tasks)
+            {
+                inv.Tasks.Add(t);
+            }
+            return inv;
+        };
+        return platform;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Several_old_keys_fold_into_one_present_item_with_no_gone_or_returned_entry(bool goneSortsFirst)
+    {
+        var goneKey = "|softlandingdeferraltask-{" + (goneSortsFirst ? "aaaaaaaa-1111-4111-8111-111111111111" : "bbbbbbbb-1111-4111-8111-111111111111") + "}";
+        var liveKey = "|softlandingdeferraltask-{" + (goneSortsFirst ? "bbbbbbbb-1111-4111-8111-111111111111" : "aaaaaaaa-1111-4111-8111-111111111111") + "}";
+        var store = new ScanFindingsStore(StorePath);
+        store.Update(f =>
+        {
+            f.LastScanUtcMs = 50;
+            f.BaselineUtcMs = 50;
+            f.Items.Add(OldTaskItem(goneKey, SoftTask("aaaaaaaa-1111-4111-8111-111111111111"), "gone", 90));
+            f.Items.Add(OldTaskItem(liveKey, SoftTask("bbbbbbbb-1111-4111-8111-111111111111"), "present", 200, seen: 300));
+            f.Marks.Add(new ScanMarkEntry { Key = goneKey, Name = goneKey, Mark = "known", MarkedUtcMs = 120 });
+            f.Marks.Add(new ScanMarkEntry { Key = liveKey, Name = liveKey, Mark = "ignored", MarkedUtcMs = 200 });
+            f.PendingUninstalls.Add(new ScanPendingUninstall { Key = goneKey, RequestedUtcMs = 130 });
+            f.PendingUninstalls.Add(new ScanPendingUninstall { Key = liveKey, RequestedUtcMs = 140 });
+            f.Startup.Add(new ScanStartupRecord { Key = liveKey, Entries = { new ScanStartupRecordEntry { Kind = "task", Id = SoftTask("bbbbbbbb-1111-4111-8111-111111111111"), PreviousEnabled = true, ChangedUtcMs = 110 } } });
+        });
+        var platform = SoftLandingPlatform(new ScanTaskEntry(SoftTask("cccccccc-1111-4111-8111-111111111111"), "", "comhandler:{a}", "", true, false));
+        var service = ScanFixtures.NewService(platform, store, null, () => Interlocked.Add(ref _clock, 10));
+        await RunScan(service);
+
+        var findings = service.Findings();
+        var item = findings.Items.Single(i => i.Key == NewSoftKey);
+        Assert.Equal("present", item.Status);
+        Assert.Equal(100, item.FirstSeenUtcMs);
+        Assert.Equal("ignored", item.Mark?.Mark);
+        Assert.Single(store.Read(f => f.Marks.Where(m => m.Key == NewSoftKey).ToList()));
+        Assert.Single(store.Read(f => f.PendingUninstalls.Where(p => p.Key == NewSoftKey).ToList()));
+        Assert.Equal(300, store.Read(f => f.Items.Single(i => i.Key == NewSoftKey).SeenUtcMs));
+        Assert.Equal(NewSoftKey, store.Read(f => f.Startup.Single().Key));
+        Assert.DoesNotContain(findings.Changes, c => c.Key == NewSoftKey);
+        Assert.DoesNotContain(findings.Items, i => i.Key == goneKey || i.Key == liveKey);
+    }
+
+    [Fact]
+    public async Task A_live_third_party_task_next_to_a_windows_one_keeps_its_data_across_scans()
+    {
+        const string vendorKey = "|upd.exe";
+        var store = new ScanFindingsStore(StorePath);
+        store.Update(f =>
+        {
+            f.LastScanUtcMs = 50;
+            f.BaselineUtcMs = 50;
+            f.Items.Add(OldTaskItem(vendorKey, SoftTask("11111111-1111-4111-8111-111111111111"), "present", 100, seen: 500));
+            f.Marks.Add(new ScanMarkEntry { Key = vendorKey, Name = "upd", Mark = "known", MarkedUtcMs = 120 });
+            f.Startup.Add(new ScanStartupRecord { Key = vendorKey, Entries = { new ScanStartupRecordEntry { Kind = "task", Id = SoftTask("11111111-1111-4111-8111-111111111111"), PreviousEnabled = true, ChangedUtcMs = 110 } } });
+            f.Changes.Add(new ScanChange { TUtcMs = 110, Key = vendorKey, Name = "upd", Type = ScanChangeTypes.StartupDisabled });
+        });
+        var platform = SoftLandingPlatform(
+            new ScanTaskEntry(SoftTask("11111111-1111-4111-8111-111111111111"), "Vendor Inc", @"""C:\Program Files\OldVendor\upd.exe""", "", true, false),
+            new ScanTaskEntry(SoftTask("22222222-1111-4111-8111-111111111111"), "", "comhandler:{a}", "", true, false));
+        var service = ScanFixtures.NewService(platform, store, null, () => Interlocked.Add(ref _clock, 10));
+        await RunScan(service);
+        await RunScan(service);
+
+        var findings = service.Findings();
+        Assert.Equal("known", findings.Items.Single(i => i.Key == vendorKey).Mark?.Mark);
+        Assert.Equal(500, store.Read(f => f.Items.Single(i => i.Key == vendorKey).SeenUtcMs));
+        Assert.Equal(vendorKey, store.Read(f => f.Startup.Single().Key));
+        Assert.Contains(findings.Changes, c => c.Key == vendorKey && c.Type == ScanChangeTypes.StartupDisabled);
+        Assert.DoesNotContain(findings.Changes, c => c.Key == vendorKey && c.Type is ScanChangeTypes.Appeared or ScanChangeTypes.Gone);
+        Assert.Single(findings.Items, i => i.Key == NewSoftKey);
+    }
+
+    [Fact]
+    public async Task Seen_writes_the_file_only_when_an_item_changes()
+    {
+        await ServiceWithOneNewItem();
+        var service = ReloadedService();
+        service.Findings();
+        File.Delete(StorePath);
+
+        Assert.True(service.MarkSeen(new List<string?>()));
+        Assert.False(File.Exists(StorePath));
+        Assert.True(service.MarkSeen(new List<string?> { "|nothing.exe" }));
+        Assert.False(File.Exists(StorePath));
+
+        Assert.True(service.MarkSeen(new List<string?> { "|fresh.exe" }));
+        Assert.True(File.Exists(StorePath));
+        File.Delete(StorePath);
+        Assert.True(service.MarkSeen(new List<string?> { "|fresh.exe" }));
+        Assert.False(File.Exists(StorePath));
+    }
+
+    [Fact]
+    public async Task Seen_does_not_stamp_a_gone_item()
+    {
+        await ServiceWithOneNewItem();
+        new ScanFindingsStore(StorePath).Update(f => f.Items.Single(i => i.Key == "|fresh.exe").Status = "gone");
+
+        Assert.True(ReloadedService().MarkSeen(new List<string?> { "|fresh.exe" }));
+        Assert.Null(new ScanFindingsStore(StorePath).Read(f => f.Items.Single(i => i.Key == "|fresh.exe").SeenUtcMs));
+    }
+
+    [Fact]
+    public async Task A_real_third_party_orphan_is_flagged_and_can_be_disabled()
+    {
+        var service = NewService(ScanFixtures.SamplePlatform());
+        await RunScan(service);
+        Assert.True(Item(service, "|qos.exe").Flagged);
+        Assert.False(Item(service, "|qos.exe").CanDisableStartup);
+
+        new ScanFindingsStore(StorePath).Update(f => f.Items.Single(i => i.Key == "|qos.exe").Ai = new ScanAi { What = "x", Category = "optional" });
+        var qos = Item(ReloadedService(), "|qos.exe");
+        Assert.True(qos.Flagged);
+        Assert.True(qos.CanDisableStartup);
+    }
+
     [Fact]
     public async Task Status_reports_running_and_progress_only_while_a_scan_runs()
     {

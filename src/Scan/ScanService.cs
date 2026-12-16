@@ -312,6 +312,33 @@ public sealed partial class ScanService
         return true;
     });
 
+    /// <summary>Longest key a scan item can have: a Windows task path is capped well below this.</summary>
+    public const int SeenKeyMaxLength = 512;
+    public const int SeenKeysMax = 500;
+
+    /// <summary>Stamps the named present items as seen once; unknown keys are ignored. Returns false, changing nothing, when the list is missing, too long, or holds a null or over-long key.</summary>
+    public bool MarkSeen(IReadOnlyList<string?>? keys)
+    {
+        if (keys is null || keys.Count > SeenKeysMax || keys.Any(k => k is null || k.Length > SeenKeyMaxLength))
+        {
+            return false;
+        }
+        var wanted = keys.Select(k => k!).ToHashSet(StringComparer.Ordinal);
+        var now = _now();
+        bool Pending(ScanItem i) => i.Status == "present" && wanted.Contains(i.Key) && i.SeenUtcMs is null or 0;
+        if (_store.Read(f => f.Items.Any(Pending)))
+        {
+            _store.Update(f =>
+            {
+                foreach (var item in f.Items.Where(Pending))
+                {
+                    item.SeenUtcMs = now;
+                }
+            });
+        }
+        return true;
+    }
+
     private ScanItem? ProjectOne(string key)
     {
         var explain = ExplainView();
@@ -615,6 +642,8 @@ public sealed partial class ScanService
         ScanPolicy.ApplyCapabilities(item, mark is not null);
         item.Recommended = ScanPolicy.Recommend(item, mark is not null, now);
         item.IsNew = item.FirstSeenUtcMs > baselineMs && now - item.FirstSeenUtcMs < (long)TimeSpan.FromDays(NewWindowDays).TotalMilliseconds;
+        item.Unseen = item.IsNew && item.Status == "present" && item.Flagged && mark is null && stored.SeenUtcMs is null or 0;
+        item.SeenUtcMs = null;
         return item;
     }
 

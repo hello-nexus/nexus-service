@@ -180,6 +180,12 @@ public sealed class ScanItem
     public long LastSeenUtcMs { get; set; }
     public string Status { get; set; } = "present";
     public bool IsNew { get; set; }
+    /// <summary>Set on every read; null in the stored file.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Unseen { get; set; }
+    /// <summary>When the user's page first showed this item; stored, never sent over HTTP (cleared on read).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SeenUtcMs { get; set; }
     public string? LocalClass { get; set; }
     /// <summary>The leaf name of the primary executable; part of the identity of an item with no installed program.</summary>
     public string? ExeName { get; set; }
@@ -351,6 +357,11 @@ public sealed class ScanMarkBody
 {
     public string? Mark { get; set; }
     public string? Note { get; set; }
+}
+
+public sealed class ScanSeenBody
+{
+    public List<string?>? Keys { get; set; }
 }
 
 public sealed class ScanMarksResponse
