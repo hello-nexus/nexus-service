@@ -574,19 +574,25 @@ public sealed class MsiMysticLightService : IDisposable
                 _store.Update(s => MarkBoardUncontrolled(s, live));
             }
 
+            var ls = _store.Load().Devices.MsiMysticLightLighting;
+            var sig = MsiMysticLightLightingModes.ComputeSignature(ls);
+
             bool apply;
             bool flashSave;
+            bool savePendingOrInFlight;
             lock (_lock)
             {
                 apply = _pendingApply;
                 flashSave = _pendingFlashSave;
                 _pendingApply = false;
                 _pendingFlashSave = false;
+                savePendingOrInFlight = _savePending
+                    || (sig is not null && string.Equals(_saveInFlightSig, sig, StringComparison.Ordinal));
             }
 
-            var ls = _store.Load().Devices.MsiMysticLightLighting;
-            var sig = MsiMysticLightLightingModes.ComputeSignature(ls);
-            var needsReconcile = sig is not null && !string.Equals(ls.LastSavedSignature, sig, StringComparison.Ordinal);
+            var needsReconcile = sig is not null
+                && !string.Equals(ls.LastSavedSignature, sig, StringComparison.Ordinal)
+                && !savePendingOrInFlight;
 
             if ((apply || needsReconcile) && _controller.IsConnected)
             {

@@ -608,6 +608,16 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    internal Task WaitForPendingStartAsync()
+    {
+        Task? pending;
+        lock (_lock)
+        {
+            pending = _pendingStart;
+        }
+        return pending ?? Task.CompletedTask;
+    }
+
     /// <summary>
     /// Longest the daemon gets, from the start of a stop, to finish its pending device writes, hand its devices
     /// back to hardware mode and exit before it is killed. The daemon runs that controller cleanup inside the
@@ -4143,7 +4153,7 @@ public sealed class RgbBridge : IDisposable
 
             _disposed = true;
         }
-        Deactivate(release: DaemonReleaseMarker.TryConsume());
+        Deactivate(release: DaemonReleaseMarker.TryConsume(), restoreMsi761: true);
         // The process exits right after disposal; without the join the drain and the kill race it.
         AwaitShutdown(DaemonExitDeadline + StopTaskSlack);
     }

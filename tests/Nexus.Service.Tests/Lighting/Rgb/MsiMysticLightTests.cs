@@ -205,9 +205,11 @@ public class MsiMysticLightTests
         public Func<int, RgbMode, CancellationToken, Task<bool>>? OnSaveMode { get; set; }
 
         public event Action? DeviceListChanged { add { } remove { } }
-        public event Action<bool>? DetectionStateChanged { add { } remove { } }
+        public event Action<bool>? DetectionStateChanged;
         public event Action? DetectionProgress { add { } remove { } }
         public event Action<int, uint, uint>? WriteRejected { add { } remove { } }
+
+        public void SignalDetectionComplete() => DetectionStateChanged?.Invoke(false);
 
         public Task<bool> TryConnectAsync(CancellationToken ct = default) => Task.FromResult(true);
         public Task DisconnectAsync()
@@ -443,14 +445,87 @@ public class MsiMysticLightTests
         clock.FireLatest();
         await saveEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-        // While SaveModeAsync is in flight for the same signature, release it and send an identical PUT.
+        // While SaveModeAsync is blocked on the wire for the same signature, start an identical PUT.
         var scheduledBefore = clock.ScheduledCount;
+        var overlappingPut = service.ApplyUpdateAsync(new MsiMysticLightLightingRequest { Effect = "steady", Colors = new[] { "#FF0000" }, Brightness = 5 });
+        Assert.False(overlappingPut.IsCompleted);
+
         releaseSave.TrySetResult(true);
         await saveDone.Task.WaitAsync(TimeSpan.FromSeconds(2));
-
-        await service.ApplyUpdateAsync(new MsiMysticLightLightingRequest { Effect = "steady", Colors = new[] { "#FF0000" }, Brightness = 5 });
+        var (resp, err) = await overlappingPut.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Null(err);
+        Assert.NotNull(resp);
         Assert.Equal(scheduledBefore, clock.ScheduledCount);
         Assert.Single(controller.Saves);
+    }
+
+    [Fact]
+    public async Task Bridge_refresh_during_pending_debounce_does_not_flush_flash_save_early()
+    {
+        var store = new FakeConfigStore();
+        var controller = new RecordingRgbController();
+        var board = MakeMsi761Device(address: 7);
+        var clock = new FakeDelayController();
+        var saveDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var service = new MsiMysticLightService(store, controller, delayAsync: clock.DelayAsync)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector },
+            OnFlashSaveCompleted = ok => saveDone.TrySetResult(ok),
+        };
+
+        await service.ApplyUpdateAsync(new MsiMysticLightLightingRequest { Effect = "steady", Colors = new[] { "#112233" }, Brightness = 4 });
+        Assert.Single(controller.Updates);
+        Assert.Empty(controller.Saves);
+
+        // Background device-list refresh during the 2s debounce must not trigger an early flash write.
+        await service.OnBridgeDevicesUpdatedAsync(new[] { board });
+        Assert.Single(controller.Updates);
+        Assert.Empty(controller.Saves);
+
+        clock.FireLatest();
+        Assert.True(await saveDone.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Single(controller.Saves);
+    }
+
+    [Fact]
+    public async Task Effect_changed_while_nexus_control_on_is_reconciled_and_flash_saved_on_off()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+        var store = new FakeConfigStore(settings);
+        var controller = new RecordingRgbController();
+        var board = MakeMsi761Device(address: 5);
+        var clock = new FakeDelayController();
+        var saveDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var service = new MsiMysticLightService(store, controller, delayAsync: clock.DelayAsync)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector },
+            OnFlashSaveCompleted = ok => saveDone.TrySetResult(ok),
+        };
+
+        Assert.True(service.IsNexusControlActive());
+
+        // Changing effect while Nexus Control is ON persists the choice without touching hardware.
+        var (resp, err) = await service.ApplyUpdateAsync(new MsiMysticLightLightingRequest { Effect = "flame", Colors = new[] { "#FF1100", "#FF8800" }, Speed = 2, Brightness = 4 });
+        Assert.Null(err);
+        Assert.Equal("flame", resp!.Effect);
+        Assert.Empty(controller.Updates);
+        Assert.Empty(controller.Saves);
+
+        // Turning Nexus Control OFF applies Flame immediately and schedules the debounced flash save.
+        await service.SetNexusControlAsync(false);
+        Assert.Single(controller.Updates);
+        Assert.Equal("Flame", controller.Updates[0].Mode.Name);
+        Assert.Empty(controller.Saves);
+
+        clock.FireLatest();
+        Assert.True(await saveDone.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Single(controller.Saves);
+        Assert.Equal("Flame", controller.Saves[0].Mode.Name);
     }
 
     [Fact]
@@ -654,17 +729,24 @@ public class MsiMysticLightTests
                 s.Devices.MsiMysticLightLighting.HardwareModeActive = true;
                 s.Devices.MsiMysticLightLighting.LastSavedSignature = MsiMysticLightLightingModes.ComputeSignature(s.Devices.MsiMysticLightLighting);
             });
+            bridge.Activate();
+            await bridge.WaitForPendingStartAsync();
+            controller.SignalDetectionComplete();
             await bridge.RefreshDevicesAsync();
+            Assert.Single(bridge.Devices);
             Assert.Empty(controller.DirectModeCalls);
 
             // 2. Enable Nexus Control: RgbBridge claims Direct mode.
             await service.SetNexusControlAsync(true);
+            controller.SignalDetectionComplete();
+            Assert.True(bridge.IsActive);
+            Assert.False(bridge.IsRescanning);
+            Assert.False(store.Load().Devices.MsiMysticLightLighting.HardwareModeActive);
+            Assert.Empty(store.Load().Devices.UncontrolledLightingDevices);
             await bridge.RefreshDevicesAsync();
             Assert.Single(controller.DirectModeCalls);
 
             // 3. StopAll calls Deactivate(release: false, restoreMsi761: false): NO UpdateMode sent (board stays dark).
-            bridge.Activate();
-            await bridge.RefreshDevicesAsync();
             controller.Updates.Clear();
             bridge.Deactivate();
             bridge.AwaitShutdown(TimeSpan.FromSeconds(2));
@@ -672,6 +754,8 @@ public class MsiMysticLightTests
 
             // 4. Suspend calls Deactivate(release: true, restoreMsi761: true): ONE UpdateMode sent.
             bridge.Activate();
+            await bridge.WaitForPendingStartAsync();
+            controller.SignalDetectionComplete();
             await bridge.RefreshDevicesAsync();
             controller.Updates.Clear();
             bridge.Deactivate(release: true, restoreMsi761: true);
@@ -682,6 +766,8 @@ public class MsiMysticLightTests
             // 5. OS shutdown suppresses restore even on Suspend Deactivate.
             bridge.OsShuttingDown = () => true;
             bridge.Activate();
+            await bridge.WaitForPendingStartAsync();
+            controller.SignalDetectionComplete();
             await bridge.RefreshDevicesAsync();
             controller.Updates.Clear();
             bridge.Deactivate(release: true, restoreMsi761: true);
@@ -691,6 +777,8 @@ public class MsiMysticLightTests
             // 6. StopDaemonForShutdownAsync(osShutdown: false) restores BEFORE stopping daemon.
             bridge.OsShuttingDown = () => false;
             bridge.Activate();
+            await bridge.WaitForPendingStartAsync();
+            controller.SignalDetectionComplete();
             await bridge.RefreshDevicesAsync();
             controller.Updates.Clear();
             controller.CallLog.Clear();
@@ -701,6 +789,58 @@ public class MsiMysticLightTests
             // 7. StopDaemonForShutdownAsync(osShutdown: true) does NOT restore.
             controller.Updates.Clear();
             await bridge.StopDaemonForShutdownAsync(osShutdown: true, TimeSpan.Zero);
+            Assert.Empty(controller.Updates);
+
+            // 8. Graceful Dispose restores when not on OS shutdown.
+            bridge.OsShuttingDown = () => false;
+            bridge.Activate();
+            await bridge.WaitForPendingStartAsync();
+            controller.SignalDetectionComplete();
+            await bridge.RefreshDevicesAsync();
+            controller.Updates.Clear();
+            bridge.Dispose();
+            Assert.Single(controller.Updates);
+            Assert.Equal("Steady", controller.Updates[0].Mode.Name);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Real_RgbBridge_Dispose_skips_restore_on_os_shutdown()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nexus-msi761-dispose-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var settingsPath = Path.Combine(dir, "settings.json");
+            using var store = new JsonConfigStore(settingsPath);
+            store.Update(s =>
+            {
+                s.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+                s.Devices.MsiMysticLightLighting.Effect = "steady";
+            });
+            var board = MakeMsi761Device(address: 4, activeMode: 0);
+            var controller = new RecordingRgbController { ReturnedDevices = new List<RgbDevice> { board } };
+            var manager = new OpenRgbProcessManager(Path.Combine(dir, "missing-openrgb"));
+            using var engine = new LightingEngine();
+            using var bridge = new RgbBridge(manager, controller, engine, store, new StubUsbEnumerator())
+            {
+                OsShuttingDown = () => true,
+            };
+            using var service = new MsiMysticLightService(store, controller, bridge: bridge)
+            {
+                DetectorMapOverride = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector },
+            };
+
+            bridge.Activate();
+            await bridge.WaitForPendingStartAsync();
+            controller.SignalDetectionComplete();
+            await bridge.RefreshDevicesAsync();
+            controller.Updates.Clear();
+            bridge.Dispose();
             Assert.Empty(controller.Updates);
         }
         finally
