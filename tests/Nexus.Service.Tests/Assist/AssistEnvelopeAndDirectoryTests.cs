@@ -810,10 +810,17 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
                 return svc.ApplySignedDirectory(env, BaseNow);
             }
 
-            // Row 1: 91-byte SPKI as 122-char unpadded canonical base64url accepted; padded standard base64 rejected.
+            // Row 1: 91-byte SPKI as 122-char unpadded canonical base64url accepted; padded standard base64 and non-zero trailing bits rejected.
             Assert.True(Apply(validJson).IsValid);
             var paddedSpkiJson = validJson.Replace(spkiB64Url, spkiStdB64, StringComparison.Ordinal);
             Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(paddedSpkiJson).Failure);
+            const string b64UrlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            var lastIdx = b64UrlAlphabet.IndexOf(spkiB64Url[^1]);
+            Assert.True(lastIdx >= 0 && (lastIdx & 0x0F) == 0);
+            var nonCanonicalSpki = spkiB64Url[..^1] + b64UrlAlphabet[lastIdx + 1];
+            Assert.Equal(122, nonCanonicalSpki.Length);
+            var nonCanonicalSpkiJson = validJson.Replace(spkiB64Url, nonCanonicalSpki, StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(nonCanonicalSpkiJson).Failure);
             // Pinned K_dir config decoder still accepts standard base64.
             Assert.True(PinnedKeyEntry.TryDecodeSpkiBase64(spkiStdB64, out var decodedCfg));
             Assert.Equal(spkiBytes, decodedCfg);
@@ -833,9 +840,13 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
             var emptyBrandsJson = validJson[..brandsStart] + "\"brands\": []\n}";
             Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(emptyBrandsJson).Failure);
 
-            // Row 4: relay_allowlist root path '/', '%', '\', and dot-segments rejected.
+            // Row 4: relay_allowlist uppercase scheme, >512 chars, root path '/', '%', '\', and dot-segments rejected.
+            var url513 = "wss://relay.hellonexus.com:443/ws/" + new string('a', 513 - "wss://relay.hellonexus.com:443/ws/".Length);
+            Assert.Equal(513, url513.Length);
             foreach (var badRelay in new[]
             {
+                "WSS://relay.hellonexus.com:443/ws/support",
+                url513,
                 "wss://relay.hellonexus.com:443/",
                 "wss://relay.hellonexus.com:443/ws%2Fsupport",
                 "wss://relay.hellonexus.com:443/ws\\\\support",

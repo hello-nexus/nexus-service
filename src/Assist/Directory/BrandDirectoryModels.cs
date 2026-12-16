@@ -53,11 +53,10 @@ public readonly record struct RelayEndpoint(string Host, int Port, string Path)
             return false;
         }
 
-        // Check raw path portion before Uri.TryCreate normalizes dot-segments.
-        var schemeSep = rawUrl.IndexOf("://", StringComparison.Ordinal);
-        if (schemeSep < 0)
+        // Require exact lowercase wss:// scheme and check raw path portion before Uri.TryCreate normalizes dot-segments.
+        if (!rawUrl.StartsWith("wss://", StringComparison.Ordinal))
             return false;
-        var pathStart = rawUrl.IndexOf('/', schemeSep + 3);
+        var pathStart = rawUrl.IndexOf('/', "wss://".Length);
         if (pathStart < 0)
             return false;
         var rawPath = rawUrl.Substring(pathStart);
@@ -71,7 +70,7 @@ public readonly record struct RelayEndpoint(string Host, int Port, string Path)
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri))
             return false;
 
-        if (!string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(uri.Scheme, "wss", StringComparison.Ordinal))
             return false;
 
         // Reject userinfo (user:pass@), query strings, and fragments.
