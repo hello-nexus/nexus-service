@@ -203,12 +203,29 @@ internal sealed unsafe class MacClipboardSurface : IClipboardSurface
         {
             var item = MsgIndex(items, Sel("objectAtIndex:"), (nuint)i);
             var url = Utf8(Msg(item, Sel("stringForType:"), NsString(TypeFileUrl)));
-            if (url is not null && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsFile)
+            if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !uri.IsFile)
             {
-                paths.Add(uri.LocalPath);
+                continue;
+            }
+            var path = IsFileReferenceUrl(uri) ? ResolveReferenceUrl(url) : uri.LocalPath;
+            if (!string.IsNullOrEmpty(path))
+            {
+                paths.Add(path);
             }
         }
         return paths;
+    }
+
+    /// <summary>Finder puts <c>file:///.file/id=...</c> on the pasteboard: an identifier, not a path.</summary>
+    internal static bool IsFileReferenceUrl(Uri uri)
+        => uri.IsFile && uri.AbsolutePath.StartsWith("/.file/id=", StringComparison.Ordinal);
+
+    // NSURL's filePathURL turns a file reference URL into the path URL it currently points at; null when the file is gone.
+    private static string? ResolveReferenceUrl(string url)
+    {
+        var nsUrl = Msg(Class("NSURL"), Sel("URLWithString:"), NsString(url));
+        var resolved = nsUrl == IntPtr.Zero ? IntPtr.Zero : Msg(nsUrl, Sel("filePathURL"));
+        return resolved == IntPtr.Zero ? null : Utf8(Msg(resolved, Sel("path")));
     }
 
     private static IntPtr TiffToPng(IntPtr tiffData)
