@@ -84,13 +84,26 @@ public sealed class LinuxClipboardSurfaceTests
     }
 
     [Fact]
-    public void BuildFingerprint_UsesTheTimestampWhenPresent_AndIgnoresTypeOrder()
+    public void BuildFingerprint_IgnoresTypeOrder_AndFoldsTheTimestampAndTheContentPrefix()
     {
-        var first = LinuxClipboardSurface.BuildFingerprint(new[] { "b", "a" }, new byte[] { 5 }, new byte[] { 1 });
-        var sameStamp = LinuxClipboardSurface.BuildFingerprint(new[] { "a", "b" }, new byte[] { 5 }, new byte[] { 2 });
-        var newStamp = LinuxClipboardSurface.BuildFingerprint(new[] { "a", "b" }, new byte[] { 6 }, new byte[] { 1 });
+        var stamp = new byte[] { 5, 0, 0, 0 };
+        var first = LinuxClipboardSurface.BuildFingerprint(new[] { "b", "a" }, stamp, new byte[] { 1 });
+        var same = LinuxClipboardSurface.BuildFingerprint(new[] { "a", "b" }, stamp, new byte[] { 1 });
+        var newStamp = LinuxClipboardSurface.BuildFingerprint(new[] { "a", "b" }, new byte[] { 6, 0, 0, 0 }, new byte[] { 1 });
+        var newContentSameStamp = LinuxClipboardSurface.BuildFingerprint(new[] { "a", "b" }, stamp, new byte[] { 2 });
 
-        Assert.Equal(first, sameStamp);
+        Assert.Equal(first, same);
         Assert.NotEqual(first, newStamp);
+        Assert.NotEqual(first, newContentSameStamp);
     }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(new byte[0], false)]
+    [InlineData(new byte[] { 0, 0, 0, 0 }, false)]
+    [InlineData(new byte[] { 0x30, 0x0a }, false)]
+    [InlineData(new byte[] { 1, 0, 0, 0 }, true)]
+    [InlineData(new byte[] { 0x31, 0x32, 0x0a }, true)]
+    public void IsUsableStamp_RejectsEmptyAndZeroAnswers(byte[]? stamp, bool usable)
+        => Assert.Equal(usable, LinuxClipboardSurface.IsUsableStamp(stamp));
 }

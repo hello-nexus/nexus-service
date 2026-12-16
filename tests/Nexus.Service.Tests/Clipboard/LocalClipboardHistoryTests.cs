@@ -160,6 +160,32 @@ public sealed class LocalClipboardHistoryTests
         Assert.Equal(0, surface.ReadCount);
     }
 
+    [Fact]
+    public async Task AwaitingPausedValue_ValueArrivingDuringSurfaceStart_SeedsExactlyOnce()
+    {
+        var surface = new CallbackOnStartSurface { Current = Content.Text("seed") };
+        var history = new LocalClipboardHistory(surface, awaitPausedValue: true);
+        surface.OnStart = () => history.SetPausedAsync(false).GetAwaiter().GetResult();
+
+        history.Start();
+
+        Assert.Equal(1, surface.ReadCount);
+        Assert.Equal(new[] { "seed" }, (await history.GetAsync()).Items.Select(i => i.Text).ToArray());
+    }
+
+    private sealed class CallbackOnStartSurface : IClipboardSurface
+    {
+        public Action? OnStart { get; set; }
+        public ClipboardContent? Current { get; set; }
+        public int ReadCount { get; private set; }
+        public bool IsSupported => true;
+        public void Start(Action changed) => OnStart?.Invoke();
+        public long ChangeToken() => -1;
+        public ClipboardContent? Read() { ReadCount++; return Current; }
+        public long Write(ClipboardContent content) => -1;
+        public void Dispose() { }
+    }
+
     private sealed class ThrowingReadSurface : IClipboardSurface
     {
         public bool IsSupported => true;

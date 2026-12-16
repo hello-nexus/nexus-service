@@ -22,6 +22,8 @@ public sealed class HelperRoutedClipboardHistory : IClipboardHistory, IDisposabl
     private readonly HelperRegistry _registry;
     private readonly IConfigStore _config;
     private ClipboardHistoryPayload? _cached;
+    private readonly CancellationTokenSource _cts = new();
+    private int _pushGeneration;
 
     public HelperRoutedClipboardHistory(HelperRegistry registry, IConfigStore config)
     {
@@ -29,9 +31,11 @@ public sealed class HelperRoutedClipboardHistory : IClipboardHistory, IDisposabl
         _config = config;
         _registry.ConsoleInboundEnvelope += OnEnvelope;
         _registry.ConsoleHelperChanged += OnRoutedChanged;
-        if (_registry.GetAny() is not null)
+        _registry.Connected += OnConnected;
+        var existing = _registry.GetForConsoleOrAny();
+        if (existing is not null)
         {
-            _ = Task.Run(RefreshAsync);
+            StartPush(existing);
         }
     }
 
@@ -63,27 +67,53 @@ public sealed class HelperRoutedClipboardHistory : IClipboardHistory, IDisposabl
     {
         Volatile.Write(ref _cached, null);
         Changed?.Invoke();
-        if (current is not null)
+    }
+
+    // Raised for every new connection, including a pipe reconnect inside the same session, which
+    // ConsoleHelperChanged does not report.
+    private void OnConnected(HelperConnection conn)
+    {
+        if (ReferenceEquals(_registry.GetForConsoleOrAny(), conn))
         {
-            _ = Task.Run(RefreshAsync);
+            StartPush(conn);
         }
     }
 
-    private async Task RefreshAsync()
+    private void StartPush(HelperConnection conn)
     {
-        try
+        var generation = Interlocked.Increment(ref _pushGeneration);
+        _ = Task.Run(() => PushPausedAsync(conn, generation, _cts.Token));
+    }
+
+    // A helper captures nothing until it has been told whether history is paused, so this retries until
+    // the send succeeds, the connection stops being the routed one, or a newer connection takes over.
+    private async Task PushPausedAsync(HelperConnection conn, int generation, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested
+            && generation == Volatile.Read(ref _pushGeneration)
+            && ReferenceEquals(_registry.GetForConsoleOrAny(), conn))
         {
-            // A helper starts unpaused, so every connect hands it the persisted flag; the reply is the payload.
-            var reply = await ClipboardHistoryCommands.SendAsync(_registry, new ClipboardHistoryRequest { Op = "pause", Paused = _config.Load().ClipboardHistoryPaused }).ConfigureAwait(false);
-            if (reply is not null)
+            try
             {
-                Volatile.Write(ref _cached, reply.Payload);
-                Changed?.Invoke();
+                var reply = await ClipboardHistoryCommands.SendAsync(_registry, new ClipboardHistoryRequest { Op = "pause", Paused = _config.Load().ClipboardHistoryPaused }, ct).ConfigureAwait(false);
+                if (reply is not null)
+                {
+                    Volatile.Write(ref _cached, reply.Payload);
+                    Changed?.Invoke();
+                    return;
+                }
+                await Task.Delay(1000, ct).ConfigureAwait(false);
             }
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Warn($"[clipboard-history] refresh failed: {ex.GetType().Name}");
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[clipboard-history] paused push failed: {ex.GetType().Name}");
+                try { await Task.Delay(1000, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+            }
         }
     }
 
@@ -138,6 +168,8 @@ public sealed class HelperRoutedClipboardHistory : IClipboardHistory, IDisposabl
     {
         _registry.ConsoleInboundEnvelope -= OnEnvelope;
         _registry.ConsoleHelperChanged -= OnRoutedChanged;
+        _registry.Connected -= OnConnected;
+        _cts.Cancel();
     }
 }
 #endif

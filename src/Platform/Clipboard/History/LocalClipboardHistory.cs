@@ -28,6 +28,7 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
     private volatile bool _paused;
     private bool _awaitingPausedValue;
     private bool _started;
+    private bool _surfaceStarted;
 
     public LocalClipboardHistory(IClipboardSurface surface, ClipboardHistoryStore? store = null, Func<string, bool>? pathExists = null,
         Func<bool>? loadPaused = null, Action<bool>? savePaused = null, bool awaitPausedValue = false)
@@ -55,15 +56,26 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
     /// <summary>Starts watching and seeds the history with whatever is on the clipboard now.</summary>
     public void Start()
     {
-        if (_started || !_surface.IsSupported)
+        lock (_gate)
         {
-            return;
+            if (_started || !_surface.IsSupported)
+            {
+                return;
+            }
+            _started = true;
         }
-        _started = true;
         try
         {
             _surface.Start(OnSurfaceChanged);
-            if (!_awaitingPausedValue)
+            // The initial read happens exactly once, after the listener exists: here when the paused value is
+            // already known, otherwise in SetPausedAsync when it arrives (which sees the surface started).
+            bool seed;
+            lock (_gate)
+            {
+                _surfaceStarted = true;
+                seed = !_awaitingPausedValue;
+            }
+            if (seed)
             {
                 OnSurfaceChanged();
             }
@@ -188,7 +200,7 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
             {
                 _awaitingPausedValue = false;
                 _paused = paused;
-                seed = !paused && _started;
+                seed = !paused && _surfaceStarted;
                 changed = true;
             }
             else if (_paused != paused)

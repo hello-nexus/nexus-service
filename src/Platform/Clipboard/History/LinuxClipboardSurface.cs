@@ -25,6 +25,7 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
     private const int MaxImageReadBytes = 64 * 1024 * 1024;
     private const int PollFingerprintBytes = 256 * 1024;
     private const int MaxStampBytes = 64;
+    private const int PollPrefixBytes = 4096;
     private const int WatchFailuresBeforeGivingUp = 3;
     private const string KdePasswordHint = "x-kde-passwordManagerHint";
     private const string GnomeCopiedFiles = "x-special/gnome-copied-files";
@@ -178,24 +179,23 @@ internal sealed class LinuxClipboardSurface : IClipboardSurface
     {
         var types = ListTypes();
         var stamp = ReadType("TIMESTAMP", MaxStampBytes, allowPartial: true);
-        byte[]? head = null;
-        if (stamp is null || stamp.Length == 0)
-        {
-            var pick = PickRead(types);
-            head = pick is null ? null : ReadType(pick.Value.Type, PollFingerprintBytes, allowPartial: true);
-        }
+        // A timestamp alone is not trusted: some owners answer a constant, so a small content prefix is always folded in.
+        var pick = PickRead(types);
+        var headBytes = IsUsableStamp(stamp) ? PollPrefixBytes : PollFingerprintBytes;
+        var head = pick is null ? null : ReadType(pick.Value.Type, headBytes, allowPartial: true);
         return BuildFingerprint(types, stamp, head);
     }
 
-    /// <summary>The change signal of one X11 poll: sorted targets, then the timestamp when the source gave one, else a hash of the payload prefix.</summary>
+    /// <summary>A timestamp answer that carries information: short, and not empty or all zero.</summary>
+    internal static bool IsUsableStamp(byte[]? stamp)
+        => stamp is { Length: > 0 and <= 20 } && stamp.Any(b => b != 0 && b != (byte)'0' && b != (byte)'\n');
+
+    /// <summary>The change signal of one X11 poll: sorted targets, the timestamp when it is usable, and always a hash of the payload prefix.</summary>
     internal static string BuildFingerprint(IEnumerable<string> types, byte[]? stamp, byte[]? head)
     {
         var list = string.Join('|', types.OrderBy(t => t, StringComparer.Ordinal));
-        if (stamp is { Length: > 0 })
-        {
-            return list + "@" + ClipboardHash.Of(stamp);
-        }
-        return list + "#" + ClipboardHash.Of(head ?? Array.Empty<byte>());
+        var stampPart = IsUsableStamp(stamp) ? ClipboardHash.Of(stamp!) : "";
+        return list + "@" + stampPart + "#" + ClipboardHash.Of(head ?? Array.Empty<byte>());
     }
 
     private void Sleep(int ms)

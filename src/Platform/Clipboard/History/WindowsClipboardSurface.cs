@@ -67,6 +67,7 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
             if (!ready.Wait(TimeSpan.FromSeconds(5)))
             {
                 _setupFailed = true;
+                Signal();
                 ServiceLog.Warn("[clipboard-history] listener did not start in time");
             }
         }
@@ -74,16 +75,30 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
 
     private void Dispatch(Action changed)
     {
-        while (!_stopping)
+        try
         {
-            _notify.WaitOne();
-            if (_stopping)
+            while (!_stopping && !_setupFailed)
             {
-                return;
+                _notify.WaitOne();
+                if (_stopping || _setupFailed)
+                {
+                    return;
+                }
+                try { changed(); }
+                catch (Exception ex) { ServiceLog.Warn($"[clipboard-history] change handler failed: {ex.GetType().Name}"); }
             }
-            try { changed(); }
-            catch (Exception ex) { ServiceLog.Warn($"[clipboard-history] change handler failed: {ex.GetType().Name}"); }
         }
+        finally
+        {
+            // This thread is the only waiter, so it releases the event; late signals are absorbed by Signal.
+            _notify.Dispose();
+        }
+    }
+
+    private void Signal()
+    {
+        try { _notify.Set(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void Pump(ManualResetEventSlim ready)
@@ -94,6 +109,7 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
         {
             ServiceLog.Warn($"[clipboard-history] listener setup failed: {Marshal.GetLastPInvokeError()}");
             _setupFailed = true;
+            Signal();
             if (hwnd != IntPtr.Zero)
             {
                 DestroyWindow(hwnd);
@@ -110,7 +126,7 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
             {
                 if (msg.Message == WmClipboardUpdate)
                 {
-                    _notify.Set();
+                    Signal();
                 }
             }
         }
@@ -362,7 +378,7 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
     public void Dispose()
     {
         _stopping = true;
-        _notify.Set();
+        Signal();
         if (_threadId != 0)
         {
             PostThreadMessage(_threadId, WmQuit, UIntPtr.Zero, IntPtr.Zero);
