@@ -127,7 +127,7 @@ public sealed class WingmanServiceTests : IDisposable
 
         var turn = Assert.Single(provider.LastJob!.History);
         Assert.Equal("first", turn.Question);
-        Assert.Equal("first answer", turn.Answer);
+        Assert.StartsWith("first answer\n[answered ", turn.Answer);
         Assert.Equal(WingmanPrompt.For(false), provider.LastJob.SystemPrompt);
     }
 
@@ -329,6 +329,25 @@ public sealed class WingmanServiceTests : IDisposable
         var byChars = WingmanPrompt.BuildContext(big);
         Assert.True(byChars.Sum(t => t.Question.Length + t.Answer.Length) <= WingmanPrompt.ContextCharBudget + 3100);
         Assert.Single(byChars);
+    }
+
+    [Fact]
+    public void Context_stamps_a_past_answer_with_its_time_so_a_repeat_ask_is_not_read_as_a_failed_retry()
+    {
+        // The model saw "now 40%" from an hour earlier next to a snapshot reading 100% and called that earlier turn a failed attempt.
+        var ts = new DateTimeOffset(2026, 12, 16, 18, 33, 0, TimeSpan.Zero);
+        var ex = new WingmanExchange
+        {
+            Question = "Set my RGB brightness to 40%",
+            Answer = "Your RGB brightness is now 40%.",
+            Ts = ts,
+            Actions = { new WingmanAction { Tool = "set_brightness", Ok = true } },
+        };
+
+        var turn = Assert.Single(WingmanPrompt.BuildContext(new[] { ex }));
+
+        var local = ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.EndsWith($"[answered {local}; actions: set_brightness ok]", turn.Answer);
     }
 
     [Fact]

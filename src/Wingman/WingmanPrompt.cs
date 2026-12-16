@@ -161,11 +161,19 @@ public static class WingmanPrompt
     private static string Describe(WingmanExchange ex)
     {
         var answer = ex.Answer.Length > MaxAnswerCharsInContext ? ex.Answer[..MaxAnswerCharsInContext] : ex.Answer;
+        // An absolute time, not an age: it stays identical between requests so the cached prefix holds.
+        // The snapshot time is PC local, so a stamped turn reads as past against it.
+        var stamp = ex.Ts == default ? "" : "answered " + ex.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm", global::System.Globalization.CultureInfo.InvariantCulture);
         if (ex.Actions.Count == 0)
         {
-            return answer;
+            return stamp.Length == 0 ? answer : new StringBuilder(answer).Append("\n[").Append(stamp).Append(']').ToString();
         }
-        var sb = new StringBuilder(answer).Append("\n[actions: ");
+        var sb = new StringBuilder(answer).Append("\n[");
+        if (stamp.Length > 0)
+        {
+            sb.Append(stamp).Append("; ");
+        }
+        sb.Append("actions: ");
         for (var i = 0; i < ex.Actions.Count; i++)
         {
             if (i > 0)
