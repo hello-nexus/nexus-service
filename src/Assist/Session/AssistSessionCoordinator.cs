@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Channels;
@@ -359,6 +360,70 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         await TerminateSessionAsync("service_stop", sendSealedEnd: true, notifyApiDeviceEnd: true, apiEndCancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    private AssistViewingState? _viewing;
+    private Nexus.Service.Sockets.LightingOutputHub? _lightingHub;
+    private SupportLightingSocket? _lightingFeed;
+
+    internal void AttachViewing(AssistViewingState viewing, Nexus.Service.Sockets.LightingOutputHub lightingHub)
+    {
+        _viewing = viewing;
+        _lightingHub = lightingHub;
+        viewing.AttachSender(frame =>
+        {
+            lock (_gate)
+            {
+                if (_state == AssistProtocolState.ActiveConnected && _restPhase == RestWirePhase.ActiveAead)
+                    EnqueueOutboundLocked(frame);
+            }
+        });
+    }
+
+    private void HandleUiFrame(SupportUiFrame f)
+    {
+        var viewing = _viewing;
+        if (viewing is null)
+            return;
+        if (f.Seq > 0)
+            viewing.NoteRepFrame(f.Seq);
+        switch (f.Type)
+        {
+            case "ui_nav":
+                if (AssistViewingState.IsSafePath(f.Route))
+                    viewing.SetFromRep(f.Route!);
+                break;
+            case "ui_state":
+                if (AssistViewingState.IsValidKey(f.Key) && (f.Value is null || f.Value.Length <= AssistViewingState.MaxValueChars))
+                    viewing.ApplyRepChange(f.Key!, f.Value);
+                break;
+            case "ping":
+                if (f.Target is { Length: <= 400 } target && !target.Any(char.IsControl)
+                    && f.Dx is >= 0 and <= 1 && f.Dy is >= 0 and <= 1)
+                {
+                    viewing.Ping(target, f.Dx, f.Dy);
+                }
+                break;
+            case "lighting":
+                SetLightingFeed(f.On);
+                break;
+        }
+    }
+
+    private void SetLightingFeed(bool on)
+    {
+        SupportLightingSocket? old;
+        SupportLightingSocket? started = null;
+        lock (_gate)
+        {
+            old = _lightingFeed;
+            _lightingFeed = null;
+            if (on && _state == AssistProtocolState.ActiveConnected && _liveAdapter is { } live && _lightingHub is not null)
+                _lightingFeed = started = new SupportLightingSocket(live);
+        }
+        old?.Stop();
+        if (started is not null)
+            _ = _lightingHub!.HandleClientAsync(started);
     }
 
     internal void AttachProvenanceStore(Nexus.Service.Store.StoreProvenanceStore provenance)
@@ -2574,6 +2639,12 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             return;
         }
 
+        if (SupportUiWire.TryParse(plaintext, out var uiFrame) && uiFrame is not null)
+        {
+            HandleUiFrame(uiFrame);
+            return;
+        }
+
         if (!AssistControlMessages.TryParseSealedRestFrame(plaintext, out var msg, out _) || msg is null)
         {
             await FreezeForResumptionAsync("rest_frame_parse_error").ConfigureAwait(false);
@@ -3680,6 +3751,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             {
                 terminationTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _activeTerminationTask = terminationTcs.Task;
+                _lightingFeed?.Stop();
+                _lightingFeed = null;
+                _viewing?.Reset();
 
                 sessionId = _sessionId;
                 localSessionId = _localSessionId;

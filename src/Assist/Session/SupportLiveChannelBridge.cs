@@ -256,3 +256,92 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
         try { _closeCts.Cancel(); } catch { }
     }
 }
+
+/// <summary>
+/// Feeds LightingOutputHub frames to the rep on rid_live as binary records (first byte is the frame
+/// version, never '{', so the rep tells them from multiplex JSON). Drops frames that arrive too soon
+/// or are too large rather than failing the session.
+/// </summary>
+public sealed class SupportLightingSocket : WebSocket
+{
+    private const long MinIntervalMs = 50;
+    private readonly SupportLiveWebSocketAdapter _live;
+    private readonly CancellationTokenSource _stop = new();
+    private long _lastSentMs = long.MinValue / 2;
+    private volatile bool _stopped;
+
+    public SupportLightingSocket(SupportLiveWebSocketAdapter live) => _live = live;
+
+    public void Stop()
+    {
+        if (_stopped)
+            return;
+        _stopped = true;
+        try { _stop.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    public override WebSocketCloseStatus? CloseStatus => _stopped ? WebSocketCloseStatus.NormalClosure : null;
+    public override string? CloseStatusDescription => null;
+    public override WebSocketState State => _stopped ? WebSocketState.Closed : WebSocketState.Open;
+    public override string? SubProtocol => null;
+
+    public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+    {
+        if (_stopped || messageType != WebSocketMessageType.Binary || !endOfMessage
+            || buffer.Count == 0 || buffer.Count > SupportAeadChannel.MaxFramePlaintextBytes - 64)
+        {
+            return;
+        }
+        if (_live.State != WebSocketState.Open)
+        {
+            Stop();
+            return;
+        }
+        var now = Environment.TickCount64;
+        if (now - _lastSentMs < MinIntervalMs)
+            return;
+        _lastSentMs = now;
+        try
+        {
+            await _live.SendAsync(buffer, WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (WebSocketException)
+        {
+            Stop();
+        }
+        catch (OperationCanceledException)
+        {
+            Stop();
+        }
+    }
+
+    public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
+        try
+        {
+            await Task.Delay(Timeout.Infinite, linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        _stopped = true;
+        return new WebSocketReceiveResult(0, WebSocketMessageType.Close, true);
+    }
+
+    public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+    {
+        Stop();
+        return Task.CompletedTask;
+    }
+
+    public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+    {
+        Stop();
+        return Task.CompletedTask;
+    }
+
+    public override void Abort() => Stop();
+
+    public override void Dispose() => Stop();
+}

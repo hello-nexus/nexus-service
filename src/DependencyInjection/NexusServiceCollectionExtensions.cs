@@ -3598,6 +3598,9 @@ public static class NexusServiceCollectionExtensions
 
             var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
             coordinator.AttachProvenanceStore(provenance);
+            coordinator.AttachViewing(
+                sp.GetRequiredService<Nexus.Service.Assist.Session.AssistViewingState>(),
+                sp.GetRequiredService<Nexus.Service.Sockets.LightingOutputHub>());
 #if WINDOWS
             sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>().AttachCoordinator(coordinator);
 #endif

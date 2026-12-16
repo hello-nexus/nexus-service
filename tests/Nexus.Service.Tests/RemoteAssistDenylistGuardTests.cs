@@ -199,9 +199,6 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     }
 
     [Theory]
-    [InlineData("/assist/support/sync")]
-    [InlineData("/assist/support/viewing")]
-    [InlineData("/assist/support/ping")]
     [InlineData("/lighting/global-brightness")]
     [InlineData("/apps-api/installed/{id}/asset/{**path}")]
     public void Nexus_internal_routes_stay_reachable(string template)

@@ -79,20 +79,16 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("viewingPath")] string? ViewingPath = null,
     [property: JsonPropertyName("ping")] AssistPingDto? Ping = null,
     [property: JsonPropertyName("viewingSeq")] long ViewingSeq = 0,
-    [property: JsonPropertyName("viewingOrigin")] string? ViewingOrigin = null);
-
-public sealed record AssistSyncResponse(
-    [property: JsonPropertyName("path")] string? Path,
-    [property: JsonPropertyName("seq")] long Seq,
-    [property: JsonPropertyName("origin")] string Origin,
-    [property: JsonPropertyName("ui")] string? Ui,
-    [property: JsonPropertyName("uiSeq")] long UiSeq);
+    [property: JsonPropertyName("viewingOrigin")] string? ViewingOrigin = null,
+    [property: JsonPropertyName("uiSeq")] long UiSeq = 0,
+    [property: JsonPropertyName("ui")] Dictionary<string, string?>? Ui = null);
 
 public sealed record AssistCustomerViewingRequest(
     [property: JsonPropertyName("path")] string? Path);
 
 public sealed record AssistUiStateRequest(
-    [property: JsonPropertyName("ui")] string? Ui);
+    [property: JsonPropertyName("snapshot")] Dictionary<string, string>? Snapshot,
+    [property: JsonPropertyName("changes")] Dictionary<string, string?>? Changes);
 
 public sealed record AssistPingDto(
     [property: JsonPropertyName("seq")] long Seq,
@@ -140,7 +136,8 @@ public sealed record AssistPendingApprovalDto(
 [JsonSerializable(typeof(AssistApprovalDecisionRequest))]
 [JsonSerializable(typeof(AssistPendingApprovalDto))]
 [JsonSerializable(typeof(AssistPingDto))]
-[JsonSerializable(typeof(AssistSyncResponse))]
+[JsonSerializable(typeof(Dictionary<string, string?>))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(AssistCustomerViewingRequest))]
 [JsonSerializable(typeof(AssistUiStateRequest))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -291,6 +288,7 @@ public static class AssistRoutes
                 return wrongOwner;
 
             var snap = coordinator.GetHostStatusSnapshot();
+            (Dictionary<string, string?>? Ui, long Seq) repUi = snap.State == AssistProtocolState.ActiveConnected ? viewing.RepUi : (null, 0L);
             var dto = new AssistStatusResponse(
                 State: FormatState(snap.State),
                 LocalSessionId: snap.LocalSessionId,
@@ -318,7 +316,9 @@ public static class AssistRoutes
                 ViewingOrigin: viewing.Current.Origin,
                 Ping: snap.State == AssistProtocolState.ActiveConnected && viewing.RecentPing(TimeSpan.FromSeconds(4)) is { } ping
                     ? new AssistPingDto(ping.Seq, ping.Target, ping.X, ping.Y)
-                    : null);
+                    : null,
+                UiSeq: repUi.Seq,
+                Ui: repUi.Ui);
             return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
         }).LocalhostOnly();
 
@@ -616,31 +616,6 @@ public static class AssistRoutes
                 statusCode: ok ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
         }).LocalhostOnly();
 
-        // The rep dashboard reports the page it has open; the customer's Nexus follows it.
-        app.MapGet("/assist/support/viewing", (HttpContext ctx, AssistViewingState viewing) =>
-        {
-            if (!SupportSessionContext.IsSupportDispatch(ctx))
-                return Results.NotFound();
-            var path = ctx.Request.Query["path"].ToString();
-            if (path.Length is 0 or > 160 || path[0] != '/' || !IsSafeViewingPath(path))
-                return Results.BadRequest();
-            viewing.Set(path, "rep");
-            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        });
-
-        // The rep dashboard polls the shared page and the customer's UI state.
-        app.MapGet("/assist/support/sync", (HttpContext ctx, AssistViewingState viewing) =>
-        {
-            if (!SupportSessionContext.IsSupportDispatch(ctx))
-                return Results.NotFound();
-            var (path, seq, origin) = viewing.Current;
-            var (ui, uiSeq) = viewing.Ui;
-            var sinceUi = long.TryParse(ctx.Request.Query["uiSeq"], out var s) ? s : -1;
-            return Results.Json(
-                new AssistSyncResponse(path, seq, origin, uiSeq == sinceUi ? null : ui, uiSeq),
-                AssistRouteJsonContext.Default.AssistSyncResponse);
-        });
-
         // The customer's Nexus reports the page it has open; the rep's dashboard follows it.
         app.MapPost("/assist/viewing", async (
             HttpContext ctx,
@@ -655,9 +630,9 @@ public static class AssistRoutes
             try { body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistCustomerViewingRequest, ct).ConfigureAwait(false); }
             catch { body = null; }
             var path = body?.Path ?? "";
-            if (path.Length is 0 or > 160 || path[0] != '/' || !IsSafeViewingPath(path))
+            if (!AssistViewingState.IsSafePath(path))
                 return Results.BadRequest();
-            viewing.Set(path, "customer");
+            viewing.SetFromCustomer(path);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).LocalhostOnly();
 
@@ -673,38 +648,24 @@ public static class AssistRoutes
             AssistUiStateRequest? body;
             try { body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistUiStateRequest, ct).ConfigureAwait(false); }
             catch { body = null; }
-            if (body?.Ui is not { Length: > 0 and <= 65536 } ui)
+            if (body is null || (body.Snapshot is null) == (body.Changes is null))
                 return Results.BadRequest();
-            viewing.SetUi(ui);
+            if (body.Snapshot is { } snapshot)
+            {
+                if (snapshot.Count > AssistViewingState.MaxKeys
+                    || snapshot.Any(kv => !AssistViewingState.IsValidKey(kv.Key) || kv.Value.Length > AssistViewingState.MaxValueChars))
+                    return Results.BadRequest();
+                viewing.ApplyCustomerSnapshot(snapshot);
+            }
+            else if (body.Changes is { } changes)
+            {
+                if (changes.Count > AssistViewingState.MaxKeys
+                    || changes.Any(kv => !AssistViewingState.IsValidKey(kv.Key) || kv.Value?.Length > AssistViewingState.MaxValueChars))
+                    return Results.BadRequest();
+                viewing.ApplyCustomerChanges(changes);
+            }
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).LocalhostOnly();
-
-        // The rep points at an element; the customer's Nexus pulses the same element.
-        app.MapGet("/assist/support/ping", (HttpContext ctx, AssistViewingState viewing) =>
-        {
-            if (!SupportSessionContext.IsSupportDispatch(ctx))
-                return Results.NotFound();
-            var target = ctx.Request.Query["target"].ToString();
-            if (target.Length > 400 || target.Any(char.IsControl)
-                || !double.TryParse(ctx.Request.Query["x"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var x)
-                || !double.TryParse(ctx.Request.Query["y"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var y)
-                || x is not (>= 0 and <= 1) || y is not (>= 0 and <= 1))
-            {
-                return Results.BadRequest();
-            }
-            viewing.Ping(target, x, y);
-            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        });
-    }
-
-    private static bool IsSafeViewingPath(string path)
-    {
-        foreach (var c in path)
-        {
-            if (!(char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.'))
-                return false;
-        }
-        return true;
     }
 
     /// <summary>

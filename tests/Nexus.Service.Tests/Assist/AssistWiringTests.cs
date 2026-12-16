@@ -131,7 +131,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     // =========================================================================
 
     [Fact]
-    public void Dev_harness_types_and_routes_exist_if_and_only_if_DEV_TOOLS_is_defined()
+    public void Dev_harness_types_exist_only_with_DEV_TOOLS_and_no_dev_routes_are_mapped()
     {
         var asm = typeof(AssistSessionCoordinator).Assembly;
         var devTypes = asm.GetTypes()
@@ -149,15 +149,10 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
 #if DEV_TOOLS
         Assert.NotEmpty(devTypes);
-#if MACOS
-        Assert.Equal(3, devRoutes.Count);
-#else
-        Assert.Empty(devRoutes);
-#endif
 #else
         Assert.Empty(devTypes);
-        Assert.Empty(devRoutes);
 #endif
+        Assert.Empty(devRoutes);
     }
 
     // =========================================================================

@@ -210,3 +210,75 @@ public static class SupportTunnelWire
         return true;
     }
 }
+
+/// <summary>A rep-to-service ui frame: ui_nav, ui_state, ping or lighting.</summary>
+public sealed record SupportUiFrame(
+    string Type,
+    long Seq,
+    string? Route = null,
+    string? Key = null,
+    string? Value = null,
+    string? Target = null,
+    double Dx = 0,
+    double Dy = 0,
+    bool On = false);
+
+public static class SupportUiWire
+{
+    public static bool TryParse(ReadOnlySpan<byte> plaintextUtf8, out SupportUiFrame? frame)
+    {
+        frame = null;
+        if (!StrictJsonReader.ValidateStructure(plaintextUtf8, out _))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(plaintextUtf8.ToArray());
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("t", out var tEl)
+                || tEl.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+            var type = tEl.GetString();
+            if (type is not ("ui_nav" or "ui_state" or "ping" or "lighting"))
+                return false;
+            long seq = root.TryGetProperty("seq", out var sEl) && sEl.TryGetInt64(out var s) ? s : 0;
+            switch (type)
+            {
+                case "ui_nav":
+                    if (!root.TryGetProperty("route", out var rEl) || rEl.ValueKind != JsonValueKind.String)
+                        return false;
+                    frame = new SupportUiFrame(type, seq, Route: rEl.GetString());
+                    return true;
+                case "ui_state":
+                    if (!root.TryGetProperty("key", out var kEl) || kEl.ValueKind != JsonValueKind.String)
+                        return false;
+                    string? value = null;
+                    if (root.TryGetProperty("value", out var vEl))
+                    {
+                        if (vEl.ValueKind == JsonValueKind.String) value = vEl.GetString();
+                        else if (vEl.ValueKind != JsonValueKind.Null) return false;
+                    }
+                    frame = new SupportUiFrame(type, seq, Key: kEl.GetString(), Value: value);
+                    return true;
+                case "ping":
+                    if (!root.TryGetProperty("target", out var tgEl) || tgEl.ValueKind != JsonValueKind.String
+                        || !root.TryGetProperty("dx", out var dxEl) || !dxEl.TryGetDouble(out var dx)
+                        || !root.TryGetProperty("dy", out var dyEl) || !dyEl.TryGetDouble(out var dy))
+                    {
+                        return false;
+                    }
+                    frame = new SupportUiFrame(type, seq, Target: tgEl.GetString(), Dx: dx, Dy: dy);
+                    return true;
+                default:
+                    frame = new SupportUiFrame(type, seq, On: root.TryGetProperty("on", out var onEl) && onEl.ValueKind == JsonValueKind.True);
+                    return true;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+}
