@@ -40,8 +40,8 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
     public string Description =>
         "Changes one Nexus setting by key from list_nexus_settings: sound levels, lighting switches (pause, music reactive, " +
         "lights off on sleep or lock, idle dim, brightness schedule on/off), tracking, app preferences (theme, language, " +
-        "accent, units, startup, updates), health notifications, the performance overlay, and fan names. 'value' is a boolean, " +
-        "a whole number in the listed range, or one of the listed options; 'target' is the fan channel id for cooling.fanName.";
+        "accent, units, startup, updates), health notifications, the performance overlay, and fan names. 'value' is a JSON boolean (true or false) for on/off settings, " +
+        "a JSON number in the listed range for number settings (never text such as \"false\" or \"10\"), or one of the listed options; 'target' is the fan channel id for cooling.fanName.";
 
     public McpCapability Capability => McpCapability.Devices;
 
@@ -55,7 +55,7 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
         "\"key\":{\"type\":\"string\",\"description\":\"A key from list_nexus_settings.\"}," +
-        "\"value\":{\"description\":\"Boolean, whole number or option string, as list_nexus_settings shows for the key.\"}," +
+        "\"value\":{\"type\":[\"boolean\",\"integer\",\"string\"],\"description\":\"A JSON boolean for on/off settings, a JSON number for number settings (never text such as \\\"false\\\" or \\\"10\\\"), an option string for choice settings, as list_nexus_settings shows for the key.\"}," +
         "\"target\":{\"type\":\"string\",\"description\":\"Fan channel id, for cooling.fanName only.\"}" +
         "},\"required\":[\"key\",\"value\"],\"additionalProperties\":false}";
 
@@ -136,7 +136,7 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
                     value = raw.ValueKind == JsonValueKind.True;
                     return null;
                 }
-                return $"{entry.Key} takes true or false.";
+                return McpArgs.NotBoolean(entry.Key, raw);
             case SettingType.Int:
                 if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDouble(out var d) && double.IsFinite(d) && d == Math.Floor(d)
                     && d >= entry.Min && d <= entry.Max)
@@ -144,7 +144,9 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
                     value = (int)d;
                     return null;
                 }
-                return $"{entry.Key} takes a whole number from {entry.Min:0} to {entry.Max:0}.";
+                return raw.ValueKind == JsonValueKind.Number
+                    ? $"{entry.Key} takes a whole number from {entry.Min:0} to {entry.Max:0}."
+                    : $"{entry.Key} takes a JSON number (a whole number from {entry.Min:0} to {entry.Max:0}), not {McpArgs.Describe(raw)}.";
             case SettingType.Choice:
                 if (raw.ValueKind == JsonValueKind.String
                     && entry.Choices!.FirstOrDefault(c => string.Equals(c, raw.GetString(), StringComparison.OrdinalIgnoreCase)) is { } match)

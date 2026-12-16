@@ -62,6 +62,18 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error("Cooling is disabled in Settings.");
         }
 
+        foreach (var name in new[] { "enabled", "autoLimit", "endFullSpeed", "acknowledgeTrip" })
+        {
+            if (McpArgs.CheckBool(args, name) is { } wrongBool)
+            {
+                return McpToolExecutionResult.Error(wrongBool);
+            }
+        }
+        if (McpArgs.CheckNumber(args, "limitC") is { } wrongLimit)
+        {
+            return McpToolExecutionResult.Error(wrongLimit);
+        }
+
         var limitC = McpArgs.NumberArg(args, "limitC");
         bool? enabled = HasBool(args, "enabled", out var e) ? e : null;
         var auto = HasBool(args, "autoLimit", out var a) && a;

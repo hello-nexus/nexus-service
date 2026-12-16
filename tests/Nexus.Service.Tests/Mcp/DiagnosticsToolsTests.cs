@@ -244,6 +244,18 @@ public sealed class DiagnosticsToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task GetUpdateStatus_check_as_text_is_refused_naming_both_kinds()
+    {
+        var store = NewStore();
+        var tool = new GetUpdateStatusTool(BuildUpdateService(store), BuildEmptyDeviceManager(store), new BundledFirmwareCatalog());
+
+        var result = await tool.ExecuteAsync(JsonDocument.Parse("{\"check\":\"true\"}").RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("check takes a JSON boolean (true or false), not the text \"true\"", result.Text);
+    }
+
+    [Fact]
     public async Task GetUpdateStatus_check_is_throttled_to_once_per_ten_minutes_and_says_so()
     {
         var store = NewStore();

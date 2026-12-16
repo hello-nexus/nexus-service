@@ -134,7 +134,7 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         "panel.activatePage {panel, page}; streamdeck.setPage {deck, page}; " +
         "obs.setScene {name from obs.status}; obs.toggleRecording and obs.toggleStreaming flip the state and ask the user first (read obs.status first, and only toggle streaming when asked); " +
         "homeAssistant.setEntity {id, on?, brightnessPct?, colorTempK?, rgb?, action?: run|close|stop|lock} (a dimmable light or a fan with speed runs at once; any other entity asks the user first; unlock and open are refused); notify.show {title, body?}.\"}," +
-        "\"args\":{\"type\":\"object\",\"description\":\"Arguments for the action, as shown.\"}" +
+        "\"args\":{\"type\":\"object\",\"description\":\"Arguments for the action, as shown. Booleans and numbers are JSON booleans and numbers, never text.\"}" +
         "},\"required\":[\"action\"],\"additionalProperties\":false}";
 
     public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)

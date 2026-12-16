@@ -47,13 +47,13 @@ public sealed class SetBrightnessTool : IMcpTool
         {
             if (scaleEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             {
-                return Task.FromResult(McpToolExecutionResult.Error("'masterScalesDevices' must be true or false."));
+                return Task.FromResult(McpToolExecutionResult.Error(McpArgs.NotBoolean("masterScalesDevices", scaleEl)));
             }
             scales = scaleEl.ValueKind == JsonValueKind.True;
         }
-        if (args is { ValueKind: JsonValueKind.Object } given && given.TryGetProperty("percent", out _) && percent is null)
+        if (McpArgs.CheckNumber(args, "percent") is { } wrongPercent)
         {
-            return Task.FromResult(McpToolExecutionResult.Error("'percent' must be a number between 0 and 100."));
+            return Task.FromResult(McpToolExecutionResult.Error(wrongPercent));
         }
         if (percent is null && scales is null)
         {

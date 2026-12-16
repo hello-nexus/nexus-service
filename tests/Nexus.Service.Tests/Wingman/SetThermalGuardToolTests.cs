@@ -408,6 +408,34 @@ public sealed class SetThermalGuardToolTests : IDisposable
     }
 
     [Theory]
+    [InlineData("{\"enabled\":\"false\"}", "enabled takes a JSON boolean (true or false), not the text \"false\"")]
+    [InlineData("{\"endFullSpeed\":\"true\"}", "endFullSpeed takes a JSON boolean (true or false), not the text \"true\"")]
+    [InlineData("{\"acknowledgeTrip\":1}", "acknowledgeTrip takes a JSON boolean (true or false), not the number 1")]
+    [InlineData("{\"limitC\":\"90\"}", "limitC takes a JSON number, not the text \"90\"")]
+    public async Task A_wrong_kind_is_refused_naming_both_kinds_with_no_prompt_and_no_change(string json, string message)
+    {
+        var before = _guard.GetState().Enabled;
+
+        var result = await _tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains(message, result.Text);
+        Assert.Equal(0, _opened.CurrentCount);
+        Assert.Null(_gate.Current);
+        Assert.Equal(before, _guard.GetState().Enabled);
+    }
+
+    [Fact]
+    public void The_schema_types_every_argument()
+    {
+        using var schema = JsonDocument.Parse(_tool.InputSchemaJson);
+        var props = schema.RootElement.GetProperty("properties");
+        Assert.Equal("boolean", props.GetProperty("enabled").GetProperty("type").GetString());
+        Assert.Equal("number", props.GetProperty("limitC").GetProperty("type").GetString());
+        Assert.Equal("boolean", props.GetProperty("endFullSpeed").GetProperty("type").GetString());
+    }
+
+    [Theory]
     [InlineData("{\"endFullSpeed\":true,\"enabled\":true}")]
     [InlineData("{\"endFullSpeed\":true,\"limitC\":90}")]
     [InlineData("{\"acknowledgeTrip\":true,\"autoLimit\":true}")]

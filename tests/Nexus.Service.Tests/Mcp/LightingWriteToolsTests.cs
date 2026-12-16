@@ -245,6 +245,33 @@ public sealed class LightingWriteToolsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("{\"percent\":\"50\"}", "percent takes a JSON number, not the text \"50\"")]
+    [InlineData("{\"masterScalesDevices\":\"true\"}", "masterScalesDevices takes a JSON boolean (true or false), not the text \"true\"")]
+    [InlineData("{\"masterScalesDevices\":1}", "masterScalesDevices takes a JSON boolean (true or false), not the number 1")]
+    public async Task SetBrightness_wrong_kind_is_refused_naming_both_kinds_and_changes_nothing(string json, string message)
+    {
+        var store = NewStore();
+        store.Update(s => s.Lighting.GlobalBrightness = 0.7f);
+        var tool = new SetBrightnessTool(store, new MultiplexHub());
+
+        var result = await tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains(message, result.Text);
+        Assert.Equal(0.7f, store.Load().Lighting.GlobalBrightness, precision: 3);
+        Assert.False(store.Load().MasterScalesDevices);
+    }
+
+    [Fact]
+    public void SetBrightness_schema_types_both_arguments()
+    {
+        using var schema = JsonDocument.Parse(new SetBrightnessTool(NewStore(), new MultiplexHub()).InputSchemaJson);
+        var props = schema.RootElement.GetProperty("properties");
+        Assert.Equal("number", props.GetProperty("percent").GetProperty("type").GetString());
+        Assert.Equal("boolean", props.GetProperty("masterScalesDevices").GetProperty("type").GetString());
+    }
+
+    [Theory]
     [InlineData("{}")]
     [InlineData("{\"percent\":\"half\"}")]
     [InlineData("{\"masterScalesDevices\":\"yes\"}")]

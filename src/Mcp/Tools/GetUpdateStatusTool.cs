@@ -50,6 +50,10 @@ public sealed class GetUpdateStatusTool : IMcpTool
 
     public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
+        if (McpArgs.CheckBool(args, "check") is { } wrongCheck)
+        {
+            return McpToolExecutionResult.Error(wrongCheck);
+        }
         var throttled = false;
         UpdateStatusResponse status;
         if (McpArgs.BoolArg(args, "check"))

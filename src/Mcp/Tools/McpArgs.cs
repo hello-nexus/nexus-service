@@ -28,6 +28,50 @@ internal static class McpArgs
     public static int? IntArg(JsonElement? args, string name) =>
         NumberArg(args, name) is { } d && double.IsFinite(d) ? (int)System.Math.Round(d) : null;
 
+    /// <summary>Names a received JSON value for a refusal the model can correct itself from, such as the text "false".</summary>
+    public static string Describe(JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.String:
+                var text = el.GetString() ?? "";
+                return "the text \"" + (text.Length > 24 ? text[..24] + "..." : text) + "\"";
+            case JsonValueKind.Number:
+                return "the number " + el.GetRawText();
+            case JsonValueKind.True:
+            case JsonValueKind.False:
+                return "a JSON boolean";
+            case JsonValueKind.Array:
+                return "an array";
+            case JsonValueKind.Object:
+                return "an object";
+            default:
+                return "null";
+        }
+    }
+
+    /// <summary>The refusal for a value that is not a JSON boolean, naming what arrived. Typed values are never coerced from text.</summary>
+    public static string NotBoolean(string name, JsonElement el) =>
+        $"{name} takes a JSON boolean (true or false), not {Describe(el)}.";
+
+    /// <summary>The refusal for a value that is not a JSON number, naming what arrived. Typed values are never coerced from text.</summary>
+    public static string NotNumber(string name, JsonElement el) =>
+        $"{name} takes a JSON number, not {Describe(el)}.";
+
+    /// <summary>Null when the arg is absent or a JSON boolean; otherwise the refusal.</summary>
+    public static string? CheckBool(JsonElement? args, string name) =>
+        args is { } a && a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v)
+            && v.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null)
+            ? NotBoolean(name, v)
+            : null;
+
+    /// <summary>Null when the arg is absent or a JSON number; otherwise the refusal.</summary>
+    public static string? CheckNumber(JsonElement? args, string name) =>
+        args is { } a && a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v)
+            && v.ValueKind is not (JsonValueKind.Number or JsonValueKind.Null)
+            ? NotNumber(name, v)
+            : null;
+
     public static bool TryGetArray(JsonElement? args, string name, out JsonElement array)
     {
         if (args is { } a && a.ValueKind == JsonValueKind.Object

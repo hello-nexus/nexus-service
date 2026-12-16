@@ -664,6 +664,97 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
     }
 
     [Fact]
+    public void The_value_schema_declares_its_types_and_says_never_text()
+    {
+        using var schema = JsonDocument.Parse(_set.InputSchemaJson);
+        var value = schema.RootElement.GetProperty("properties").GetProperty("value");
+        var types = value.GetProperty("type").EnumerateArray().Select(t => t.GetString()).ToList();
+        Assert.Equal(new[] { "boolean", "integer", "string" }, types);
+        Assert.Contains("never text", value.GetProperty("description").GetString());
+        Assert.Contains("JSON boolean", _set.Description);
+        Assert.Contains("never text", _set.Description);
+    }
+
+    [Theory]
+    [InlineData("app.startAtStartup", "false", "the text \"false\"")]
+    [InlineData("app.startAtStartup", " TRUE ", "the text \" TRUE \"")]
+    [InlineData("health.highTemp", "true", "the text \"true\"")]
+    [InlineData("sound.volume", "10", "the text \"10\"")]
+    public async Task Text_for_a_boolean_or_number_setting_is_refused_naming_both_kinds_and_changes_nothing(string key, string text, string received)
+    {
+        var entry = NexusSettingsCatalog.All.Single(e => e.Key == key);
+        var before = (await ReadAsync(key)).GetRawText();
+
+        var result = await SetAsync(key, text);
+
+        Assert.True(result.IsError);
+        Assert.Contains(entry.Type == SettingType.Bool ? "takes a JSON boolean (true or false)" : "takes a JSON number", result.Text);
+        Assert.Contains(received, result.Text);
+        Assert.Empty(_prompts);
+        Assert.Equal(before, (await ReadAsync(key)).GetRawText());
+    }
+
+    [Theory]
+    [InlineData("app.startAtStartup", 0)]
+    [InlineData("health.cooling", 1)]
+    public async Task A_number_for_a_boolean_setting_is_refused_and_changes_nothing(string key, int number)
+    {
+        var before = (await ReadAsync(key)).GetRawText();
+
+        var result = await SetAsync(key, number);
+
+        Assert.True(result.IsError);
+        Assert.Contains("takes a JSON boolean (true or false)", result.Text);
+        Assert.Contains($"the number {number}", result.Text);
+        Assert.Empty(_prompts);
+        Assert.Equal(before, (await ReadAsync(key)).GetRawText());
+    }
+
+    public static IEnumerable<object[]> ConfirmGatedKeys() =>
+        NexusSettingsCatalog.All.Where(e => e.Confirm is not null).Select(e => new object[] { e.Key });
+
+    [Theory]
+    [MemberData(nameof(ConfirmGatedKeys))]
+    public async Task A_confirm_gated_setting_is_never_applied_unasked_whatever_the_value_kind(string key)
+    {
+        var entry = NexusSettingsCatalog.All.Single(e => e.Key == key);
+        // Start from the state a risky change would leave: on for flags, a different choice for update settings.
+        if (entry.Type == SettingType.Bool)
+        {
+            await SetAsync(key, true);
+        }
+        var before = (await ReadAsync(key)).GetRawText();
+        Approve = true;
+
+        foreach (var wrong in new object?[] { "false", "off", " FALSE ", "0", 0, null, new object[] { false }, new { } })
+        {
+            var result = await SetAsync(key, wrong!);
+            if (entry.Type == SettingType.Bool || wrong is not string)
+            {
+                Assert.True(result.IsError, $"{key} accepted {wrong}");
+            }
+            Assert.Equal(before, (await ReadAsync(key)).GetRawText());
+            if (result.IsError)
+            {
+                Assert.Empty(_prompts);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_JSON_false_for_start_at_startup_asks_and_a_decline_changes_nothing()
+    {
+        await SetAsync("app.startAtStartup", true);
+        Approve = false;
+
+        var declined = await SetAsync("app.startAtStartup", false);
+
+        Assert.True(declined.IsError);
+        Assert.Equal("startup.off", Assert.Single(_prompts).Action);
+        Assert.True((await ReadAsync("app.startAtStartup")).GetBoolean());
+    }
+
+    [Fact]
     public async Task Start_at_startup_off_asks_and_a_decline_or_timeout_leaves_it_on()
     {
         await SetAsync("app.startAtStartup", true);
