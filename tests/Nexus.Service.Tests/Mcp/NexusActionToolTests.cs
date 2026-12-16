@@ -274,10 +274,7 @@ public sealed class NexusActionToolTests : IDisposable
     [InlineData("system.launchShortcut")]
     [InlineData("system.openUrl")]
     [InlineData("app.install")]
-    [InlineData("notify.show")]
     [InlineData("profiles.switch")]
-    [InlineData("homeAssistant.setEntity")]
-    [InlineData("obs.toggleRecording")]
     [InlineData("lighting.nope")]
     [InlineData("")]
     public async Task An_action_off_the_allowlist_is_refused_before_any_handler_runs(string action)
@@ -286,6 +283,83 @@ public sealed class NexusActionToolTests : IDisposable
 
         Assert.True(result.IsError);
         Assert.Contains("must be one of", result.Text);
+    }
+
+    private void Record(string action) => _registry.Register(action, (_, args, _) =>
+    {
+        _stubCalls.Add(new Dictionary<string, JsonElement>(args!, StringComparer.Ordinal) { ["__action"] = JsonSerializer.SerializeToElement(action) });
+        return Task.FromResult<JsonElement?>(JsonDocument.Parse("{\"ok\":true}").RootElement.Clone());
+    });
+
+    [Theory]
+    [InlineData("rainbow")]
+    [InlineData("none")]
+    [InlineData("off")]
+    [InlineData("gif")]
+    [InlineData("custom:evil")]
+    [InlineData("")]
+    public async Task Sync_mode_takes_only_static_music_screen_or_media(string mode)
+    {
+        var result = await Run("lighting.setMode", new { mode });
+
+        Assert.True(result.IsError);
+        Assert.Contains("needs mode", result.Text);
+    }
+
+    [Fact]
+    public async Task Sync_mode_cannot_be_reached_through_the_sync_alias_or_a_non_string()
+    {
+        Assert.Contains("needs mode", (await Run("lighting.setMode", new { sync = "rainbow" })).Text);
+        Assert.Contains("needs mode", (await Run("lighting.setMode", new { mode = 5 })).Text);
+        Assert.Contains("needs mode", (await Run("lighting.setMode", new { mode = "rainbow", sync = "static" })).Text);
+    }
+
+    [Theory]
+    [InlineData("unlock")]
+    [InlineData("open")]
+    public async Task Home_assistant_unlock_and_open_are_refused_before_the_handler_runs(string command)
+    {
+        Record("homeAssistant.setEntity");
+
+        var result = await Run("homeAssistant.setEntity", new { id = "lock.front_door", action = command });
+
+        Assert.True(result.IsError);
+        Assert.Contains("not available here", result.Text);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Fact]
+    public async Task Home_assistant_lights_switches_and_closing_reach_the_handler_and_a_non_string_command_does_not()
+    {
+        Record("homeAssistant.setEntity");
+
+        Assert.False((await Run("homeAssistant.setEntity", new { id = "light.desk", on = true, brightnessPct = 40 })).IsError);
+        Assert.False((await Run("homeAssistant.setEntity", new { id = "cover.blind", action = "close" })).IsError);
+        Assert.True((await Run("homeAssistant.setEntity", new { id = "cover.blind", action = 7 })).IsError);
+
+        Assert.Equal(2, _stubCalls.Count);
+    }
+
+    [Fact]
+    public async Task Obs_and_notify_run_as_wingman_and_follow_their_allow_toggles()
+    {
+        foreach (var action in new[] { "obs.status", "obs.setScene", "obs.toggleRecording", "obs.toggleStreaming", "notify.show", "homeAssistant.entities" })
+        {
+            Record(action);
+        }
+
+        Assert.False((await Run("obs.status")).IsError);
+        Assert.False((await Run("obs.setScene", new { name = "Gaming" })).IsError);
+        Assert.False((await Run("notify.show", new { title = "Done", body = "Your render finished" })).IsError);
+        Assert.Equal("wingman", _stubCalls.Last()["__appId"].GetString());
+
+        _store.Update(s => s.AiIntegration.AllowDevices = false);
+        Assert.Contains("Allow device settings", (await Run("obs.toggleStreaming")).Text);
+        Assert.Contains("Allow device settings", (await Run("notify.show", new { title = "x" })).Text);
+        Assert.False((await Run("obs.status")).IsError);
+        _store.Update(s => s.AiIntegration.AllowTelemetry = false);
+        Assert.Contains("Allow telemetry", (await Run("obs.status")).Text);
+        Assert.Contains("Allow telemetry", (await Run("homeAssistant.entities")).Text);
     }
 
     [Fact]

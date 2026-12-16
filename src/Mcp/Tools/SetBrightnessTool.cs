@@ -2,6 +2,7 @@ using System;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Lighting;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -9,7 +10,7 @@ using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Mcp.Tools;
 
-/// <summary>Write tool: the same master brightness level POST /lighting/global-brightness sets.</summary>
+/// <summary>Write tool: the master brightness level and the scales-devices switch, through the same <see cref="MasterBrightnessSettings.Apply"/> as POST /lighting/global-brightness.</summary>
 public sealed class SetBrightnessTool : IMcpTool
 {
     private readonly IConfigStore _store;
@@ -25,31 +26,43 @@ public sealed class SetBrightnessTool : IMcpTool
     public string Title => "Set Lighting Brightness";
 
     public string Description =>
-        "Sets the master brightness cap applied to every synced RGB device, as a percentage. Use " +
-        "when the user asks to dim, brighten, or set a specific brightness for the lighting.";
+        "Sets the master brightness cap applied to every synced RGB device, as a percentage (percent), and/or whether " +
+        "the master scales each device's own brightness instead of capping it (masterScalesDevices). Send at least one. " +
+        "Use when the user asks to dim, brighten, or set a specific brightness for the lighting.";
 
     public McpCapability Capability => McpCapability.Lighting;
     public bool ReadOnly => false;
 
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
-        "\"percent\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100}" +
-        "},\"required\":[\"percent\"],\"additionalProperties\":false}";
+        "\"percent\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100}," +
+        "\"masterScalesDevices\":{\"type\":\"boolean\",\"description\":\"true: the master multiplies each device's brightness; false: it caps it.\"}" +
+        "},\"additionalProperties\":false}";
 
     public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
         var percent = McpArgs.NumberArg(args, "percent");
-        if (percent is null || !double.IsFinite(percent.Value) || percent.Value < 0 || percent.Value > 100)
+        var hasScale = args is { ValueKind: JsonValueKind.Object } a && a.TryGetProperty("masterScalesDevices", out var scaleEl)
+            && scaleEl.ValueKind is JsonValueKind.True or JsonValueKind.False;
+        bool? scales = hasScale ? McpArgs.BoolArg(args, "masterScalesDevices") : null;
+        if (args is { ValueKind: JsonValueKind.Object } given && given.TryGetProperty("percent", out _) && percent is null)
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("'percent' must be a number between 0 and 100."));
+        }
+        if (percent is null && scales is null)
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("Send 'percent' (0 to 100) and/or 'masterScalesDevices' (true or false)."));
+        }
+        if (percent is { } p && (!double.IsFinite(p) || p < 0 || p > 100))
         {
             return Task.FromResult(McpToolExecutionResult.Error(
-                "'percent' is required and must be a number between 0 and 100."));
+                "'percent' must be a number between 0 and 100."));
         }
 
-        var clamped = Math.Clamp((float)(percent.Value / 100.0), 0f, 1f);
-        _store.Update(s => s.Lighting.GlobalBrightness = clamped);
-        PanelTopics.BroadcastLighting(_hub);
+        MasterBrightnessSettings.Apply(_store, _hub, percent is { } v ? (float)(v / 100.0) : null, scales);
 
-        var result = new McpSetBrightnessResult { Percent = (int)Math.Round(percent.Value) };
+        var now = MasterBrightnessSettings.Read(_store.Load());
+        var result = new McpSetBrightnessResult { Percent = (int)Math.Round((now.Value ?? 0f) * 100.0), MasterScalesDevices = now.MasterScalesDevices ?? false };
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpSetBrightnessResult);
         return Task.FromResult(McpToolExecutionResult.Ok(json));
     }

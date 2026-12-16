@@ -37,7 +37,8 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
         "Turns the CPU thermal guard on or off (enabled), sets its CPU limit in degrees C (limitC), or returns the " +
         "limit to automatic (autoLimit). Send at least one; limitC and autoLimit together are refused. Turning the " +
         "guard off asks the user to confirm in the Nexus window and they may decline. Turning it on and changing the " +
-        "limit need no prompt, but raising the limit asks the user to confirm too. Call get_cooling_state to see the current guard state.";
+        "limit need no prompt, but raising the limit asks the user to confirm too. endFullSpeed ends full-speed cooling after a guard trip, " +
+        "acknowledgeTrip dismisses an ended trip's notice; each is sent alone. Call get_cooling_state to see the current guard state.";
 
     public McpCapability Capability => McpCapability.Cooling;
     public bool ReadOnly => false;
@@ -49,7 +50,9 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
         "{\"type\":\"object\",\"properties\":{" +
         "\"enabled\":{\"type\":\"boolean\",\"description\":\"true turns the guard on; false turns it off after the user confirms.\"}," +
         "\"limitC\":{\"type\":\"number\",\"description\":\"CPU limit in degrees C. Clamped to a safe range.\"}," +
-        "\"autoLimit\":{\"type\":\"boolean\",\"description\":\"true returns the limit to the detected automatic value. Not with limitC.\"}" +
+        "\"autoLimit\":{\"type\":\"boolean\",\"description\":\"true returns the limit to the detected automatic value. Not with limitC.\"}," +
+        "\"endFullSpeed\":{\"type\":\"boolean\",\"description\":\"true ends full-speed cooling mode (a trip, escalation or watchdog latch) and gives the fans back to their curves.\"}," +
+        "\"acknowledgeTrip\":{\"type\":\"boolean\",\"description\":\"true marks an ended thermal trip as seen.\"}" +
         "},\"additionalProperties\":false}";
 
     public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
@@ -62,9 +65,22 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
         var limitC = McpArgs.NumberArg(args, "limitC");
         bool? enabled = HasBool(args, "enabled", out var e) ? e : null;
         var auto = HasBool(args, "autoLimit", out var a) && a;
+        var endFullSpeed = HasBool(args, "endFullSpeed", out var f) && f;
+        var acknowledge = HasBool(args, "acknowledgeTrip", out var k) && k;
+        if (endFullSpeed || acknowledge)
+        {
+            if (enabled is not null || limitC is not null || auto || (endFullSpeed && acknowledge))
+            {
+                return McpToolExecutionResult.Error("Send 'endFullSpeed' or 'acknowledgeTrip' alone, without the other guard arguments.");
+            }
+            var (state, problem) = endFullSpeed ? _guard.RestoreCurves() : _guard.AcknowledgeTrip();
+            return problem is not null || state is null
+                ? McpToolExecutionResult.Error(problem ?? "The thermal guard could not be changed.")
+                : Done(state);
+        }
         if (enabled is null && limitC is null && !auto)
         {
-            return McpToolExecutionResult.Error("Send at least one of 'enabled', 'limitC' or 'autoLimit'.");
+            return McpToolExecutionResult.Error("Send at least one of 'enabled', 'limitC', 'autoLimit', 'endFullSpeed' or 'acknowledgeTrip'.");
         }
         if (limitC is not null && auto)
         {

@@ -213,6 +213,52 @@ public sealed class LightingWriteToolsTests : IDisposable
         Assert.True(result.IsError);
     }
 
+    [Fact]
+    public async Task SetBrightness_folds_the_level_into_the_active_preset_like_the_route_does()
+    {
+        var store = NewStore();
+        store.Update(s =>
+        {
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "night", Name = "Night" });
+            s.Lighting.ActiveLayoutPresetId = "night";
+        });
+        var tool = new SetBrightnessTool(store, new MultiplexHub());
+
+        await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { percent = 30 }), CancellationToken.None);
+
+        Assert.Equal(0.3f, store.Load().Lighting.LayoutPresets.Single().Look!.GlobalBrightness!.Value, precision: 3);
+    }
+
+    [Fact]
+    public async Task SetBrightness_scales_devices_switch_alone_leaves_the_level_alone()
+    {
+        var store = NewStore();
+        store.Update(s => s.Lighting.GlobalBrightness = 0.7f);
+        var tool = new SetBrightnessTool(store, new MultiplexHub());
+
+        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { masterScalesDevices = true }), CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.True(store.Load().MasterScalesDevices);
+        Assert.Equal(0.7f, store.Load().Lighting.GlobalBrightness, precision: 3);
+        Assert.Contains("\"masterScalesDevices\":true", result.Text);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"percent\":\"half\"}")]
+    [InlineData("{\"masterScalesDevices\":\"yes\"}")]
+    public async Task SetBrightness_needs_a_level_or_a_boolean_switch(string json)
+    {
+        var store = NewStore();
+        var tool = new SetBrightnessTool(store, new MultiplexHub());
+
+        var result = await tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.False(store.Load().MasterScalesDevices);
+    }
+
     // ── stop_lighting ───────────────────────────────────────────────────────
 
     [Fact]

@@ -383,6 +383,55 @@ public sealed class SetThermalGuardToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Ending_full_speed_with_nothing_active_says_so_and_asks_nothing()
+    {
+        var result = await _tool.ExecuteAsync(Args(new { endFullSpeed = true }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("Nothing to restore", result.Text);
+        Assert.Equal(0, _opened.CurrentCount);
+    }
+
+    [Fact]
+    public async Task Acknowledging_an_ended_trip_marks_it_and_an_active_trip_is_refused()
+    {
+        _store.Update(s => s.Cooling.LastThermalTrip = new ThermalGuardTripRecord { AtUtcMs = 1, PeakC = 99, Reason = "limit" });
+        var active = await _tool.ExecuteAsync(Args(new { acknowledgeTrip = true }), CancellationToken.None);
+        Assert.True(active.IsError);
+        Assert.Contains("still active", active.Text);
+
+        _store.Update(s => s.Cooling.LastThermalTrip!.EndedAtUtcMs = 2);
+        var ended = await _tool.ExecuteAsync(Args(new { acknowledgeTrip = true }), CancellationToken.None);
+
+        Assert.False(ended.IsError, ended.Text);
+        Assert.NotNull(_store.Load().Cooling.LastThermalTrip!.AcknowledgedAtUtcMs);
+    }
+
+    [Theory]
+    [InlineData("{\"endFullSpeed\":true,\"enabled\":true}")]
+    [InlineData("{\"endFullSpeed\":true,\"limitC\":90}")]
+    [InlineData("{\"acknowledgeTrip\":true,\"autoLimit\":true}")]
+    [InlineData("{\"acknowledgeTrip\":true,\"endFullSpeed\":true}")]
+    public async Task Ending_full_speed_and_acknowledging_are_sent_alone(string json)
+    {
+        var result = await _tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("alone", result.Text);
+    }
+
+    [Fact]
+    public async Task Ending_full_speed_is_refused_while_cooling_is_disabled()
+    {
+        _store.Update(s => s.Features.Cooling = false);
+
+        var result = await _tool.ExecuteAsync(Args(new { endFullSpeed = true }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("Cooling is disabled", result.Text);
+    }
+
+    [Fact]
     public void Prompt_serializes_kind_and_only_the_limit_kind_carries_from_and_to()
     {
         static JsonElement Confirm(WingmanConfirmRequest r)

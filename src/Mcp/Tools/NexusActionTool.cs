@@ -37,6 +37,7 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         ["lighting.setColor"] = new(McpCapability.Lighting, true),
         ["lighting.setEffect"] = new(McpCapability.Lighting, true),
         ["lighting.applyPreset"] = new(McpCapability.Lighting, true),
+        ["lighting.setMode"] = new(McpCapability.Lighting, true),
         ["cooling.presets"] = new(McpCapability.Cooling, false),
         ["cooling.applyPreset"] = new(McpCapability.Cooling, true),
         ["cooling.setFanSpeed"] = new(McpCapability.Cooling, true),
@@ -62,7 +63,21 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         ["streamdeck.pages"] = new(McpCapability.Telemetry, false),
         ["streamdeck.setPage"] = new(McpCapability.Devices, true),
         ["fps.current"] = new(McpCapability.Telemetry, false),
+        ["obs.status"] = new(McpCapability.Telemetry, false),
+        ["obs.setScene"] = new(McpCapability.Devices, true),
+        ["obs.toggleRecording"] = new(McpCapability.Devices, true),
+        ["obs.toggleStreaming"] = new(McpCapability.Devices, true),
+        ["homeAssistant.entities"] = new(McpCapability.Telemetry, false),
+        ["homeAssistant.setEntity"] = new(McpCapability.Devices, true),
+        ["notify.show"] = new(McpCapability.Devices, true),
     };
+
+    // lighting.setMode also starts any effect key; here it is the four sync modes, and "none" stays with stop_lighting.
+    private static readonly HashSet<string> SyncModes = new(StringComparer.Ordinal) { "static", "music", "screen", "media" };
+
+    // Unlocking a lock and opening a cover (a door or garage door) are physical-access commands that
+    // text Wingman reads must never be able to trigger, so they stay with the user.
+    private static readonly HashSet<string> RefusedHomeAssistantCommands = new(StringComparer.Ordinal) { "unlock", "open" };
 
     // media.transport reaches a player by name (on macOS through a script), so a model may name only a transport
     // verb and the player that has focus.
@@ -90,8 +105,8 @@ public sealed class NexusActionTool : IWingmanOnlyTool
     public string Title => "Nexus Action";
 
     public string Description =>
-        "Runs one Nexus host action: per-device lighting color and effect, lighting and cooling presets, per-fan speed, " +
-        "audio, media, focus mode, and panel and Stream Deck pages. List actions return ids to pass to the write actions.";
+        "Runs one Nexus host action: per-device lighting color and effect, lighting sync mode, lighting and cooling presets, per-fan speed, " +
+        "audio, media, focus mode, panel and Stream Deck pages, OBS, Home Assistant and a Nexus notification. List actions return ids to pass to the write actions.";
 
     public McpCapability Capability => McpCapability.Devices;
 
@@ -109,12 +124,14 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         "{\"type\":\"object\",\"properties\":{" +
         "\"action\":{\"type\":\"string\",\"description\":\"" +
         "Read (no args unless shown): lighting.devices, lighting.effects {key?} (key adds params and ranges), lighting.presets, cooling.presets, " +
-        "audio.volume, audio.mic, audio.mixer, audio.devices, media.nowPlaying, focus.state, panel.pages, streamdeck.pages, fps.current. " +
+        "audio.volume, audio.mic, audio.mixer, audio.devices, media.nowPlaying, focus.state, panel.pages, streamdeck.pages, fps.current, obs.status, homeAssistant.entities. " +
         "Write: lighting.setColor {hex, devices?}; lighting.setEffect {key, params?{hue,speed,...}, devices?} or {followGlobal:true, devices} to unpin; " +
-        "lighting.applyPreset {id}; cooling.applyPreset {id}; cooling.setFanSpeed {channel, percent} (thermal guard may hold it faster); cooling.releaseFan {channel}; " +
+        "lighting.applyPreset {id}; lighting.setMode {mode: static|music|screen|media}; cooling.applyPreset {id}; cooling.setFanSpeed {channel, percent} (thermal guard may hold it faster); cooling.releaseFan {channel}; " +
         "audio.setMute {muted}; audio.setMicMute {muted}; audio.setAppVolume {id, volume 0-1}; audio.setAppMute {id, muted}; audio.setDefaultOutput {id}; audio.setDefaultInput {id}; " +
         "media.transport {action: play|pause|playpause|next|prev}; media.seek {positionMs}; media.setVolume {value 0-1}; focus.setActive {id|null}; " +
-        "panel.activatePage {panel, page}; streamdeck.setPage {deck, page}.\"}," +
+        "panel.activatePage {panel, page}; streamdeck.setPage {deck, page}; " +
+        "obs.setScene {name from obs.status}; obs.toggleRecording and obs.toggleStreaming flip the state (read obs.status first, and only toggle streaming when asked); " +
+        "homeAssistant.setEntity {id, on?, brightnessPct?, colorTempK?, rgb?, action?: run|close|stop|lock} (unlock and open are refused); notify.show {title, body?}.\"}," +
         "\"args\":{\"type\":\"object\",\"description\":\"Arguments for the action, as shown.\"}" +
         "},\"required\":[\"action\"],\"additionalProperties\":false}";
 
@@ -156,6 +173,20 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         {
             // Naming a player is not offered; the one with focus is used.
             actionArgs.Remove("source");
+        }
+        if (action == "lighting.setMode")
+        {
+            actionArgs.Remove("sync");
+            if (!(actionArgs.TryGetValue("mode", out var modeEl) && modeEl.ValueKind == JsonValueKind.String && SyncModes.Contains(modeEl.GetString() ?? "")))
+            {
+                return McpToolExecutionResult.Error("lighting.setMode needs mode: static, music, screen or media.");
+            }
+        }
+        if (action == "homeAssistant.setEntity"
+            && actionArgs.TryGetValue("action", out var command)
+            && (command.ValueKind != JsonValueKind.String || RefusedHomeAssistantCommands.Contains(command.GetString() ?? "")))
+        {
+            return McpToolExecutionResult.Error("Unlocking and opening are not available here; the user does that in Home Assistant or Nexus.");
         }
         if (action == "media.transport"
             && !(actionArgs.TryGetValue("action", out var verb) && verb.ValueKind == JsonValueKind.String && TransportVerbs.Contains(verb.GetString() ?? "")))

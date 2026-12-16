@@ -113,6 +113,7 @@ public sealed class McpSetStaticColorResult
 public sealed class McpSetBrightnessResult
 {
     public int Percent { get; set; }
+    public bool MasterScalesDevices { get; set; }
 }
 
 /// <summary>One dominant icon color. Hue, saturation and value are on the 0 to 1 color wheel scale.</summary>

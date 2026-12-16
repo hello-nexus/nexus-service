@@ -32,15 +32,18 @@ public sealed class GetUpdateStatusTool : IMcpTool
         "is available, the last check error if any, and the update mode) plus firmware status for " +
         "every connected device that has a bundled firmware image (device, current version, available " +
         "version, whether an update is available). Call this when asked whether Nexus or a device's " +
-        "firmware is up to date.";
+        "firmware is up to date. Pass check:true to ask the update server again first; it never installs anything.";
 
     public McpCapability Capability => McpCapability.Telemetry;
     public bool ReadOnly => true;
-    public string InputSchemaJson => "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";
+    public bool IsAudited(JsonElement? args) => McpArgs.BoolArg(args, "check");
 
-    public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
+    public string InputSchemaJson =>
+        "{\"type\":\"object\",\"properties\":{\"check\":{\"type\":\"boolean\",\"description\":\"true checks for a new Nexus version now before answering.\"}},\"additionalProperties\":false}";
+
+    public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
-        var status = _update.Status;
+        var status = McpArgs.BoolArg(args, "check") ? await _update.CheckNowAsync(ct).ConfigureAwait(false) : _update.Status;
         var devices = new List<McpFirmwareStatus>();
         foreach (var d in _devices.GetAll())
         {
@@ -74,6 +77,6 @@ public sealed class GetUpdateStatusTool : IMcpTool
             Devices = devices,
         };
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpUpdateStatusResult);
-        return Task.FromResult(McpToolExecutionResult.Ok(json));
+        return McpToolExecutionResult.Ok(json);
     }
 }
