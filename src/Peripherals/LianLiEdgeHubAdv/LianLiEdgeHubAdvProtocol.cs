@@ -18,9 +18,10 @@ public static class LianLiEdgeHubAdvProtocol
     public const string Temp1SensorId = DeviceId + ":temp1";
     public const string Temp2SensorId = DeviceId + ":temp2";
 
-    // Sensor assignment (12V-2x6 connector vs ambient) is unconfirmed; provisional labels live here.
-    public const string Temp1Name = "Temperature 1";
-    public const string Temp2Name = "Temperature 2";
+    // temp1 = 12V-2x6 connector probe, temp2 = hub ambient probe.
+    // A second connector-temp slot exists in L-Connect, but its reply bytes are unknown and left unexposed.
+    public const string Temp1Name = "Connector Temperature";
+    public const string Temp2Name = "Ambient Temperature";
 
     public const float MinPlausibleCelsius = -20f;
     public const float MaxPlausibleCelsius = 120f;

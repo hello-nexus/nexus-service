@@ -574,14 +574,14 @@ public class LianLiEdgeHubAdvTests
         Assert.Equal(2, sources.Count);
 
         Assert.Equal(LianLiEdgeHubAdvProtocol.Temp1SensorId, sources[0].Id);
-        Assert.Equal(LianLiEdgeHubAdvProtocol.Temp1Name, sources[0].Name);
+        Assert.Equal("Connector Temperature", sources[0].Name);
         Assert.Equal(26.9f, sources[0].Value, precision: 1);
         Assert.Equal(LianLiEdgeHubAdvProtocol.DeviceId, sources[0].DeviceId);
         Assert.Equal(LianLiEdgeHubAdvProtocol.ProductName, sources[0].DeviceName);
         Assert.False(sources[0].FanProbe);
 
         Assert.Equal(LianLiEdgeHubAdvProtocol.Temp2SensorId, sources[1].Id);
-        Assert.Equal(LianLiEdgeHubAdvProtocol.Temp2Name, sources[1].Name);
+        Assert.Equal("Ambient Temperature", sources[1].Name);
         Assert.Equal(26.8f, sources[1].Value, precision: 1);
 
         Assert.Equal(26.9f, provider.ReadTemperature(LianLiEdgeHubAdvProtocol.Temp1SensorId)!.Value, precision: 1);

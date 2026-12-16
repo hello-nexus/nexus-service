@@ -1386,7 +1386,7 @@ public partial class SensorAlertEngineTests
         var edgeTemp1 = new Nexus.Service.Models.Cooling.TemperatureSource
         {
             Id = "lianli-edge-hub-adv:temp1",
-            Name = "Temperature 1",
+            Name = "Connector Temperature",
             Value = 25.9f,
             DeviceId = "lianli-edge-hub-adv",
             DeviceName = "Lian Li EDGE Hub ADV",
@@ -1418,7 +1418,7 @@ public partial class SensorAlertEngineTests
             {
                 Category = "cooler",
                 Id = "lianli-edge-hub-adv:temp1",
-                Name = "Temperature 1",
+                Name = "Connector Temperature",
                 Type = "Temperature",
                 ParentName = "Lian Li EDGE Hub ADV",
             },
@@ -1510,7 +1510,7 @@ public partial class SensorAlertEngineTests
     public void HubAbsent_WithSameNamedSensorOnAnotherDevice_DoesNotRepointAndRecoversWhenHubReturns()
     {
         var rig = new Rig();
-        var otherTemp = Temp("/lhm/commander/temp/1", "Temperature 1", 42.0f);
+        var otherTemp = Temp("/lhm/commander/temp/1", "Connector Temperature", 42.0f);
         otherTemp.Parent = new SensorParent { Id = "/lhm/commander", Name = "Commander Pro" };
         rig.Sensors.Coolers.Add(new HardwareComponent
         {
@@ -1527,7 +1527,7 @@ public partial class SensorAlertEngineTests
             {
                 Category = "cooler",
                 Id = "lianli-edge-hub-adv:temp1",
-                Name = "Temperature 1",
+                Name = "Connector Temperature",
                 Type = "Temperature",
                 ParentName = "Lian Li EDGE Hub ADV",
             },
@@ -1547,7 +1547,7 @@ public partial class SensorAlertEngineTests
         rig.Fans.TemperatureSources.Add(new Nexus.Service.Models.Cooling.TemperatureSource
         {
             Id = "lianli-edge-hub-adv:temp1",
-            Name = "Temperature 1",
+            Name = "Connector Temperature",
             Value = 26.4f,
             DeviceId = "lianli-edge-hub-adv",
             DeviceName = "Lian Li EDGE Hub ADV",
@@ -1558,6 +1558,82 @@ public partial class SensorAlertEngineTests
         Assert.Equal(SensorAlertStates.Ok, state.State);
         Assert.Equal(26.4, state.Value!.Value, precision: 1);
         Assert.Equal("lianli-edge-hub-adv:temp1", rig.Store.Load().Diagnostics.SensorAlerts.Single().Sensor.Id);
+    }
+
+    [Fact]
+    public void EdgeHubAdv_SavedRulesWithProvisionalLabels_ResolveAndHealToCurrentLabels()
+    {
+        var rig = new Rig();
+        rig.Fans.TemperatureSources.AddRange(new[]
+        {
+            new Nexus.Service.Models.Cooling.TemperatureSource
+            {
+                Id = "lianli-edge-hub-adv:temp1",
+                Name = "Connector Temperature",
+                Value = 25.9f,
+                DeviceId = "lianli-edge-hub-adv",
+                DeviceName = "Lian Li EDGE Hub ADV",
+            },
+            new Nexus.Service.Models.Cooling.TemperatureSource
+            {
+                Id = "lianli-edge-hub-adv:temp2",
+                Name = "Ambient Temperature",
+                Value = 28.4f,
+                DeviceId = "lianli-edge-hub-adv",
+                DeviceName = "Lian Li EDGE Hub ADV",
+            },
+        });
+
+        rig.AddRule(new SensorAlertRule
+        {
+            Id = "edge-1",
+            Enabled = true,
+            Sensor = new SensorRef
+            {
+                Category = "cooler",
+                Id = "lianli-edge-hub-adv:temp1",
+                Name = "Temperature 1",
+                Type = "Temperature",
+                ParentName = "Lian Li EDGE Hub ADV",
+            },
+            High = 75,
+            RaiseAfterSeconds = 5,
+            ClearAfterSeconds = 5,
+            Severity = SensorAlertRules.Watch,
+        });
+        rig.AddRule(new SensorAlertRule
+        {
+            Id = "edge-2",
+            Enabled = true,
+            Sensor = new SensorRef
+            {
+                Category = "cooler",
+                Id = "lianli-edge-hub-adv:temp2",
+                Name = "Temperature 2",
+                Type = "Temperature",
+                ParentName = "Lian Li EDGE Hub ADV",
+            },
+            High = 50,
+            RaiseAfterSeconds = 5,
+            ClearAfterSeconds = 5,
+            Severity = SensorAlertRules.Watch,
+        });
+
+        rig.Seconds(1);
+
+        var states = rig.Engine.States().ToDictionary(s => s.RuleId);
+        Assert.Equal(SensorAlertStates.Ok, states["edge-1"].State);
+        Assert.Equal(25.9, states["edge-1"].Value!.Value, precision: 1);
+        Assert.Equal(SensorAlertStates.Ok, states["edge-2"].State);
+        Assert.Equal(28.4, states["edge-2"].Value!.Value, precision: 1);
+
+        var stored = rig.Store.Load().Diagnostics.SensorAlerts.ToDictionary(r => r.Id);
+        Assert.Equal("Connector Temperature", stored["edge-1"].Sensor.Name);
+        Assert.Equal("Ambient Temperature", stored["edge-2"].Sensor.Name);
+
+        var series = rig.Engine.CurrentReadings(1000).ToDictionary(r => r.Id, r => r.Value);
+        Assert.Equal(25.9, series["edge-1"], precision: 1);
+        Assert.Equal(28.4, series["edge-2"], precision: 1);
     }
 
     [Fact]
