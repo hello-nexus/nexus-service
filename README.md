@@ -217,12 +217,13 @@ pinned `K_dir` root keyset).
 
 | Method & path | Request | Response |
 | --- | --- | --- |
-| `POST /assist/offers` | `{ "appId": "com.ibuypower.control" }` | `{ "ok": true, "localSessionId", "sessionId", "brandId", "brandName", "locator4", "displayCode", "offerTtlSeconds", "offerRemainingSeconds" }` (or `403` with `{ "ok": false, "error" }`) |
+| `GET /assist/apps/{appId}/status` | none | `{ "appId", "marketplaceVerified", "declaresSupportAssist", "approved", "directoryListed", "pcEligible"?, "brandId"?, "brandName"? }` (local state only, zero network fetches; refused for non-desktop callers and non-owner OS callers while a session is active) |
+| `POST /assist/offers` | `{ "appId": "com.ibuypower.control", "consentVersion": "2026-12-15-v1" }` | `{ "ok": true, "localSessionId", "sessionId", "brandId", "brandName", "locator4", "displayCode", "offerTtlSeconds", "offerRemainingSeconds" }` (`consentVersion` required in `YYYY-MM-DD-vN` format and recorded in local audit receipt; `400` on invalid input, `403` if ineligible) |
 | `POST /assist/offers/cancel` | none | `{ "ok": true }` |
-| `GET /assist/status` | none | `{ "state", "localSessionId", "sessionId", "brandId", "brandName", "displayCode", "offerRemainingSeconds", "repDisplayName", "repId", "elapsedSeconds", "remainingSessionSeconds", "mode", "canExtend", "extended" }` (`displayCode` only while `offer_open`; `repDisplayName`/`repId` only after identity approval) |
+| `GET /assist/status` | none | `{ "state", "localSessionId", "sessionId", "brandId", "brandName", "displayCode", "offerRemainingSeconds", "repDisplayName", "repId", "elapsedSeconds", "remainingSessionSeconds", "mode", "canExtend", "extended", "extensionPending", "activeExport"?, "completedExports"? }` (`displayCode` only while `offer_open`; `repDisplayName`/`repId` only after identity approval) |
 | `POST /assist/session/end` | none | `{ "ok": true }` |
-| `POST /assist/session/extend` | none | `{ "ok": true, "newMaxSessionExpUnixSeconds", "remainingSessionSeconds" }` (single customer-approved 30-minute extension, or `409` with `{ "ok": false, "error" }`) |
-| `GET /assist/receipts` | none | `{ "receipts": [{ "localSessionId", "sessionId", "isClosed", "startedAtUtcMs", "endedAtUtcMs", "entryCount", "checkpointCount", "endReason" }], "integrityCompromised" }` |
+| `POST /assist/session/extend` | none | `202` `{ "ok": true, "pending": true }` (triggers single-use native approval prompt for a 30-minute extension, or `403`/`409` with `{ "ok": false, "error" }`) |
+| `GET /assist/receipts` | none | `{ "receipts": [{ "localSessionId", "sessionId", "isClosed", "startedAtUtcMs", "endedAtUtcMs", "entryCount", "checkpointCount", "endReason", "repDisplayName"?, "brandName"?, "consentVersion"?, "exports"? }], "integrityCompromised" }` |
 | `GET /assist/receipts/{localSessionId}/export` | none | Signed local audit receipt JSON (`application/json`, `Content-Disposition: attachment`), or `404`/`409` |
 | `POST /assist/apps/{appId}/approve` | none | `{ "ok": true }` (records explicit user approval for a Marketplace app's `support.assist` capability) |
 | `DELETE /assist/apps/{appId}/approve` | none | `{ "ok": true }` (withdraws `support.assist` approval and terminates any active session for that app) |

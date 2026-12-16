@@ -83,6 +83,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("GET", "/assist/receipts")]
     [InlineData("GET", "/assist/receipts/00000000-0000-0000-0000-000000000001/export")]
+    [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
     public async Task Unprovisioned_service_returns_404_on_every_assist_route_even_for_desktop_caller(string method, string path)
@@ -167,6 +168,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("GET", "/assist/receipts")]
     [InlineData("GET", "/assist/receipts/00000000-0000-0000-0000-000000000001/export")]
+    [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
     public async Task Provisioned_assist_routes_refuse_unauthenticated_lan_phone_panel_relay_support_and_opaque_origin(
@@ -327,15 +329,31 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             });
 
             var panelToken = panelFactory.Services.GetRequiredService<TokenService>().Token;
-            var panelCtx = await panelFactory.Server.SendAsync(ctx =>
+            foreach (var panelPath in new[] { "/assist/status", "/assist/apps/com.ibuypower.control/status" })
             {
-                ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
-                ctx.Request.Host = new HostString("localhost", 9400);
-                ctx.Request.Method = "GET";
-                ctx.Request.Path = "/assist/status";
-                ctx.Request.Headers.Authorization = $"Bearer {panelToken}";
-            });
-            Assert.Equal(StatusCodes.Status403Forbidden, panelCtx.Response.StatusCode);
+                var panelCtx = await panelFactory.Server.SendAsync(ctx =>
+                {
+                    ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
+                    ctx.Request.Host = new HostString("localhost", 9400);
+                    ctx.Request.Method = "GET";
+                    ctx.Request.Path = panelPath;
+                    ctx.Request.Headers.Authorization = $"Bearer {panelToken}";
+                });
+                Assert.Equal(StatusCodes.Status403Forbidden, panelCtx.Response.StatusCode);
+
+                // Query-string token auth must also be rejected on /assist/* (no AllowQueryTokenAccess).
+                var queryTokenCtx = await panelFactory.Server.SendAsync(ctx =>
+                {
+                    ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
+                    ctx.Request.Host = new HostString("localhost", 9400);
+                    ctx.Request.Method = "GET";
+                    ctx.Request.Path = panelPath;
+                    ctx.Request.QueryString = new QueryString($"?token={Uri.EscapeDataString(panelToken)}");
+                });
+                Assert.True(
+                    queryTokenCtx.Response.StatusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden,
+                    $"Expected 401/403 for query token on {panelPath}, got {queryTokenCtx.Response.StatusCode}");
+            }
 
             // Unverified local tool (curl) -> 401
             using var curlFactory = _factory.WithWebHostBuilder(b =>

@@ -61,8 +61,14 @@ public sealed class SupportCapabilityTableTests : IClassFixture<NexusAppFactory>
 
         if (string.Equals(Environment.GetEnvironmentVariable(RegenEnvVar), "1", StringComparison.Ordinal))
         {
+#if DEV_TOOLS
+            Assert.Fail(
+                $"Refusing to regenerate {Path.GetRelativePath(repoRoot, fixturePath)} under DEV_TOOLS. " +
+                $"Regenerate without -p:DevTools=true so DEV_TOOLS-only routes are never written to the committed table.");
+#else
             Directory.CreateDirectory(Path.GetDirectoryName(fixturePath)!);
             File.WriteAllBytes(fixturePath, generatedBytes);
+#endif
         }
 
         Assert.True(
@@ -71,6 +77,9 @@ public sealed class SupportCapabilityTableTests : IClassFixture<NexusAppFactory>
             $"Run with {RegenEnvVar}=1 to generate it.");
 
         var committedBytes = File.ReadAllBytes(fixturePath);
+#if DEV_TOOLS
+        VerifyDevToolsTableAgainstCommitted(table, committedBytes, Path.GetRelativePath(repoRoot, fixturePath));
+#else
         if (!committedBytes.AsSpan().SequenceEqual(generatedBytes))
         {
             var committedText = Utf8NoBom.GetString(committedBytes);
@@ -81,7 +90,146 @@ public sealed class SupportCapabilityTableTests : IClassFixture<NexusAppFactory>
                 $"{diffSummary}\n" +
                 $"Regenerate with: {RegenEnvVar}=1 dotnet test tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --filter {nameof(SupportCapabilityTableTests)}");
         }
+#endif
     }
+
+#if DEV_TOOLS
+    /// <summary>
+    /// Explicit allowlist of routes registered only under <c>#if DEV_TOOLS</c>
+    /// (AiAssistantRoutes, AppRoutes local-media, AppTelemetryRoutes, AssistRoutes /assist/dev/*,
+    /// DevSimRoutes, DisplayRoutes /displays/dev/*, EffectMarketRoutes, StreamDeckRoutes /streamdeck/dev/*).
+    /// Any route absent from the committed non-DEV_TOOLS table that is not on this list fails the test.
+    /// </summary>
+    private static readonly HashSet<(string Method, string Template)> ExpectedDevToolsOnlyRoutes = new(RouteKeyOrdinalIgnoreCaseComparer.Instance)
+    {
+        // AiAssistantRoutes (src/Program.cs #if DEV_TOOLS)
+        ("GET", "/ai/assistant/status"),
+        ("POST", "/ai/assistant/runtime/install"),
+        ("POST", "/ai/assistant/runtime/remove"),
+        ("POST", "/ai/assistant/runtime/use-system"),
+        ("POST", "/ai/assistant/model/pull"),
+        ("POST", "/ai/assistant/model/remove"),
+        ("POST", "/ai/assistant/model/select"),
+        ("POST", "/ai/assistant/query"),
+        // AppRoutes (src/Routes/AppRoutes.cs #if DEV_TOOLS)
+        ("GET", "/apps-api/store/local-media/{appId}/{**path}"),
+        // AppTelemetryRoutes (src/Routes/AppTelemetryRoutes.cs #if DEV_TOOLS)
+        ("POST", "/apps-api/telemetry/{appId}"),
+        ("POST", "/apps-api/page-closed/{appId}"),
+        ("GET", "/apps-api/telemetry/recent"),
+        // AssistRoutes (src/Routes/AssistRoutes.cs #if DEV_TOOLS)
+        ("GET", "/assist/dev/pending-approval"),
+        ("POST", "/assist/dev/identity-decision"),
+        ("POST", "/assist/dev/extension-decision"),
+        // DevSimRoutes (src/Routes/DevSimRoutes.cs #if DEV_TOOLS)
+        ("GET", "/dev/sim/events"),
+        ("POST", "/dev/sim/events/{id}"),
+        ("DELETE", "/dev/sim/events/{id}"),
+        ("PUT", "/dev/restricted"),
+        ("POST", "/dev/sim/clear"),
+        ("GET", "/dev/sim/astral"),
+        ("POST", "/dev/sim/astral"),
+        ("DELETE", "/dev/sim/astral"),
+        ("GET", "/dev/sim/logitech-speaker"),
+        ("POST", "/dev/sim/logitech-speaker"),
+        ("DELETE", "/dev/sim/logitech-speaker"),
+        // DisplayRoutes (src/Routes/DisplayRoutes.cs #if DEV_TOOLS)
+        ("GET", "/displays/dev/panel-variant"),
+        ("PUT", "/displays/dev/panel-variant"),
+        // EffectMarketRoutes (src/Routes/EffectMarketRoutes.cs #if DEV_TOOLS)
+        ("GET", "/lighting/effect-market"),
+        ("GET", "/lighting/effect-market/downloads"),
+        ("GET", "/lighting/effect-market/{id}"),
+        ("POST", "/lighting/effect-market"),
+        ("PUT", "/lighting/effect-market/{id}"),
+        ("DELETE", "/lighting/effect-market/{id}"),
+        ("POST", "/lighting/effect-market/{id}/download"),
+        // StreamDeckRoutes (src/Routes/StreamDeckRoutes.cs #if DEV_TOOLS)
+        ("POST", "/streamdeck/dev/inject-report"),
+    };
+
+    private static void VerifyDevToolsTableAgainstCommitted(
+        SupportCapabilityTable runtimeTable,
+        byte[] committedBytes,
+        string relativeFixturePath)
+    {
+        var committed = JsonSerializer.Deserialize<SupportCapabilityTable>(committedBytes)
+            ?? throw new InvalidOperationException($"Failed to deserialize committed capability table at {relativeFixturePath}.");
+
+        Assert.Equal(committed.Version, runtimeTable.Version);
+        Assert.Equal(committed.Topics, runtimeTable.Topics);
+
+        var runtimeByKey = runtimeTable.Routes.ToDictionary(
+            r => (r.Method, r.Template),
+            r => r.Class,
+            RouteKeyOrdinalIgnoreCaseComparer.Instance);
+        var committedByKey = committed.Routes.ToDictionary(
+            r => (r.Method, r.Template),
+            r => r.Class,
+            RouteKeyOrdinalIgnoreCaseComparer.Instance);
+
+        // 1. Every committed (non-DEV_TOOLS) route must exist in the DEV_TOOLS build with the exact same class.
+        var missingOrChanged = new List<string>();
+        foreach (var entry in committed.Routes)
+        {
+            var key = (entry.Method, entry.Template);
+            if (!runtimeByKey.TryGetValue(key, out var runtimeClass))
+            {
+                missingOrChanged.Add($"MISSING committed route: {entry.Method} {entry.Template} (expected {entry.Class})");
+            }
+            else if (!string.Equals(runtimeClass, entry.Class, StringComparison.Ordinal))
+            {
+                missingOrChanged.Add($"CLASS CHANGED on {entry.Method} {entry.Template}: committed={entry.Class}, runtime={runtimeClass}");
+            }
+        }
+
+        Assert.True(
+            missingOrChanged.Count == 0,
+            $"Non-DEV_TOOLS routes differed from {relativeFixturePath}:\n" + string.Join("\n", missingOrChanged));
+
+        // 2. Every route absent from the committed table must be on ExpectedDevToolsOnlyRoutes AND SupportNever.
+        var devOnlyRoutes = runtimeTable.Routes
+            .Where(r => !committedByKey.ContainsKey((r.Method, r.Template)))
+            .ToList();
+        Assert.NotEmpty(devOnlyRoutes);
+
+        var unexpectedExtra = devOnlyRoutes
+            .Where(r => !ExpectedDevToolsOnlyRoutes.Contains((r.Method, r.Template)))
+            .Select(r => $"{r.Method} {r.Template} ({r.Class})")
+            .ToList();
+        Assert.True(
+            unexpectedExtra.Count == 0,
+            $"Unrecognized routes absent from {relativeFixturePath} (if non-DEV_TOOLS, regenerate support-capabilities.json; if DEV_TOOLS-only, add to ExpectedDevToolsOnlyRoutes):\n"
+            + string.Join("\n", unexpectedExtra));
+
+        var nonNeverDevRoutes = devOnlyRoutes
+            .Where(r => !string.Equals(r.Class, SupportCapability.Never.ToString(), StringComparison.Ordinal))
+            .Select(r => $"{r.Method} {r.Template} ({r.Class})")
+            .ToList();
+        Assert.True(
+            nonNeverDevRoutes.Count == 0,
+            "DEV_TOOLS-only routes must always be classified as SupportNever:\n" + string.Join("\n", nonNeverDevRoutes));
+
+        // 3. Committed table must never contain any DEV_TOOLS-only route.
+        var leakedDevRoutes = committed.Routes
+            .Where(r => ExpectedDevToolsOnlyRoutes.Contains((r.Method, r.Template)))
+            .Select(r => $"{r.Method} {r.Template}")
+            .ToList();
+        Assert.True(
+            leakedDevRoutes.Count == 0,
+            $"Committed table {relativeFixturePath} must not include DEV_TOOLS-only routes:\n" + string.Join("\n", leakedDevRoutes));
+
+        // 4. Every route on ExpectedDevToolsOnlyRoutes must be registered at runtime under DEV_TOOLS.
+        var staleExpected = ExpectedDevToolsOnlyRoutes
+            .Where(k => !runtimeByKey.ContainsKey(k))
+            .Select(k => $"{k.Method} {k.Template}")
+            .ToList();
+        Assert.True(
+            staleExpected.Count == 0,
+            "ExpectedDevToolsOnlyRoutes contains routes not registered at runtime under DEV_TOOLS:\n"
+            + string.Join("\n", staleExpected));
+    }
+#endif
 
     private SupportCapabilityTable BuildTable()
     {

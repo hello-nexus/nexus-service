@@ -29,12 +29,12 @@ public static class EffectMarketRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/lighting/effect-market", (HttpRequest req, ICloudApiClient api, CancellationToken ct) =>
-            Anonymous(api, "/effects" + ListQuery(req), ct)).SupportView();
+            Anonymous(api, "/effects" + ListQuery(req), ct)).SupportNever();
         // The signed-in account's downloads; a literal segment, so it never reaches the {id} route.
         app.MapGet("/lighting/effect-market/downloads", (ICloudApiClient api, CloudAccountService accounts, CancellationToken ct) =>
             Account(api, accounts, HttpMethod.Get, "/effects/downloads", null, ct)).SupportNever();
         app.MapGet("/lighting/effect-market/{id}", (string id, ICloudApiClient api, CancellationToken ct) =>
-            WithId(id, guid => Anonymous(api, $"/effects/{guid}", ct))).SupportView();
+            WithId(id, guid => Anonymous(api, $"/effects/{guid}", ct))).SupportNever();
         app.MapPost("/lighting/effect-market", async (HttpRequest req, ICloudApiClient api, CloudAccountService accounts, CancellationToken ct) =>
         {
             var (body, tooLarge) = await ReadBodyAsync(req, ct).ConfigureAwait(false);
