@@ -62,9 +62,11 @@ public static class StrictJsonReader
         {
             var reader = new Utf8JsonReader(utf8Json, StrictOptions);
             var keyScopes = new Stack<HashSet<string>>();
+            var hasTokens = false;
 
             while (reader.Read())
             {
+                hasTokens = true;
                 switch (reader.TokenType)
                 {
                     case JsonTokenType.StartObject:
@@ -94,6 +96,12 @@ public static class StrictJsonReader
                         }
                         break;
                 }
+            }
+
+            if (!hasTokens)
+            {
+                error = "JSON payload contains no tokens.";
+                return false;
             }
 
             if (reader.BytesConsumed != utf8Json.Length)

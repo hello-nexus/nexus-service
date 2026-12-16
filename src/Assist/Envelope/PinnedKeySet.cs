@@ -117,7 +117,11 @@ public sealed class PinnedKeyEntry
                 return false;
 
             var parameters = key.ExportParameters(includePrivateParameters: false);
-            return parameters.Curve.Oid?.Value == ECCurve.NamedCurves.nistP256.Oid.Value;
+            if (parameters.Curve.Oid?.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
+                return false;
+
+            var reEncoded = key.ExportSubjectPublicKeyInfo();
+            return reEncoded.AsSpan().SequenceEqual(spkiDer);
         }
         catch (CryptographicException)
         {

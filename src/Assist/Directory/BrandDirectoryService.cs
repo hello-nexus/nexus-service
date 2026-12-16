@@ -13,6 +13,7 @@ public interface IBrandDirectoryService
 {
     ulong PinnedMinVersion { get; }
     ulong HighWaterVersion { get; }
+    bool IsPersistedStateCorrupt { get; }
 
     BrandDirectoryUpdateResult ApplySignedDirectory(ReadOnlySpan<byte> envelopeBytes, long trustedNowUnixSeconds);
 
@@ -42,12 +43,25 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
     private readonly PinnedKeySet _directoryRootKeys;
     private readonly IReadOnlyList<PinnedKeyEntry> _bootstrapApiKeys;
     private readonly string _stateFilePath;
+    private readonly Action<string> _log;
 
     private ulong _persistedVersion;
     private byte[]? _persistedPayloadSha256;
     private BrandDirectory? _current;
+    private bool _persistedStateCorrupt;
 
     public ulong PinnedMinVersion { get; }
+
+    public bool IsPersistedStateCorrupt
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _persistedStateCorrupt;
+            }
+        }
+    }
 
     public ulong HighWaterVersion
     {
@@ -68,7 +82,8 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         PinnedKeySet? directoryRootKeys = null,
         ulong pinnedMinVersion = 1,
         IReadOnlyList<PinnedKeyEntry>? bootstrapApiKeys = null,
-        string? protectedDataRoot = null)
+        string? protectedDataRoot = null,
+        Action<string>? log = null)
     {
         if (pinnedMinVersion == 0)
             throw new ArgumentOutOfRangeException(nameof(pinnedMinVersion), "pinnedMinVersion must be >= 1.");
@@ -76,6 +91,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         _directoryRootKeys = directoryRootKeys ?? PinnedKeySet.Empty;
         PinnedMinVersion = pinnedMinVersion;
         _bootstrapApiKeys = bootstrapApiKeys ?? Array.Empty<PinnedKeyEntry>();
+        _log = log ?? (msg => Console.Error.WriteLine(msg));
 
         var root = string.IsNullOrWhiteSpace(protectedDataRoot)
             ? NexusDataPaths.NexusRoot()
@@ -144,6 +160,13 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         // Step 4: Monotonic floor, anti-rollback, same-version digest check, and atomic persistence.
         lock (_gate)
         {
+            if (_persistedStateCorrupt)
+            {
+                return BrandDirectoryUpdateResult.Fail(
+                    BrandDirectoryFailure.PersistenceFailed,
+                    "Persisted brand directory anti-rollback state is corrupt; refusing directory updates (fail closed).");
+            }
+
             if (parsed.Version < PinnedMinVersion)
             {
                 return BrandDirectoryUpdateResult.Fail(
@@ -188,6 +211,13 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
     {
         lock (_gate)
         {
+            if (_persistedStateCorrupt)
+            {
+                directory = null;
+                failure = BrandDirectoryFailure.PersistenceFailed;
+                return false;
+            }
+
             if (_current is null)
             {
                 directory = null;
@@ -202,7 +232,19 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
                 return false;
             }
 
-            if (_current.IssuedAtUnixSeconds > trustedNowUnixSeconds + BrandDirectory.IssuedAtFutureSkewSeconds)
+            long maxIssuedAt;
+            try
+            {
+                maxIssuedAt = checked(trustedNowUnixSeconds + BrandDirectory.IssuedAtFutureSkewSeconds);
+            }
+            catch (OverflowException)
+            {
+                directory = null;
+                failure = BrandDirectoryFailure.NotYetValid;
+                return false;
+            }
+
+            if (_current.IssuedAtUnixSeconds > maxIssuedAt)
             {
                 directory = null;
                 failure = BrandDirectoryFailure.NotYetValid;
@@ -323,12 +365,18 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         try
         {
             var bytes = File.ReadAllBytes(_stateFilePath);
-            if (!StrictJsonReader.ValidateStructure(bytes, out _))
+            if (!StrictJsonReader.ValidateStructure(bytes, out var jsonError))
+            {
+                MarkPersistedStateCorrupt($"Invalid JSON structure: {jsonError}");
                 return;
+            }
 
             var reader = new Utf8JsonReader(bytes, StrictJsonReader.StrictOptions);
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                MarkPersistedStateCorrupt("Root JSON value is not an object.");
                 return;
+            }
 
             ulong? version = null;
             string? digestHex = null;
@@ -339,21 +387,35 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
                     break;
 
                 if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    MarkPersistedStateCorrupt("Unexpected token in persisted state object.");
                     return;
+                }
 
                 var prop = reader.GetString()!;
                 if (!reader.Read())
+                {
+                    MarkPersistedStateCorrupt($"Unexpected end of JSON reading '{prop}'.");
                     return;
+                }
 
                 switch (prop)
                 {
                     case "version":
-                        if (StrictJsonReader.TryReadSafeUInt64(ref reader, out var v))
-                            version = v;
+                        if (!StrictJsonReader.TryReadSafeUInt64(ref reader, out var v) || v == 0)
+                        {
+                            MarkPersistedStateCorrupt("Persisted version is missing or invalid.");
+                            return;
+                        }
+                        version = v;
                         break;
                     case "payload_sha256":
-                        if (reader.TokenType == JsonTokenType.String)
-                            digestHex = reader.GetString();
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            MarkPersistedStateCorrupt("Persisted payload_sha256 must be a string.");
+                            return;
+                        }
+                        digestHex = reader.GetString();
                         break;
                     default:
                         reader.Skip();
@@ -366,11 +428,21 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
                 _persistedVersion = version.Value;
                 _persistedPayloadSha256 = Convert.FromHexString(digestHex!);
             }
+            else
+            {
+                MarkPersistedStateCorrupt("Persisted state is missing valid version or payload_sha256.");
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            // Fail closed on corrupt persisted state: keep _current = null and require fresh valid directory.
+            MarkPersistedStateCorrupt($"Failed to read or parse persisted state: {ex.Message}");
         }
+    }
+
+    private void MarkPersistedStateCorrupt(string reason)
+    {
+        _persistedStateCorrupt = true;
+        _log($"[assist-directory] SECURITY ERROR: Persisted anti-rollback state '{_stateFilePath}' is corrupt ({reason}); failing closed.");
     }
 
     private bool TryPersistState(ulong version, byte[] payloadSha256, ReadOnlySpan<byte> envelopeBytes, out string? error)
@@ -378,8 +450,17 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         try
         {
             var dir = Path.GetDirectoryName(_stateFilePath)!;
-            System.IO.Directory.CreateDirectory(dir);
-            NexusDataPaths.CreateRestrictedDirectory(dir);
+            if (OperatingSystem.IsWindows())
+            {
+                System.IO.Directory.CreateDirectory(dir);
+                NexusDataPaths.CreateRestrictedDirectory(dir);
+            }
+            else
+            {
+                const UnixFileMode dirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                System.IO.Directory.CreateDirectory(dir, dirMode);
+                File.SetUnixFileMode(dir, dirMode);
+            }
 
             using var ms = new MemoryStream(256 + envelopeBytes.Length * 2);
             using (var writer = new Utf8JsonWriter(ms))
@@ -393,7 +474,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
 
             var tmpPath = AtomicJsonFile.TempPathFor(_stateFilePath);
             NexusDataPaths.CreateRestricted(tmpPath);
-            AtomicJsonFile.Write(_stateFilePath, ms.ToArray(), keepBackup: false, flushToDisk: true);
+            AtomicJsonFile.Write(_stateFilePath, ms.ToArray(), keepBackup: false, flushToDisk: true, restrictToOwner: true);
             error = null;
             return true;
         }
