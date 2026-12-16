@@ -289,6 +289,14 @@ public static class SupportBundleBuilder
         {
             reader.ReadLine();
         }
+        // When seeking mid-file (Start > 0) with SkipLines == 0 in a support session, discard the leading partial line
+        // so a split marker or untagged fragment can never leak (review2 L1); local bundles stay unchanged.
+        if (r.IsSupportSession && plan.Start > 0 && plan.SkipLines == 0)
+        {
+            reader.ReadLine();
+        }
+        var filterTags = r.IsSupportSession && IsTagFilteredLogEntry(plan.Candidate.EntryName);
+        var keepCurrentEntry = !filterTags;
         var pending = reader.ReadLine();
         var lineCount = 0;
         while (pending is not null)
@@ -296,13 +304,38 @@ public static class SupportBundleBuilder
             if ((++lineCount & 1023) == 0)
                 ct.ThrowIfCancellationRequested();
             var next = reader.ReadLine();
-            writer.Write(r.Apply(pending));
-            if (next is not null || endsWithNewline)
+            bool emit = true;
+            if (filterTags)
             {
-                writer.Write('\n');
+                SupportSessionLogTagPolicy.ParseLine(pending.AsSpan(), out var isEntryStart, out var tag);
+                if (isEntryStart)
+                    keepCurrentEntry = SupportSessionLogTagPolicy.IsAllowedTag(tag);
+                emit = keepCurrentEntry;
+            }
+            if (emit)
+            {
+                writer.Write(r.Apply(pending));
+                if (next is not null || endsWithNewline)
+                {
+                    writer.Write('\n');
+                }
             }
             pending = next;
         }
+    }
+
+    private static bool IsTagFilteredLogEntry(string entryName)
+    {
+        if (string.IsNullOrEmpty(entryName))
+            return false;
+        if (entryName.Equals("logs/" + DeviceIncidentLog.FileName, StringComparison.OrdinalIgnoreCase)
+            || entryName.Equals("logs/device-incidents.1.log", StringComparison.OrdinalIgnoreCase)
+            || entryName.Equals("logs/included-spans.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return entryName.StartsWith("logs/", StringComparison.OrdinalIgnoreCase)
+            || entryName.StartsWith("launchd/", StringComparison.OrdinalIgnoreCase);
     }
 
     private const long CeilingMargin = 16 * 1024;
@@ -499,7 +532,19 @@ public static class SupportBundleBuilder
             var budget = src.LogBudgetBytes;
             if (src.JournalText.Length > 0)
             {
-                WriteText(zip, r, "logs/journal-" + SupportBundleExtras.JournalUnitName + ".txt", src.JournalText);
+                var journalEntry = "logs/journal-" + SupportBundleExtras.JournalUnitName + ".txt";
+                if (r.IsSupportSession)
+                {
+                    var filteredJournal = SupportSessionLogTagPolicy.FilterLogTextForSession(src.JournalText, r.Apply);
+                    var entry = zip.CreateEntry(journalEntry);
+                    using var jStream = entry.Open();
+                    using var jWriter = new StreamWriter(jStream);
+                    jWriter.Write(filteredJournal);
+                }
+                else
+                {
+                    WriteText(zip, r, journalEntry, src.JournalText);
+                }
                 budget = Math.Max(0, budget - src.JournalText.Length);
             }
             var spans = new StringBuilder();
@@ -785,15 +830,24 @@ public static class SupportBundleBuilder
             }
             var header = "";
             var cap = CapFor(name);
+            var seekedMidFile = false;
             if (stream.Length > cap)
             {
                 header = $"[support-bundle] last {cap / (1024 * 1024)} MB of {stream.Length} bytes\n";
                 stream.Seek(-cap, SeekOrigin.End);
+                seekedMidFile = true;
             }
             using var reader = new StreamReader(stream);
+            if (r.IsSupportSession && seekedMidFile)
+            {
+                // Discard the first partial line when seeking past byte 0 in a support session so a split marker cannot leak (review2 L1).
+                reader.ReadLine();
+            }
             var raw = reader.ReadToEnd();
             var (first, last) = TimestampSpan(raw);
-            var text = r.Apply(header + raw);
+            var text = r.IsSupportSession && IsTagFilteredLogEntry(name)
+                ? SupportSessionLogTagPolicy.FilterLogTextForSession(header + raw, r.Apply)
+                : r.Apply(header + raw);
             var entry = zip.CreateEntry(name);
             using var output = entry.Open();
             using var writer = new StreamWriter(output);

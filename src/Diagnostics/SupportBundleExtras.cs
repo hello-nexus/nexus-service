@@ -24,6 +24,8 @@ public sealed partial class BundleRedactor
     private readonly List<(Regex Rule, string Replacement)> _rules = new();
     private readonly bool _stripSessionAppNames;
 
+    internal bool IsSupportSession => _stripSessionAppNames;
+
     /// <param name="userNames">Every profile and account name: redacted in home paths (the generic path rule also catches names not listed), never as a bare word.</param>
     /// <param name="accountNames">Logon names that logs print outside paths. A distinctive one (a digit or separator in it) is redacted as a whole token anywhere; a word-like one (User, Owner, Dell) only in carrier contexts, in its real case: after "as ", "user=", as the value of an identity JSON key (user, account, owner, login) or as HOST\name for a known host. A bare word would corrupt diagnostics.</param>
     /// <param name="stripSessionAppNames">When true (Remote Assist session downloads only, PLAN R1), strips non-crash app, game, process, and console-user display names from service/helper log lines while preserving local user-saved bundles.</param>
@@ -134,10 +136,11 @@ public sealed partial class BundleRedactor
 
     /// <summary>
     /// Processes source-level ServiceLog.Redactable / ServiceLog.RedactableException markers
-    /// (PLAN Section 11 R1). On Remote Assist session downloads (redact: true), replaces every
-    /// «r1:kind|value» span (including spaces and multi-line values) with &lt;redacted-kind&gt; and
-    /// strips : «r1:detail|...» so exceptions retain only type and HResult. On local user-saved
-    /// bundles (redact: false), unwraps every marker to its original value verbatim.
+    /// (PLAN Section 11 R1). On Remote Assist session downloads and off-machine uploads (redact: true),
+    /// replaces every «r1:kind|value» span (and any unterminated «r1:kind|... to end of line as
+    /// defense in depth) with &lt;redacted-kind&gt;, and strips : «r1:detail|...» so exceptions retain
+    /// only type and HResult. On local user-saved bundles (redact: false), unwraps every marker to
+    /// its original value verbatim.
     /// </summary>
     internal static string ApplyRedactableMarkers(string text, bool redact)
     {
@@ -153,10 +156,10 @@ public sealed partial class BundleRedactor
         return RedactableMarkerUnwrapRegex().Replace(text, "$2");
     }
 
-    [GeneratedRegex(@"(?:: )?«r1:detail\|[^»]*»|«r1:([a-z0-9_-]+)\|([^»]*)»", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:: )?«r1:detail\|[^»\r\n]*(?:»|$)|«r1:([a-z0-9_-]+)\|([^»\r\n]*)(?:»|$)", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex RedactableMarkerSessionRegex();
 
-    [GeneratedRegex(@"«r1:([a-z0-9_-]+)\|([^»]*)»", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"«r1:([a-z0-9_-]+)\|([^»\r\n]*)(?:»|$)", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex RedactableMarkerUnwrapRegex();
 
     // A path segment ends at any character that cannot be part of a name or the end; a machine name is a whole token, so letters, digits, '-' and '_' on either side keep it.
