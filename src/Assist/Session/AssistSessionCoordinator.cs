@@ -2797,6 +2797,64 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             {
                 var outcome = await _httpDispatcher.DispatchAsync(request, principal, dispatchCt).ConfigureAwait(false);
 
+                if (string.Equals(outcome.RouteClass, AuditRouteClasses.Change, StringComparison.Ordinal))
+                {
+                    // Spec Section 7.5: for an already-committed irreversible Change (route_request),
+                    // flush the checkpointed audit entry BEFORE acknowledging; if flush fails, NEVER
+                    // automatically retry the irreversible change, report audit_flush_failed, and terminate.
+                    string? localSessionId;
+                    string? sessionId;
+                    byte[]? transcriptHash;
+                    lock (_gate)
+                    {
+                        if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                            return;
+
+                        localSessionId = _localSessionId;
+                        sessionId = _sessionId;
+                        transcriptHash = _transcriptHash?.ToArray();
+                    }
+
+                    if (!string.IsNullOrEmpty(localSessionId))
+                    {
+                        try
+                        {
+                            lock (_auditLifecycleLock)
+                            {
+                                _auditStore.Append(
+                                    localSessionId,
+                                    new AuditEntryInput(
+                                        EventType: AuditEventTypes.RouteRequest,
+                                        TimestampMonoMs: _clock.MonotonicNowMs,
+                                        TimestampUtcMs: _clock.UtcNowUnixMs,
+                                        SessionId: sessionId ?? string.Empty,
+                                        TranscriptHash: transcriptHash,
+                                        RouteTemplate: outcome.RouteTemplate,
+                                        RouteClass: outcome.RouteClass,
+                                        GrantEpoch: principal.GrantEpoch,
+                                        ChangeSeq: 0,
+                                        ResultCode: (ushort)Math.Clamp(outcome.Response.Status, 0, ushort.MaxValue),
+                                        RedactedSummary: $"{request.Method} {outcome.RouteTemplate}"),
+                                    forceCheckpoint: true);
+                            }
+                        }
+                        catch
+                        {
+                            await TerminateSessionAsync("audit_flush_failed", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+                            return;
+                        }
+                    }
+
+                    lock (_gate)
+                    {
+                        if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                            return;
+
+                        EnqueueOutboundLocked(outcome.SerializedPlaintextUtf8);
+                    }
+                    return;
+                }
+
                 lock (_gate)
                 {
                     if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
