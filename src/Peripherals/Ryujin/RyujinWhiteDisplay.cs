@@ -16,7 +16,10 @@ internal readonly record struct RyujinDisplayMode(byte Mode, byte Arg1, byte Arg
     /// <summary>A slideshow may include any slot and its list is not readable, so it counts as possibly playing it.</summary>
     public bool MayPlaySlot(int slot) => PlaysSlot(slot) || Mode == RyujinWhiteProtocol.ModeSlideshow;
 
-    public bool MayPlayImage() => Mode == StrixLc3Protocol.ModePlayImage || Mode == RyujinWhiteProtocol.ModeSlideshow;
+    /// <summary>STRIX LC III custom animated GIF plays under mode 0x14 with arg1=0x01 (built-in default has arg1=0x00).</summary>
+    public bool PlaysStrixCustomAnimation() => Mode == StrixLc3Protocol.ModeDefault && Arg1 == 0x01;
+
+    public bool MayPlayImage() => Mode == StrixLc3Protocol.ModePlayImage || PlaysStrixCustomAnimation() || Mode == RyujinWhiteProtocol.ModeSlideshow;
 }
 
 /// <summary>
@@ -488,12 +491,25 @@ internal sealed class RyujinWhiteDisplay
             }
             if (IsStrixLc3 && before.Mode == StrixLc3Protocol.ModePlayImage)
             {
-                if (before.Arg1 == slot && _erased)
+                if (slot == StrixLc3Protocol.SlotImage && _erased)
                 {
                     _warn($"[ryujin-upload] the custom media on screen (slot {slot}) was erased by the failed upload{StayNote}");
                     return;
                 }
-                if (PlayStored(before.Arg1))
+                if (PlayStored(StrixLc3Protocol.SlotImage))
+                {
+                    _leftBuiltIn = false;
+                }
+                return;
+            }
+            if (IsStrixLc3 && before.PlaysStrixCustomAnimation())
+            {
+                if (slot == StrixLc3Protocol.SlotAnimation && _erased)
+                {
+                    _warn($"[ryujin-upload] the custom animation on screen (slot {slot}) was erased by the failed upload{StayNote}");
+                    return;
+                }
+                if (PlayStored(StrixLc3Protocol.SlotAnimation))
                 {
                     _leftBuiltIn = false;
                 }

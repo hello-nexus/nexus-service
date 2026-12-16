@@ -445,15 +445,19 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     {
                         _store.Update(s => s.Devices.RyujinDisplay.UploadedSha = "");
                         RecordFailure(wanted.MediaSha, $"the cooler rejected playing slot {slot}");
-                        bool restoredStill = slot == StrixLc3Protocol.SlotAnimation
-                            && _uploadDisplay?.PreviousMode is { Mode: StrixLc3Protocol.ModePlayImage, Arg1: StrixLc3Protocol.SlotImage }
-                            && white.PlayStored(StrixLc3Protocol.SlotImage);
-                        if (restoredStill)
+                        bool restoredPrevious =
+                            (slot == StrixLc3Protocol.SlotAnimation
+                                && _uploadDisplay?.PreviousMode is { Mode: StrixLc3Protocol.ModePlayImage, Arg1: StrixLc3Protocol.SlotImage }
+                                && white.PlayStored(StrixLc3Protocol.SlotImage))
+                            || (slot == StrixLc3Protocol.SlotImage
+                                && _uploadDisplay?.PreviousMode is { } prev && prev.PlaysStrixCustomAnimation()
+                                && white.PlayStored(StrixLc3Protocol.SlotAnimation));
+                        if (restoredPrevious)
                         {
                             _appliedMode = ModeImage;
                             int pid = _hub.ProductId;
                             _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = pid);
-                            ServiceLog.Info("[asus-ryujin-cooling] restored previous still image in slot 1 after slot 0 play failed");
+                            ServiceLog.Info($"[asus-ryujin-cooling] restored previous custom media after slot {slot} play failed");
                         }
                         else
                         {

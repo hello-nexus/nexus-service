@@ -25,11 +25,14 @@ internal static class StrixLc3Protocol
     /// <summary>17 non-zero bytes (offsets 0..16) in the <c>EC DC</c> / <c>EC 5C</c> status report.</summary>
     public const int StatusLength = 17;
 
-    /// <summary>Stored animated MJPEG AVI slot (<c>EC 72 01 00</c>, seen in Capture 2).</summary>
+    /// <summary>Stored animated MJPEG AVI bank (<c>EC 72 01 00 01</c>, seen in Capture 3).</summary>
     public const int SlotAnimation = 0x00;
 
-    /// <summary>Stored still JPEG slot (<c>EC 72 01 01</c>, seen in Capture 1).</summary>
+    /// <summary>Stored still JPEG bank (<c>EC 72 01 01 00</c>, seen in Capture 1).</summary>
     public const int SlotImage = 0x01;
+
+    /// <summary>Custom animation file index in <c>EC 72 01 00 01</c>, <c>EC 5D ... 14 01 01 ... 01</c>, and <c>EC 51 14 01 01</c> (Capture 3).</summary>
+    public const byte AnimationFileIndex = 0x01;
 
     public const byte Rotation0 = 0x00;
     public const byte Rotation90 = 0x5A;
@@ -123,33 +126,52 @@ internal static class StrixLc3Protocol
     /// <summary>Slot 0x00 for animated MJPEG AVI, slot 0x01 for still JPEG.</summary>
     public static int SlotForPayload(ReadOnlySpan<byte> data) => IsAviPayload(data) ? SlotAnimation : SlotImage;
 
-    /// <summary>Selects the stored media slot: <c>EC 72 01 00</c> for animated AVI, <c>EC 72 01 01</c> for still JPEG.</summary>
+    /// <summary>Selects the stored media slot: <c>EC 72 01 00 01</c> for animated AVI (Capture 3), <c>EC 72 01 01 00</c> for still JPEG (Capture 1).</summary>
     public static byte[] EncodeSelectFile(int slot = SlotImage)
     {
         var report = Report(0x72);
         report[2] = 0x01;
-        report[3] = (byte)(slot == SlotAnimation ? SlotAnimation : SlotImage);
+        if (slot == SlotAnimation)
+        {
+            report[3] = SlotAnimation;
+            report[4] = AnimationFileIndex;
+        }
+        else
+        {
+            report[3] = SlotImage;
+        }
         return report;
     }
 
     /// <summary>
-    /// Activates the stored custom media in <paramref name="slot"/>: clock, display list (<c>EC 5D ... 11 &lt;slot&gt; ... 05</c>),
-    /// and commit (<c>EC 51 11 &lt;slot&gt;</c>). Slot <c>0x01</c> (still JPEG) was directly observed in Capture 1;
-    /// slot <c>0x00</c> (animated AVI) is inferred from the still-image activation plus the observed <c>EC 72 01 00</c> upload slot
-    /// because Capture 2 aborted before Armoury Crate sent <c>EC 5D</c>/<c>EC 51</c>.
+    /// Activates the stored custom media in <paramref name="slot"/>:
+    /// - Still JPEG (<see cref="SlotImage"/>, Capture 1): clock, <c>EC 5D 00 01 11 01 00 00 00 05</c>, <c>EC 51 11 01</c>.
+    /// - Animated AVI (<see cref="SlotAnimation"/>, Capture 3): clock, <c>EC 5D 00 01 14 01 01 00 00 01</c>, <c>EC 51 14 01 01</c>.
     /// </summary>
     public static byte[][] EncodePlayMedia(DateTime local, int slot)
     {
-        byte s = (byte)(slot == SlotAnimation ? SlotAnimation : SlotImage);
         var list = Report(0x5D);
         list[2] = 0x00;
         list[3] = 0x01;
-        list[4] = ModePlayImage;
-        list[5] = s;
-        list[9] = 0x05;
         var mode = Report(0x51);
-        mode[2] = ModePlayImage;
-        mode[3] = s;
+        if (slot == SlotAnimation)
+        {
+            list[4] = ModeDefault;
+            list[5] = 0x01;
+            list[6] = AnimationFileIndex;
+            list[9] = 0x01;
+            mode[2] = ModeDefault;
+            mode[3] = 0x01;
+            mode[4] = AnimationFileIndex;
+        }
+        else
+        {
+            list[4] = ModePlayImage;
+            list[5] = SlotImage;
+            list[9] = 0x05;
+            mode[2] = ModePlayImage;
+            mode[3] = SlotImage;
+        }
         return new[] { RyujinMonitorProtocol.EncodeClock(local), list, mode };
     }
 
