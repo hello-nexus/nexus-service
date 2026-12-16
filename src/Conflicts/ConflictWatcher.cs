@@ -190,7 +190,11 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     internal long HandlerCacheMs { get; set; } = 2000;
 
     private static readonly string[] DisplayHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.DisplayHandlers).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-    private static readonly string[] HandlerIds = ConflictAppCatalog.All.SelectMany(a => a.Handlers.Concat(a.AlsoHandlers)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    private static readonly string[] HandlerIds = ConflictAppCatalog.All
+        .SelectMany(a => a.Handlers.Concat(a.AlsoHandlers).Concat(a.DisplayHandlers))
+        .Concat(Devices.DeviceControlPolicy.AllHandlersByApp().SelectMany(g => g))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
     private static readonly string[] PresentHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.Handlers).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     private readonly object _filterLock = new();
     private Dictionary<string, bool> _handlerCache = new();
@@ -234,8 +238,14 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
             var kept = new List<DetectedConflict>(all.Count);
             foreach (var d in all)
             {
-                if (FindById(d.Id) is { } def
-                    && ConflictAppCatalog.Competes(def, lighting, cooling, DisplayInUse, HandlerInUse, HandlerPresent))
+                if (FindById(d.Id) is not { } def)
+                {
+                    continue;
+                }
+                var competes = d.ServiceProcessOnly
+                    ? ConflictAppCatalog.CompetesForServiceProcess(def, HandlerInUse)
+                    : ConflictAppCatalog.Competes(def, lighting, cooling, DisplayInUse, HandlerInUse, HandlerPresent);
+                if (competes)
                 {
                     kept.Add(d);
                 }
@@ -467,41 +477,49 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         foreach (var def in ConflictAppCatalog.All)
         {
             DetectedConflict? best = null;
-            // An ended-able process always wins over a back-off-only one, so the sweep still sees the app.
-            foreach (var procName in def.ProcessNames.Concat(def.BackOffOnlyProcessNames))
+            int bestTier = int.MaxValue;
+            // Priority: window app (0) > background service (1) > back-off-only installer (2).
+            void Consider(string[] names, int tier)
             {
-                var backOffOnly = Array.IndexOf(def.BackOffOnlyProcessNames, procName) >= 0;
-                if (!byName.TryGetValue(procName, out var hits))
-                    continue;
-
-                foreach (var hit in hits)
+                foreach (var procName in names)
                 {
-                    if (IsOurOwnOpenRgb(def.Id, hit.Pid, bundledOpenRgbPath))
+                    if (!byName.TryGetValue(procName, out var hits))
                         continue;
 
-                    // A bare name collides across vendors; a signer-pinned entry
-                    // also needs the exe's identity to match.
-                    if (!_signerGate.Matches(def, hit.Pid, hit.Path))
-                        continue;
-
-                    // Keep the lowest pid as canonical for the catalog id so
-                    // the SPA shows a deterministic value across renders.
-                    if (best is null || (best.BackOffOnly && !backOffOnly) || (best.BackOffOnly == backOffOnly && hit.Pid < best.Pid))
+                    foreach (var hit in hits)
                     {
-                        best = new DetectedConflict
+                        if (IsOurOwnOpenRgb(def.Id, hit.Pid, bundledOpenRgbPath))
+                            continue;
+
+                        // A bare name collides across vendors; a signer-pinned entry
+                        // also needs the exe's identity to match.
+                        if (!_signerGate.Matches(def, hit.Pid, hit.Path))
+                            continue;
+
+                        // Keep the highest-priority tier, and lowest pid within a tier,
+                        // so the SPA shows a deterministic value across renders.
+                        if (best is null || tier < bestTier || (tier == bestTier && hit.Pid < best.Pid))
                         {
-                            Id = def.Id,
-                            DisplayName = def.DisplayName,
-                            Category = def.Category,
-                            ProcessName = procName,
-                            Pid = hit.Pid,
-                            BackOffOnly = backOffOnly,
-                            DeviceOverlapKnown = ConflictDeviceOwnership.DeviceOverlapKnown(def),
-                            ClaimsAllRgb = def.ClaimsAllRgb,
-                        };
+                            bestTier = tier;
+                            best = new DetectedConflict
+                            {
+                                Id = def.Id,
+                                DisplayName = def.DisplayName,
+                                Category = def.Category,
+                                ProcessName = procName,
+                                Pid = hit.Pid,
+                                BackOffOnly = tier == 2,
+                                ServiceProcessOnly = tier == 1,
+                                DeviceOverlapKnown = ConflictDeviceOwnership.DeviceOverlapKnown(def),
+                                ClaimsAllRgb = def.ClaimsAllRgb,
+                            };
+                        }
                     }
                 }
             }
+            Consider(def.ProcessNames, 0);
+            Consider(def.ServiceProcessNames, 1);
+            Consider(def.BackOffOnlyProcessNames, 2);
             if (best is not null)
                 result.Add(best);
         }
