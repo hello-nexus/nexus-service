@@ -46,6 +46,15 @@ public sealed record AssistExtendResponseDto(
     [property: JsonPropertyName("remainingSessionSeconds")] long RemainingSessionSeconds = 0,
     [property: JsonPropertyName("error")] string? Error = null);
 
+public sealed record AssistExportActivityDto(
+    [property: JsonPropertyName("exportId")] string ExportId,
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("totalBytes")] long TotalBytes,
+    [property: JsonPropertyName("sha256Digest")] string Sha256Digest,
+    [property: JsonPropertyName("startedAtUtcMs")] ulong StartedAtUtcMs,
+    [property: JsonPropertyName("completedAtUtcMs")] ulong? CompletedAtUtcMs);
+
 public sealed record AssistStatusResponse(
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("localSessionId")] string? LocalSessionId,
@@ -60,7 +69,9 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("remainingSessionSeconds")] long RemainingSessionSeconds,
     [property: JsonPropertyName("mode")] string Mode,
     [property: JsonPropertyName("canExtend")] bool CanExtend,
-    [property: JsonPropertyName("extended")] bool Extended);
+    [property: JsonPropertyName("extended")] bool Extended,
+    [property: JsonPropertyName("activeExport")] AssistExportActivityDto? ActiveExport = null,
+    [property: JsonPropertyName("completedExports")] List<AssistExportActivityDto>? CompletedExports = null);
 
 public sealed record AssistReceiptSummaryDto(
     [property: JsonPropertyName("localSessionId")] string LocalSessionId,
@@ -95,6 +106,7 @@ public sealed record AssistDevIdentityDecisionRequest(
 [JsonSerializable(typeof(AssistStartOfferResponse))]
 [JsonSerializable(typeof(AssistActionResponse))]
 [JsonSerializable(typeof(AssistExtendResponseDto))]
+[JsonSerializable(typeof(AssistExportActivityDto))]
 [JsonSerializable(typeof(AssistStatusResponse))]
 [JsonSerializable(typeof(AssistReceiptSummaryDto))]
 [JsonSerializable(typeof(AssistReceiptListResponse))]
@@ -206,6 +218,16 @@ public static class AssistRoutes
                 return denied;
 
             var snap = coordinator.GetHostStatusSnapshot();
+            AssistExportActivityDto? activeExportDto = snap.ActiveExport is { } activeExp
+                ? ToExportDto(activeExp)
+                : null;
+            List<AssistExportActivityDto>? completedExportDtos = null;
+            if (snap.CompletedExports is { Count: > 0 } completed)
+            {
+                completedExportDtos = new List<AssistExportActivityDto>(completed.Count);
+                for (var i = 0; i < completed.Count; i++)
+                    completedExportDtos.Add(ToExportDto(completed[i]));
+            }
             var dto = new AssistStatusResponse(
                 State: FormatState(snap.State),
                 LocalSessionId: snap.LocalSessionId,
@@ -220,7 +242,9 @@ public static class AssistRoutes
                 RemainingSessionSeconds: snap.RemainingSessionSeconds,
                 Mode: snap.Mode,
                 CanExtend: snap.CanExtend,
-                Extended: snap.Extended);
+                Extended: snap.Extended,
+                ActiveExport: activeExportDto,
+                CompletedExports: completedExportDtos);
             return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
         }).LocalhostOnly().SupportNever();
 
@@ -489,6 +513,15 @@ public static class AssistRoutes
 
         return null;
     }
+
+    private static AssistExportActivityDto ToExportDto(AssistExportActivitySnapshot snap) => new(
+        ExportId: snap.ExportId,
+        Kind: snap.Kind,
+        Status: snap.Status,
+        TotalBytes: snap.TotalBytes,
+        Sha256Digest: snap.Sha256Digest,
+        StartedAtUtcMs: snap.StartedAtUtcMs,
+        CompletedAtUtcMs: snap.CompletedAtUtcMs);
 
     private static string FormatState(AssistProtocolState state) => state switch
     {

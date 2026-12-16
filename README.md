@@ -287,6 +287,17 @@ Windows-only, and `NEXUS_LED_SPACE=0` closes it. `NEXUS_D3D_PREVENT_THREADING=1`
 (Windows-only) creates the ANGLE D3D11 device with the driver's internal
 threading off (off by default).
 
+## Remote Assist
+
+During a Remote Assist session, diagnostics downloads (`GET /diagnostics/support-bundle/download`
+and `GET /diagnostics/report.pdf`) stream as chunked AEAD records (`export_start` followed by
+sequential `export_chunk` frames up to 184,320 raw bytes each, serialized UTF-8 envelope <= 262,116
+bytes). Per-session download quotas (R4: at most 2 support bundles and 2 diagnostics reports per
+session, one export active at a time) are counted atomically on `export_start`: requests that fail
+before `export_start` (e.g., build error, empty output, or exceeding the 64 MiB / 16 MiB / lease
+size cap) do not consume quota, while any failed, completed, or mid-stream aborted export always
+releases the one-at-a-time export slot.
+
 ## Releases
 
 Installers are published as GitHub Releases on

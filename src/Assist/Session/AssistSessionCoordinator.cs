@@ -95,7 +95,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private readonly record struct OutboundRestRecord(
         byte[] PlaintextUtf8,
         bool IsRekeySignal = false,
-        bool IsTerminalEnd = false);
+        bool IsTerminalEnd = false,
+        TaskCompletionSource<bool>? SentCompletion = null);
 
     private enum ExtensionState
     {
@@ -191,6 +192,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private string? _pendingLivenessNonce;
     private long _livenessDeadlineMono;
     private long _nextLivenessProbeMono;
+
+    // Live download indicator state (Spec Section 7.1, PLAN Section 4.8)
+    private AssistExportActivitySnapshot? _activeExport;
+    private readonly List<AssistExportActivitySnapshot> _completedExports = new();
 
     // Transport & background loops
     private ISupportRelayConnection? _restConn;
@@ -815,7 +820,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 RemainingSessionSeconds: remainingSession,
                 Mode: isActive ? "view_only" : "none",
                 CanExtend: canExtend,
-                Extended: _extensionState == ExtensionState.Confirmed);
+                Extended: _extensionState == ExtensionState.Confirmed,
+                ActiveExport: isActive ? _activeExport : null,
+                CompletedExports: isActive && _completedExports.Count > 0 ? _completedExports.ToArray() : null);
         }
     }
 
@@ -2229,11 +2236,12 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         SupportSessionPrincipal? principal;
         ulong generation;
         CancellationToken dispatchCt;
+        long leaseMaxBytes = 0;
         string? terminateReason = null;
 
         lock (_gate)
         {
-            if (_state != AssistProtocolState.ActiveConnected || _repCredential is null || _brand is null || _clockAnchor is null)
+            if (_state != AssistProtocolState.ActiveConnected || _repCredential is null || _brand is null || _clockAnchor is null || _activeLease is null)
                 return;
 
             var nowMono = _clock.MonotonicNowSeconds;
@@ -2277,6 +2285,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     principal = new SupportSessionPrincipal(_sessionId!, _brand.BrandId, _repCredential.RepId, GrantEpoch: 0);
                     generation = _resumptionGeneration;
                     dispatchCt = _epochIoCts?.Token ?? ct;
+                    leaseMaxBytes = _activeLease.MaxBytes > (ulong)long.MaxValue ? long.MaxValue : (long)_activeLease.MaxBytes;
                 }
             }
         }
@@ -2289,6 +2298,17 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         if (principal is null)
             return;
+
+        // Chunked diagnostics exports (GET /diagnostics/support-bundle/download and GET /diagnostics/report.pdf)
+        // use the bounded export_start/export_chunk sender with per-chunk lease/revocation/freeze/end gating (Spec Section 7.1).
+        if (SupportHttpDispatcher.TryGetChunkedExportKind(request.Method, request.Path, out _, out _))
+        {
+            _ = Task.Run(async () =>
+            {
+                await HandleChunkedExportRequestAsync(request, principal, generation, leaseMaxBytes, dispatchCt).ConfigureAwait(false);
+            }, CancellationToken.None);
+            return;
+        }
 
         // Dispatch outside _gate; View concurrency is capped at 32 inside SupportHttpDispatcher.
         _ = Task.Run(async () =>
@@ -2345,6 +2365,249 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         }, CancellationToken.None);
     }
 
+    private async Task HandleChunkedExportRequestAsync(
+        Models.Panel.RelayHttpRequest request,
+        SupportSessionPrincipal principal,
+        ulong generation,
+        long leaseMaxBytes,
+        CancellationToken dispatchCt)
+    {
+        ulong startedAtUtcMs = 0;
+        try
+        {
+            var outcome = await _httpDispatcher.DispatchChunkedExportAsync(
+                request,
+                principal,
+                leaseMaxBytes,
+                sendFrameAsync: (frameBytes, frameCt) => SendExportFrameGatedAsync(frameBytes, principal.SessionId, generation, frameCt),
+                onExportStarted: info =>
+                {
+                    lock (_gate)
+                    {
+                        if (_state == AssistProtocolState.ActiveConnected && _resumptionGeneration == generation)
+                        {
+                            startedAtUtcMs = _clock.UtcNowUnixMs;
+                            _activeExport = new AssistExportActivitySnapshot(
+                                ExportId: info.ExportId,
+                                Kind: info.Kind,
+                                Status: "in_progress",
+                                TotalBytes: info.TotalBytes,
+                                Sha256Digest: info.Sha256Digest,
+                                StartedAtUtcMs: startedAtUtcMs,
+                                CompletedAtUtcMs: null);
+                        }
+                    }
+                },
+                ct: dispatchCt).ConfigureAwait(false);
+
+            if (outcome.Status == SupportExportOutcomeStatus.Completed)
+            {
+                string? localSessionId = null;
+                string? sessionId = null;
+                byte[]? transcriptHash = null;
+                ulong completedAtUtcMs = _clock.UtcNowUnixMs;
+
+                lock (_gate)
+                {
+                    if (_activeExport is not null && string.Equals(_activeExport.ExportId, outcome.ExportId, StringComparison.Ordinal))
+                        _activeExport = null;
+
+                    if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                        return;
+
+                    _completedExports.Add(new AssistExportActivitySnapshot(
+                        ExportId: outcome.ExportId!,
+                        Kind: outcome.Kind!,
+                        Status: "completed",
+                        TotalBytes: outcome.TotalBytes,
+                        Sha256Digest: outcome.Sha256Digest!,
+                        StartedAtUtcMs: startedAtUtcMs > 0 ? startedAtUtcMs : completedAtUtcMs,
+                        CompletedAtUtcMs: completedAtUtcMs));
+
+                    localSessionId = _localSessionId;
+                    sessionId = _sessionId;
+                    transcriptHash = _transcriptHash?.ToArray();
+                }
+
+                // Spec Section 7.5: record durable checkpointed download audit entry (kind, export_id, total_bytes, sha256; no content).
+                if (!string.IsNullOrEmpty(localSessionId))
+                {
+                    try
+                    {
+                        _auditStore.Append(
+                            localSessionId,
+                            new AuditEntryInput(
+                                EventType: AuditEventTypes.Download,
+                                TimestampMonoMs: _clock.MonotonicNowMs,
+                                TimestampUtcMs: completedAtUtcMs,
+                                SessionId: sessionId ?? string.Empty,
+                                TranscriptHash: transcriptHash,
+                                RouteTemplate: outcome.RouteTemplate,
+                                RouteClass: AuditRouteClasses.View,
+                                GrantEpoch: 0,
+                                ChangeSeq: 0,
+                                ResultCode: 200,
+                                RedactedSummary: $"kind={outcome.Kind};export_id={outcome.ExportId};total_bytes={outcome.TotalBytes};sha256={outcome.Sha256Digest}"));
+                    }
+                    catch
+                    {
+                        await TerminateSessionAsync("audit_flush_failed", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+                    }
+                }
+            }
+            else if (outcome.Status == SupportExportOutcomeStatus.RejectedBeforeStart && outcome.ErrorResponse is { } err)
+            {
+                lock (_gate)
+                {
+                    if (_activeExport is not null && string.Equals(_activeExport.ExportId, outcome.ExportId, StringComparison.Ordinal))
+                        _activeExport = null;
+
+                    if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                        return;
+
+                    AppendAuditBestEffortLocked(
+                        AuditEventTypes.RouteRequest,
+                        redactedSummary: $"{request.Method} {err.RouteTemplate}",
+                        routeTemplate: err.RouteTemplate,
+                        routeClass: err.RouteClass,
+                        resultCode: (ushort)Math.Clamp(err.Response.Status, 0, ushort.MaxValue));
+
+                    EnqueueOutboundLocked(err.SerializedPlaintextUtf8);
+                }
+            }
+            else
+            {
+                // AbortedMidStream: clear live active indicator; do not record a partial-success completion or download audit entry.
+                lock (_gate)
+                {
+                    if (_activeExport is not null && (outcome.ExportId is null || string.Equals(_activeExport.ExportId, outcome.ExportId, StringComparison.Ordinal)))
+                        _activeExport = null;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            lock (_gate)
+            {
+                _activeExport = null;
+            }
+        }
+        catch (Exception)
+        {
+            var errResp = new Models.Panel.RelayHttpResponse
+            {
+                Id = request.Id,
+                Status = 500,
+                Body = "{\"error\":\"dispatch_error\"}",
+                ContentType = "application/json",
+            };
+            var serialized = AssistControlMessages.SerializeRelayHttpResponse(errResp);
+            lock (_gate)
+            {
+                var hadStarted = _activeExport is not null;
+                _activeExport = null;
+                if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                    return;
+
+                if (!hadStarted)
+                {
+                    AppendAuditBestEffortLocked(
+                        AuditEventTypes.RouteRequest,
+                        redactedSummary: $"{request.Method} dispatch_error",
+                        routeTemplate: string.Empty,
+                        routeClass: AuditRouteClasses.View,
+                        resultCode: 500);
+
+                    EnqueueOutboundLocked(serialized);
+                }
+            }
+        }
+    }
+
+    private async Task<bool> SendExportFrameGatedAsync(
+        byte[] framePlaintextUtf8,
+        string sessionId,
+        ulong generation,
+        CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+            return false;
+
+        TaskCompletionSource<bool>? sentTcs = null;
+        string? terminateReason = null;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected
+                || _resumptionGeneration != generation
+                || _outboundQueue is null
+                || _brand is null
+                || _clockAnchor is null
+                || !string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var authSnap = _authSessionManager.GetSnapshot();
+            if (authSnap.State is not (Auth.SupportSessionState.ActiveViewOnly or Auth.SupportSessionState.ActiveWriteGranted)
+                || !string.Equals(authSnap.ActiveSessionId, sessionId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= _localMaxSessionMono)
+            {
+                terminateReason = "session_limit_reached";
+            }
+            else if (nowMono >= _leaseDeadlineMono)
+            {
+                terminateReason = "lease_expired";
+            }
+            else if (nowMono >= _idleDeadlineMono)
+            {
+                terminateReason = "idle_timeout";
+            }
+            else
+            {
+                var estNow = _clockAnchor.EstimateServerNow(nowMono);
+                if (!_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _)
+                    || activeBrand is null
+                    || !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
+                {
+                    terminateReason = "directory_invalid";
+                }
+                else
+                {
+                    sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    if (!_outboundQueue.Writer.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs)))
+                    {
+                        sentTcs = null;
+                        return false;
+                    }
+                }
+            }
+        }
+
+        if (terminateReason is not null)
+        {
+            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+            return false;
+        }
+
+        if (sentTcs is null)
+            return false;
+
+        try
+        {
+            return await sentTcs.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
     private async Task FreezeForResumptionAsync(string reason, long? explicitReconnectDeadlineMono = null, bool fromDeadlineWatcher = false)
     {
         ISupportRelayConnection? oldRest;
@@ -2371,10 +2634,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             _uncommittedR1Retries = 0;
             _consecutiveImmediateDisconnects = 0;
 
-            // Invalidate liveness and pending prompts.
+            // Invalidate liveness, in-flight export indicator, and pending prompts.
             _livenessOutstanding = false;
             _pendingLivenessChallengeId = null;
             _pendingLivenessNonce = null;
+            _activeExport = null;
 
             _stagedResumption?.Dispose();
             _stagedResumption = null;
@@ -2915,10 +3179,12 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         CancellationToken ct)
     {
         string? freezeReason = null;
+        TaskCompletionSource<bool>? currentSentTcs = null;
         try
         {
             await foreach (var record in queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
+                currentSentTcs = record.SentCompletion;
                 if (record.IsTerminalEnd)
                 {
                     // Best-effort terminal session_end serialized on the sole writer, bounded and cancellable (C1, M1).
@@ -2929,6 +3195,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                         endSendCts.CancelAfter(TerminalSessionEndSendTimeout);
                         await conn.SendBinaryAsync(endFrame, endSendCts.Token).ConfigureAwait(false);
                     }
+                    currentSentTcs?.TrySetResult(true);
+                    currentSentTcs = null;
                     return;
                 }
 
@@ -2944,21 +3212,27 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                             await conn.SendBinaryAsync(rekeyFrame, ct).ConfigureAwait(false);
                         }
                     }
+                    currentSentTcs?.TrySetResult(false);
+                    currentSentTcs = null;
                     freezeReason = "rest_key_limit";
                     break;
                 }
 
                 var sealedFrame = aead.Seal(record.PlaintextUtf8, record.IsRekeySignal);
                 await conn.SendBinaryAsync(sealedFrame, ct).ConfigureAwait(false);
+                currentSentTcs?.TrySetResult(true);
+                currentSentTcs = null;
             }
         }
         catch (OperationCanceledException)
         {
             // Normal epoch rotation or session end.
+            currentSentTcs?.TrySetResult(false);
             return;
         }
         catch
         {
+            currentSentTcs?.TrySetResult(false);
             bool stillSameGen;
             lock (_gate)
             {
@@ -2967,6 +3241,14 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             if (stillSameGen)
             {
                 freezeReason = "rest_send_error";
+            }
+        }
+        finally
+        {
+            currentSentTcs?.TrySetResult(false);
+            while (queue.Reader.TryRead(out var leftover))
+            {
+                leftover.SentCompletion?.TrySetResult(false);
             }
         }
 
@@ -3578,6 +3860,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         _transcriptHash = null;
         _activeLease = null;
         _leaseDeadlineMono = 0;
+        _activeExport = null;
+        _completedExports.Clear();
         _localMaxSessionMono = 0;
         _initialMaxSessionExpUnix = 0;
         _sessionStartExpBaseUnix = 0;

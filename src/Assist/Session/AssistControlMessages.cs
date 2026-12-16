@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Nexus.Service.Assist.Crypto;
 using Nexus.Service.Assist.Envelope;
@@ -159,6 +160,63 @@ public static class AssistControlMessages
             w.WriteStartObject();
             w.WriteString("t", "lease_update");
             w.WriteString("lease", Base64UrlEncode(leaseEnvelopeBytes));
+            w.WriteEndObject();
+        }
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    /// <summary>
+    /// Serializes a sealed chunked diagnostics export start record (Spec Section 7.1):
+    /// {"t":"export_start","export_id":"&lt;uuid&gt;","kind":"support_bundle"|"diagnostics_report","total_bytes":&lt;u64&gt;,"total_chunks":&lt;u32&gt;,"sha256_digest":"&lt;64-hex&gt;"}.
+    /// </summary>
+    public static byte[] SerializeExportStart(
+        string exportId,
+        string kind,
+        long totalBytes,
+        uint totalChunks,
+        string sha256Digest)
+    {
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var w = new Utf8JsonWriter(buffer))
+        {
+            w.WriteStartObject();
+            w.WriteString("t", "export_start");
+            w.WriteString("export_id", exportId);
+            w.WriteString("kind", kind);
+            w.WriteNumber("total_bytes", totalBytes);
+            w.WriteNumber("total_chunks", totalChunks);
+            w.WriteString("sha256_digest", sha256Digest);
+            w.WriteEndObject();
+        }
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    private static readonly JsonWriterOptions ExportJsonWriterOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>
+    /// Serializes a sealed chunked diagnostics export chunk record (Spec Section 7.1):
+    /// {"t":"export_chunk","export_id":"&lt;uuid&gt;","chunk_seq":&lt;u32&gt;,"chunk_len":&lt;u32&gt;,"data":"&lt;standard-base64&gt;"}.
+    /// Uses UnsafeRelaxedJsonEscaping so standard Base64 '+' characters are emitted verbatim rather than
+    /// expanded to 6-byte \u002B escapes, keeping 184,320 raw bytes strictly within the 262,116-byte frame cap.
+    /// </summary>
+    public static byte[] SerializeExportChunk(
+        string exportId,
+        uint chunkSeq,
+        uint chunkLen,
+        string standardBase64Data)
+    {
+        var buffer = new ArrayBufferWriter<byte>(160 + standardBase64Data.Length);
+        using (var w = new Utf8JsonWriter(buffer, ExportJsonWriterOptions))
+        {
+            w.WriteStartObject();
+            w.WriteString("t", "export_chunk");
+            w.WriteString("export_id", exportId);
+            w.WriteNumber("chunk_seq", chunkSeq);
+            w.WriteNumber("chunk_len", chunkLen);
+            w.WriteString("data", standardBase64Data);
             w.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();

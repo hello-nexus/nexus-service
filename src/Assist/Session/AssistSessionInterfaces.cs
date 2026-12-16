@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace Nexus.Service.Assist.Session;
 
@@ -163,6 +164,19 @@ public sealed record ExtendSessionResult(
 }
 
 /// <summary>
+/// Customer-visible diagnostics export status for the live session indicator (PLAN Section 4.8).
+/// Carries metadata only (kind, export_id, total_bytes, sha256_digest, timestamps), never content.
+/// </summary>
+public sealed record AssistExportActivitySnapshot(
+    string ExportId,
+    string Kind,
+    string Status,
+    long TotalBytes,
+    string Sha256Digest,
+    ulong StartedAtUtcMs,
+    ulong? CompletedAtUtcMs);
+
+/// <summary>
 /// Read-only status snapshot returned to the host-owned ui-support-assist element on the desktop caller.
 /// DisplayCode is populated only during OfferOpen; RepDisplayName and RepId are populated only after
 /// customer identity approval (ActiveConnected / FrozenForResumption).
@@ -181,4 +195,6 @@ public sealed record AssistHostStatusSnapshot(
     long RemainingSessionSeconds,
     string Mode,
     bool CanExtend,
-    bool Extended);
+    bool Extended,
+    AssistExportActivitySnapshot? ActiveExport = null,
+    IReadOnlyList<AssistExportActivitySnapshot>? CompletedExports = null);
