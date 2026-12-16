@@ -133,7 +133,8 @@ public sealed class FailClosedAppEligibilityChecker : IAppEligibilityChecker
 public sealed record AssistCoordinatorOptions(
     string ServiceVersion,
     string WebCommit,
-    string RelayBuildCredential);
+    string RelayBuildCredential,
+    int ReconnectBackoffBaseMs = 250);
 
 public sealed record StartOfferResult(
     bool Succeeded,

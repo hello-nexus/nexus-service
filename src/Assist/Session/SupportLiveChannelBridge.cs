@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Channels;
@@ -17,6 +18,8 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
     private readonly ISupportRelayConnection _relayConn;
     private readonly SupportAeadChannel _aead;
     private readonly Action<string> _onTransportError;
+    private readonly Func<(bool Allowed, string? TerminateReason)>? _validateActiveGate;
+    private readonly Action<string>? _onTerminate;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly Channel<byte[]> _inbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
     {
@@ -25,6 +28,7 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
         FullMode = BoundedChannelFullMode.Wait,
     });
 
+    private MemoryStream? _fragmentBuffer;
     private WebSocketState _state = WebSocketState.Open;
     private WebSocketCloseStatus? _closeStatus;
     private string? _closeDescription;
@@ -35,11 +39,15 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
     public SupportLiveWebSocketAdapter(
         ISupportRelayConnection relayConn,
         SupportAeadChannel aead,
-        Action<string> onTransportError)
+        Action<string> onTransportError,
+        Func<(bool Allowed, string? TerminateReason)>? validateActiveGate = null,
+        Action<string>? onTerminate = null)
     {
         _relayConn = relayConn ?? throw new ArgumentNullException(nameof(relayConn));
         _aead = aead ?? throw new ArgumentNullException(nameof(aead));
         _onTransportError = onTransportError ?? throw new ArgumentNullException(nameof(onTransportError));
+        _validateActiveGate = validateActiveGate;
+        _onTerminate = onTerminate;
     }
 
     public override WebSocketCloseStatus? CloseStatus => _closeStatus;
@@ -66,6 +74,28 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
         _inbox.Writer.TryComplete();
     }
 
+    /// <summary>
+    /// Marks the adapter closed and waits for any in-flight SendAsync (Seal + SendBinaryAsync)
+    /// to complete so the caller can safely dispose the underlying SupportAeadChannel.
+    /// </summary>
+    public async Task CloseAndDrainAsync()
+    {
+        Interlocked.Exchange(ref _disposed, 1);
+        _inbox.Writer.TryComplete();
+        _state = WebSocketState.Closed;
+
+        await _sendLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            _fragmentBuffer?.Dispose();
+            _fragmentBuffer = null;
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
     public override async Task SendAsync(
         ArraySegment<byte> buffer,
         WebSocketMessageType messageType,
@@ -75,29 +105,73 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
         if (Volatile.Read(ref _disposed) != 0 || _state != WebSocketState.Open)
             throw new WebSocketException(WebSocketError.InvalidState, "Support live socket is not open.");
 
-        if (buffer.Count > SupportAeadChannel.MaxFramePlaintextBytes)
-        {
-            // Refuse oversized outbound frame without breaking the session unless channel fails.
-            return;
-        }
-
         await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (Volatile.Read(ref _disposed) != 0 || _state != WebSocketState.Open)
-                return;
+                throw new WebSocketException(WebSocketError.InvalidState, "Support live socket is not open.");
 
-            if (!_aead.CanSeal(buffer.Count))
+            // Spec Section 5.3 step 4: synchronous lease/ceiling/idle/directory guard on every /ws stream emission.
+            if (_validateActiveGate is not null)
             {
-                _onTransportError("rid_live_key_limit");
+                var (allowed, terminateReason) = _validateActiveGate();
+                if (!allowed)
+                {
+                    ClearFragmentBufferLocked();
+                    if (!string.IsNullOrEmpty(terminateReason))
+                        _onTerminate?.Invoke(terminateReason);
+                    throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely, "Support session is no longer active or has expired.");
+                }
+            }
+
+            // Spec Section 3.8 rule 3: fail closed on any size violation (NEVER silently drop).
+            long totalLength = (_fragmentBuffer?.Length ?? 0L) + buffer.Count;
+            if (totalLength > SupportAeadChannel.MaxFramePlaintextBytes)
+            {
+                ClearFragmentBufferLocked();
+                _onTransportError("rid_live_oversize");
+                throw new WebSocketException(WebSocketError.InvalidMessageType, "Outbound rid_live frame exceeds MAX_FRAME_PLAINTEXT_BYTES.");
+            }
+
+            ReadOnlySpan<byte> payloadSpan;
+            if (!endOfMessage)
+            {
+                _fragmentBuffer ??= new MemoryStream(Math.Min(Math.Max(buffer.Count * 2, 256), SupportAeadChannel.MaxFramePlaintextBytes));
+                if (buffer.Count > 0)
+                    _fragmentBuffer.Write(buffer.Array!, buffer.Offset, buffer.Count);
                 return;
             }
 
-            var sealedFrame = _aead.Seal(buffer.AsSpan());
+            byte[]? assembled = null;
+            if (_fragmentBuffer is not null)
+            {
+                if (buffer.Count > 0)
+                    _fragmentBuffer.Write(buffer.Array!, buffer.Offset, buffer.Count);
+                assembled = _fragmentBuffer.ToArray();
+                ClearFragmentBufferLocked();
+                payloadSpan = assembled;
+            }
+            else
+            {
+                payloadSpan = buffer.AsSpan();
+            }
+
+            if (!_aead.CanSeal(payloadSpan.Length))
+            {
+                _onTransportError("rid_live_key_limit");
+                throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely, "rid_live per-key limit reached.");
+            }
+
+            var sealedFrame = _aead.Seal(payloadSpan);
             await _relayConn.SendBinaryAsync(sealedFrame, cancellationToken).ConfigureAwait(false);
+        }
+        catch (WebSocketException)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            ClearFragmentBufferLocked();
             _onTransportError($"rid_live_send_error:{ex.GetType().Name}");
             throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely, ex);
         }
@@ -105,6 +179,12 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
         {
             _sendLock.Release();
         }
+    }
+
+    private void ClearFragmentBufferLocked()
+    {
+        _fragmentBuffer?.Dispose();
+        _fragmentBuffer = null;
     }
 
     public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
@@ -162,6 +242,5 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
             return;
         _inbox.Writer.TryComplete();
         _state = WebSocketState.Closed;
-        _sendLock.Dispose();
     }
 }

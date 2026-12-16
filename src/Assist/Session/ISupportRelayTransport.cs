@@ -45,7 +45,8 @@ public sealed record SupportRelayHostAuth(
     string BuildCredential,
     byte[]? HostTicketEnvelope,
     byte[]? LeaseEnvelope,
-    IDeviceIdentityKey? DeviceKey);
+    IDeviceIdentityKey? DeviceKey,
+    long? TrustedNowUnixSeconds = null);
 
 /// <summary>
 /// Connects to a directory-allowlisted wss:// relay URL as a Nexus Assist v3 host,
@@ -88,8 +89,9 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
     {
         ArgumentNullException.ThrowIfNull(auth);
 
-        // Strict relay_allowlist check (Spec Section 6.1 & 6.3 step 5).
-        if (!_directoryService.IsAllowedRelayUrl(relayUrl, _clock.UtcNowUnixSeconds))
+        // Strict relay_allowlist check (Spec Section 6.1 & 6.3 step 5) using conservative trusted time when available.
+        var trustedNow = auth.TrustedNowUnixSeconds ?? _clock.UtcNowUnixSeconds;
+        if (!_directoryService.IsAllowedRelayUrl(relayUrl, trustedNow))
             throw new InvalidOperationException($"Relay URL '{relayUrl}' is not permitted by the verified brand directory relay_allowlist.");
 
         if (!RelayEndpoint.TryParseStrictWss(relayUrl, out _))
@@ -116,6 +118,9 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
         try
         {
             await ws.ConnectAsync(new Uri(relayUrl, UriKind.Absolute), invoker, ct).ConfigureAwait(false);
+            if (!string.Equals(ws.SubProtocol, Subprotocol, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Relay did not negotiate required subprotocol '{Subprotocol}' (got '{ws.SubProtocol ?? "<none>"}').");
+
             var conn = new WebSocketSupportRelayConnection(ws, invoker, auth.Rid, auth.Leg);
 
             // Step 1: Receive relay challenge TEXT frame {"e":"challenge","nonce":"<base64url(16B)>"}.
@@ -270,7 +275,7 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
             await CloseAsync(1000, "disposed", CancellationToken.None).ConfigureAwait(false);
             _ws.Dispose();
             _invoker.Dispose();
-            _sendLock.Dispose();
+            // Do not dispose _sendLock here: an in-flight SendAsync may still release it in its finally block.
         }
     }
 }
