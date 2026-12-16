@@ -720,7 +720,12 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         {
             try
             {
-                sources = new SensorSnapshotSources(Extras: _sensors.GetSensorExtras());
+                var extras = _sensors.GetSensorExtras();
+                if (categories.Any(Nexus.Service.Monitoring.HubCoolerSensors.UsesHubSensors))
+                {
+                    Nexus.Service.Monitoring.HubCoolerSensors.Merge(extras, _fans);
+                }
+                sources = new SensorSnapshotSources(Extras: extras);
             }
             catch (Exception ex)
             {

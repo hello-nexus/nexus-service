@@ -308,6 +308,7 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>()));
         services.AddSingleton<Nexus.Service.Cooling.LianLiEdgeHubAdvCoolingProvider>();
         services.AddHostedService<Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvWorker>();
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.LianLiEdgeHubAdvHandler>();
         services.AddSingleton<Nexus.Service.Cooling.CorsairPsuCoolingProvider>(sp =>
         {
             var lhm = sp.GetService<LhmComputer>();

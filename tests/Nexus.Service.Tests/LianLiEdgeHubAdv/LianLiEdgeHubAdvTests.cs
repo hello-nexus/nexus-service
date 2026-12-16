@@ -611,9 +611,12 @@ public class LianLiEdgeHubAdvTests
             },
         };
 
+        using var hub = new LianLiEdgeHubAdvHub(new FakeHidEnumerator(), new HardwarePresence(new FakeUsbEnumerator()));
+        var handler = new Nexus.Service.Devices.Handlers.LianLiEdgeHubAdvHandler(hub);
+
         var rows = DeviceInventoryMapper.FromUsb(
             usb,
-            Array.Empty<IDeviceHandler>(),
+            new IDeviceHandler[] { handler },
             new HashSet<string>(),
             new HashSet<(int, int)>(),
             new[] { LightingDevicesCatalog.EdgeHubAdvRow });
@@ -625,5 +628,68 @@ public class LianLiEdgeHubAdvTests
         Assert.Equal(Nexus.Service.Models.Devices.SystemDeviceCategories.Controller, row.Category);
         Assert.Equal(0x39B0, row.Vid);
         Assert.Equal(0x0101, row.Pid);
+    }
+
+    [Fact]
+    public void Handler_RegistersInDeviceManagerAsSensorOnlyHubWithNoPage()
+    {
+        var usb = new FakeUsbEnumerator();
+        var hid = new FakeHidEnumerator();
+        using var hub = new LianLiEdgeHubAdvHub(hid, new HardwarePresence(usb));
+        var handler = new Nexus.Service.Devices.Handlers.LianLiEdgeHubAdvHandler(hub);
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var registry = new Nexus.Service.Plugins.PluginProviderRegistry();
+        var manager = new DeviceManager(new IDeviceHandler[] { handler }, usb, registry, gate);
+
+        var prevUnlocked = DeviceControlPolicy.ExperimentalUnlocked;
+        try
+        {
+            // Prerelease build: experimental, unlocked, defaults on, no conflict app.
+            DeviceControlPolicy.ExperimentalUnlocked = true;
+
+            // Absent or different 39B0 PID -> not connected.
+            usb.Entries.Add(new UsbDeviceEntry { VendorId = 0x39B0, ProductId = 0x0102 });
+            var absent = Assert.Single(manager.GetAll());
+            Assert.False(absent.Connected);
+            Assert.False(handler.DrivesDisplay(usb.Entries));
+
+            // Matching 39B0:0101 -> connected, no page, supports Nexus Control.
+            usb.Entries.Add(new UsbDeviceEntry { VendorId = 0x39B0, ProductId = 0x0101 });
+            var item = Assert.Single(manager.GetAll());
+            Assert.Equal(LianLiEdgeHubAdvProtocol.DeviceId, item.Id);
+            Assert.Equal(LianLiEdgeHubAdvProtocol.ProductName, item.Name);
+            Assert.Equal("hub", item.Category);
+            Assert.True(item.Connected);
+            Assert.False(item.HasPage);
+            Assert.True(item.SupportsNexusControl);
+            Assert.True(item.Experimental);
+            Assert.False(item.RequiresBeta);
+            Assert.True(item.NexusControlEnabled);
+            Assert.Null(item.ConflictAppId);
+            Assert.False(handler.DrivesDisplay(usb.Entries));
+
+            // User toggles Nexus Control off.
+            gate.SetEnabled(LianLiEdgeHubAdvProtocol.DeviceId, false);
+            var disabled = Assert.Single(manager.GetAll());
+            Assert.False(disabled.NexusControlEnabled);
+            Assert.False(gate.IsEnabled(LianLiEdgeHubAdvProtocol.DeviceId));
+
+            // Stable (non-prerelease) build: lianli prefix makes it experimental + RequiresBeta.
+            DeviceControlPolicy.ExperimentalUnlocked = false;
+            var stable = Assert.Single(manager.GetAll());
+            Assert.True(stable.Connected);
+            Assert.False(stable.HasPage);
+            Assert.True(stable.SupportsNexusControl);
+            Assert.True(stable.Experimental);
+            Assert.True(stable.RequiresBeta);
+            Assert.False(stable.NexusControlEnabled);
+            Assert.Null(stable.ConflictAppId);
+            Assert.False(gate.IsEnabled(LianLiEdgeHubAdvProtocol.DeviceId));
+        }
+        finally
+        {
+            DeviceControlPolicy.ExperimentalUnlocked = prevUnlocked;
+        }
     }
 }
