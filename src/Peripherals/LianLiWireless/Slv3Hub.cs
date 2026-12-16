@@ -78,8 +78,14 @@ public sealed partial class Slv3Hub : IDisposable
     // upload+SaveCfg pairs, and latched on OS shutdown until exit or cancellation.
     private int _rgbSaveHoldDepth;
 
-    /// <summary>Optional hook run before the first suspend SaveCfg to upload black to non-black chains.</summary>
+    /// <summary>Optional check for whether suspend blackout is active; when false, suspend skips taking the RGB save hold.</summary>
+    internal Func<bool>? ShouldSuspendBlackout { get; set; }
+
+    /// <summary>Optional hook run during suspend to upload black to non-black chains; returns already-black chains to record once SaveCfg succeeds.</summary>
     internal Func<DateTime, List<string>?>? SuspendBlackout { get; set; }
+
+    /// <summary>Optional hook invoked after at least one suspend SaveCfg succeeds to record skipped already-black chains.</summary>
+    internal Action<IReadOnlyList<string>>? OnSuspendBlackSaved { get; set; }
 
     /// <summary>Optional hook run before Nexus unbinds a bound chain so a saved-black chain is restored while still reachable.</summary>
     internal Action<string>? BeforeUnbind { get; set; }
@@ -5083,24 +5089,27 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return Task.CompletedTask;
         }
+        var inlineDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendFirstSendCapMs);
         var firstAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sequence = Task.Run(() =>
         {
             var sent = 0;
             var holdAcquired = false;
+            List<string>? skippedAlreadyBlack = null;
             try
             {
-                if (SuspendBlackout is { } suspendBlackout)
+                var suspendBlackout = SuspendBlackout;
+                var wantBlackout = suspendBlackout is not null && (ShouldSuspendBlackout is null || ShouldSuspendBlackout());
+                var blackWindowEnd = inlineDeadline - TimeSpan.FromMilliseconds(SuspendSaveCfgAllowanceMs);
+                var canRunBlackFirst = wantBlackout && (blackWindowEnd - DateTime.UtcNow) >= TimeSpan.FromMilliseconds(SuspendBlackoutMinFitMs);
+                if (canRunBlackFirst)
                 {
-                    var blackMaxDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendBlackoutMaxMs);
-                    if (TryBeginRgbSaveHold(blackMaxDeadline))
+                    var blackCapDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendBlackoutMaxMs);
+                    var blackDeadline = blackWindowEnd < blackCapDeadline ? blackWindowEnd : blackCapDeadline;
+                    if (TryBeginRgbSaveHold(blackDeadline))
                     {
                         holdAcquired = true;
-                        var blacked = suspendBlackout(blackMaxDeadline);
-                        if (blacked is { Count: > 0 })
-                        {
-                            ServiceLog.Info($"[lianli-wireless] suspend blackout prepared chains={blacked.Count}");
-                        }
+                        skippedAlreadyBlack = suspendBlackout!(blackDeadline);
                     }
                 }
                 var firstResult = TrySuspendSaveCfg(1);
@@ -5108,6 +5117,15 @@ public sealed partial class Slv3Hub : IDisposable
                 if (firstResult != SuspendSend.Down)
                 {
                     sent += firstResult == SuspendSend.Sent ? 1 : 0;
+                    if (!canRunBlackFirst && wantBlackout)
+                    {
+                        var blackDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendBlackoutMaxMs);
+                        if (TryBeginRgbSaveHold(blackDeadline))
+                        {
+                            holdAcquired = true;
+                            skippedAlreadyBlack = suspendBlackout!(blackDeadline);
+                        }
+                    }
                     for (var i = 2; i <= SuspendSaveCfgSends; i++)
                     {
                         // Gap between tries per MasterDevice.SaveConfig, outside the lock.
@@ -5119,6 +5137,10 @@ public sealed partial class Slv3Hub : IDisposable
                         }
                         sent += result == SuspendSend.Sent ? 1 : 0;
                     }
+                }
+                if (sent > 0 && skippedAlreadyBlack is { Count: > 0 })
+                {
+                    OnSuspendBlackSaved?.Invoke(skippedAlreadyBlack);
                 }
                 ServiceLog.Info($"[lianli-wireless] suspend SaveCfg sent {sent}/{SuspendSaveCfgSends}");
             }
@@ -5163,13 +5185,16 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     // Bounded inline cap covering black upload + first SaveCfg before returning to the OS power pump.
+    // Hold wait + black upload are capped to SuspendFirstSendCapMs - SuspendSaveCfgAllowanceMs (default 850 ms).
     private const int SuspendLockWaitDefaultMs = 300;
-    private const int SuspendInlineCapDefaultMs = 1500;
+    private const int SuspendInlineCapDefaultMs = 1200;
+    internal const int SuspendSaveCfgAllowanceMs = 350;
+    internal const int SuspendBlackoutMinFitMs = 250;
     internal int SuspendLockWaitMs { get; init; } = SuspendLockWaitDefaultMs;
     internal int SuspendFirstSendCapMs { get; init; } = SuspendInlineCapDefaultMs;
     private const int SuspendSaveCfgSends = 3;
     private const int SuspendSaveCfgGapMs = 200;
-    internal int SuspendBlackoutMaxMs { get; init; } = 2000;
+    internal int SuspendBlackoutMaxMs { get; init; } = SuspendInlineCapDefaultMs - SuspendSaveCfgAllowanceMs;
 
     private static bool TryParseMac(string macHex, out byte[] mac)
     {
