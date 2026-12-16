@@ -2081,7 +2081,17 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
-    private List<string>? UploadBlackForSuspend(DateTime deadline)
+    internal const int SuspendBlackoutPerChainMs = 400;
+    internal const int SuspendBlackoutOverheadMs = 150;
+    internal const int SuspendBlackoutMinMs = 450;
+    internal const int SuspendBlackoutCapMs = 2000;
+
+    internal static int ComputeSuspendBlackoutBudgetMs(int pendingChains) =>
+        pendingChains <= 0
+            ? 0
+            : Math.Clamp(pendingChains * SuspendBlackoutPerChainMs + SuspendBlackoutOverheadMs, SuspendBlackoutMinMs, SuspendBlackoutCapMs);
+
+    private List<string>? UploadBlackForSuspend(DateTime maxDeadline)
     {
         try
         {
@@ -2094,7 +2104,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 return null;
             }
-            var gateWait = deadline - DateTime.UtcNow;
+            var gateWait = maxDeadline - DateTime.UtcNow;
             if (gateWait <= TimeSpan.Zero || !_restoreGate.Wait(gateWait))
             {
                 return null;
@@ -2106,29 +2116,53 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 {
                     return null;
                 }
-                var uploaded = new List<string>(targets.Count);
-                foreach (var (mac, ledCount) in targets)
+                var alreadyBlack = new List<string>(targets.Count);
+                var pending = new List<(string Mac, int LedCount)>(targets.Count);
+                foreach (var target in targets)
                 {
-                    if (DateTime.UtcNow >= deadline)
+                    if (_hub.IsLastUploadedBlack(target.Mac))
                     {
-                        break;
-                    }
-                    if (_hub.SendBlackoutFrame(mac, ledCount, IntervalTicks, deadline, out _))
-                    {
-                        uploaded.Add(mac);
+                        alreadyBlack.Add(target.Mac);
                     }
                     else
                     {
-                        break;
+                        pending.Add(target);
+                    }
+                }
+                var uploaded = new List<string>(pending.Count);
+                if (pending.Count > 0)
+                {
+                    var sizedDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(ComputeSuspendBlackoutBudgetMs(pending.Count));
+                    var deadline = sizedDeadline < maxDeadline ? sizedDeadline : maxDeadline;
+                    foreach (var (mac, ledCount) in pending)
+                    {
+                        if (DateTime.UtcNow >= deadline)
+                        {
+                            break;
+                        }
+                        if (_hub.SendBlackoutFrame(mac, ledCount, IntervalTicks, deadline, out _))
+                        {
+                            uploaded.Add(mac);
+                        }
+                        else
+                        {
+                            break;
+                        }
                     }
                 }
                 if (uploaded.Count > 0)
                 {
                     Interlocked.Exchange(ref _lastSentInvalidated, 1);
-                    // Persist flag and restore frame ahead of the remaining suspend SaveCfg sends.
-                    RecordSavedBlack(uploaded);
                 }
-                return uploaded;
+                var blackMacs = new List<string>(alreadyBlack.Count + uploaded.Count);
+                blackMacs.AddRange(alreadyBlack);
+                blackMacs.AddRange(uploaded);
+                if (blackMacs.Count > 0)
+                {
+                    // Persist flag and restore frame ahead of the suspend SaveCfg sends.
+                    RecordSavedBlack(blackMacs);
+                }
+                return blackMacs;
             }
             finally
             {
@@ -2699,8 +2733,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     private static bool IsEligibleBootDarkChain(DeviceStructure structure, Slv3FanInfo fan) =>
-        !Slv3LightingDeviceProvider.IsHydroShiftStructure(structure)
-        && !Slv3LightingDeviceProvider.IsLancool217Structure(structure)
+        !Slv3LightingDeviceProvider.IsLancool217Structure(structure)
         && Slv3LightingDeviceProvider.FlexFamilyOf(fan) is null;
 
     private static bool HasAnySavedSlv3(List<string> saved)
