@@ -648,11 +648,16 @@ if (!testHost)
 // pass below; the closure is a no-op on every subsequent request.
 {
     var relayHttpDispatcher = app.Services.GetRequiredService<Nexus.Service.Relay.RelayHttpDispatcher>();
+    var supportHttpDispatcher = app.Services.GetRequiredService<Nexus.Service.Assist.Session.SupportHttpDispatcher>();
     app.Use(async (ctx, next) =>
     {
         if (!relayHttpDispatcher.IsReady)
         {
             relayHttpDispatcher.SetPipeline(c => next(c));
+        }
+        if (!supportHttpDispatcher.IsReady)
+        {
+            supportHttpDispatcher.SetPipeline(c => next(c));
         }
         await next(ctx);
     });

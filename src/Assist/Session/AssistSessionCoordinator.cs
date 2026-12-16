@@ -1,0 +1,2817 @@
+using System;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Hosting;
+using Nexus.Service.Assist.Audit;
+using Nexus.Service.Assist.Crypto;
+using Nexus.Service.Assist.Directory;
+using Nexus.Service.Assist.Enrollment;
+using Nexus.Service.Assist.Envelope;
+using Nexus.Service.Assist.Identity;
+using Nexus.Service.Auth;
+using Nexus.Service.Sockets;
+
+namespace Nexus.Service.Assist.Session;
+
+/// <summary>
+/// Owns at most one Nexus Assist v3 session at a time on the PC (Initiator A).
+/// Implements Spec Sections 0.2, 2.1-2.2, 3.5, 3.8, 4, 5.1-5.4, 6.1, 7.1, 7.2 (liveness),
+/// 7.5 (local audit chain), and Section 9 (abort table).
+///
+/// Concurrency invariant (Spec Sections 4 &amp; 7.2):
+/// - All state, epoch, generation, deadline, and liveness transitions serialize under _gate.
+/// - _gate is NEVER held across network sends or HTTP calls.
+/// - Outbound sealed frames on rid_rest are enqueued under _gate into a single FIFO channel
+///   per (epoch, resumption_generation) and drained outside _gate by one writer task.
+/// </summary>
+public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
+{
+    public const int OfferTtlSeconds = 600;
+    public const int MaxCPaceAttempts = 3;
+    public const int AttemptTimeoutSeconds = 30;
+    public const int ClientReadyTimeoutSeconds = 10;
+    public const int IdentityPromptTimeoutSeconds = 60;
+    public const int ReconnectWindowSeconds = 60;
+    public const int ResumptionStageTimeoutSeconds = 10;
+    public const int MaxUncommittedR1Retries = 3;
+    public const uint MaxReconnectEpochs = 20;
+    public const int LivenessProbeIntervalSeconds = 15;
+    public const int IdleTimeoutSeconds = 600;
+    public const string OfferBurnedUiMessage = "Code expired after too many failed attempts";
+
+    private enum RestWirePhase
+    {
+        None = 0,
+        InitialHandshake = 1,
+        AwaitingClientFinishAck = 2,
+        ActiveAead = 3,
+        ResumptionHandshake = 4,
+        AwaitingResumeClientReady = 5,
+    }
+
+    private sealed class InFlightHandshakeAttempt : IDisposable
+    {
+        public required byte[] ClientNonce { get; init; }
+        public required byte[] ClientInitBytes { get; init; }
+        public required byte[] ServerCPaceBytes { get; init; }
+        public required byte[] ServerNonce { get; init; }
+        public required byte[] Sid { get; init; }
+        public required byte[] Ci { get; init; }
+        public required byte[] AdA { get; init; }
+        public required byte[] Ya { get; init; }
+        public required byte[] ConsoleKeySpkiDer { get; init; }
+        public required RepCredentialPayload RepCredential { get; init; }
+        public required LeasePayload InitialLease { get; init; }
+        public required LeaseValidationResult LeaseValidation { get; init; }
+        public required CPaceX25519Sha512.Party Party { get; init; }
+        public required long AttemptDeadlineMono { get; init; }
+        public bool ClientCPaceReceived { get; set; }
+
+        public void Dispose()
+        {
+            Party.Dispose();
+        }
+    }
+
+    private sealed class StagedResumption : IDisposable
+    {
+        public required uint TargetEpoch { get; init; }
+        public required ulong Generation { get; init; }
+        public required byte[] ResumptionHash { get; init; }
+        public required LeasePayload Lease { get; init; }
+        public required LeaseValidationResult LeaseValidation { get; init; }
+        public required AssistEpochKeys StagedKeys { get; set; }
+        public required long StageDeadlineMono { get; init; }
+
+        public void Dispose()
+        {
+            StagedKeys.Dispose();
+        }
+    }
+
+    private readonly record struct OutboundRestRecord(byte[] PlaintextUtf8, bool IsRekeySignal = false);
+
+    private readonly Lock _gate = new();
+    private readonly IBrandDirectoryService _directoryService;
+    private readonly IDeviceIdentityKeyProvider _deviceKeyProvider;
+    private readonly ISmbiosProofChecker _smbiosProofChecker;
+    private readonly ILocalAuditChainStore _auditStore;
+    private readonly IAssistApiClient _apiClient;
+    private readonly ISupportRelayTransport _relayTransport;
+    private readonly SupportHttpDispatcher _httpDispatcher;
+    private readonly SupportSessionManager _authSessionManager;
+    private readonly MultiplexHub? _multiplexHub;
+    private readonly ISupportHostUiSink _uiSink;
+    private readonly INativeApprovalService _nativeApproval;
+    private readonly ISessionEnvironmentMonitor _environmentMonitor;
+    private readonly IAppEligibilityChecker _appEligibility;
+    private readonly IAssistClock _clock;
+    private readonly AssistCoordinatorOptions _options;
+
+    private readonly HashSet<string> _revokedSessionIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _completedClientNonces = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenResumptionNonces = new(StringComparer.Ordinal);
+
+    // Core session state guarded by _gate
+    private AssistProtocolState _state = AssistProtocolState.Off;
+    private RestWirePhase _restPhase = RestWirePhase.None;
+    private string? _localSessionId;
+    private string? _sessionId;
+    private string? _appId;
+    private BrandEntry? _brand;
+    private string? _locator4;
+    private string? _ridRest;
+    private string? _ridLive;
+    private string? _relayUrl;
+    private HostTicketPayload? _hostTicket;
+    private AssistServerClockAnchor? _clockAnchor;
+    private byte[]? _prsBytes;
+    private long _offerDeadlineMono;
+    private bool _offerConsumed;
+    private int _cpaceAttempts;
+    private InFlightHandshakeAttempt? _inFlightAttempt;
+
+    // Authenticated session state (after ClientCPace KC_B succeeds)
+    private RepCredentialPayload? _repCredential;
+    private byte[]? _consoleKeySpkiDer;
+    private byte[]? _transcriptHash;
+    private LeasePayload? _activeLease;
+    private long _leaseDeadlineMono;
+    private long _localMaxSessionMono;
+    private long _initialMaxSessionExpUnix;
+    private long _sessionStartExpBaseUnix;
+    private long _idleDeadlineMono;
+    private long _clientReadyDeadlineMono;
+    private long _identityPromptDeadlineMono;
+    private string? _pendingApprovalId;
+
+    // Epoch & resumption state
+    private uint _currentEpoch;
+    private ulong _resumptionGeneration;
+    private AssistEpochKeys? _currentEpochKeys;
+    private SupportAeadChannel? _restAead;
+    private SupportAeadChannel? _liveAead;
+    private long _reconnectDeadlineMono;
+    private long _resumeReadyDeadlineMono;
+    private int _uncommittedR1Retries;
+    private StagedResumption? _stagedResumption;
+
+    // Liveness state (Spec Section 7.2)
+    private bool _livenessOutstanding;
+    private string? _pendingLivenessChallengeId;
+    private string? _pendingLivenessNonce;
+    private long _livenessDeadlineMono;
+    private long _nextLivenessProbeMono;
+
+    // Transport & background loops
+    private ISupportRelayConnection? _restConn;
+    private ISupportRelayConnection? _liveConn;
+    private SupportLiveWebSocketAdapter? _liveAdapter;
+    private Channel<OutboundRestRecord>? _outboundQueue;
+    private CancellationTokenSource? _epochIoCts;
+    private CancellationTokenSource? _sessionLifetimeCts;
+    private Task? _deadlineTask;
+    private int _disposed;
+
+    public AssistSessionCoordinator(
+        IBrandDirectoryService directoryService,
+        IDeviceIdentityKeyProvider deviceKeyProvider,
+        ISmbiosProofChecker smbiosProofChecker,
+        ILocalAuditChainStore auditStore,
+        IAssistApiClient apiClient,
+        ISupportRelayTransport relayTransport,
+        SupportHttpDispatcher httpDispatcher,
+        SupportSessionManager authSessionManager,
+        AssistCoordinatorOptions options,
+        MultiplexHub? multiplexHub = null,
+        ISupportHostUiSink? uiSink = null,
+        INativeApprovalService? nativeApproval = null,
+        ISessionEnvironmentMonitor? environmentMonitor = null,
+        IAppEligibilityChecker? appEligibility = null,
+        IAssistClock? clock = null)
+    {
+        _directoryService = directoryService ?? throw new ArgumentNullException(nameof(directoryService));
+        _deviceKeyProvider = deviceKeyProvider ?? throw new ArgumentNullException(nameof(deviceKeyProvider));
+        _smbiosProofChecker = smbiosProofChecker ?? throw new ArgumentNullException(nameof(smbiosProofChecker));
+        _auditStore = auditStore ?? throw new ArgumentNullException(nameof(auditStore));
+        _apiClient = apiClient ?? throw new ArgumentNullException(nameof(apiClient));
+        _relayTransport = relayTransport ?? throw new ArgumentNullException(nameof(relayTransport));
+        _httpDispatcher = httpDispatcher ?? throw new ArgumentNullException(nameof(httpDispatcher));
+        _authSessionManager = authSessionManager ?? throw new ArgumentNullException(nameof(authSessionManager));
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _multiplexHub = multiplexHub;
+        _uiSink = uiSink ?? NullSupportHostUiSink.Instance;
+        _nativeApproval = nativeApproval ?? FailClosedNativeApprovalService.Instance;
+        _environmentMonitor = environmentMonitor ?? NullSessionEnvironmentMonitor.Instance;
+        _appEligibility = appEligibility ?? FailClosedAppEligibilityChecker.Instance;
+        _clock = clock ?? SystemAssistClock.Instance;
+
+        _environmentMonitor.EnvironmentTriggered += OnEnvironmentTriggered;
+    }
+
+    public AssistProtocolState State
+    {
+        get { lock (_gate) return _state; }
+    }
+
+    public string? ActiveSessionId
+    {
+        get { lock (_gate) return _sessionId; }
+    }
+
+    public string? ActiveLocalSessionId
+    {
+        get { lock (_gate) return _localSessionId; }
+    }
+
+    public uint CurrentEpoch
+    {
+        get { lock (_gate) return _currentEpoch; }
+    }
+
+    public int CPaceAttempts
+    {
+        get { lock (_gate) return _cpaceAttempts; }
+    }
+
+    public long LeaseDeadlineMonoSeconds
+    {
+        get { lock (_gate) return _leaseDeadlineMono; }
+    }
+
+    public long ReconnectDeadlineMonoSeconds
+    {
+        get { lock (_gate) return _reconnectDeadlineMono; }
+    }
+
+    public long LivenessDeadlineMonoSeconds
+    {
+        get { lock (_gate) return _livenessDeadlineMono; }
+    }
+
+    public bool IsPrsPresentInMemory
+    {
+        get { lock (_gate) return _prsBytes is not null; }
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _auditStore.RecoverUnclosedSessions(_clock.MonotonicNowMs, _clock.UtcNowUnixMs);
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await TerminateSessionAsync("service_stop", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Creates a new support offer at nexus-api, verifies the host ticket and relay URL against
+    /// the K_dir brand directory, parks the host socket on rid_rest, and publishes code display data
+    /// (Spec Sections 2.1, 2.2, 6.1, 6.3).
+    /// </summary>
+    public async Task<StartOfferResult> StartOfferAsync(string appId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(appId))
+            return StartOfferResult.Fail("appId is required.");
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_state is not (AssistProtocolState.Off or AssistProtocolState.Ended))
+                return StartOfferResult.Fail($"A support offer or session is already active (state: {_state}).");
+        }
+
+        // 1. App eligibility (Marketplace StoreSignature + support.assist capability).
+        if (!_appEligibility.IsAppEligible(appId, out var appErr))
+            return StartOfferResult.Fail(appErr ?? "Calling app is not eligible for Remote Assist.");
+
+        // 2. Verify active, unexpired brand directory and entry point (Spec Section 6.1).
+        var preNetNow = _clock.UtcNowUnixSeconds;
+        if (!_directoryService.TryFindActiveBrandForApp(appId, preNetNow, out var brand, out var dirFailure) || brand is null)
+            return StartOfferResult.Fail($"Brand directory rejected app '{appId}': {dirFailure}.");
+
+        // 3. SMBIOS Method 1 PC proof (Spec Section 6.3).
+        var proof = _smbiosProofChecker.Check(brand);
+        if (!proof.IsMatched)
+            return StartOfferResult.Fail(proof.FailureReason ?? "PC did not match brand SMBIOS proof policy.");
+
+        // 4. Fail closed if local audit chain integrity is compromised.
+        if (_auditStore.IsChainIntegrityCompromised)
+            return StartOfferResult.Fail("Local audit chain integrity is compromised (fail closed).");
+
+        if (!_deviceKeyProvider.TryGetOrCreateKey(out var deviceKey, out var keyStatus) || deviceKey is null)
+            return StartOfferResult.Fail($"Device identity key unavailable: {keyStatus.Reason ?? keyStatus.State.ToString()}.");
+
+        // 5. Generate PRS (6 secret digits via rejection sampling) and local_session_id.
+        var localSessionId = Guid.NewGuid().ToString("D");
+        var prsBytes = SupportCodeGenerator.GenerateSecretPrsBytes();
+        ISupportRelayConnection? parkedConn = null;
+
+        try
+        {
+            // 6. Request one-time offer challenge from nexus-api and sign offer registration.
+            var challengeResp = await _apiClient.RequestOfferChallengeAsync(brand.BrandId, deviceKey.FingerprintHex, ct).ConfigureAwait(false);
+            var mfg = proof.ReportedManufacturer ?? string.Empty;
+            var model = proof.ReportedModel ?? "Unknown";
+
+            var offerSig = DeviceSignatureContracts.SignOfferRegistration(
+                deviceKey,
+                challengeResp.Challenge,
+                brand.BrandId,
+                appId,
+                mfg,
+                model,
+                _options.ServiceVersion,
+                _options.WebCommit);
+
+            var monoReqStart = _clock.MonotonicNowSeconds;
+            var offerResp = await _apiClient.CreateOfferAsync(
+                new AssistCreateOfferRequest(
+                    BrandId: brand.BrandId,
+                    AppId: appId,
+                    SmbiosManufacturer: mfg,
+                    SmbiosModel: model,
+                    ServiceVersion: _options.ServiceVersion,
+                    WebCommit: _options.WebCommit,
+                    DeviceKeySpkiDer: deviceKey.PublicKeySpkiDer.ToArray(),
+                    DeviceKeyFp: deviceKey.FingerprintHex,
+                    Challenge: challengeResp.Challenge,
+                    OfferSignature: offerSig),
+                ct).ConfigureAwait(false);
+            var monoReqEnd = _clock.MonotonicNowSeconds;
+
+            // 7. Conservative monotonic clock anchor (rtt_sec <= 15).
+            if (!AssistServerClockAnchor.TryCreate(monoReqStart, monoReqEnd, offerResp.ServerTimeUnixSeconds, out var clockAnchor, out var clockErr) || clockAnchor is null)
+                return StartOfferResult.Fail(clockErr ?? "Clock anchor validation failed.");
+
+            var estimatedNow = clockAnchor.EstimateServerNow(monoReqEnd);
+
+            // 8. Re-verify directory freshness/kill switch against conservative server time (Spec Section 6.3 step 5).
+            if (!_directoryService.TryFindActiveBrandForApp(appId, estimatedNow, out var verifiedBrand, out var recheckFail) ||
+                verifiedBrand is null ||
+                !string.Equals(verifiedBrand.BrandId, brand.BrandId, StringComparison.Ordinal))
+            {
+                return StartOfferResult.Fail($"Brand directory became invalid at offer creation: {recheckFail}.");
+            }
+
+            // 9. Verify HostTicket signature & exact bindings.
+            if (!AssistProtocolPayloadParser.TryVerifyAndParseHostTicket(
+                offerResp.HostTicketEnvelope,
+                _directoryService,
+                estimatedNow,
+                out var hostTicket,
+                out var ticketErr) || hostTicket is null)
+            {
+                return StartOfferResult.Fail(ticketErr ?? "Host ticket verification failed.");
+            }
+
+            if (!string.Equals(hostTicket.SessionId, offerResp.SessionId, StringComparison.Ordinal) ||
+                !string.Equals(hostTicket.BrandId, verifiedBrand.BrandId, StringComparison.Ordinal) ||
+                !string.Equals(hostTicket.DeviceKeyFp, deviceKey.FingerprintHex, StringComparison.Ordinal) ||
+                !string.Equals(hostTicket.RidRest, offerResp.RidRest, StringComparison.Ordinal) ||
+                !string.Equals(hostTicket.RidLive, offerResp.RidLive, StringComparison.Ordinal))
+            {
+                return StartOfferResult.Fail("Host ticket fields did not match offer response.");
+            }
+
+            // 10. Validate relay_url against K_dir relay_allowlist BEFORE connecting.
+            if (!_directoryService.IsAllowedRelayUrl(offerResp.RelayUrl, estimatedNow))
+                return StartOfferResult.Fail($"Relay URL '{offerResp.RelayUrl}' is not in the verified brand directory relay_allowlist.");
+
+            lock (_gate)
+            {
+                if (_revokedSessionIds.Contains(offerResp.SessionId))
+                    return StartOfferResult.Fail("Session id is already revoked.");
+            }
+
+            // 11. Park host socket on rid_rest using host_ticket.
+            parkedConn = await _relayTransport.ConnectHostAsync(
+                offerResp.RelayUrl,
+                new SupportRelayHostAuth(
+                    SessionId: offerResp.SessionId,
+                    Rid: offerResp.RidRest,
+                    Leg: SupportLeg.Rest,
+                    BuildCredential: _options.RelayBuildCredential,
+                    HostTicketEnvelope: hostTicket.EnvelopeBytes,
+                    LeaseEnvelope: null,
+                    DeviceKey: null),
+                ct).ConfigureAwait(false);
+
+            // 12. Start local audit chain (offer_created).
+            _auditStore.StartSession(
+                localSessionId,
+                new AuditEntryInput(
+                    EventType: AuditEventTypes.OfferCreated,
+                    TimestampMonoMs: _clock.MonotonicNowMs,
+                    TimestampUtcMs: _clock.UtcNowUnixMs,
+                    SessionId: offerResp.SessionId,
+                    RedactedSummary: $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4}"));
+
+            var displayCode = SupportCodeGenerator.FormatDisplayCode(offerResp.Locator4, prsBytes);
+            var offerDeadlineMono = checked(monoReqEnd + OfferTtlSeconds);
+            var codeData = new SupportCodeDisplayData(
+                SessionId: offerResp.SessionId,
+                BrandId: verifiedBrand.BrandId,
+                BrandName: verifiedBrand.SanitizedDisplayName,
+                Locator4: offerResp.Locator4,
+                DisplayCode: displayCode,
+                OfferExpiresAtMonoSeconds: offerDeadlineMono,
+                OfferTtlSeconds: OfferTtlSeconds);
+
+            CancellationToken sessionCt;
+            lock (_gate)
+            {
+                if (_state is not (AssistProtocolState.Off or AssistProtocolState.Ended))
+                {
+                    CryptographicOperations.ZeroMemory(prsBytes);
+                    return StartOfferResult.Fail("Another support session became active concurrently.");
+                }
+
+                ResetSessionFieldsLocked();
+                _state = AssistProtocolState.OfferOpen;
+                _restPhase = RestWirePhase.InitialHandshake;
+                _localSessionId = localSessionId;
+                _sessionId = offerResp.SessionId;
+                _appId = appId;
+                _brand = verifiedBrand;
+                _locator4 = offerResp.Locator4;
+                _ridRest = offerResp.RidRest;
+                _ridLive = offerResp.RidLive;
+                _relayUrl = offerResp.RelayUrl;
+                _hostTicket = hostTicket;
+                _clockAnchor = clockAnchor;
+                _prsBytes = prsBytes;
+                prsBytes = null!; // ownership transferred to _prsBytes
+                _offerDeadlineMono = offerDeadlineMono;
+                _restConn = parkedConn;
+                parkedConn = null;
+                _sessionLifetimeCts = new CancellationTokenSource();
+                sessionCt = _sessionLifetimeCts.Token;
+
+                _authSessionManager.TransitionToOfferOpen(offerResp.SessionId);
+                _deadlineTask = RunDeadlineWatcherAsync(sessionCt);
+                _ = RunRestReceiveLoopAsync(_restConn, _resumptionGeneration, sessionCt);
+            }
+
+            _uiSink.OnOfferCodeShown(codeData);
+            _uiSink.OnSessionStateChanged(AssistProtocolState.OfferOpen, offerResp.SessionId);
+            return StartOfferResult.Ok(codeData, localSessionId);
+        }
+        catch (Exception ex)
+        {
+            if (prsBytes is not null)
+                CryptographicOperations.ZeroMemory(prsBytes);
+            if (parkedConn is not null)
+                await parkedConn.DisposeAsync().ConfigureAwait(false);
+            return StartOfferResult.Fail(ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Customer cancels an open offer ("Cancel" or "New code", Spec Section 2.2).
+    /// Immediately wipes PRS, closes parked relay link, finalizes audit chain, and sends
+    /// authenticated DELETE /assist/offers/:session_id to nexus-api.
+    /// </summary>
+    public async Task CancelOfferAsync(CancellationToken ct = default)
+    {
+        string? sessionId;
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.OfferOpen)
+                return;
+            sessionId = _sessionId;
+        }
+
+        await TerminateSessionAsync("offer_cancelled", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+
+        if (!string.IsNullOrEmpty(sessionId))
+        {
+            try
+            {
+                var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+                var ch = await _apiClient.RequestOfferCancelChallengeAsync(sessionId, ct).ConfigureAwait(false);
+                var sig = DeviceSignatureContracts.SignOfferCancel(deviceKey, sessionId, ch.Challenge);
+                await _apiClient.CancelOfferAsync(sessionId, ch.Challenge, sig, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort cancellation to nexus-api; local PRS and socket are already destroyed.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Handles the customer's Allow / Decline decision on the native identity approval prompt
+    /// (Spec Sections 5.1, 7.1, 7.4).
+    /// </summary>
+    public async Task<bool> SubmitIdentityDecisionAsync(string approvalId, bool allowed, CancellationToken ct = default)
+    {
+        string? sessionId;
+        string? localSessionId;
+        byte[]? transcriptHash;
+        long leaseDeadlineMono;
+        long localMaxSessionMono;
+        AssistServerClockAnchor? clockAnchor;
+        string? appId;
+        BrandEntry? brand;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.AwaitingIdentityApproval ||
+                string.IsNullOrEmpty(_pendingApprovalId) ||
+                !string.Equals(_pendingApprovalId, approvalId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= _identityPromptDeadlineMono || nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+            {
+                _pendingApprovalId = null;
+                _ = TerminateSessionAsync("identity_timeout", sendSealedEnd: true, notifyApiDeviceEnd: true);
+                return false;
+            }
+
+            _pendingApprovalId = null;
+            sessionId = _sessionId;
+            localSessionId = _localSessionId;
+            transcriptHash = _transcriptHash?.ToArray();
+            leaseDeadlineMono = _leaseDeadlineMono;
+            localMaxSessionMono = _localMaxSessionMono;
+            clockAnchor = _clockAnchor;
+            appId = _appId;
+            brand = _brand;
+        }
+
+        if (!allowed)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(localSessionId))
+                {
+                    _auditStore.Append(
+                        localSessionId,
+                        new AuditEntryInput(
+                            EventType: AuditEventTypes.IdentityDecision,
+                            TimestampMonoMs: _clock.MonotonicNowMs,
+                            TimestampUtcMs: _clock.UtcNowUnixMs,
+                            SessionId: sessionId ?? string.Empty,
+                            TranscriptHash: transcriptHash,
+                            RedactedSummary: "declined"),
+                        forceCheckpoint: true);
+                }
+            }
+            catch
+            {
+                // Still terminate cleanly on decline.
+            }
+
+            await TerminateSessionAsync("identity_declined", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return true;
+        }
+
+        // Allowed: call nexus-api authenticated activation (claimed -> active, Spec Section 5.1).
+        try
+        {
+            var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+            var ch = await _apiClient.RequestActivateChallengeAsync(sessionId!, ct).ConfigureAwait(false);
+            var sig = DeviceSignatureContracts.SignSessionActivate(deviceKey, sessionId!, ch.Challenge);
+            var activateResp = await _apiClient.ActivateSessionAsync(sessionId!, ch.Challenge, sig, ct).ConfigureAwait(false);
+            if (!string.Equals(activateResp.SessionId, sessionId, StringComparison.Ordinal))
+                throw new InvalidOperationException("Activate response session_id mismatch.");
+        }
+        catch
+        {
+            // Spec Section 5.1: fail closed to ENDED and send best-effort device End.
+            await TerminateSessionAsync("local_error", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return false;
+        }
+
+        // Re-verify directory and deadlines after HTTP round-trip, then flush durable audit checkpoint BEFORE entering ACTIVE_CONNECTED.
+        var monoAfterActivate = _clock.MonotonicNowSeconds;
+        var estNow = clockAnchor!.EstimateServerNow(monoAfterActivate);
+        if (monoAfterActivate >= Math.Min(leaseDeadlineMono, localMaxSessionMono) ||
+            !_directoryService.TryFindActiveBrandForApp(appId!, estNow, out var activeBrand, out _) ||
+            activeBrand is null ||
+            !string.Equals(activeBrand.BrandId, brand!.BrandId, StringComparison.Ordinal))
+        {
+            await TerminateSessionAsync("lease_expired", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return false;
+        }
+
+        // Spec Section 7.5: flush signed audit checkpoint BEFORE acknowledging identity_decision.
+        try
+        {
+            _auditStore.Append(
+                localSessionId!,
+                new AuditEntryInput(
+                    EventType: AuditEventTypes.IdentityDecision,
+                    TimestampMonoMs: _clock.MonotonicNowMs,
+                    TimestampUtcMs: _clock.UtcNowUnixMs,
+                    SessionId: sessionId!,
+                    TranscriptHash: transcriptHash,
+                    RedactedSummary: "allowed"),
+                forceCheckpoint: true);
+        }
+        catch
+        {
+            await TerminateSessionAsync("audit_flush_failed", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return false;
+        }
+
+        // Enter ACTIVE_CONNECTED and enqueue identity_decision + initial liveness_challenge under common lock.
+        bool activated = false;
+        CancellationToken epochCt = default;
+        lock (_gate)
+        {
+            // Ignore delayed /activate 200 OK if local state already ended (Spec Section 5.1).
+            if (_state == AssistProtocolState.AwaitingIdentityApproval &&
+                string.Equals(_sessionId, sessionId, StringComparison.Ordinal) &&
+                !_revokedSessionIds.Contains(sessionId!))
+            {
+                var nowMono = _clock.MonotonicNowSeconds;
+                if (nowMono < Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+                {
+                    _state = AssistProtocolState.ActiveConnected;
+                    _restPhase = RestWirePhase.ActiveAead;
+                    _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
+                    _authSessionManager.ActivateViewOnly(sessionId!);
+
+                    EnqueueOutboundLocked(AssistControlMessages.SerializeIdentityDecision(allowed: true));
+                    IssueLivenessChallengeLocked(nowMono, isInitialOrPostResume: true);
+                    epochCt = _epochIoCts?.Token ?? CancellationToken.None;
+                    activated = true;
+                }
+            }
+        }
+
+        if (!activated)
+        {
+            await TerminateSessionAsync("local_error", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return false;
+        }
+
+        _uiSink.OnSessionStateChanged(AssistProtocolState.ActiveConnected, sessionId);
+        _ = AttachLiveChannelAsync(epochCt);
+        return true;
+    }
+
+    /// <summary>
+    /// Customer-initiated immediate session end (Spec Sections 4, 7.1, 7.3).
+    /// Always wins over any pending resumption or activation.
+    /// </summary>
+    public Task EndSessionByCustomerAsync() =>
+        TerminateSessionAsync("customer_end", sendSealedEnd: true, notifyApiDeviceEnd: true);
+
+    /// <summary>
+    /// Processes a signed RevocationNotice delivered via relay or control channel (Spec Section 5.4).
+    /// Verifies K_api signature, records local tombstone, and terminates matching session immediately.
+    /// </summary>
+    public async Task<bool> HandleRevocationNoticeAsync(ReadOnlyMemory<byte> noticeEnvelopeBytes)
+    {
+        var nowSec = GetTrustedNowSeconds();
+        if (!AssistProtocolPayloadParser.TryVerifyAndParseRevocationNotice(
+            noticeEnvelopeBytes.Span,
+            _directoryService,
+            nowSec,
+            out var notice,
+            out _) || notice is null)
+        {
+            return false;
+        }
+
+        bool matchesActive;
+        lock (_gate)
+        {
+            _revokedSessionIds.Add(notice.SessionId);
+            matchesActive = string.Equals(_sessionId, notice.SessionId, StringComparison.Ordinal) &&
+                            _state is not (AssistProtocolState.Off or AssistProtocolState.Ended);
+        }
+
+        if (matchesActive)
+        {
+            await TerminateSessionAsync("revoked", sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Re-evaluates the current offer or active session against the brand directory (Spec Section 6.1).
+    /// Terminates immediately on directory expiration, global_kill_switch, brand suspension, or revoked_api_kids.
+    /// </summary>
+    public async Task EvaluateDirectoryPolicyAsync()
+    {
+        string? terminateReason = null;
+        lock (_gate)
+        {
+            if (_state is AssistProtocolState.Off or AssistProtocolState.Ended)
+                return;
+
+            var trustedNow = GetTrustedNowSecondsLocked();
+            if (!_directoryService.TryGetActiveDirectory(trustedNow, out var dir, out var failure) || dir is null)
+            {
+                terminateReason = failure == BrandDirectoryFailure.GlobalKillSwitchActive
+                    ? "global_kill_switch"
+                    : "directory_invalid";
+            }
+            else if (_brand is not null)
+            {
+                var currentBrand = dir.FindBrandById(_brand.BrandId);
+                if (currentBrand is null || currentBrand.Status != BrandStatus.Active)
+                {
+                    terminateReason = "brand_suspended";
+                }
+                else if (IsSigningKidRevoked(dir, _repCredential?.SigningKid) ||
+                         IsSigningKidRevoked(dir, _activeLease?.SigningKid) ||
+                         IsSigningKidRevoked(dir, _hostTicket?.SigningKid))
+                {
+                    terminateReason = "api_key_revoked";
+                }
+            }
+        }
+
+        if (terminateReason is not null)
+        {
+            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Triggers a single deterministic deadline/liveness check (also invoked periodically by the deadline watcher).
+    /// Exposed internally for deterministic testing with a fake clock.
+    /// </summary>
+    internal async Task CheckDeadlinesOnceAsync()
+    {
+        await EvaluateDirectoryPolicyAsync().ConfigureAwait(false);
+
+        string? termReason = null;
+        bool burnOffer = false;
+        bool freezeForLiveness = false;
+        long missedLivenessDeadline = 0;
+
+        lock (_gate)
+        {
+            if (_state is AssistProtocolState.Off or AssistProtocolState.Ended)
+                return;
+
+            var nowMono = _clock.MonotonicNowSeconds;
+
+            switch (_state)
+            {
+                case AssistProtocolState.OfferOpen:
+                    if (nowMono >= _offerDeadlineMono)
+                    {
+                        termReason = "offer_expired";
+                    }
+                    else if (_inFlightAttempt is not null && nowMono >= _inFlightAttempt.AttemptDeadlineMono)
+                    {
+                        // 30-second attempt timeout counts as a failed attempt (Spec Section 2.2).
+                        var timedOutNonce = Convert.ToHexStringLower(_inFlightAttempt.ClientNonce);
+                        _completedClientNonces.Add(timedOutNonce);
+                        _inFlightAttempt.Dispose();
+                        _inFlightAttempt = null;
+                        AppendAuditBestEffortLocked(AuditEventTypes.HandshakeFailed, "attempt_timeout");
+                        if (_cpaceAttempts >= MaxCPaceAttempts)
+                        {
+                            burnOffer = true;
+                            termReason = "offer_burned";
+                        }
+                    }
+                    else if (_restPhase == RestWirePhase.AwaitingClientFinishAck && nowMono >= _clientReadyDeadlineMono)
+                    {
+                        termReason = "client_ready_timeout";
+                    }
+                    break;
+
+                case AssistProtocolState.AwaitingIdentityApproval:
+                    if (nowMono >= _identityPromptDeadlineMono)
+                        termReason = "identity_timeout";
+                    else if (nowMono >= _leaseDeadlineMono)
+                        termReason = "lease_expired";
+                    else if (nowMono >= _localMaxSessionMono)
+                        termReason = "session_limit_reached";
+                    break;
+
+                case AssistProtocolState.ActiveConnected:
+                    if (nowMono >= _leaseDeadlineMono)
+                    {
+                        termReason = "lease_expired";
+                    }
+                    else if (nowMono >= _localMaxSessionMono)
+                    {
+                        termReason = "session_limit_reached";
+                    }
+                    else if (nowMono >= _idleDeadlineMono)
+                    {
+                        termReason = "idle_timeout";
+                    }
+                    else
+                    {
+                        // Spec Section 7.2 rule 3: Check liveness_deadline_mono FIRST before either timer branch!
+                        if (nowMono >= _livenessDeadlineMono)
+                        {
+                            freezeForLiveness = true;
+                            missedLivenessDeadline = _livenessDeadlineMono;
+                        }
+                        else if (!_livenessOutstanding && nowMono >= _nextLivenessProbeMono)
+                        {
+                            IssueLivenessChallengeLocked(nowMono, isInitialOrPostResume: false);
+                        }
+                    }
+                    break;
+
+                case AssistProtocolState.FrozenForResumption:
+                    var combined = ComputeCombinedResumptionDeadlineLocked();
+                    if (nowMono >= combined)
+                    {
+                        termReason = nowMono >= _leaseDeadlineMono
+                            ? "lease_expired"
+                            : nowMono >= _localMaxSessionMono
+                                ? "session_limit_reached"
+                                : nowMono >= _idleDeadlineMono
+                                    ? "idle_timeout"
+                                    : "reconnect_timeout";
+                    }
+                    else if (_restPhase == RestWirePhase.AwaitingResumeClientReady && nowMono >= _resumeReadyDeadlineMono)
+                    {
+                        termReason = "resume_ready_timeout";
+                    }
+                    else if (_stagedResumption is not null && nowMono >= _stagedResumption.StageDeadlineMono)
+                    {
+                        _stagedResumption.Dispose();
+                        _stagedResumption = null;
+                    }
+                    break;
+            }
+        }
+
+        if (burnOffer)
+        {
+            await BurnOfferAndTerminateAsync().ConfigureAwait(false);
+        }
+        else if (termReason is not null)
+        {
+            var notifyApi = termReason is "identity_timeout" or "local_error";
+            await TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: notifyApi).ConfigureAwait(false);
+        }
+        else if (freezeForLiveness)
+        {
+            // Spec Section 7.2: reconnect_deadline_mono = liveness_deadline_mono + 60 (measured from missed deadline).
+            await FreezeForResumptionAsync("liveness_timeout", checked(missedLivenessDeadline + ReconnectWindowSeconds)).ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _environmentMonitor.EnvironmentTriggered -= OnEnvironmentTriggered;
+        await TerminateSessionAsync("disposed", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+    }
+
+    private void OnEnvironmentTriggered(SessionEnvironmentEvent ev, string? detail)
+    {
+        // Spec Section 7.3: lock, user switch, logoff, sleep, app capability withdrawal immediately end session.
+        var reason = ev switch
+        {
+            SessionEnvironmentEvent.Lock => "os_lock",
+            SessionEnvironmentEvent.UserSwitch => "os_user_switch",
+            SessionEnvironmentEvent.Logoff => "os_logoff",
+            SessionEnvironmentEvent.Sleep => "os_sleep",
+            SessionEnvironmentEvent.AppCapabilityRevoked => "app_capability_revoked",
+            SessionEnvironmentEvent.AppRemoved => "app_removed",
+            _ => "environment_trigger",
+        };
+        _ = TerminateSessionAsync(reason, sendSealedEnd: true, notifyApiDeviceEnd: true);
+    }
+
+    private async Task RunDeadlineWatcherAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await _clock.DelayAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+                await CheckDeadlinesOnceAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal shutdown.
+        }
+    }
+
+    private async Task RunRestReceiveLoopAsync(ISupportRelayConnection conn, ulong generation, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && conn.IsOpen)
+            {
+                var incoming = await conn.ReceiveAsync(ct).ConfigureAwait(false);
+                if (incoming.Kind == RelayFrameKind.Close)
+                    break;
+
+                if (incoming.Kind == RelayFrameKind.Text)
+                {
+                    await HandleRelayTextFrameAsync(incoming.Payload).ConfigureAwait(false);
+                    continue;
+                }
+
+                // Binary frame: route strictly by explicit phase (NEVER try both handshake and AEAD decoders).
+                RestWirePhase phase;
+                lock (_gate)
+                {
+                    if (_resumptionGeneration != generation || _state is AssistProtocolState.Off or AssistProtocolState.Ended)
+                        return;
+                    phase = _restPhase;
+                }
+
+                switch (phase)
+                {
+                    case RestWirePhase.InitialHandshake:
+                        await HandleInitialHandshakeFrameAsync(conn, incoming.Payload).ConfigureAwait(false);
+                        break;
+
+                    case RestWirePhase.AwaitingClientFinishAck:
+                        await HandleClientFinishAckFrameAsync(incoming.Payload).ConfigureAwait(false);
+                        break;
+
+                    case RestWirePhase.ActiveAead:
+                        await HandleActiveRestAeadFrameAsync(incoming.Payload, ct).ConfigureAwait(false);
+                        break;
+
+                    case RestWirePhase.ResumptionHandshake:
+                        await HandleResumptionHandshakeFrameAsync(conn, generation, incoming.Payload).ConfigureAwait(false);
+                        break;
+
+                    case RestWirePhase.AwaitingResumeClientReady:
+                        await HandleResumeClientReadyFrameAsync(generation, incoming.Payload).ConfigureAwait(false);
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch
+        {
+            // Socket error handled below.
+        }
+
+        // Socket closed or errored.
+        await HandleRestDisconnectAsync(generation).ConfigureAwait(false);
+    }
+
+    private async Task HandleRelayTextFrameAsync(byte[] payload)
+    {
+        if (!AssistControlMessages.TryParseRelayTextEvent(payload, out var ev, out _) || ev is null)
+            return;
+
+        if (string.Equals(ev.EventType, "revoke", StringComparison.Ordinal) &&
+            AssistControlMessages.TryBase64UrlDecode(ev.NoticeBase64Url, out var noticeBytes))
+        {
+            await HandleRevocationNoticeAsync(noticeBytes).ConfigureAwait(false);
+        }
+        else if (string.Equals(ev.EventType, "peer-down", StringComparison.Ordinal))
+        {
+            AssistProtocolState current;
+            lock (_gate) current = _state;
+
+            if (current == AssistProtocolState.ActiveConnected)
+            {
+                await FreezeForResumptionAsync("peer_down").ConfigureAwait(false);
+            }
+            else if (current == AssistProtocolState.AwaitingIdentityApproval ||
+                     (current == AssistProtocolState.OfferOpen && _restPhase == RestWirePhase.AwaitingClientFinishAck))
+            {
+                await TerminateSessionAsync("peer_disconnected", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task HandleRestDisconnectAsync(ulong generation)
+    {
+        AssistProtocolState state;
+        RestWirePhase phase;
+        bool hadStagedResumption;
+        bool shouldReconnectForResumption = false;
+
+        lock (_gate)
+        {
+            if (_resumptionGeneration != generation || _state is AssistProtocolState.Off or AssistProtocolState.Ended)
+                return;
+
+            state = _state;
+            phase = _restPhase;
+            hadStagedResumption = _stagedResumption is not null;
+        }
+
+        if (state == AssistProtocolState.ActiveConnected)
+        {
+            await FreezeForResumptionAsync("rest_disconnect").ConfigureAwait(false);
+            return;
+        }
+
+        if (state == AssistProtocolState.AwaitingIdentityApproval ||
+            (state == AssistProtocolState.OfferOpen && phase == RestWirePhase.AwaitingClientFinishAck))
+        {
+            // Spec Section 4: Any disconnect during AWAITING_IDENTITY_APPROVAL or before ClientFinishAck terminates immediately.
+            await TerminateSessionAsync("disconnect_before_active", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return;
+        }
+
+        if (state == AssistProtocolState.FrozenForResumption)
+        {
+            if (phase == RestWirePhase.AwaitingResumeClientReady)
+            {
+                // Spec Section 4.1: Post-R3 disconnect before resume_client_ready -> terminal ENDED.
+                await TerminateSessionAsync("resume_ready_disconnect", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+                return;
+            }
+
+            // Spec Section 4.1 step 6: socket drop while uncommitted before R3 -> clear staged keys,
+            // retain epoch N-1 secrets and original reconnect_deadline_mono, wait for up to 3 authenticated R1 retries.
+            lock (_gate)
+            {
+                if (_state != AssistProtocolState.FrozenForResumption || _resumptionGeneration != generation)
+                    return;
+
+                if (hadStagedResumption)
+                {
+                    _stagedResumption?.Dispose();
+                    _stagedResumption = null;
+                }
+
+                if (_clock.MonotonicNowSeconds < ComputeCombinedResumptionDeadlineLocked() &&
+                    _uncommittedR1Retries < MaxUncommittedR1Retries)
+                {
+                    shouldReconnectForResumption = true;
+                }
+            }
+
+            if (shouldReconnectForResumption)
+            {
+                await ReconnectRestForResumptionAsync(generation).ConfigureAwait(false);
+            }
+            else
+            {
+                await TerminateSessionAsync("reconnect_exhausted", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task HandleInitialHandshakeFrameAsync(ISupportRelayConnection conn, byte[] frame)
+    {
+        if (frame.Length == 0)
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, HandshakeAbortCode.ProtocolVersionUnsupported).ConfigureAwait(false);
+            return;
+        }
+
+        var msgType = (HandshakeMessageType)frame[0];
+        switch (msgType)
+        {
+            case HandshakeMessageType.ClientInit:
+                await HandleClientInitAsync(conn, frame).ConfigureAwait(false);
+                break;
+
+            case HandshakeMessageType.ClientCPace:
+                await HandleClientCPaceAsync(conn, frame).ConfigureAwait(false);
+                break;
+
+            case HandshakeMessageType.HandshakeAbort:
+                // Console aborted in-flight attempt; count attempt and burn on 3rd.
+                bool shouldBurn = false;
+                lock (_gate)
+                {
+                    if (_inFlightAttempt is not null)
+                    {
+                        _completedClientNonces.Add(Convert.ToHexStringLower(_inFlightAttempt.ClientNonce));
+                        _inFlightAttempt.Dispose();
+                        _inFlightAttempt = null;
+                        AppendAuditBestEffortLocked(AuditEventTypes.HandshakeFailed, "peer_abort");
+                        shouldBurn = _cpaceAttempts >= MaxCPaceAttempts;
+                    }
+                }
+                if (shouldBurn)
+                    await BurnOfferAndTerminateAsync().ConfigureAwait(false);
+                break;
+
+            default:
+                await SendHandshakeAbortBestEffortAsync(conn, HandshakeAbortCode.ProtocolVersionUnsupported).ConfigureAwait(false);
+                break;
+        }
+    }
+
+    private async Task HandleClientInitAsync(ISupportRelayConnection conn, byte[] frame)
+    {
+        if (!AssistHandshakeWire.TryDecodeClientInit(frame, out var msg, out var decodeAbort, out _) || msg is null)
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, decodeAbort).ConfigureAwait(false);
+            return;
+        }
+
+        byte[]? responseToSend = null;
+        HandshakeAbortCode? abortToSend = null;
+        bool closeRelay = false;
+
+        lock (_gate)
+        {
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (_state != AssistProtocolState.OfferOpen || _offerConsumed || _prsBytes is null || _clockAnchor is null || _brand is null)
+            {
+                abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
+                closeRelay = true;
+            }
+            else if (nowMono >= _offerDeadlineMono)
+            {
+                abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
+                closeRelay = true;
+            }
+            else
+            {
+                var estNow = _clockAnchor.EstimateServerNow(nowMono);
+                var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+
+                // Steps 3-6 (Spec Section 3.5): verify rep_credential, console_key_spki_der, lease, and init_sig
+                // BEFORE (offer, c_nonce) lookup or attempt slot charging.
+                if (!AssistProtocolPayloadParser.TryVerifyAndParseRepCredential(
+                        msg.RepCredentialEnvelope,
+                        _directoryService,
+                        estNow,
+                        out var repCred,
+                        out _) ||
+                    repCred is null ||
+                    !string.Equals(repCred.SessionId, _sessionId, StringComparison.Ordinal) ||
+                    !string.Equals(repCred.BrandId, _brand.BrandId, StringComparison.Ordinal) ||
+                    !string.Equals(repCred.DeviceKeyFp, deviceKey.FingerprintHex, StringComparison.Ordinal) ||
+                    !string.Equals(repCred.WebCommit, _options.WebCommit, StringComparison.Ordinal))
+                {
+                    abortToSend = HandshakeAbortCode.CredentialOrLeaseInvalid;
+                }
+                else if (!PinnedKeyEntry.IsValidCanonicalP256Spki(msg.ConsoleKeySpkiDer) ||
+                         !string.Equals(Convert.ToHexStringLower(SHA256.HashData(msg.ConsoleKeySpkiDer)), repCred.ConsoleKeyFp, StringComparison.Ordinal))
+                {
+                    abortToSend = HandshakeAbortCode.CredentialOrLeaseInvalid;
+                }
+                else if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(
+                        msg.LeaseEnvelope,
+                        _directoryService,
+                        estNow,
+                        out var lease,
+                        out _) ||
+                    lease is null)
+                {
+                    abortToSend = HandshakeAbortCode.CredentialOrLeaseInvalid;
+                }
+                else
+                {
+                    var leaseVal = AssistLeaseValidator.ValidateFirstLease(
+                        lease,
+                        _sessionId!,
+                        _brand.BrandId,
+                        repCred.RepId,
+                        deviceKey.FingerprintHex,
+                        repCred.ConsoleKeyFp,
+                        _ridRest!,
+                        _ridLive!,
+                        _brand.SessionPolicy,
+                        _clockAnchor,
+                        nowMono);
+
+                    var initSigInput = AssistTranscript.BuildClientInitSigInput(
+                        msg.ClientNonce,
+                        repCred.EnvelopeSha256,
+                        lease.EnvelopeSha256);
+
+                    if (!leaseVal.IsValid ||
+                        !AssistProtocolPayloadParser.VerifyP256Signature(msg.ConsoleKeySpkiDer, initSigInput, msg.InitSignature))
+                    {
+                        abortToSend = HandshakeAbortCode.CredentialOrLeaseInvalid;
+                    }
+                    else
+                    {
+                        // Step 7 (Spec Section 3.5): Serialized (offer, c_nonce) lookup BEFORE attempts < 3 check!
+                        var cNonceHex = Convert.ToHexStringLower(msg.ClientNonce);
+                        if (_completedClientNonces.Contains(cNonceHex))
+                        {
+                            abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                        }
+                        else if (_inFlightAttempt is not null &&
+                                 CryptographicOperations.FixedTimeEquals(_inFlightAttempt.ClientNonce, msg.ClientNonce))
+                        {
+                            if (frame.AsSpan().SequenceEqual(_inFlightAttempt.ClientInitBytes))
+                            {
+                                // Exact retransmission of in-flight ClientInit: resend cached ServerCPace
+                                // without regenerating shares, resetting timers, or consuming a slot (works even at attempts == 3).
+                                responseToSend = _inFlightAttempt.ServerCPaceBytes;
+                            }
+                            else
+                            {
+                                // Modified field or signature bytes for in-flight c_nonce: reject without touching in-flight Party.
+                                abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                            }
+                        }
+                        else if (_cpaceAttempts >= MaxCPaceAttempts)
+                        {
+                            abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
+                            closeRelay = true;
+                        }
+                        else
+                        {
+                            // Reserve attempt slot (1..3), dispose any prior in-flight Party (whose slot remains counted).
+                            if (_inFlightAttempt is not null)
+                            {
+                                _completedClientNonces.Add(Convert.ToHexStringLower(_inFlightAttempt.ClientNonce));
+                                _inFlightAttempt.Dispose();
+                                _inFlightAttempt = null;
+                            }
+
+                            _cpaceAttempts++;
+
+                            var sNonce = RandomNumberGenerator.GetBytes(AssistTranscript.NonceLength);
+                            var sid = AssistTranscript.BuildSid(msg.ClientNonce, sNonce);
+                            var consoleKeyFpBytes = SHA256.HashData(msg.ConsoleKeySpkiDer);
+                            var ci = AssistTranscript.BuildChannelIdentifier(
+                                _brand.BrandId,
+                                _locator4!,
+                                deviceKey.Fingerprint.Span,
+                                consoleKeyFpBytes);
+                            var adA = AssistTranscript.BuildInitiatorAd(
+                                _sessionId!,
+                                _brand.BrandId,
+                                deviceKey.Fingerprint.Span,
+                                deviceKey.PublicKeySpkiDer.Span,
+                                consoleKeyFpBytes,
+                                _options.ServiceVersion,
+                                _options.WebCommit,
+                                repCred.EnvelopeSha256,
+                                lease.EnvelopeSha256);
+
+                            var party = CPaceX25519Sha512.Party.CreateInitiator(_prsBytes, ci, sid, adA);
+                            var ya = party.PublicShare.ToArray();
+                            var tInitHash = AssistTranscript.ComputeInitTranscriptHash(ci, sid, ya, adA, frame);
+                            var serverInitSigInput = AssistTranscript.BuildServerCPaceSigInput(tInitHash);
+                            var serverInitSig = deviceKey.SignData(serverInitSigInput);
+                            var serverCPaceBytes = AssistHandshakeWire.EncodeServerCPace(sNonce, ya, adA, serverInitSig);
+
+                            _inFlightAttempt = new InFlightHandshakeAttempt
+                            {
+                                ClientNonce = msg.ClientNonce,
+                                ClientInitBytes = frame.ToArray(),
+                                ServerCPaceBytes = serverCPaceBytes,
+                                ServerNonce = sNonce,
+                                Sid = sid,
+                                Ci = ci,
+                                AdA = adA,
+                                Ya = ya,
+                                ConsoleKeySpkiDer = msg.ConsoleKeySpkiDer,
+                                RepCredential = repCred,
+                                InitialLease = lease,
+                                LeaseValidation = leaseVal,
+                                Party = party,
+                                AttemptDeadlineMono = checked(nowMono + AttemptTimeoutSeconds),
+                            };
+                            responseToSend = serverCPaceBytes;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (responseToSend is not null)
+        {
+            await conn.SendBinaryAsync(responseToSend, CancellationToken.None).ConfigureAwait(false);
+        }
+        else if (abortToSend is { } code)
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, code).ConfigureAwait(false);
+            if (closeRelay)
+                await conn.CloseAsync(1000, "offer_closed", CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleClientCPaceAsync(ISupportRelayConnection conn, byte[] frame)
+    {
+        byte[]? serverFinishToSend = null;
+        HandshakeAbortCode? abortToSend = null;
+        bool shouldBurn = false;
+        bool startWriter = false;
+        CancellationToken epochCt = default;
+        Channel<OutboundRestRecord>? outboundQueue = null;
+        SupportAeadChannel? restAead = null;
+        ulong writerGen = 0;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.OfferOpen || _inFlightAttempt is null)
+            {
+                abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+            }
+            else if (_inFlightAttempt.ClientCPaceReceived)
+            {
+                // Allow at most one ClientCPace per s_nonce (Spec Section 2.2).
+                abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+            }
+            else
+            {
+                var attempt = _inFlightAttempt;
+                attempt.ClientCPaceReceived = true;
+                var nowMono = _clock.MonotonicNowSeconds;
+
+                if (nowMono >= _offerDeadlineMono || nowMono >= attempt.AttemptDeadlineMono)
+                {
+                    FailInFlightAttemptLocked("attempt_or_offer_expired", out shouldBurn);
+                    abortToSend = nowMono >= _offerDeadlineMono
+                        ? HandshakeAbortCode.OfferExpiredOrBurned
+                        : HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                }
+                else if (!AssistHandshakeWire.TryDecodeClientCPace(frame, out var msg, out _) || msg is null)
+                {
+                    FailInFlightAttemptLocked("malformed_client_cpace", out shouldBurn);
+                    abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                }
+                else if (!AssistHandshakeWire.TryParseResponderAd(msg.AdB, out var adB, out _) || adB is null)
+                {
+                    FailInFlightAttemptLocked("malformed_adb", out shouldBurn);
+                    abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                }
+                else
+                {
+                    var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+                    var consoleKeyFpBytes = SHA256.HashData(attempt.ConsoleKeySpkiDer);
+
+                    var brandId = _brand!.BrandId;
+                    var adBValid = adB.ProtocolVersion == AssistWireEncoding.ProtocolVersion &&
+                                   string.Equals(adB.SessionId, _sessionId, StringComparison.Ordinal) &&
+                                   string.Equals(adB.BrandId, brandId, StringComparison.Ordinal) &&
+                                   CryptographicOperations.FixedTimeEquals(adB.DeviceKeyFp, deviceKey.Fingerprint.Span) &&
+                                   CryptographicOperations.FixedTimeEquals(adB.ConsoleKeyFp, consoleKeyFpBytes) &&
+                                   string.Equals(adB.WebCommit, _options.WebCommit, StringComparison.Ordinal) &&
+                                   CryptographicOperations.FixedTimeEquals(adB.RepCredHash, attempt.RepCredential.EnvelopeSha256) &&
+                                   CryptographicOperations.FixedTimeEquals(adB.LeaseHash, attempt.InitialLease.EnvelopeSha256);
+
+                    if (!adBValid)
+                    {
+                        FailInFlightAttemptLocked("adb_mismatch", out shouldBurn);
+                        abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                    }
+                    else
+                    {
+                        var tHash = AssistTranscript.ComputeTranscriptHash(
+                            attempt.Ci,
+                            attempt.Sid,
+                            attempt.Ya,
+                            attempt.AdA,
+                            msg.Yb,
+                            msg.AdB);
+
+                        var consoleSigInput = AssistTranscript.BuildConsoleSigInput(tHash, msg.KcB);
+                        if (!AssistProtocolPayloadParser.VerifyP256Signature(attempt.ConsoleKeySpkiDer, consoleSigInput, msg.ConsoleSignature))
+                        {
+                            FailInFlightAttemptLocked("console_sig_invalid", out shouldBurn);
+                            abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                        }
+                        else
+                        {
+                            byte[]? isk = null;
+                            AssistEpochKeys? epoch0Keys = null;
+                            try
+                            {
+                                isk = attempt.Party.Finish(msg.Yb, msg.AdB);
+                                epoch0Keys = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
+                            }
+                            catch (CryptographicException)
+                            {
+                                epoch0Keys?.Dispose();
+                                FailInFlightAttemptLocked("low_order_share", out shouldBurn);
+                                abortToSend = HandshakeAbortCode.InvalidPeerShareOrCryptoAbort;
+                            }
+                            finally
+                            {
+                                if (isk is not null)
+                                    CryptographicOperations.ZeroMemory(isk);
+                            }
+
+                            if (abortToSend is null && epoch0Keys is not null)
+                            {
+                                if (!epoch0Keys.VerifyKcB(tHash, msg.KcB))
+                                {
+                                    epoch0Keys.Dispose();
+                                    FailInFlightAttemptLocked("kc_b_mismatch", out shouldBurn);
+                                    abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                                }
+                                else
+                                {
+                                    // Step 7 (Spec Section 3.5): Re-verify offer TTL, rep_cred.exp, lease deadline, and directory.
+                                    var estNow = _clockAnchor!.EstimateServerNow(nowMono);
+                                    var stillValid = nowMono < _offerDeadlineMono &&
+                                                     attempt.RepCredential.ExpiresAtUnixSeconds > estNow &&
+                                                     nowMono < attempt.LeaseValidation.LeaseDeadlineMonoSeconds &&
+                                                     nowMono < attempt.LeaseValidation.LocalMaxSessionMonoSeconds &&
+                                                     _directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) &&
+                                                     activeBrand is not null &&
+                                                     string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal) &&
+                                                     !_revokedSessionIds.Contains(_sessionId!);
+
+                                    if (!stillValid)
+                                    {
+                                        epoch0Keys.Dispose();
+                                        FailInFlightAttemptLocked("expired_at_kc_b", out shouldBurn);
+                                        abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
+                                    }
+                                    else
+                                    {
+                                        // Consume offer and immediately zeroize PRS!
+                                        _offerConsumed = true;
+                                        WipePrsLocked();
+                                        _completedClientNonces.Add(Convert.ToHexStringLower(attempt.ClientNonce));
+                                        attempt.Dispose();
+                                        _inFlightAttempt = null;
+
+                                        var kcA = epoch0Keys.ComputeKcA(tHash);
+                                        epoch0Keys.ClearKeyConfirmationKeys();
+
+                                        var devSig = deviceKey.SignData(AssistTranscript.BuildDeviceSigInput(tHash));
+                                        serverFinishToSend = AssistHandshakeWire.EncodeServerFinish(kcA, devSig);
+
+                                        _repCredential = attempt.RepCredential;
+                                        _consoleKeySpkiDer = attempt.ConsoleKeySpkiDer;
+                                        _transcriptHash = tHash;
+                                        _activeLease = attempt.InitialLease;
+                                        _leaseDeadlineMono = attempt.LeaseValidation.LeaseDeadlineMonoSeconds;
+                                        _localMaxSessionMono = attempt.LeaseValidation.LocalMaxSessionMonoSeconds;
+                                        _initialMaxSessionExpUnix = attempt.LeaseValidation.InitialMaxSessionExpUnixSeconds;
+                                        _sessionStartExpBaseUnix = attempt.LeaseValidation.SessionStartExpBaseUnixSeconds;
+                                        _currentEpoch = 0;
+                                        _currentEpochKeys = epoch0Keys;
+                                        _restAead = epoch0Keys.CreateChannel(_sessionId!, SupportLeg.Rest, SupportDirection.HostToClient);
+                                        _restPhase = RestWirePhase.AwaitingClientFinishAck;
+                                        _clientReadyDeadlineMono = checked(nowMono + ClientReadyTimeoutSeconds);
+
+                                        _epochIoCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetimeCts!.Token);
+                                        _outboundQueue = Channel.CreateUnbounded<OutboundRestRecord>(new UnboundedChannelOptions
+                                        {
+                                            SingleReader = true,
+                                            SingleWriter = false,
+                                        });
+                                        epochCt = _epochIoCts.Token;
+                                        outboundQueue = _outboundQueue;
+                                        restAead = _restAead;
+                                        writerGen = _resumptionGeneration;
+                                        startWriter = true;
+
+                                        AppendAuditBestEffortLocked(
+                                            AuditEventTypes.HandshakeComplete,
+                                            $"rep={attempt.RepCredential.RepId};epoch=0");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (serverFinishToSend is not null)
+        {
+            await conn.SendBinaryAsync(serverFinishToSend, CancellationToken.None).ConfigureAwait(false);
+            if (startWriter && outboundQueue is not null && restAead is not null)
+            {
+                _ = RunOutboundRestWriterAsync(conn, restAead, outboundQueue, writerGen, epochCt);
+            }
+        }
+        else if (abortToSend is { } code)
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, code).ConfigureAwait(false);
+            if (shouldBurn)
+            {
+                await BurnOfferAndTerminateAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task HandleClientFinishAckFrameAsync(byte[] frame)
+    {
+        NativeIdentityPromptRequest? promptToShow = null;
+        string? sessionIdForUi = null;
+        bool terminate = false;
+        string termReason = "client_ready_invalid";
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.OfferOpen ||
+                _restPhase != RestWirePhase.AwaitingClientFinishAck ||
+                _restAead is null ||
+                _repCredential is null ||
+                _brand is null)
+            {
+                return;
+            }
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= _clientReadyDeadlineMono || nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+            {
+                terminate = true;
+                termReason = "client_ready_timeout";
+            }
+            else
+            {
+                try
+                {
+                    if (_restAead.ExpectedReceiveCounter != 0)
+                    {
+                        terminate = true;
+                    }
+                    else
+                    {
+                        var plaintext = _restAead.Open(frame);
+                        if (!AssistControlMessages.TryParseSealedRestFrame(plaintext, out var msg, out _) ||
+                            msg is null ||
+                            !string.Equals(msg.ControlType, "client_ready", StringComparison.Ordinal) ||
+                            msg.Epoch != 0)
+                        {
+                            terminate = true;
+                        }
+                        else
+                        {
+                            _state = AssistProtocolState.AwaitingIdentityApproval;
+                            _pendingApprovalId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+                            _identityPromptDeadlineMono = checked(nowMono + IdentityPromptTimeoutSeconds);
+                            _authSessionManager.TransitionToAwaitingApproval(_sessionId!);
+
+                            promptToShow = new NativeIdentityPromptRequest(
+                                ApprovalId: _pendingApprovalId,
+                                SessionId: _sessionId!,
+                                BrandName: _brand.SanitizedDisplayName,
+                                RepDisplayName: _repCredential.SanitizedRepDisplayName,
+                                RepId: _repCredential.RepId,
+                                TimeoutSeconds: IdentityPromptTimeoutSeconds);
+                            sessionIdForUi = _sessionId;
+                        }
+                    }
+                }
+                catch
+                {
+                    terminate = true;
+                }
+            }
+        }
+
+        if (terminate)
+        {
+            await TerminateSessionAsync(termReason, sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+        }
+        else if (promptToShow is not null)
+        {
+            _uiSink.OnSessionStateChanged(AssistProtocolState.AwaitingIdentityApproval, sessionIdForUi);
+            _nativeApproval.ShowIdentityPrompt(promptToShow);
+        }
+    }
+
+    private async Task HandleActiveRestAeadFrameAsync(byte[] frame, CancellationToken ct)
+    {
+        byte[] plaintext;
+        SupportAeadChannel? aead;
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected || _restPhase != RestWirePhase.ActiveAead || _restAead is null)
+                return;
+            aead = _restAead;
+        }
+
+        try
+        {
+            plaintext = aead.Open(frame);
+        }
+        catch
+        {
+            // Spec Section 3.8 & 9: Any AEAD error immediately freezes BOTH legs.
+            await FreezeForResumptionAsync("rest_aead_error").ConfigureAwait(false);
+            return;
+        }
+
+        if (!AssistControlMessages.TryParseSealedRestFrame(plaintext, out var msg, out _) || msg is null)
+        {
+            await FreezeForResumptionAsync("rest_frame_parse_error").ConfigureAwait(false);
+            return;
+        }
+
+        if (msg.ControlType is not null)
+        {
+            await HandleSealedControlMessageAsync(msg).ConfigureAwait(false);
+            return;
+        }
+
+        if (msg.HttpRequest is not null)
+        {
+            await HandleTunneledHttpRequestAsync(msg.HttpRequest, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleSealedControlMessageAsync(SealedRestMessage msg)
+    {
+        switch (msg.ControlType)
+        {
+            case "liveness_response":
+                bool freezeDueToLate = false;
+                long missedDeadline = 0;
+                lock (_gate)
+                {
+                    if (_state != AssistProtocolState.ActiveConnected)
+                        return;
+
+                    var nowMono = _clock.MonotonicNowSeconds;
+                    if (_livenessOutstanding &&
+                        msg.Epoch == _currentEpoch &&
+                        string.Equals(msg.ChallengeId, _pendingLivenessChallengeId, StringComparison.Ordinal) &&
+                        string.Equals(msg.NonceBase64Url, _pendingLivenessNonce, StringComparison.Ordinal))
+                    {
+                        if (nowMono >= _livenessDeadlineMono)
+                        {
+                            freezeDueToLate = true;
+                            missedDeadline = _livenessDeadlineMono;
+                        }
+                        else
+                        {
+                            // Spec Section 7.2 rule 2: timely exact match clears outstanding and advances deadline to next_probe + 15.
+                            _livenessOutstanding = false;
+                            _pendingLivenessChallengeId = null;
+                            _pendingLivenessNonce = null;
+                            _livenessDeadlineMono = checked(_nextLivenessProbeMono + LivenessProbeIntervalSeconds);
+                            if (nowMono >= _nextLivenessProbeMono)
+                            {
+                                IssueLivenessChallengeLocked(nowMono, isInitialOrPostResume: false);
+                            }
+                        }
+                    }
+                }
+                if (freezeDueToLate)
+                {
+                    await FreezeForResumptionAsync("liveness_timeout", checked(missedDeadline + ReconnectWindowSeconds)).ConfigureAwait(false);
+                }
+                break;
+
+            case "lease_update":
+                if (!AssistControlMessages.TryBase64UrlDecode(msg.LeaseBase64Url, out var leaseBytes))
+                    return;
+
+                bool expired = false;
+                lock (_gate)
+                {
+                    if (_state != AssistProtocolState.ActiveConnected ||
+                        _activeLease is null ||
+                        _brand is null ||
+                        _clockAnchor is null)
+                    {
+                        return;
+                    }
+
+                    var nowMono = _clock.MonotonicNowSeconds;
+                    if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+                    {
+                        expired = true;
+                    }
+                    else
+                    {
+                        var estNow = _clockAnchor.EstimateServerNow(nowMono);
+                        if (AssistProtocolPayloadParser.TryVerifyAndParseLease(leaseBytes, _directoryService, estNow, out var newLease, out _) &&
+                            newLease is not null)
+                        {
+                            var val = AssistLeaseValidator.ValidateSubsequentLease(
+                                newLease,
+                                _activeLease,
+                                _leaseDeadlineMono,
+                                _localMaxSessionMono,
+                                _initialMaxSessionExpUnix,
+                                _sessionStartExpBaseUnix,
+                                _brand.SessionPolicy,
+                                _clockAnchor,
+                                nowMono);
+
+                            if (val.IsValid && !val.IsDuplicateIdentical)
+                            {
+                                _activeLease = newLease;
+                                _leaseDeadlineMono = val.LeaseDeadlineMonoSeconds;
+                                AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"seq={newLease.Sequence}");
+                            }
+                        }
+                    }
+                }
+
+                if (expired)
+                {
+                    await TerminateSessionAsync("lease_expired", sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                }
+                break;
+
+            case "session_end":
+                var reason = string.IsNullOrWhiteSpace(msg.Reason) ? "rep_end" : msg.Reason;
+                await TerminateSessionAsync(reason, sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                break;
+
+            case "rekey_required":
+                await FreezeForResumptionAsync("peer_rekey_required").ConfigureAwait(false);
+                break;
+        }
+    }
+
+    private async Task HandleTunneledHttpRequestAsync(Models.Panel.RelayHttpRequest request, CancellationToken ct)
+    {
+        SupportSessionPrincipal? principal;
+        ulong generation;
+        CancellationToken dispatchCt;
+        string? terminateReason = null;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected || _repCredential is null || _brand is null || _clockAnchor is null)
+                return;
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= _leaseDeadlineMono)
+            {
+                terminateReason = "lease_expired";
+                principal = null;
+                generation = 0;
+                dispatchCt = CancellationToken.None;
+            }
+            else if (nowMono >= _localMaxSessionMono)
+            {
+                terminateReason = "session_limit_reached";
+                principal = null;
+                generation = 0;
+                dispatchCt = CancellationToken.None;
+            }
+            else if (nowMono >= _idleDeadlineMono)
+            {
+                terminateReason = "idle_timeout";
+                principal = null;
+                generation = 0;
+                dispatchCt = CancellationToken.None;
+            }
+            else
+            {
+                var estNow = _clockAnchor.EstimateServerNow(nowMono);
+                if (!_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) ||
+                    activeBrand is null ||
+                    !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
+                {
+                    terminateReason = "directory_invalid";
+                    principal = null;
+                    generation = 0;
+                    dispatchCt = CancellationToken.None;
+                }
+                else
+                {
+                    // Spec Section 7.3: ONLY explicit interactive rep REST requests reset the 10-minute idle timer.
+                    _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
+                    principal = new SupportSessionPrincipal(_sessionId!, _brand.BrandId, _repCredential.RepId, GrantEpoch: 0);
+                    generation = _resumptionGeneration;
+                    dispatchCt = _epochIoCts?.Token ?? ct;
+                }
+            }
+        }
+
+        if (terminateReason is not null)
+        {
+            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+            return;
+        }
+
+        if (principal is null)
+            return;
+
+        // Dispatch outside _gate; View concurrency is capped at 32 inside SupportHttpDispatcher.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var outcome = await _httpDispatcher.DispatchAsync(request, principal, dispatchCt).ConfigureAwait(false);
+
+                lock (_gate)
+                {
+                    if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                        return;
+
+                    AppendAuditBestEffortLocked(
+                        AuditEventTypes.RouteRequest,
+                        redactedSummary: $"{request.Method} {outcome.RouteTemplate}",
+                        routeTemplate: outcome.RouteTemplate,
+                        routeClass: outcome.RouteClass,
+                        resultCode: (ushort)Math.Clamp(outcome.Response.Status, 0, ushort.MaxValue));
+
+                    EnqueueOutboundLocked(outcome.SerializedPlaintextUtf8);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled on freeze or session end.
+            }
+        }, CancellationToken.None);
+    }
+
+    private async Task FreezeForResumptionAsync(string reason, long? explicitReconnectDeadlineMono = null)
+    {
+        ISupportRelayConnection? oldRest;
+        ISupportRelayConnection? oldLive;
+        SupportLiveWebSocketAdapter? oldAdapter;
+        CancellationTokenSource? oldEpochCts;
+        ulong newGen;
+        bool shouldReconnect = false;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected)
+                return;
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            _state = AssistProtocolState.FrozenForResumption;
+            _restPhase = RestWirePhase.ResumptionHandshake;
+            _resumptionGeneration++;
+            newGen = _resumptionGeneration;
+            _reconnectDeadlineMono = explicitReconnectDeadlineMono ?? checked(nowMono + ReconnectWindowSeconds);
+            _uncommittedR1Retries = 0;
+
+            // Invalidate liveness and pending prompts.
+            _livenessOutstanding = false;
+            _pendingLivenessChallengeId = null;
+            _pendingLivenessNonce = null;
+
+            _stagedResumption?.Dispose();
+            _stagedResumption = null;
+
+            // Dispose old epoch AEAD channels (keep _currentEpochKeys for resumption_secret_{N-1} / resume_auth_key_{N-1}).
+            _restAead?.Dispose();
+            _restAead = null;
+            _liveAead?.Dispose();
+            _liveAead = null;
+
+            _outboundQueue?.Writer.TryComplete();
+            _outboundQueue = null;
+
+            oldEpochCts = _epochIoCts;
+            _epochIoCts = null;
+
+            oldRest = _restConn;
+            _restConn = null;
+            oldLive = _liveConn;
+            _liveConn = null;
+            oldAdapter = _liveAdapter;
+            _liveAdapter = null;
+
+            shouldReconnect = nowMono < ComputeCombinedResumptionDeadlineLocked() && _currentEpoch < MaxReconnectEpochs;
+        }
+
+        if (oldEpochCts is not null)
+        {
+            try { oldEpochCts.Cancel(); } catch { }
+            oldEpochCts.Dispose();
+        }
+        oldAdapter?.Dispose();
+        if (oldLive is not null)
+            await oldLive.DisposeAsync().ConfigureAwait(false);
+        if (oldRest is not null)
+            await oldRest.DisposeAsync().ConfigureAwait(false);
+
+        _uiSink.OnSessionStateChanged(AssistProtocolState.FrozenForResumption, ActiveSessionId);
+
+        if (!shouldReconnect)
+        {
+            await TerminateSessionAsync("reconnect_impossible", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return;
+        }
+
+        await ReconnectRestForResumptionAsync(newGen).ConfigureAwait(false);
+    }
+
+    private async Task ReconnectRestForResumptionAsync(ulong generation)
+    {
+        string? relayUrl;
+        string? sessionId;
+        string? ridRest;
+        byte[]? leaseEnv;
+        CancellationToken sessionCt;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.FrozenForResumption ||
+                _resumptionGeneration != generation ||
+                _activeLease is null ||
+                _relayUrl is null ||
+                _sessionId is null ||
+                _ridRest is null ||
+                _sessionLifetimeCts is null)
+            {
+                return;
+            }
+
+            relayUrl = _relayUrl;
+            sessionId = _sessionId;
+            ridRest = _ridRest;
+            leaseEnv = _activeLease.EnvelopeBytes;
+            sessionCt = _sessionLifetimeCts.Token;
+        }
+
+        try
+        {
+            var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+            var conn = await _relayTransport.ConnectHostAsync(
+                relayUrl,
+                new SupportRelayHostAuth(
+                    SessionId: sessionId,
+                    Rid: ridRest,
+                    Leg: SupportLeg.Rest,
+                    BuildCredential: _options.RelayBuildCredential,
+                    HostTicketEnvelope: null,
+                    LeaseEnvelope: leaseEnv,
+                    DeviceKey: deviceKey),
+                sessionCt).ConfigureAwait(false);
+
+            bool accepted = false;
+            lock (_gate)
+            {
+                if (_state == AssistProtocolState.FrozenForResumption &&
+                    _resumptionGeneration == generation &&
+                    _clock.MonotonicNowSeconds < ComputeCombinedResumptionDeadlineLocked())
+                {
+                    _restConn = conn;
+                    _restPhase = RestWirePhase.ResumptionHandshake;
+                    accepted = true;
+                    _ = RunRestReceiveLoopAsync(conn, generation, sessionCt);
+                }
+            }
+
+            if (!accepted)
+            {
+                await conn.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Deadline watcher will terminate when reconnect_deadline_mono expires.
+        }
+    }
+
+    private async Task HandleResumptionHandshakeFrameAsync(ISupportRelayConnection conn, ulong generation, byte[] frame)
+    {
+        if (frame.Length == 0)
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, HandshakeAbortCode.ResumptionRejected).ConfigureAwait(false);
+            return;
+        }
+
+        var msgType = (HandshakeMessageType)frame[0];
+        if (msgType == HandshakeMessageType.ResumptionInit)
+        {
+            await HandleResumptionInitAsync(conn, generation, frame).ConfigureAwait(false);
+        }
+        else if (msgType == HandshakeMessageType.ResumptionFinish)
+        {
+            await HandleResumptionFinishAsync(conn, generation, frame).ConfigureAwait(false);
+        }
+        else
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, HandshakeAbortCode.ResumptionRejected).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleResumptionInitAsync(ISupportRelayConnection conn, ulong generation, byte[] frame)
+    {
+        if (!AssistHandshakeWire.TryDecodeResumptionInit(frame, out var msg, out _) || msg is null)
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, HandshakeAbortCode.ResumptionRejected).ConfigureAwait(false);
+            return;
+        }
+
+        byte[]? r2ToSend = null;
+        bool reject = false;
+
+        lock (_gate)
+        {
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (_state != AssistProtocolState.FrozenForResumption ||
+                _resumptionGeneration != generation ||
+                _currentEpochKeys is null ||
+                _activeLease is null ||
+                _brand is null ||
+                _clockAnchor is null ||
+                _transcriptHash is null ||
+                _revokedSessionIds.Contains(_sessionId!))
+            {
+                reject = true;
+            }
+            else if (nowMono >= ComputeCombinedResumptionDeadlineLocked())
+            {
+                reject = true;
+            }
+            else if (msg.ProtocolVersion != AssistWireEncoding.ProtocolVersion ||
+                     !string.Equals(msg.SessionId, _sessionId, StringComparison.Ordinal) ||
+                     msg.Epoch != _currentEpoch + 1 ||
+                     msg.Epoch > MaxReconnectEpochs)
+            {
+                reject = true;
+            }
+            else if (!_currentEpochKeys.VerifyResumptionInitMac(
+                msg.SessionId,
+                msg.Epoch,
+                msg.ClientNonce,
+                msg.ClientEphemeralPub,
+                msg.LeaseEnvelope,
+                msg.MacR1))
+            {
+                // Spec Section 4.1 step 5 & 9: Bad MAC_R1 rejects immediately WITHOUT mutating or zeroizing epoch N-1 secrets.
+                reject = true;
+            }
+            else if (_stagedResumption is not null ||
+                     _uncommittedR1Retries >= MaxUncommittedR1Retries ||
+                     !_seenResumptionNonces.Add(Convert.ToHexStringLower(msg.ClientNonce)))
+            {
+                reject = true;
+            }
+            else
+            {
+                var estNow = _clockAnchor.EstimateServerNow(nowMono);
+                if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(msg.LeaseEnvelope, _directoryService, estNow, out var lease, out _) ||
+                    lease is null)
+                {
+                    reject = true;
+                }
+                else
+                {
+                    var leaseVal = AssistLeaseValidator.ValidateSubsequentLease(
+                        lease,
+                        _activeLease,
+                        _leaseDeadlineMono,
+                        _localMaxSessionMono,
+                        _initialMaxSessionExpUnix,
+                        _sessionStartExpBaseUnix,
+                        _brand.SessionPolicy,
+                        _clockAnchor,
+                        nowMono);
+
+                    if (!leaseVal.IsValid)
+                    {
+                        reject = true;
+                    }
+                    else
+                    {
+                        var sNonce = RandomNumberGenerator.GetBytes(AssistTranscript.NonceLength);
+                        Span<byte> eS = stackalloc byte[X25519.ScalarSize];
+                        Span<byte> pubS = stackalloc byte[X25519.FieldSize];
+                        try
+                        {
+                            RandomNumberGenerator.Fill(eS);
+                            X25519.DerivePublicKey(eS, pubS);
+
+                            var rHash = AssistTranscript.ComputeResumptionHash(
+                                _sessionId!,
+                                msg.Epoch,
+                                _transcriptHash,
+                                msg.ClientNonce,
+                                sNonce,
+                                msg.ClientEphemeralPub,
+                                pubS,
+                                msg.LeaseEnvelope);
+
+                            var stagedKeys = _currentEpochKeys.DeriveNextResumptionKeysWithX25519(
+                                msg.Epoch,
+                                eS,
+                                msg.ClientEphemeralPub,
+                                rHash);
+
+                            var kcAN = stagedKeys.ComputeResumeKcA(rHash);
+                            _uncommittedR1Retries++;
+                            _stagedResumption = new StagedResumption
+                            {
+                                TargetEpoch = msg.Epoch,
+                                Generation = generation,
+                                ResumptionHash = rHash,
+                                Lease = lease,
+                                LeaseValidation = leaseVal,
+                                StagedKeys = stagedKeys,
+                                StageDeadlineMono = Math.Min(checked(nowMono + ResumptionStageTimeoutSeconds), ComputeCombinedResumptionDeadlineLocked()),
+                            };
+                            r2ToSend = AssistHandshakeWire.EncodeResumptionResponse(sNonce, pubS, kcAN);
+                        }
+                        catch (CryptographicException)
+                        {
+                            reject = true;
+                        }
+                        finally
+                        {
+                            CryptographicOperations.ZeroMemory(eS);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (r2ToSend is not null)
+        {
+            await conn.SendBinaryAsync(r2ToSend, CancellationToken.None).ConfigureAwait(false);
+        }
+        else if (reject)
+        {
+            await SendHandshakeAbortBestEffortAsync(conn, HandshakeAbortCode.ResumptionRejected).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleResumptionFinishAsync(ISupportRelayConnection conn, ulong generation, byte[] frame)
+    {
+        if (!AssistHandshakeWire.TryDecodeResumptionFinish(frame, out var msg, out _) || msg is null)
+        {
+            await TerminateSessionAsync("resumption_malformed_r3", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return;
+        }
+
+        bool committed = false;
+        Channel<OutboundRestRecord>? outboundQueue = null;
+        SupportAeadChannel? restAead = null;
+        CancellationToken epochCt = default;
+
+        lock (_gate)
+        {
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (_state != AssistProtocolState.FrozenForResumption ||
+                _resumptionGeneration != generation ||
+                _stagedResumption is null ||
+                _stagedResumption.Generation != generation ||
+                _revokedSessionIds.Contains(_sessionId!) ||
+                nowMono >= ComputeCombinedResumptionDeadlineLocked() ||
+                nowMono >= _stagedResumption.StageDeadlineMono)
+            {
+                _stagedResumption?.Dispose();
+                _stagedResumption = null;
+            }
+            else if (!_stagedResumption.StagedKeys.VerifyResumeKcB(_stagedResumption.ResumptionHash, msg.KcBN))
+            {
+                _stagedResumption.Dispose();
+                _stagedResumption = null;
+            }
+            else
+            {
+                // Atomic commit under common lock (Spec Section 4.1 R3 step 3):
+                var staged = _stagedResumption;
+                _stagedResumption = null;
+
+                _currentEpochKeys?.Dispose();
+                staged.StagedKeys.ClearKeyConfirmationKeys();
+                _currentEpochKeys = staged.StagedKeys;
+                _currentEpoch = staged.TargetEpoch;
+
+                if (!staged.LeaseValidation.IsDuplicateIdentical)
+                {
+                    _activeLease = staged.Lease;
+                    _leaseDeadlineMono = staged.LeaseValidation.LeaseDeadlineMonoSeconds;
+                }
+
+                _restAead?.Dispose();
+                _restAead = _currentEpochKeys.CreateChannel(_sessionId!, SupportLeg.Rest, SupportDirection.HostToClient);
+                _restPhase = RestWirePhase.AwaitingResumeClientReady;
+                _resumeReadyDeadlineMono = Math.Min(checked(nowMono + ResumptionStageTimeoutSeconds), ComputeCombinedResumptionDeadlineLocked());
+
+                _epochIoCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetimeCts!.Token);
+                _outboundQueue = Channel.CreateUnbounded<OutboundRestRecord>(new UnboundedChannelOptions
+                {
+                    SingleReader = true,
+                    SingleWriter = false,
+                });
+
+                var remainingSec = (uint)Math.Max(0L, Math.Min(_localMaxSessionMono - nowMono, uint.MaxValue));
+                EnqueueOutboundLocked(AssistControlMessages.SerializeResumeAck(
+                    epoch: _currentEpoch,
+                    granted: false,
+                    grantEpoch: 0,
+                    lastChangeSeq: 0,
+                    remainingSessionSec: remainingSec));
+
+                outboundQueue = _outboundQueue;
+                restAead = _restAead;
+                epochCt = _epochIoCts.Token;
+                committed = true;
+            }
+        }
+
+        if (!committed)
+        {
+            // Spec Section 4.1: R3 verification failure or expired combined deadline -> terminal ENDED.
+            await TerminateSessionAsync("resumption_failed", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return;
+        }
+
+        _ = RunOutboundRestWriterAsync(conn, restAead!, outboundQueue!, generation, epochCt);
+    }
+
+    private async Task HandleResumeClientReadyFrameAsync(ulong generation, byte[] frame)
+    {
+        bool ready = false;
+        CancellationToken epochCt = default;
+        string? sessionId = null;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.FrozenForResumption ||
+                _restPhase != RestWirePhase.AwaitingResumeClientReady ||
+                _resumptionGeneration != generation ||
+                _restAead is null ||
+                _revokedSessionIds.Contains(_sessionId!))
+            {
+                return;
+            }
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= ComputeCombinedResumptionDeadlineLocked() || nowMono >= _resumeReadyDeadlineMono)
+            {
+                // Spec Section 4.1: missed combined deadline at final readiness (e.g. second 61) -> terminal ENDED.
+                ready = false;
+            }
+            else
+            {
+                try
+                {
+                    if (_restAead.ExpectedReceiveCounter == 0)
+                    {
+                        var plaintext = _restAead.Open(frame);
+                        if (AssistControlMessages.TryParseSealedRestFrame(plaintext, out var msg, out _) &&
+                            msg is not null &&
+                            string.Equals(msg.ControlType, "resume_client_ready", StringComparison.Ordinal) &&
+                            msg.Epoch == _currentEpoch)
+                        {
+                            _state = AssistProtocolState.ActiveConnected;
+                            _restPhase = RestWirePhase.ActiveAead;
+                            IssueLivenessChallengeLocked(nowMono, isInitialOrPostResume: true);
+                            AppendAuditBestEffortLocked(AuditEventTypes.Resumption, $"epoch={_currentEpoch}");
+                            epochCt = _epochIoCts?.Token ?? CancellationToken.None;
+                            sessionId = _sessionId;
+                            ready = true;
+                        }
+                    }
+                }
+                catch
+                {
+                    ready = false;
+                }
+            }
+        }
+
+        if (!ready)
+        {
+            await TerminateSessionAsync("resume_ready_failed", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return;
+        }
+
+        _uiSink.OnSessionStateChanged(AssistProtocolState.ActiveConnected, sessionId);
+        _ = AttachLiveChannelAsync(epochCt);
+    }
+
+    private async Task RunOutboundRestWriterAsync(
+        ISupportRelayConnection conn,
+        SupportAeadChannel aead,
+        Channel<OutboundRestRecord> queue,
+        ulong generation,
+        CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var record in queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                if (!aead.CanSeal(record.PlaintextUtf8.Length, record.IsRekeySignal))
+                {
+                    // Spec Section 3.8: approaching per-key cap -> use reserved headroom for rekey_required, else freeze immediately.
+                    if (!record.IsRekeySignal && aead.NeedsRekey)
+                    {
+                        var rekeyPayload = AssistControlMessages.SerializeRekeyRequired("key_limit");
+                        if (aead.CanSeal(rekeyPayload.Length, isRekeySignal: true))
+                        {
+                            var rekeyFrame = aead.Seal(rekeyPayload, isRekeySignal: true);
+                            await conn.SendBinaryAsync(rekeyFrame, ct).ConfigureAwait(false);
+                        }
+                    }
+                    await FreezeForResumptionAsync("rest_key_limit").ConfigureAwait(false);
+                    return;
+                }
+
+                var sealedFrame = aead.Seal(record.PlaintextUtf8, record.IsRekeySignal);
+                await conn.SendBinaryAsync(sealedFrame, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal epoch rotation or session end.
+        }
+        catch
+        {
+            bool stillSameGen;
+            lock (_gate)
+            {
+                stillSameGen = _resumptionGeneration == generation && _state == AssistProtocolState.ActiveConnected;
+            }
+            if (stillSameGen)
+            {
+                await FreezeForResumptionAsync("rest_send_error").ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task AttachLiveChannelAsync(CancellationToken epochCt)
+    {
+        if (_multiplexHub is null)
+            return;
+
+        string? relayUrl;
+        string? sessionId;
+        string? ridLive;
+        byte[]? leaseEnv;
+        SupportAeadChannel? liveAead;
+        ulong generation;
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected ||
+                _currentEpochKeys is null ||
+                _activeLease is null ||
+                _relayUrl is null ||
+                _sessionId is null ||
+                _ridLive is null)
+            {
+                return;
+            }
+
+            relayUrl = _relayUrl;
+            sessionId = _sessionId;
+            ridLive = _ridLive;
+            leaseEnv = _activeLease.EnvelopeBytes;
+            liveAead = _currentEpochKeys.CreateChannel(sessionId, SupportLeg.Live, SupportDirection.HostToClient);
+            _liveAead = liveAead;
+            generation = _resumptionGeneration;
+        }
+
+        try
+        {
+            var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+            var liveConn = await _relayTransport.ConnectHostAsync(
+                relayUrl,
+                new SupportRelayHostAuth(
+                    SessionId: sessionId,
+                    Rid: ridLive,
+                    Leg: SupportLeg.Live,
+                    BuildCredential: _options.RelayBuildCredential,
+                    HostTicketEnvelope: null,
+                    LeaseEnvelope: leaseEnv,
+                    DeviceKey: deviceKey),
+                epochCt).ConfigureAwait(false);
+
+            var adapter = new SupportLiveWebSocketAdapter(
+                liveConn,
+                liveAead,
+                reason => _ = FreezeForResumptionAsync(reason));
+
+            bool attached = false;
+            lock (_gate)
+            {
+                if (_state == AssistProtocolState.ActiveConnected && _resumptionGeneration == generation)
+                {
+                    _liveConn = liveConn;
+                    _liveAdapter = adapter;
+                    attached = true;
+                }
+            }
+
+            if (!attached)
+            {
+                adapter.Dispose();
+                await liveConn.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+
+            var hubTask = _multiplexHub.HandleSupportClientAsync(adapter, sessionId, epochCt);
+            var recvTask = RunLiveReceiveLoopAsync(liveConn, liveAead, adapter, generation, epochCt);
+            await Task.WhenAny(hubTask, recvTask).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal rotation/end.
+        }
+        catch
+        {
+            await FreezeForResumptionAsync("live_connect_error").ConfigureAwait(false);
+        }
+    }
+
+    private async Task RunLiveReceiveLoopAsync(
+        ISupportRelayConnection conn,
+        SupportAeadChannel aead,
+        SupportLiveWebSocketAdapter adapter,
+        ulong generation,
+        CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && conn.IsOpen)
+            {
+                var incoming = await conn.ReceiveAsync(ct).ConfigureAwait(false);
+                if (incoming.Kind == RelayFrameKind.Close)
+                    break;
+
+                if (incoming.Kind == RelayFrameKind.Text)
+                {
+                    await HandleRelayTextFrameAsync(incoming.Payload).ConfigureAwait(false);
+                    continue;
+                }
+
+                var plaintext = aead.Open(incoming.Payload);
+                await adapter.EnqueueInboundPlaintextAsync(plaintext, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch
+        {
+            // AEAD or socket error triggers freeze below.
+        }
+        finally
+        {
+            adapter.CompleteInbound();
+        }
+
+        bool shouldFreeze;
+        lock (_gate)
+        {
+            shouldFreeze = _state == AssistProtocolState.ActiveConnected && _resumptionGeneration == generation;
+        }
+        if (shouldFreeze)
+        {
+            await FreezeForResumptionAsync("live_disconnect_or_aead_error").ConfigureAwait(false);
+        }
+    }
+
+    private async Task BurnOfferAndTerminateAsync()
+    {
+        string? sessionId;
+        lock (_gate)
+        {
+            sessionId = _sessionId;
+        }
+
+        await TerminateSessionAsync("offer_burned", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+
+        if (!string.IsNullOrEmpty(sessionId))
+        {
+            _uiSink.OnOfferBurned(sessionId, OfferBurnedUiMessage);
+            try
+            {
+                var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+                var ch = await _apiClient.RequestOfferBurnChallengeAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+                var sig = DeviceSignatureContracts.SignOfferBurn(deviceKey, sessionId, ch.Challenge);
+                await _apiClient.BurnOfferAsync(sessionId, ch.Challenge, sig, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort burn notification; local offer and PRS are already destroyed.
+            }
+        }
+    }
+
+    private async Task TerminateSessionAsync(string reason, bool sendSealedEnd, bool notifyApiDeviceEnd)
+    {
+        ISupportRelayConnection? restConn;
+        ISupportRelayConnection? liveConn;
+        SupportLiveWebSocketAdapter? liveAdapter;
+        SupportAeadChannel? restAeadForBestEffort = null;
+        CancellationTokenSource? epochCts;
+        CancellationTokenSource? lifetimeCts;
+        string? sessionId;
+        string? localSessionId;
+        byte[]? transcriptHash;
+        string? pendingApprovalId;
+        bool wasActiveOrOpen;
+
+        lock (_gate)
+        {
+            if (_state is AssistProtocolState.Off or AssistProtocolState.Ended)
+                return;
+
+            wasActiveOrOpen = true;
+            sessionId = _sessionId;
+            localSessionId = _localSessionId;
+            transcriptHash = _transcriptHash?.ToArray();
+            pendingApprovalId = _pendingApprovalId;
+            _pendingApprovalId = null;
+
+            if (sendSealedEnd &&
+                _restConn is { IsOpen: true } &&
+                _restAead is { IsFailed: false } &&
+                _restPhase is RestWirePhase.ActiveAead or RestWirePhase.AwaitingClientFinishAck)
+            {
+                restAeadForBestEffort = _restAead;
+                _restAead = null; // disposed after best-effort sealed session_end send
+            }
+
+            _state = AssistProtocolState.Ended;
+            _restPhase = RestWirePhase.None;
+            _resumptionGeneration++;
+
+            WipePrsLocked();
+            _inFlightAttempt?.Dispose();
+            _inFlightAttempt = null;
+            _stagedResumption?.Dispose();
+            _stagedResumption = null;
+
+            _currentEpochKeys?.Dispose();
+            _currentEpochKeys = null;
+            _restAead?.Dispose();
+            _restAead = null;
+            _liveAead?.Dispose();
+            _liveAead = null;
+
+            _outboundQueue?.Writer.TryComplete();
+            _outboundQueue = null;
+
+            epochCts = _epochIoCts;
+            _epochIoCts = null;
+            lifetimeCts = _sessionLifetimeCts;
+            _sessionLifetimeCts = null;
+
+            restConn = _restConn;
+            _restConn = null;
+            liveConn = _liveConn;
+            _liveConn = null;
+            liveAdapter = _liveAdapter;
+            _liveAdapter = null;
+
+            _authSessionManager.EndSession(sessionId);
+        }
+
+        if (!wasActiveOrOpen)
+            return;
+
+        if (!string.IsNullOrEmpty(pendingApprovalId))
+        {
+            _nativeApproval.CancelPrompt(pendingApprovalId, reason);
+        }
+
+        // Best-effort sealed session_end (NEVER plaintext HandshakeAbort after ServerFinish).
+        if (restAeadForBestEffort is not null && restConn is not null)
+        {
+            try
+            {
+                var endPayload = AssistControlMessages.SerializeSessionEnd(reason);
+                if (restAeadForBestEffort.CanSeal(endPayload.Length))
+                {
+                    var sealedFrame = restAeadForBestEffort.Seal(endPayload);
+                    await restConn.SendBinaryAsync(sealedFrame, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Best effort.
+            }
+            finally
+            {
+                restAeadForBestEffort.Dispose();
+            }
+        }
+
+        if (epochCts is not null)
+        {
+            try { epochCts.Cancel(); } catch { }
+            epochCts.Dispose();
+        }
+        if (lifetimeCts is not null)
+        {
+            try { lifetimeCts.Cancel(); } catch { }
+            lifetimeCts.Dispose();
+        }
+
+        liveAdapter?.Dispose();
+        if (liveConn is not null)
+            await liveConn.DisposeAsync().ConfigureAwait(false);
+        if (restConn is not null)
+            await restConn.DisposeAsync().ConfigureAwait(false);
+
+        // Finalize local audit chain with K_dev-signed terminal session_end checkpoint.
+        if (!string.IsNullOrEmpty(localSessionId))
+        {
+            try
+            {
+                _auditStore.FinalizeSession(
+                    localSessionId,
+                    _clock.MonotonicNowMs,
+                    _clock.UtcNowUnixMs,
+                    sessionId ?? string.Empty,
+                    transcriptHash,
+                    reason);
+            }
+            catch
+            {
+                // Audit store may already be closed or failed.
+            }
+        }
+
+        // Best-effort K_dev-signed device End to nexus-api (Spec Section 5.1).
+        if (notifyApiDeviceEnd && !string.IsNullOrEmpty(sessionId))
+        {
+            var apiReason = DeviceSignatureContracts.IsValidDeviceEndReason(reason) ? reason : "local_error";
+            try
+            {
+                var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+                var ch = await _apiClient.RequestDeviceEndChallengeAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+                var sig = DeviceSignatureContracts.SignDeviceEnd(deviceKey, sessionId, apiReason, ch.Challenge);
+                await _apiClient.EndSessionByDeviceAsync(sessionId, apiReason, ch.Challenge, sig, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Spec Section 7.1: local customer End is authoritative; API lease expiry backstops delivery failure.
+            }
+        }
+
+        _uiSink.OnSessionStateChanged(AssistProtocolState.Ended, sessionId);
+        _uiSink.OnSessionEnded(sessionId, reason);
+    }
+
+    private void IssueLivenessChallengeLocked(long nowMono, bool isInitialOrPostResume)
+    {
+        var challengeId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        var nonce = AssistControlMessages.Base64UrlEncode(RandomNumberGenerator.GetBytes(16));
+
+        _livenessOutstanding = true;
+        _pendingLivenessChallengeId = challengeId;
+        _pendingLivenessNonce = nonce;
+        _livenessDeadlineMono = isInitialOrPostResume
+            ? checked(nowMono + LivenessProbeIntervalSeconds)
+            : Math.Min(_livenessDeadlineMono, checked(nowMono + LivenessProbeIntervalSeconds));
+        _nextLivenessProbeMono = checked(nowMono + LivenessProbeIntervalSeconds);
+
+        EnqueueOutboundLocked(AssistControlMessages.SerializeLivenessChallenge(_currentEpoch, challengeId, nonce));
+    }
+
+    private void EnqueueOutboundLocked(byte[] plaintextUtf8, bool isRekeySignal = false)
+    {
+        _outboundQueue?.Writer.TryWrite(new OutboundRestRecord(plaintextUtf8, isRekeySignal));
+    }
+
+    private void FailInFlightAttemptLocked(string reason, out bool shouldBurn)
+    {
+        if (_inFlightAttempt is not null)
+        {
+            _completedClientNonces.Add(Convert.ToHexStringLower(_inFlightAttempt.ClientNonce));
+            _inFlightAttempt.Dispose();
+            _inFlightAttempt = null;
+        }
+        AppendAuditBestEffortLocked(AuditEventTypes.HandshakeFailed, reason);
+        shouldBurn = _cpaceAttempts >= MaxCPaceAttempts;
+    }
+
+    private long ComputeCombinedResumptionDeadlineLocked()
+    {
+        var combined = _reconnectDeadlineMono;
+        if (_leaseDeadlineMono > 0)
+            combined = Math.Min(combined, _leaseDeadlineMono);
+        if (_localMaxSessionMono > 0)
+            combined = Math.Min(combined, _localMaxSessionMono);
+        if (_idleDeadlineMono > 0)
+            combined = Math.Min(combined, _idleDeadlineMono);
+        return combined;
+    }
+
+    private long GetTrustedNowSeconds()
+    {
+        lock (_gate)
+            return GetTrustedNowSecondsLocked();
+    }
+
+    private long GetTrustedNowSecondsLocked()
+    {
+        if (_clockAnchor is not null)
+            return _clockAnchor.EstimateServerNow(_clock.MonotonicNowSeconds);
+        return _clock.UtcNowUnixSeconds;
+    }
+
+    private static bool IsSigningKidRevoked(BrandDirectory dir, string? kid)
+    {
+        if (string.IsNullOrEmpty(kid))
+            return false;
+        for (var i = 0; i < dir.RevokedApiKids.Count; i++)
+        {
+            if (string.Equals(dir.RevokedApiKids[i], kid, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private void WipePrsLocked()
+    {
+        if (_prsBytes is not null)
+        {
+            CryptographicOperations.ZeroMemory(_prsBytes);
+            _prsBytes = null;
+        }
+    }
+
+    private void AppendAuditBestEffortLocked(
+        string eventType,
+        string redactedSummary,
+        string routeTemplate = "",
+        string routeClass = AuditRouteClasses.None,
+        ushort resultCode = 0)
+    {
+        if (string.IsNullOrEmpty(_localSessionId))
+            return;
+
+        try
+        {
+            _auditStore.Append(
+                _localSessionId,
+                new AuditEntryInput(
+                    EventType: eventType,
+                    TimestampMonoMs: _clock.MonotonicNowMs,
+                    TimestampUtcMs: _clock.UtcNowUnixMs,
+                    SessionId: _sessionId ?? string.Empty,
+                    TranscriptHash: _transcriptHash?.ToArray(),
+                    RouteTemplate: routeTemplate,
+                    RouteClass: routeClass,
+                    GrantEpoch: 0,
+                    ChangeSeq: 0,
+                    ResultCode: resultCode,
+                    RedactedSummary: redactedSummary));
+        }
+        catch
+        {
+            // Non-checkpoint audit events are best-effort; checkpointed transitions handle errors explicitly.
+        }
+    }
+
+    private void ResetSessionFieldsLocked()
+    {
+        WipePrsLocked();
+        _completedClientNonces.Clear();
+        _seenResumptionNonces.Clear();
+        _inFlightAttempt?.Dispose();
+        _inFlightAttempt = null;
+        _stagedResumption?.Dispose();
+        _stagedResumption = null;
+        _currentEpochKeys?.Dispose();
+        _currentEpochKeys = null;
+        _restAead?.Dispose();
+        _restAead = null;
+        _liveAead?.Dispose();
+        _liveAead = null;
+        _localSessionId = null;
+        _sessionId = null;
+        _appId = null;
+        _brand = null;
+        _locator4 = null;
+        _ridRest = null;
+        _ridLive = null;
+        _relayUrl = null;
+        _hostTicket = null;
+        _clockAnchor = null;
+        _offerDeadlineMono = 0;
+        _offerConsumed = false;
+        _cpaceAttempts = 0;
+        _repCredential = null;
+        _consoleKeySpkiDer = null;
+        _transcriptHash = null;
+        _activeLease = null;
+        _leaseDeadlineMono = 0;
+        _localMaxSessionMono = 0;
+        _initialMaxSessionExpUnix = 0;
+        _sessionStartExpBaseUnix = 0;
+        _idleDeadlineMono = 0;
+        _clientReadyDeadlineMono = 0;
+        _identityPromptDeadlineMono = 0;
+        _pendingApprovalId = null;
+        _currentEpoch = 0;
+        _reconnectDeadlineMono = 0;
+        _resumeReadyDeadlineMono = 0;
+        _uncommittedR1Retries = 0;
+        _livenessOutstanding = false;
+        _pendingLivenessChallengeId = null;
+        _pendingLivenessNonce = null;
+        _livenessDeadlineMono = 0;
+        _nextLivenessProbeMono = 0;
+    }
+
+    private static async Task SendHandshakeAbortBestEffortAsync(ISupportRelayConnection conn, HandshakeAbortCode code)
+    {
+        try
+        {
+            if (conn.IsOpen)
+                await conn.SendBinaryAsync(AssistHandshakeWire.EncodeHandshakeAbort(code), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best effort.
+        }
+    }
+}

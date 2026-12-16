@@ -50,6 +50,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<DesktopCallerAuthority>();
         services.AddSingleton<SupportSessionManager>();
         services.AddSingleton<ISupportSessionState>(sp => sp.GetRequiredService<SupportSessionManager>());
+        services.AddSingleton<Nexus.Service.Assist.Session.SupportHttpDispatcher>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureGates>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureReconciler>();
 
