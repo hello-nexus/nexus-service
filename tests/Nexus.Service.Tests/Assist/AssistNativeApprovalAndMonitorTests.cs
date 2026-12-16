@@ -566,6 +566,41 @@ public sealed class AssistNativeApprovalAndMonitorTests
                 out _));
             Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
         }
+
+        // Part D (N7): Async pipe send fault on extension prompt -> fails closed, refuses approval, unextended.
+        {
+            var clock = new AssistSessionEndToEndTests.FakeAssistClock(monoStartSec: 1000, utcStartSec: 1_790_000_000L);
+            var bridge = new FakeAssistHelperPipeBridge();
+            var ownerPeer = new AssistHelperPeer(OwnerSessionId, OwnerSid, IsVerifiedOwnBinary: true);
+            bridge.RegisterHelper(ownerPeer);
+
+            using var nativeApproval = new PipeNativeApprovalService(bridge, clock);
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+                nativeApprovalOverride: nativeApproval,
+                clockOverride: clock);
+            nativeApproval.AttachCoordinator(env.Coordinator);
+
+            var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+            await WaitUntilAsync(() => bridge.SentPrompts.Count == 1);
+            Assert.True(nativeApproval.TryAcceptPromptDecision(
+                ownerPeer,
+                new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindIdentity, ApprovalId = bridge.SentPrompts[0].Payload.ApprovalId, Allowed = true },
+                out var t));
+            await t!;
+
+            var extReq = env.Coordinator.RequestSessionExtensionApproval();
+            Assert.True(extReq.Succeeded && extReq.Pending);
+            var extApprovalId = bridge.SentPrompts[1].Payload.ApprovalId;
+
+            bridge.TriggerLastPromptSendFault(new System.IO.IOException("broken pipe on extension"));
+            Assert.False(nativeApproval.TryAcceptPromptDecision(
+                ownerPeer,
+                new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extApprovalId, Allowed = true },
+                out _));
+            Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
+        }
     }
 
     [Fact]
@@ -615,13 +650,40 @@ public sealed class AssistNativeApprovalAndMonitorTests
             new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extId2, Allowed = true },
             out _));
 
-        // 3. Timeout on extension prompt sends cancelPrompt over pipe and refuses late approval.
-        clock.AdvanceSeconds(61);
-        await env.Coordinator.CheckDeadlinesOnceAsync();
-        Assert.False(nativeApproval.TryAcceptPromptDecision(
-            ownerPeer,
-            new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extId2, Allowed = true },
-            out _));
+        // 3. Fresh extension prompt (N4): advance clock past 60s expiry BEFORE coordinator deadline check;
+        //    PipeNativeApprovalService must refuse late decision AND emit prompt_timeout cancel over the pipe.
+        {
+            var clock3 = new AssistSessionEndToEndTests.FakeAssistClock(monoStartSec: 2000, utcStartSec: 1_790_000_000L);
+            var bridge3 = new FakeAssistHelperPipeBridge();
+            bridge3.RegisterHelper(ownerPeer);
+
+            using var nativeApproval3 = new PipeNativeApprovalService(bridge3, clock3);
+            await using var env3 = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+                nativeApprovalOverride: nativeApproval3,
+                clockOverride: clock3);
+            nativeApproval3.AttachCoordinator(env3.Coordinator);
+
+            var offer3 = await env3.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            var console3 = env3.CreateConsole(offer3.Code!.SessionId, offer3.Code.Locator4);
+            await console3.CompleteInitialHandshakeAsync(ExtractPrs(offer3.Code.DisplayCode));
+            await WaitUntilAsync(() => bridge3.SentPrompts.Count == 1);
+            Assert.True(nativeApproval3.TryAcceptPromptDecision(
+                ownerPeer,
+                new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindIdentity, ApprovalId = bridge3.SentPrompts[0].Payload.ApprovalId, Allowed = true },
+                out var t3));
+            await t3!;
+
+            var extReq3 = env3.Coordinator.RequestSessionExtensionApproval();
+            Assert.True(extReq3.Succeeded && extReq3.Pending);
+            var extId3 = bridge3.SentPrompts[1].Payload.ApprovalId;
+            clock3.AdvanceSeconds(61);
+            Assert.False(nativeApproval3.TryAcceptPromptDecision(
+                ownerPeer,
+                new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extId3, Allowed = true },
+                out _));
+            Assert.Contains(bridge3.SentCancels, c => c.Payload.ApprovalId == extId3 && c.Payload.Reason == "prompt_timeout");
+            Assert.False(env3.Coordinator.GetHostStatusSnapshot().Extended);
+        }
     }
 
     [Fact]
@@ -733,12 +795,24 @@ public sealed class AssistNativeApprovalAndMonitorTests
     }
 
     [Fact]
+    public async Task SubmitIdentityDecision_NullOrEmptyApprovalId_ReturnsFalseWithoutThrowing()
+    {
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+        var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+
+        Assert.False(await env.Coordinator.SubmitIdentityDecisionAsync(null!, allowed: true));
+        Assert.False(await env.Coordinator.SubmitIdentityDecisionAsync("", allowed: true));
+        Assert.Equal(AssistProtocolState.AwaitingIdentityApproval, env.Coordinator.State);
+    }
+
+    [Fact]
     public void NonWindowsDi_FailClosedStubs_BehaveFailClosed()
     {
-        // Fail-closed stubs exist and behave fail-closed.
         Assert.False(FailClosedNativeApprovalService.Instance.ShowExtensionPrompt(
             new NativeExtensionPromptRequest("a", "s", "b", "r", "id", 30, 1000, 60)));
-        Assert.Same(NullSessionEnvironmentMonitor.Instance, NullSessionEnvironmentMonitor.Instance);
     }
 
     private static string ExtractPrs(string displayCode)
