@@ -7,17 +7,24 @@ using Nexus.Service.Persistence;
 namespace Nexus.Service.Assist.Identity;
 
 /// <summary>
-/// Protected-store device identity key store for macOS/Linux (and isolated test roots)
-/// (Spec Section 6.2). Stores a single per-install P-256 key in the protected data root
-/// with owner-only file permissions (0600 on Unix) and never exposes private key bytes.
+/// File-based device identity key store for DevTools builds and unit tests only.
+/// Never used in production customer builds (remote assistance is Windows-only per PLAN section 10).
+/// Always reports <see cref="IDeviceIdentityKey.IsExportable"/> as <c>true</c>.
 /// </summary>
+#if DEV_TOOLS
 public sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
+#else
+internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
+#endif
 {
     public const string KeyFileName = "device-identity.key";
+    public const string FileProviderName = "ProtectedFile (DevTools/Test)";
 
     private readonly object _gate = new();
     private readonly string _keyFilePath;
     private ProtectedDeviceIdentityKey? _cached;
+    private DeviceKeyCapabilityStatus? _lastStatus;
+    private bool _disposed;
 
     public string KeyFilePath => _keyFilePath;
 
@@ -33,17 +40,18 @@ public sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyProv
     {
         lock (_gate)
         {
-            if (_cached is not null && !_cached.IsDisposed)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (_cached is not null)
                 return _cached;
 
             var dir = Path.GetDirectoryName(_keyFilePath)!;
-            System.IO.Directory.CreateDirectory(dir);
-            NexusDataPaths.CreateRestrictedDirectory(dir);
-            RestrictDirectoryUnix(dir);
+            EnsureOwnerOnlyDirectory(dir);
 
             ECDsa ecdsa;
             if (File.Exists(_keyFilePath))
             {
+                EnforceOwnerOnlyFile(_keyFilePath);
                 var pkcs8 = File.ReadAllBytes(_keyFilePath);
                 try
                 {
@@ -75,9 +83,7 @@ public sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyProv
                 {
                     var tmpPath = AtomicJsonFile.TempPathFor(_keyFilePath);
                     NexusDataPaths.CreateRestricted(tmpPath);
-                    CreateRestrictedUnixFile(tmpPath);
-                    AtomicJsonFile.Write(_keyFilePath, pkcs8, keepBackup: false, flushToDisk: true);
-                    RestrictFileUnix(_keyFilePath);
+                    AtomicJsonFile.Write(_keyFilePath, pkcs8, keepBackup: false, flushToDisk: true, restrictToOwner: true);
                 }
                 catch
                 {
@@ -90,60 +96,97 @@ public sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyProv
                 }
             }
 
-            _cached = new ProtectedDeviceIdentityKey(ecdsa);
+            try
+            {
+                _cached = new ProtectedDeviceIdentityKey(ecdsa);
+            }
+            catch
+            {
+                ecdsa.Dispose();
+                throw;
+            }
+
+            _lastStatus = new DeviceKeyCapabilityStatus(
+                DeviceKeyCapabilityState.Available,
+                DeviceKeyStorageBackend.ProtectedFile,
+                FileProviderName,
+                IsHardwareBacked: false,
+                IsExportable: true,
+                Reason: null);
             return _cached;
         }
     }
 
-    private static void RestrictDirectoryUnix(string dirPath)
+    public bool TryGetOrCreateKey(out IDeviceIdentityKey? key, out DeviceKeyCapabilityStatus status)
     {
-        if (OperatingSystem.IsWindows())
-            return;
-
         try
         {
-            File.SetUnixFileMode(
-                dirPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            key = GetOrCreateKey();
+            status = _lastStatus!;
+            return true;
         }
-        catch
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
         {
-            // Best-effort on filesystems without POSIX mode support.
-        }
-    }
-
-    private static void CreateRestrictedUnixFile(string filePath)
-    {
-        if (OperatingSystem.IsWindows())
-            return;
-
-        try
-        {
-            if (!File.Exists(filePath))
+            key = null;
+            status = new DeviceKeyCapabilityStatus(
+                DeviceKeyCapabilityState.UnavailableKeyStoreError,
+                Backend: null,
+                ProviderName: null,
+                IsHardwareBacked: false,
+                IsExportable: true,
+                Reason: ex.Message);
+            lock (_gate)
             {
-                using var _ = File.Create(filePath);
+                _lastStatus = status;
             }
-            File.SetUnixFileMode(filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-        catch
-        {
-            // Best-effort on filesystems without POSIX mode support.
+            return false;
         }
     }
 
-    private static void RestrictFileUnix(string filePath)
+    public DeviceKeyCapabilityStatus GetCapabilityStatus()
+    {
+        lock (_gate)
+        {
+            if (_lastStatus is not null)
+                return _lastStatus;
+        }
+
+        TryGetOrCreateKey(out _, out var status);
+        return status;
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            _cached?.DisposeOwned();
+            _cached = null;
+        }
+    }
+
+    private static void EnsureOwnerOnlyDirectory(string dirPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            System.IO.Directory.CreateDirectory(dirPath);
+            NexusDataPaths.CreateRestrictedDirectory(dirPath);
+            return;
+        }
+
+        const UnixFileMode dirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        System.IO.Directory.CreateDirectory(dirPath, dirMode);
+        File.SetUnixFileMode(dirPath, dirMode);
+    }
+
+    private static void EnforceOwnerOnlyFile(string filePath)
     {
         if (OperatingSystem.IsWindows())
             return;
 
-        try
-        {
-            File.SetUnixFileMode(filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-        catch
-        {
-            // Best-effort on filesystems without POSIX mode support.
-        }
+        File.SetUnixFileMode(filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     private sealed class ProtectedDeviceIdentityKey : IDeviceIdentityKey
@@ -154,13 +197,13 @@ public sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyProv
         private readonly byte[] _fingerprint;
         private bool _disposed;
 
-        public bool IsDisposed => _disposed;
         public ReadOnlyMemory<byte> PublicKeySpkiDer => _spkiDer;
         public ReadOnlyMemory<byte> Fingerprint => _fingerprint;
         public string FingerprintHex { get; }
         public DeviceKeyStorageBackend StorageBackend => DeviceKeyStorageBackend.ProtectedFile;
+        public string ProviderName => FileProviderName;
         public bool IsHardwareBacked => false;
-        public bool IsExportable => false;
+        public bool IsExportable => true;
 
         public ProtectedDeviceIdentityKey(ECDsa ecdsa)
         {
@@ -201,7 +244,7 @@ public sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyProv
             }
         }
 
-        public void Dispose()
+        internal void DisposeOwned()
         {
             lock (_signGate)
             {

@@ -43,8 +43,8 @@ public static class DeviceSignatureContracts
         ReadOnlySpan<byte> deviceKeyFp,
         ReadOnlySpan<byte> activateChallenge)
     {
-        if (string.IsNullOrEmpty(sessionId))
-            throw new ArgumentException("sessionId must not be empty.", nameof(sessionId));
+        if (!StrictJsonReader.IsCanonicalUuid(sessionId))
+            throw new ArgumentException("sessionId must be a canonical lowercase UUID.", nameof(sessionId));
         AssistWireEncoding.ValidateLength(deviceKeyFp, FingerprintLength, nameof(deviceKeyFp));
         AssistWireEncoding.ValidateLength(activateChallenge, ChallengeLength, nameof(activateChallenge));
 
@@ -89,8 +89,8 @@ public static class DeviceSignatureContracts
         string endReason,
         ReadOnlySpan<byte> endChallenge)
     {
-        if (string.IsNullOrEmpty(sessionId))
-            throw new ArgumentException("sessionId must not be empty.", nameof(sessionId));
+        if (!StrictJsonReader.IsCanonicalUuid(sessionId))
+            throw new ArgumentException("sessionId must be a canonical lowercase UUID.", nameof(sessionId));
         if (!IsValidDeviceEndReason(endReason))
             throw new ArgumentException($"Unsupported device end_reason '{endReason}'.", nameof(endReason));
         AssistWireEncoding.ValidateLength(deviceKeyFp, FingerprintLength, nameof(deviceKeyFp));
@@ -154,8 +154,8 @@ public static class DeviceSignatureContracts
             throw new ArgumentException("appId must not be empty.", nameof(appId));
         if (string.IsNullOrEmpty(serviceVersion))
             throw new ArgumentException("serviceVersion must not be empty.", nameof(serviceVersion));
-        if (string.IsNullOrEmpty(webCommit))
-            throw new ArgumentException("webCommit must not be empty.", nameof(webCommit));
+        if (!StrictJsonReader.IsLowercaseHex(webCommit, 40))
+            throw new ArgumentException("webCommit must be a 40-character lowercase hex SHA-1 commit.", nameof(webCommit));
 
         var domain = AssistWireEncoding.EncodeAsciiNoNul(AssistDomainSeparators.OfferRegistration, nameof(AssistDomainSeparators.OfferRegistration));
         var brandBytes = AssistWireEncoding.EncodeUtf8NoNul(brandId, nameof(brandId));
@@ -210,8 +210,8 @@ public static class DeviceSignatureContracts
         string rid,
         ReadOnlySpan<byte> relayNonce)
     {
-        if (string.IsNullOrEmpty(sessionId))
-            throw new ArgumentException("sessionId must not be empty.", nameof(sessionId));
+        if (!StrictJsonReader.IsCanonicalUuid(sessionId))
+            throw new ArgumentException("sessionId must be a canonical lowercase UUID.", nameof(sessionId));
         if (string.IsNullOrEmpty(rid))
             throw new ArgumentException("rid must not be empty.", nameof(rid));
         AssistWireEncoding.ValidateLength(relayNonce, RelayNonceLength, nameof(relayNonce));

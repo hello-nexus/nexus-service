@@ -30,6 +30,7 @@ public static class WindowsDirectorySecurity
         "cache",
         "updates",
         "wwwroot-dev",
+        "assist",
     };
 
     /// <summary>
@@ -55,6 +56,7 @@ public static class WindowsDirectorySecurity
     {
         "app-data",
         "wwwroot-dev",
+        "assist",
     };
 
     /// <summary>

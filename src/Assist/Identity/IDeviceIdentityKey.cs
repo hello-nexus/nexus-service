@@ -10,11 +10,31 @@ public enum DeviceKeyStorageBackend
     Ephemeral = 4,
 }
 
+public enum DeviceKeyCapabilityState
+{
+    Available = 1,
+    UnavailableUnsupportedPlatform = 2,
+    UnavailableKeyStoreError = 3,
+    UnavailableSecurityCheckFailed = 4,
+}
+
+public sealed record DeviceKeyCapabilityStatus(
+    DeviceKeyCapabilityState State,
+    DeviceKeyStorageBackend? Backend,
+    string? ProviderName,
+    bool IsHardwareBacked,
+    bool IsExportable,
+    string? Reason)
+{
+    public bool IsAvailable => State == DeviceKeyCapabilityState.Available;
+}
+
 /// <summary>
-/// Per-install non-exportable ECDSA P-256 device identity key (K_dev, Spec Section 6.2).
+/// Per-install ECDSA P-256 device identity key (K_dev, Spec Section 6.2).
+/// Lifetime is owned by the <see cref="IDeviceIdentityKeyProvider"/>; callers must not dispose it.
 /// Never exposes private key material or export methods.
 /// </summary>
-public interface IDeviceIdentityKey : IDisposable
+public interface IDeviceIdentityKey
 {
     /// <summary>Canonical 91-byte DER SubjectPublicKeyInfo for NIST P-256.</summary>
     ReadOnlyMemory<byte> PublicKeySpkiDer { get; }
@@ -26,6 +46,9 @@ public interface IDeviceIdentityKey : IDisposable
     string FingerprintHex { get; }
 
     DeviceKeyStorageBackend StorageBackend { get; }
+
+    /// <summary>Human-readable storage provider name (e.g. Microsoft Platform Crypto Provider vs Microsoft Software Key Storage Provider).</summary>
+    string ProviderName { get; }
 
     bool IsHardwareBacked { get; }
 
@@ -42,10 +65,21 @@ public interface IDeviceIdentityKey : IDisposable
     bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
 }
 
-public interface IDeviceIdentityKeyProvider
+public interface IDeviceIdentityKeyProvider : IDisposable
 {
     /// <summary>
     /// Returns the existing per-install device identity key, or creates and persists one on first use.
+    /// Fails closed if no compliant key store is available or a security check fails.
     /// </summary>
     IDeviceIdentityKey GetOrCreateKey();
+
+    /// <summary>
+    /// Attempts to open or create the device identity key and reports the capability state and chosen provider.
+    /// </summary>
+    bool TryGetOrCreateKey(out IDeviceIdentityKey? key, out DeviceKeyCapabilityStatus status);
+
+    /// <summary>
+    /// Returns the current capability status (provider, hardware backing, or unavailability reason).
+    /// </summary>
+    DeviceKeyCapabilityStatus GetCapabilityStatus();
 }
