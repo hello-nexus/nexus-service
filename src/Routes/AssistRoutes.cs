@@ -666,7 +666,28 @@ public static class AssistRoutes
             }
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).LocalhostOnly();
+
+        // Co-browse: the customer's page posts opaque recorder chunks, forwarded to the rep as cb frames.
+        app.MapPost("/assist/cobrowse", async (
+            HttpContext ctx,
+            IBrandDirectoryService directory,
+            AssistViewingState viewing,
+            CancellationToken ct) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+                return denied;
+            if (ctx.Request.ContentLength is > MaxCobrowseChunkBytes)
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            using var reader = new System.IO.StreamReader(ctx.Request.Body, System.Text.Encoding.UTF8);
+            var chunk = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+            if (chunk.Length == 0 || chunk.Length > MaxCobrowseChunkBytes)
+                return Results.BadRequest();
+            viewing.SendCobrowse(chunk);
+            return Results.NoContent();
+        }).LocalhostOnly();
     }
+
+    private const int MaxCobrowseChunkBytes = 120_000;
 
     /// <summary>
     /// Enforces both provisioning (non-empty pinned K_dir) and OS-verified interactive desktop caller

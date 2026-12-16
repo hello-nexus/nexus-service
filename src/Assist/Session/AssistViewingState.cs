@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 
@@ -169,6 +170,20 @@ public sealed class AssistViewingState
             _lastRepFrameSeq = 0;
         }
         Volatile.Write(ref _ping, null);
+    }
+
+    /// <summary>Forwards one opaque co-browse chunk from the customer's page to the rep as a cb frame.</summary>
+    public void SendCobrowse(string chunk)
+    {
+        var buffer = new ArrayBufferWriter<byte>(chunk.Length + 32);
+        using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            w.WriteStartObject();
+            w.WriteString("t", "cb");
+            w.WriteString("d", chunk);
+            w.WriteEndObject();
+        }
+        Send(buffer.WrittenSpan.ToArray());
     }
 
     private void Send(byte[]? frame)

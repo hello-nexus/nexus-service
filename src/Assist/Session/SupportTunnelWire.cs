@@ -241,7 +241,7 @@ public static class SupportUiWire
                 return false;
             }
             var type = tEl.GetString();
-            if (type is not ("ui_nav" or "ui_state" or "ping" or "lighting"))
+            if (type is not ("ui_nav" or "ui_state" or "ping" or "lighting" or "cb_in"))
                 return false;
             long seq = root.TryGetProperty("seq", out var sEl) && sEl.TryGetInt64(out var s) ? s : 0;
             switch (type)
@@ -261,6 +261,11 @@ public static class SupportUiWire
                         else if (vEl.ValueKind != JsonValueKind.Null) return false;
                     }
                     frame = new SupportUiFrame(type, seq, Key: kEl.GetString(), Value: value);
+                    return true;
+                case "cb_in":
+                    if (!root.TryGetProperty("d", out var cbEl) || cbEl.ValueKind != JsonValueKind.String)
+                        return false;
+                    frame = new SupportUiFrame(type, seq, Value: cbEl.GetString());
                     return true;
                 case "ping":
                     if (!root.TryGetProperty("target", out var tgEl) || tgEl.ValueKind != JsonValueKind.String

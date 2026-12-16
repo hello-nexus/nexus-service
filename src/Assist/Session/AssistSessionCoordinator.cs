@@ -380,11 +380,31 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         });
     }
 
+    /// <summary>Local multiplex topic the customer's page subscribes to for the rep's replayed input.</summary>
+    internal const string CobrowseInputTopic = "assist/cobrowse";
+
     private void HandleUiFrame(SupportUiFrame f)
     {
         var viewing = _viewing;
         if (viewing is null)
             return;
+        if (f.Type == "cb_in")
+        {
+            if (f.Value is { Length: > 0 and <= AssistViewingState.MaxValueChars } input && _multiplexHub is { } hub
+                && hub.TopicHasSubscribers(CobrowseInputTopic))
+            {
+                var buffer = new System.Buffers.ArrayBufferWriter<byte>(input.Length + 48);
+                using (var w = new System.Text.Json.Utf8JsonWriter(buffer, new System.Text.Json.JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+                {
+                    w.WriteStartObject();
+                    w.WriteString("t", CobrowseInputTopic);
+                    w.WriteString("d", input);
+                    w.WriteEndObject();
+                }
+                _ = hub.BroadcastTopicAsync(CobrowseInputTopic, buffer.WrittenSpan.ToArray());
+            }
+            return;
+        }
         var sentCustomerPage = f.Seq > 0 && viewing.NoteRepFrame(f.Seq);
         switch (f.Type)
         {

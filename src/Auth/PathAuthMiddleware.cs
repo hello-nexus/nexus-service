@@ -157,6 +157,15 @@ internal static class PathAuthMiddleware
                 return;
             }
 
+            // Co-browse: the customer's page marks requests it issues while replaying rep input;
+            // those obey the remote-assist denylist like a tunneled rep request.
+            if (ctx.Request.Headers.ContainsKey("X-Nexus-Assist-Rep")
+                && RemoteAssistDenylist.IsRouteDenied((ctx.GetEndpoint() as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText))
+            {
+                await AuthErrorResponse.WriteAsync(ctx, StatusCodes.Status403Forbidden, "SupportForbidden", "This route is not permitted in a support session.");
+                return;
+            }
+
             var path = ctx.Request.Path.Value ?? string.Empty;
 
             // Localhost-only routes (service control: stop, startup-mode,
