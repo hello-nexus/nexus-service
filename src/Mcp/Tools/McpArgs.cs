@@ -74,6 +74,33 @@ internal static class McpArgs
             ? NotNumber(name, v)
             : null;
 
+    /// <summary>
+    /// Reads the one typed field (on, number or option) a setting takes. Another field, two fields, none, the old 'value' or a
+    /// null are refused naming the field to use; the kind inside the field is checked by the caller.
+    /// </summary>
+    public static string? PickTypedField(string subject, string field, string hint, JsonElement? args, out JsonElement raw)
+    {
+        raw = default;
+        var found = false;
+        foreach (var name in new[] { "on", "number", "option", "value" })
+        {
+            if (args is { ValueKind: JsonValueKind.Object } given && given.TryGetProperty(name, out var el))
+            {
+                if (name != field || found)
+                {
+                    return $"{subject} is {hint} Send only '{field}'.";
+                }
+                if (el.ValueKind == JsonValueKind.Null)
+                {
+                    return $"{subject} is {hint}";
+                }
+                found = true;
+                raw = el;
+            }
+        }
+        return found ? null : $"{subject} is {hint}";
+    }
+
     public static bool TryGetArray(JsonElement? args, string name, out JsonElement array)
     {
         if (args is { } a && a.ValueKind == JsonValueKind.Object

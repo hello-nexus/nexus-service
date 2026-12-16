@@ -135,7 +135,6 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
     /// </summary>
     private static string? PickField(SettingEntry entry, JsonElement? args, out JsonElement raw)
     {
-        raw = default;
         var (field, hint) = entry.Type switch
         {
             SettingType.Bool => ("on", "an on/off setting: send it as on: true or false."),
@@ -143,24 +142,7 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
             SettingType.Choice => ("option", $"a choice setting: send it as option, one of: {string.Join(", ", entry.Choices!)}."),
             _ => ("option", $"a text setting: send it as option, text of at most {MaxTextChars} characters."),
         };
-        var found = false;
-        foreach (var name in new[] { "on", "number", "option", "value" })
-        {
-            if (args is { ValueKind: JsonValueKind.Object } given && given.TryGetProperty(name, out var el))
-            {
-                if (name != field || found)
-                {
-                    return $"{entry.Key} is {hint} Send only '{field}'.";
-                }
-                if (el.ValueKind == JsonValueKind.Null)
-                {
-                    return $"{entry.Key} is {hint}";
-                }
-                found = true;
-                raw = el;
-            }
-        }
-        return found ? null : $"{entry.Key} is {hint}";
+        return McpArgs.PickTypedField(entry.Key, field, hint, args, out raw);
     }
 
     private static string? TryParse(SettingEntry entry, JsonElement raw, out object? value)

@@ -366,7 +366,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
                 writer.WriteString("title", tool.Title);
                 writer.WriteString("description", wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.DescriptionFor(tool) : tool.Description);
                 writer.WritePropertyName("inputSchema");
-                writer.WriteRawValue(tool.InputSchemaJson);
+                writer.WriteRawValue(wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.SchemaFor(tool) : tool.InputSchemaJson);
                 writer.WritePropertyName("annotations");
                 writer.WriteStartObject();
                 writer.WriteBoolean("readOnlyHint", tool.ReadOnly);
@@ -416,7 +416,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         McpToolExecutionResult result;
         try
         {
-            result = await _registry.CallAsync(tool, args, ct).ConfigureAwait(false);
+            result = await _registry.CallAsync(tool, args, ct, wingmanScope).ConfigureAwait(false);
         }
         catch (McpToolExecutionException ex)
         {

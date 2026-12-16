@@ -1,7 +1,9 @@
 using System;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Mcp;
 
 namespace Nexus.Service.Wingman;
@@ -69,6 +71,18 @@ public interface IWingmanOnlyTool : IMcpTool
 {
     /// <summary>Whether an HTTP caller presenting <paramref name="jobToken"/> may see and call the tool.</summary>
     bool AcceptsToken(string? jobToken);
+}
+
+/// <summary>
+/// A tool that external MCP clients keep calling with its original arguments, while Wingman is advertised and runs a
+/// stricter single-typed shape. The registry runs <see cref="ExecuteForWingmanAsync"/> only for a Wingman caller.
+/// </summary>
+public interface IWingmanSchemaTool : IMcpTool
+{
+    /// <summary>The input schema advertised on Wingman's own scope and to its providers.</summary>
+    string WingmanInputSchemaJson { get; }
+
+    Task<McpToolExecutionResult> ExecuteForWingmanAsync(JsonElement? args, CancellationToken ct);
 }
 
 /// <summary>Marks an MCP tool that exists only for a provider with authoring support, and only on the Wingman scope.</summary>

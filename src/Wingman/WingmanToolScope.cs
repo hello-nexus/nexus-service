@@ -63,8 +63,8 @@ public static class WingmanToolScope
         ["calibrate_fans"] = "Starts a background pass that learns each fan's RPM range, for every fan or one channel. Errors if one is running; read get_cooling_state after.",
         ["set_static_color"] = "Fills every synced RGB device with one flat color (e.g. red, #ff8800). For a named animated look use apply_lighting_scenario; for app- or game-specific lighting use create_app_lighting_preset.",
         ["set_brightness"] = "Sets the master brightness cap for every synced RGB device, in percent, and whether master scales device brightness (masterScalesDevices). For one device (keyboard, mouse, monitor) use set_device_setting.",
-        ["list_device_settings"] = "Settings Nexus itself can change on each connected device (keyboard brightness and effect, per-device brightness, monitor brightness): id, field, range or options, current value. Call before set_device_setting. Not held in a vendor app.",
-        ["set_device_setting"] = "Sets one device setting by device id and field from list_device_settings, e.g. keyboard brightness 20. Value is a number, true/false or a listed option.",
+        ["list_device_settings"] = "Settings Nexus itself can change on each connected device (keyboard brightness and effect, per-device and monitor brightness): id, field, type (bool=on, int=number, enum=option), range or options, value. Call before set_device_setting.",
+        ["set_device_setting"] = "Sets one device setting by device id and field from list_device_settings, e.g. keyboard brightness 20. Send one of on (bool), number (int) or option (enum), per the field's type.",
         ["get_app_palette"] = "Dominant colors of a game's or app's icon (game: gameKey, or process: name from get_top_apps) plus 2 to 3 gradient looks. Use for lighting tied to an app or game; offer the looks as choices, then create_app_lighting_preset.",
         ["create_app_lighting_preset"] = "The way to do lighting for one game or app: on while it has focus, reverts after. Never change the global look for such requests. app: gameKey or process name; effect and params from a get_app_palette look. Errors if the app is bound or presets are full.",
         ["stop_lighting"] = "Stops every lighting effect and turns the LEDs off.",
@@ -91,6 +91,10 @@ public static class WingmanToolScope
     /// <summary>What a model is told this tool does.</summary>
     public static string DescriptionFor(IMcpTool tool) =>
         ShortDescriptions.TryGetValue(tool.Name, out var text) ? text : tool.Description;
+
+    /// <summary>The input schema a model is told for this tool: the Wingman shape when the tool has one.</summary>
+    public static string SchemaFor(IMcpTool tool) =>
+        tool is IWingmanSchemaTool scoped ? scoped.WingmanInputSchemaJson : tool.InputSchemaJson;
 
     /// <summary>The registry's tools that Wingman advertises, in registry order (a stable order keeps the
     /// provider's prompt prefix cacheable).</summary>

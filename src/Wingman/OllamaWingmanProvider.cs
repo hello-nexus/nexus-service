@@ -202,7 +202,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         }
         try
         {
-            var result = await registry.CallAsync(tool, call.Function.Arguments, ct).ConfigureAwait(false);
+            var result = await registry.CallAsync(tool, call.Function.Arguments, ct, wingman: true).ConfigureAwait(false);
             return (WingmanToolResult.Compact(tool, result), !result.IsError);
         }
         catch (McpToolExecutionException ex)
@@ -216,7 +216,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         var defs = new List<OllamaToolDef>();
         foreach (var tool in advertised)
         {
-            using var doc = JsonDocument.Parse(tool.InputSchemaJson);
+            using var doc = JsonDocument.Parse(WingmanToolScope.SchemaFor(tool));
             defs.Add(new OllamaToolDef
             {
                 Type = "function",

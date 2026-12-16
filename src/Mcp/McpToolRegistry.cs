@@ -34,7 +34,7 @@ public sealed class McpToolRegistry
 
     public bool TryGetTool(string name, out IMcpTool tool) => _byName.TryGetValue(name, out tool!);
 
-    public async Task<McpToolExecutionResult> CallAsync(IMcpTool tool, JsonElement? args, CancellationToken ct)
+    public async Task<McpToolExecutionResult> CallAsync(IMcpTool tool, JsonElement? args, CancellationToken ct, bool wingman = false)
     {
         var settings = _store.Load().AiIntegration;
         if (!tool.IsAllowed(settings))
@@ -51,7 +51,9 @@ public sealed class McpToolRegistry
         McpToolExecutionResult result;
         try
         {
-            result = await tool.ExecuteAsync(args, ct).ConfigureAwait(false);
+            result = await (wingman && tool is Nexus.Service.Wingman.IWingmanSchemaTool scoped
+                ? scoped.ExecuteForWingmanAsync(args, ct)
+                : tool.ExecuteAsync(args, ct)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

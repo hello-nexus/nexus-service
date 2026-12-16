@@ -108,6 +108,120 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         Assert.Equal(0, doc.RootElement.GetProperty("devices").GetArrayLength());
     }
 
+    private const string ExternalSetSchema =
+        "{\"type\":\"object\",\"properties\":{" +
+        "\"device\":{\"type\":\"string\",\"description\":\"Device id from list_device_settings.\"}," +
+        "\"field\":{\"type\":\"string\",\"description\":\"Field name from list_device_settings, e.g. brightness.\"}," +
+        "\"value\":{\"type\":[\"number\",\"string\",\"boolean\"]}" +
+        "},\"required\":[\"device\",\"field\",\"value\"],\"additionalProperties\":false}";
+
+    [Fact]
+    public void The_external_schema_and_description_are_pinned_and_wingman_gets_its_own_schema()
+    {
+        var tool = NewSet(new FakeAdapter());
+
+        Assert.Equal(ExternalSetSchema, tool.InputSchemaJson);
+        Assert.Contains("Value is a number, true/false, or one of the listed options.", tool.Description);
+        Assert.Equal(ExternalSetSchema, Nexus.Service.Wingman.WingmanToolScope.SchemaFor(new StubExternalTool()));
+
+        using var schema = JsonDocument.Parse(Nexus.Service.Wingman.WingmanToolScope.SchemaFor(tool));
+        var props = schema.RootElement.GetProperty("properties");
+        Assert.Equal("boolean", props.GetProperty("on").GetProperty("type").GetString());
+        Assert.Equal("integer", props.GetProperty("number").GetProperty("type").GetString());
+        Assert.Equal("string", props.GetProperty("option").GetProperty("type").GetString());
+        Assert.False(props.TryGetProperty("value", out _));
+        Assert.Equal(new[] { "device", "field" }, schema.RootElement.GetProperty("required").EnumerateArray().Select(r => r.GetString()).ToArray());
+    }
+
+    private sealed class StubExternalTool : IMcpTool
+    {
+        public string Name => "stub";
+        public string Title => "stub";
+        public string Description => "stub";
+        public McpCapability Capability => McpCapability.Lighting;
+        public bool ReadOnly => true;
+        public string InputSchemaJson => ExternalSetSchema;
+        public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct) => Task.FromResult(McpToolExecutionResult.Ok("{}"));
+    }
+
+    [Fact]
+    public async Task The_registry_runs_the_value_shape_for_an_external_caller_and_the_typed_shape_for_wingman()
+    {
+        var adapter = new FakeAdapter();
+        var tool = NewSet(adapter);
+        var registry = new McpToolRegistry(new IMcpTool[] { tool }, NewStore(), new LoggingMcpAuditSink());
+
+        var external = await registry.CallAsync(tool, Args(new { device = "dev-1", field = "brightness", value = 25 }), CancellationToken.None);
+        var externalTyped = await registry.CallAsync(tool, Args(new { device = "dev-1", field = "brightness", number = 26 }), CancellationToken.None);
+        var wingman = await registry.CallAsync(tool, Args(new { device = "dev-1", field = "brightness", number = 27 }), CancellationToken.None, wingman: true);
+        var wingmanValue = await registry.CallAsync(tool, Args(new { device = "dev-1", field = "brightness", value = 28 }), CancellationToken.None, wingman: true);
+
+        Assert.False(external.IsError, external.Text);
+        Assert.True(externalTyped.IsError);
+        Assert.False(wingman.IsError, wingman.Text);
+        Assert.True(wingmanValue.IsError);
+        Assert.Equal(new[] { "25", "27" }, adapter.Applied.Select(a => a.Value).ToArray());
+    }
+
+    [Theory]
+    [InlineData("brightness", "{\"number\":25}", "25")]
+    [InlineData("sleep", "{\"on\":true}", "true")]
+    [InlineData("mode", "{\"option\":\"wave\"}", "Wave")]
+    public async Task Wingman_shape_writes_the_matching_field(string field, string json, string written)
+    {
+        var adapter = new FakeAdapter();
+
+        var result = await NewSet(adapter).ExecuteForWingmanAsync(Merge(field, json), CancellationToken.None);
+
+        Assert.False(result.IsError, result.Text);
+        Assert.Equal(("dev-1", field, written), Assert.Single(adapter.Applied));
+    }
+
+    private static JsonElement Merge(string field, string json)
+    {
+        var d = new Dictionary<string, JsonElement> { ["device"] = Args("dev-1"), ["field"] = Args(field) };
+        foreach (var p in JsonDocument.Parse(json).RootElement.EnumerateObject())
+        {
+            d[p.Name] = p.Value.Clone();
+        }
+        return Args(d);
+    }
+
+    [Theory]
+    [InlineData("brightness", "{\"value\":25}", "send it as number")]
+    [InlineData("brightness", "{\"on\":true}", "send it as number")]
+    [InlineData("brightness", "{\"number\":25,\"option\":\"x\"}", "Send only 'number'")]
+    [InlineData("brightness", "{\"number\":null}", "send it as number")]
+    [InlineData("brightness", "{}", "send it as number")]
+    [InlineData("brightness", "{\"number\":\"25\"}", "brightness takes a JSON number, not the text \"25\"")]
+    [InlineData("sleep", "{\"on\":\"false\"}", "sleep takes a JSON boolean (true or false), not the text \"false\"")]
+    [InlineData("sleep", "{\"number\":0}", "send it as on: true or false")]
+    [InlineData("sleep", "{\"on\":0}", "sleep takes a JSON boolean (true or false), not the number 0")]
+    [InlineData("mode", "{\"option\":5}", "mode takes an option string, not the number 5")]
+    [InlineData("mode", "{\"on\":true}", "send it as option")]
+    public async Task Wingman_shape_refuses_a_wrong_field_kind_null_or_old_value_with_no_write(string field, string json, string message)
+    {
+        var adapter = new FakeAdapter();
+
+        var result = await NewSet(adapter).ExecuteForWingmanAsync(Merge(field, json), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains(message, result.Text);
+        Assert.Empty(adapter.Applied);
+    }
+
+    [Fact]
+    public async Task Wingman_unknown_field_echo_is_capped_and_clean()
+    {
+        var result = await NewSet(new FakeAdapter()).ExecuteForWingmanAsync(
+            Merge("bad\nfield\u202E" + new string('f', 80), "{\"number\":1}"), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.DoesNotContain('\n', result.Text);
+        Assert.DoesNotContain('\u202E', result.Text);
+        Assert.DoesNotContain(new string('f', 60), result.Text);
+    }
+
     [Fact]
     public async Task Set_valid_int_reaches_the_adapter()
     {

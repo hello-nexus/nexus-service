@@ -179,7 +179,7 @@ public sealed class WingmanService
             }
             try
             {
-                var result = await _tools.CallAsync(tool, action.Args, ct).ConfigureAwait(false);
+                var result = await _tools.CallAsync(tool, action.Args, ct, wingman: true).ConfigureAwait(false);
                 return new(WingmanRunKind.Done, !result.IsError, OllamaWingmanProvider.Summarize(result.Text));
             }
             catch (McpToolExecutionException ex)

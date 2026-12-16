@@ -9,13 +9,14 @@ using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
+using Nexus.Service.Widgets.AppActions;
 
 namespace Nexus.Service.Mcp.Tools;
 
 /// <summary>Write tool: changes one device setting listed by list_device_settings. The value is validated
 /// against the listed type, range and options, then handed to the family adapter, which uses the same
 /// service call the dashboard's device page makes.</summary>
-public sealed class SetDeviceSettingTool : IMcpTool
+public sealed class SetDeviceSettingTool : IMcpTool, Nexus.Service.Wingman.IWingmanSchemaTool
 {
     private readonly DeviceSettingsService _settings;
     private readonly IConfigStore _store;
@@ -46,14 +47,29 @@ public sealed class SetDeviceSettingTool : IMcpTool
         "\"value\":{\"type\":[\"number\",\"string\",\"boolean\"]}" +
         "},\"required\":[\"device\",\"field\",\"value\"],\"additionalProperties\":false}";
 
-    public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
+    /// <summary>What Wingman's model is told: one single-typed field per kind of value, so a number is never sent as text.</summary>
+    public string WingmanInputSchemaJson =>
+        "{\"type\":\"object\",\"properties\":{" +
+        "\"device\":{\"type\":\"string\",\"description\":\"Device id from list_device_settings.\"}," +
+        "\"field\":{\"type\":\"string\",\"description\":\"Field name from list_device_settings, e.g. brightness.\"}," +
+        "\"on\":{\"type\":\"boolean\",\"description\":\"For a bool field: true or false.\"}," +
+        "\"number\":{\"type\":\"integer\",\"description\":\"For an int field: a whole number in the listed range.\"}," +
+        "\"option\":{\"type\":\"string\",\"description\":\"For an enum field: one of the listed options.\"}" +
+        "},\"required\":[\"device\",\"field\"],\"additionalProperties\":false}";
+
+    public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct) => RunAsync(args, wingman: false, ct);
+
+    public Task<McpToolExecutionResult> ExecuteForWingmanAsync(JsonElement? args, CancellationToken ct) => RunAsync(args, wingman: true, ct);
+
+    private async Task<McpToolExecutionResult> RunAsync(JsonElement? args, bool wingman, CancellationToken ct)
     {
         var deviceId = McpArgs.StringArg(args, "device");
         var field = McpArgs.StringArg(args, "field");
+        JsonElement raw = default;
         if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(field)
-            || args is not { ValueKind: JsonValueKind.Object } a || !a.TryGetProperty("value", out var raw))
+            || (!wingman && (args is not { ValueKind: JsonValueKind.Object } a || !a.TryGetProperty("value", out raw))))
         {
-            return McpToolExecutionResult.Error("'device', 'field' and 'value' are required.");
+            return McpToolExecutionResult.Error(wingman ? "'device' and 'field' are required." : "'device', 'field' and 'value' are required.");
         }
 
         var (target, failure, resolveError) = await _settings.ResolveAsync(deviceId, ct);
@@ -77,7 +93,12 @@ public sealed class SetDeviceSettingTool : IMcpTool
         {
             var settable = DeviceSettingsConsent.Filter(new[] { device }, consent).FirstOrDefault()?.Fields.Select(f => f.Name) ?? Enumerable.Empty<string>();
             return McpToolExecutionResult.Error(
-                $"'{device.Name}' has no setting '{field}'. Settable: {string.Join(", ", settable)}.");
+                $"'{device.Name}' has no setting '{(wingman ? AppActionHelpers.DisplayName(field, 48) : field)}'. Settable: {string.Join(", ", settable)}.");
+        }
+
+        if (wingman && WingmanField(spec, args, out raw) is { } wrongField)
+        {
+            return McpToolExecutionResult.Error(wrongField);
         }
 
         var canonical = DeviceSettingsService.Canonicalize(spec, raw, out var problem);
@@ -96,5 +117,30 @@ public sealed class SetDeviceSettingTool : IMcpTool
             new McpSetDeviceSettingResult { DeviceId = deviceId, Field = spec.Name, Value = canonical },
             AppJsonContext.Default.McpSetDeviceSettingResult);
         return McpToolExecutionResult.Ok(json);
+    }
+
+    /// <summary>
+    /// The Wingman shape: exactly one of on (bool), number (int) or option (enum), the one the field's type takes. Another field,
+    /// two, none, the old value or a null is refused, and so is a wrong JSON kind inside the right field, before any write.
+    /// </summary>
+    private static string? WingmanField(McpDeviceSettingField spec, JsonElement? args, out JsonElement raw)
+    {
+        var (field, hint) = spec.Type switch
+        {
+            "bool" => ("on", "an on/off setting: send it as on: true or false."),
+            "int" => ("number", $"a number setting: send it as number, a whole number from {spec.Min} to {spec.Max}."),
+            _ => ("option", $"a choice setting: send it as option, one of: {string.Join(", ", spec.Options ?? new List<string>())}."),
+        };
+        if (McpArgs.PickTypedField(spec.Name, field, hint, args, out raw) is { } wrong)
+        {
+            return wrong;
+        }
+        return field switch
+        {
+            "on" when raw.ValueKind is not (JsonValueKind.True or JsonValueKind.False) => McpArgs.NotBoolean(spec.Name, raw),
+            "number" when raw.ValueKind != JsonValueKind.Number => McpArgs.NotNumber(spec.Name, raw),
+            "option" when raw.ValueKind != JsonValueKind.String => $"{spec.Name} takes an option string, not {McpArgs.Describe(raw)}.",
+            _ => null,
+        };
     }
 }

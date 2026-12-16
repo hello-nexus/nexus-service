@@ -381,7 +381,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
             action.Args = args.RootElement.Clone();
             try
             {
-                var outcome = await registry.CallAsync(tool, action.Args, ct).ConfigureAwait(false);
+                var outcome = await registry.CallAsync(tool, action.Args, ct, wingman: true).ConfigureAwait(false);
                 text = WingmanToolResult.Compact(tool, outcome);
                 ok = !outcome.IsError;
                 images = outcome.Images;
@@ -544,7 +544,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
                     w.WriteString("name", tool.Name);
                     w.WriteString("description", WingmanToolScope.DescriptionFor(tool));
                     w.WritePropertyName("input_schema");
-                    w.WriteRawValue(tool.InputSchemaJson);
+                    w.WriteRawValue(WingmanToolScope.SchemaFor(tool));
                     // Large inputs (widget source) arrive as they are written, not after the API has buffered them.
                     w.WriteBoolean("eager_input_streaming", true);
                     w.WriteEndObject();
