@@ -328,7 +328,7 @@ public class LianLiAioSessionRecoveryTests
     }
 
     [Fact]
-    public void Silent_0x17_during_degraded_recovery_is_not_treated_as_available()
+    public void Silent_0x17_during_degraded_recovery_does_not_soft_reclaim_or_reset_and_drops_after_bounded_probes()
     {
         var (hub, handshake, device, advance) = CreateAttachedHub();
         using var _ = hub;
@@ -340,7 +340,7 @@ public class LianLiAioSessionRecoveryTests
         Assert.False(hub.SendFrame(frame));
         Assert.Equal(LianLiSessionHealth.Degraded, handshake.SessionHealth);
 
-        // Control writes work, but device returns 0 (silence) to 0x17 -> must NOT count as soft-reclaim available!
+        // Control writes work, but device returns 0 (silence) to 0x17 -> must NOT soft-reclaim or blast 0x8E.
         device.FailWriteAtCount = null;
         device.ReadResult = 0;
         device.Writes.Clear();
@@ -349,8 +349,139 @@ public class LianLiAioSessionRecoveryTests
         hub.Tick();
 
         Assert.Equal(0, handshake.SoftReclaimAttempts);
-        Assert.Equal(1, handshake.ConsecutiveRecoveryAttempts);
-        Assert.Contains(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+        Assert.Equal(0, handshake.ConsecutiveRecoveryAttempts);
+        Assert.Equal(LianLiSessionHealth.Degraded, handshake.SessionHealth);
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+
+        // Second silent probe after cooldown drops handle cleanly without MCU reset.
+        advance(2500);
+        hub.Tick();
+
+        Assert.False(hub.IsConnected);
+        Assert.Equal(LianLiSessionHealth.Dead, handshake.SessionHealth);
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+    }
+
+    [Fact]
+    public void Negative_read_during_0x17_probe_drops_handle_immediately_without_mcu_reset()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+
+        var frame = new byte[1500];
+        device.FailWriteAtCount = 0;
+        device.NextWriteError = 31;
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+
+        device.FailWriteAtCount = null;
+        device.ReadResult = -1;
+        device.Writes.Clear();
+
+        advance(1000);
+        hub.Tick();
+
+        Assert.False(hub.IsConnected);
+        Assert.Equal(LianLiSessionHealth.Dead, handshake.SessionHealth);
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+    }
+
+    [Fact]
+    public void Silent_keepalive_write_does_not_update_last_successful_control_exchange_timestamp()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+
+        long afterAttach = handshake.LastSuccessfulControlExchangeMs;
+        Assert.True(afterAttach > 0);
+
+        // Keepalive writes succeed, but reads return silence (0) -> no validated control reply.
+        device.ReadResult = 0;
+        advance(1500);
+        hub.Tick();
+
+        Assert.Equal(afterAttach, handshake.LastSuccessfulControlExchangeMs);
+    }
+
+    [Fact]
+    public void Post_recovery_probe_frame_sets_and_clears_flag_and_re_pauses_on_immediate_timeout()
+    {
+        var (hub, handshake, device, advance) = CreateAttachedHub();
+        using var _ = hub;
+
+        long initialGen = handshake.RecoveryGeneration;
+        var frame = new byte[1500];
+
+        // Trigger fault -> soft reclaim sets AwaitingPostRecoveryFrame and increments RecoveryGeneration.
+        device.FailWriteAtCount = 0;
+        device.NextWriteError = 31;
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+        device.FailWriteAtCount = null;
+
+        advance(1000);
+        hub.Tick();
+
+        Assert.True(handshake.AwaitingPostRecoveryFrame);
+        Assert.Equal(initialGen + 1, handshake.RecoveryGeneration);
+
+        // If the very first probe frame fails even with chunk-0 non-fatal timeout (1460), immediately re-pause.
+        device.FailWriteAtCount = device.Writes.Count;
+        device.NextWriteError = 1460;
+        advance(42);
+        Assert.False(hub.SendFrame(frame));
+        Assert.Equal(LianLiSessionHealth.Degraded, handshake.SessionHealth);
+        Assert.False(handshake.AwaitingPostRecoveryFrame);
+
+        // Recover again and land a successful frame -> clears AwaitingPostRecoveryFrame.
+        device.FailWriteAtCount = null;
+        advance(2500);
+        hub.Tick();
+        Assert.True(handshake.AwaitingPostRecoveryFrame);
+        Assert.Equal(initialGen + 2, handshake.RecoveryGeneration);
+
+        advance(42);
+        Assert.True(hub.SendFrame(frame));
+        Assert.False(handshake.AwaitingPostRecoveryFrame);
+    }
+
+    [Fact]
+    public void First_error_trace_snapshot_captures_more_than_32_entries_up_to_128()
+    {
+        var ring = new HidIoTraceRing(256);
+        for (int i = 0; i < 100; i++)
+        {
+            ring.Record(new HidIoTraceEntry
+            {
+                TimestampUs = 1000 + i * 125,
+                ThreadId = 1,
+                HandleGeneration = 1,
+                Op = HidIoOp.Write,
+                Phase = HidIoPhase.CompletedAsync,
+                ReportId = 0x02,
+                CommandByte = 0x0E,
+                LogicalLength = 1024,
+                ApiBufferLength = 1024,
+                TransferredBytes = 1024,
+            });
+        }
+        ring.Record(new HidIoTraceEntry
+        {
+            TimestampUs = 50_000,
+            ThreadId = 1,
+            HandleGeneration = 1,
+            Op = HidIoOp.Write,
+            Phase = HidIoPhase.OverlappedError,
+            ReportId = 0x02,
+            CommandByte = 0x0E,
+            LogicalLength = 1024,
+            ApiBufferLength = 1024,
+            Win32Error = 31,
+        });
+
+        Assert.NotNull(ring.FirstErrorSnapshot);
+        int entryCount = ring.FirstErrorSnapshot!.Split(" | ").Length;
+        Assert.Equal(101, entryCount);
     }
 
     [Fact]

@@ -24,6 +24,18 @@ public enum LianLiAioReplyKind
 }
 
 /// <summary>
+/// Four-way outcome of a <c>0x17</c> LCD availability probe so transport failures and
+/// silence timeouts are never conflated with an explicit "LCD unavailable" reply.
+/// </summary>
+internal enum LcdAvailabilityResult
+{
+    Available = 0,
+    Unavailable = 1,
+    TimeoutOrUnknown = 2,
+    TransportError = 3,
+}
+
+/// <summary>
 /// Session transport health for a Lian Li AIO LCD.
 /// </summary>
 public enum LianLiSessionHealth
@@ -122,6 +134,9 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>Maximum soft-reclaim cycles before dropping a persistently flaking handle.</summary>
     private const int MaxSoftReclaimAttempts = 3;
 
+    /// <summary>Maximum silent/timeout availability probes during degraded recovery before dropping the handle without MCU reset.</summary>
+    private const int MaxDegradedTimeoutProbes = 2;
+
     /// <summary>Continuous healthy streaming duration required before resetting recovery budgets.</summary>
     internal const long RecoveryBudgetResetMs = 30_000;
 
@@ -180,7 +195,10 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     private int _lastFrameWriteError;
     private int _consecutiveRecoveryAttempts;
     private int _softReclaimAttempts;
+    private int _degradedTimeoutProbes;
     private int _unavailableCount;
+    private bool _awaitingPostRecoveryFrame;
+    private long _recoveryGeneration;
     private LianLiSessionHealth _sessionHealth = LianLiSessionHealth.Healthy;
     private long _validFrameAckCount;
     private long _ackTimeoutCount;
@@ -199,6 +217,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     public int LastFrameWriteError => _lastFrameWriteError;
     public int ConsecutiveRecoveryAttempts => _consecutiveRecoveryAttempts;
     public int SoftReclaimAttempts => _softReclaimAttempts;
+    public bool AwaitingPostRecoveryFrame => _awaitingPostRecoveryFrame;
+    public long RecoveryGeneration => Volatile.Read(ref _recoveryGeneration);
     public long ValidFrameAckCount => _validFrameAckCount;
     public long AckTimeoutCount => _ackTimeoutCount;
     public long UnexpectedReplyCount => _unexpectedReplyCount;
@@ -311,11 +331,14 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         _lastFrameWriteError = 0;
         _consecutiveRecoveryAttempts = 0;
         _softReclaimAttempts = 0;
+        _degradedTimeoutProbes = 0;
         _unavailableCount = 0;
+        _awaitingPostRecoveryFrame = false;
         _lastFrameAttemptMs = NeverMs;
         _lastFrameTransportSuccessMs = NeverMs;
         _lastValidFrameAckMs = NeverMs;
         _lastValidControlAckMs = NeverMs;
+        _lastSuccessfulControlExchangeMs = NeverMs;
         _healthySinceMs = NeverMs;
         _validFrameAckCount = 0;
         _ackTimeoutCount = 0;
@@ -339,6 +362,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         }
         if (firmware != null)
         {
+            _lastSuccessfulControlExchangeMs = _clock();
             ServiceLog.Info($"[{_handlerId}] firmware: {firmware}");
         }
         else
@@ -350,7 +374,11 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         // panel a moment; a panel claimed straight out of boot accepts the claim and stays blank.
         if (_referenceSession)
         {
-            if (!SendHandshake(device, report, readReply: true))
+            if (SendHandshake(device, report, readReply: true, out _))
+            {
+                _lastSuccessfulControlExchangeMs = _clock();
+            }
+            else
             {
                 ServiceLog.Warn($"[{_handlerId}] status handshake not answered; continuing to application mode");
             }
@@ -365,7 +393,6 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         }
         _lastKeepaliveMs = _clock();
         _lastRecoveryMs = _lastKeepaliveMs;
-        _lastSuccessfulControlExchangeMs = _lastKeepaliveMs;
         _unavailableCount = 0;
         _sessionHealth = LianLiSessionHealth.Healthy;
         return true;
@@ -430,6 +457,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         _lastFrameTransportSuccessMs = nowMs;
         _consecutiveFrameFailures = 0;
         _lastFrameWriteError = 0;
+        _degradedTimeoutProbes = 0;
+        _awaitingPostRecoveryFrame = false;
         _sessionHealth = LianLiSessionHealth.Healthy;
 
         // Only reset recovery budgets after sustained healthy streaming, never after a single write.
@@ -548,10 +577,15 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
 
         // Any mid-frame chunk failure (chunk > 0, even on ERROR_TIMEOUT 1460) leaves a partial
         // frame in the panel's reassembly buffer and must pause streaming for bounded recovery.
+        // Likewise, if the first probe frame immediately after recovery fails, pause right away.
         bool midFrameFailure = failedChunkIndex > 0;
-        bool pause = IsFatalTransportError(writeError) || midFrameFailure || _consecutiveFrameFailures >= FramePauseFailureThreshold;
+        bool pause = IsFatalTransportError(writeError)
+            || midFrameFailure
+            || _awaitingPostRecoveryFrame
+            || _consecutiveFrameFailures >= FramePauseFailureThreshold;
         if (pause && _sessionHealth == LianLiSessionHealth.Healthy)
         {
+            _awaitingPostRecoveryFrame = false;
             _sessionHealth = LianLiSessionHealth.Degraded;
             ServiceLog.Warn(
                 $"[{_handlerId}] pausing frame stream after failure at chunk {failedChunkIndex} " +
@@ -626,13 +660,24 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             var observer = _keepaliveObserver;
             bool observed = observer != null && device.ProductId == _observedProductId;
             LianLiAioStatus? status = null;
-            bool sent = observed
-                ? SendObservedHandshake(device, report, out status)
-                : SendHandshake(device, report, readReply: false);
+            bool validatedReply;
+            bool sent;
+            if (observed)
+            {
+                sent = SendObservedHandshake(device, report, out status);
+                validatedReply = status != null;
+            }
+            else
+            {
+                sent = SendHandshake(device, report, readReply: false, out validatedReply);
+            }
             if (sent)
             {
                 _tickWriteFailures = 0;
-                _lastSuccessfulControlExchangeMs = nowMs;
+                if (validatedReply)
+                {
+                    _lastSuccessfulControlExchangeMs = nowMs;
+                }
             }
             else
             {
@@ -661,7 +706,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
 
         if (_sessionHealth == LianLiSessionHealth.Degraded)
         {
-            if ((_consecutiveRecoveryAttempts > 0 || _softReclaimAttempts > 0) && nowMs - _lastRecoveryMs < RecoveryCooldownMs)
+            if ((_consecutiveRecoveryAttempts > 0 || _softReclaimAttempts > 0 || _degradedTimeoutProbes > 0)
+                && nowMs - _lastRecoveryMs < RecoveryCooldownMs)
             {
                 return true;
             }
@@ -682,8 +728,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>
     /// Bounded recovery when frame transport failed and streaming was paused. Prefers a soft
     /// availability probe + application-mode reclaim (avoiding an MCU reset that can perturb
-    /// pump/fan control), escalates to bounded reset only if the handle still accepts writes
-    /// and the LCD reports unavailable, and drops the handle cleanly if transport is dead.
+    /// pump/fan control), escalates to bounded reset only when the panel explicitly reports
+    /// LCD unavailable, and drops the handle cleanly on transport errors or repeated silence.
     /// </summary>
     private bool RecoverDegradedSession(IHidDevice device, byte[] report, long nowMs)
     {
@@ -691,18 +737,36 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         _lastRecoveryMs = nowMs;
 
         // After a real frame transport fault, silence on 0x17 is NOT treated as available:
-        // only an explicit available reply (0) permits a soft reclaim.
-        bool? available = IsLcdAvailable(device, report, treatSilenceAsAvailable: false, out bool writeFailed);
-        if (writeFailed)
+        // only an explicit available reply (0) permits a soft reclaim, and only an explicit
+        // unavailable reply triggers an MCU reset.
+        LcdAvailabilityResult availability = IsLcdAvailable(device, report, treatSilenceAsAvailable: false, out bool explicitReply);
+        if (availability == LcdAvailabilityResult.TransportError)
         {
-            ServiceLog.Warn($"[{_handlerId}] availability probe write failed during recovery; dropping handle for clean re-attach");
+            ServiceLog.Warn($"[{_handlerId}] availability probe transport error during recovery; dropping handle without MCU reset");
             _sessionHealth = LianLiSessionHealth.Dead;
             return false;
         }
 
-        if (available == true)
+        if (availability == LcdAvailabilityResult.TimeoutOrUnknown)
         {
-            _lastSuccessfulControlExchangeMs = nowMs;
+            if (++_degradedTimeoutProbes < MaxDegradedTimeoutProbes)
+            {
+                ServiceLog.Warn($"[{_handlerId}] availability probe silent during recovery ({_degradedTimeoutProbes}/{MaxDegradedTimeoutProbes}); retrying after cooldown without MCU reset");
+                _sessionHealth = LianLiSessionHealth.Degraded;
+                return true;
+            }
+            ServiceLog.Warn($"[{_handlerId}] availability probe remained silent after {MaxDegradedTimeoutProbes} attempts; dropping handle without MCU reset");
+            _sessionHealth = LianLiSessionHealth.Dead;
+            return false;
+        }
+
+        if (availability == LcdAvailabilityResult.Available)
+        {
+            if (explicitReply)
+            {
+                _lastSuccessfulControlExchangeMs = nowMs;
+            }
+            _degradedTimeoutProbes = 0;
             if (++_softReclaimAttempts > MaxSoftReclaimAttempts)
             {
                 ServiceLog.Warn($"[{_handlerId}] frame transport kept failing after {MaxSoftReclaimAttempts} soft reclaims; dropping handle to re-attach");
@@ -720,11 +784,19 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             _lastFrameWriteError = 0;
             _unavailableCount = 0;
             _healthySinceMs = NeverMs;
+            _awaitingPostRecoveryFrame = true;
+            Interlocked.Increment(ref _recoveryGeneration);
             _sessionHealth = LianLiSessionHealth.Healthy;
             ServiceLog.Info($"[{_handlerId}] session recovered via soft reclaim ({_softReclaimAttempts}/{MaxSoftReclaimAttempts}); resuming frames");
             return true;
         }
 
+        // Explicit LcdAvailabilityResult.Unavailable reply from the panel.
+        _degradedTimeoutProbes = 0;
+        if (explicitReply)
+        {
+            _lastSuccessfulControlExchangeMs = nowMs;
+        }
         if (++_consecutiveRecoveryAttempts > MaxRecoveryAttempts)
         {
             ServiceLog.Warn($"[{_handlerId}] LCD still unavailable after {MaxRecoveryAttempts} recovery attempts; dropping handle to re-attach");
@@ -732,7 +804,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             return false;
         }
 
-        ServiceLog.Warn($"[{_handlerId}] degraded session LCD unavailable ({(available == false ? "reported" : "no reply")}); attempting bounded reset ({_consecutiveRecoveryAttempts}/{MaxRecoveryAttempts})");
+        ServiceLog.Warn($"[{_handlerId}] degraded session LCD reported unavailable; attempting bounded reset ({_consecutiveRecoveryAttempts}/{MaxRecoveryAttempts})");
         if (ResetDevice(device, report))
         {
             ServiceLog.Info($"[{_handlerId}] panel reset; reclaiming the glass");
@@ -753,6 +825,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         _lastFrameWriteError = 0;
         _unavailableCount = 0;
         _healthySinceMs = NeverMs;
+        _awaitingPostRecoveryFrame = true;
+        Interlocked.Increment(ref _recoveryGeneration);
         _sessionHealth = LianLiSessionHealth.Healthy;
         return true;
     }
@@ -760,12 +834,28 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>False when the handle can no longer reach the panel, so the hub must re-attach from scratch.</summary>
     private bool CheckAndRecover(IHidDevice device, byte[] report, long nowMs)
     {
-        bool? available = IsLcdAvailable(device, report, treatSilenceAsAvailable: true, out bool writeFailed);
-        if (available == true)
+        LcdAvailabilityResult availability = IsLcdAvailable(device, report, treatSilenceAsAvailable: true, out bool explicitReply);
+        if (availability == LcdAvailabilityResult.Available)
         {
             _unavailableCount = 0;
-            _lastSuccessfulControlExchangeMs = nowMs;
+            if (explicitReply)
+            {
+                _lastSuccessfulControlExchangeMs = nowMs;
+            }
             return true;
+        }
+        if (availability == LcdAvailabilityResult.TransportError)
+        {
+            // Never blast an MCU reset command into a handle that failed HID read/write.
+            if (++_unavailableCount < UnavailableThreshold)
+            {
+                return true;
+            }
+            _unavailableCount = 0;
+            _lastRecoveryMs = nowMs;
+            ServiceLog.Warn($"[{_handlerId}] availability probe transport failed; dropping handle without MCU reset");
+            _sessionHealth = LianLiSessionHealth.Dead;
+            return false;
         }
         if (++_unavailableCount < UnavailableThreshold)
         {
@@ -773,14 +863,13 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         }
         _unavailableCount = 0;
         _lastRecoveryMs = nowMs;
-        if (writeFailed)
+        if (availability == LcdAvailabilityResult.TimeoutOrUnknown)
         {
-            // Never blast an MCU reset command into a handle that already rejected writes.
-            ServiceLog.Warn($"[{_handlerId}] availability probe writes failed; dropping handle without MCU reset");
+            ServiceLog.Warn($"[{_handlerId}] availability probe timed out; dropping handle without MCU reset");
             _sessionHealth = LianLiSessionHealth.Dead;
             return false;
         }
-        ServiceLog.Warn($"[{_handlerId}] LCD unavailable ({(available == false ? "reported" : "no reply")}); resetting the panel");
+        ServiceLog.Warn($"[{_handlerId}] LCD reported unavailable; resetting the panel");
         if (ResetDevice(device, report))
         {
             ServiceLog.Info($"[{_handlerId}] panel reset; reclaiming the glass");
@@ -799,24 +888,28 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             return false;
         }
         DrainAck(device);
+        _awaitingPostRecoveryFrame = true;
+        Interlocked.Increment(ref _recoveryGeneration);
         return true;
     }
 
     /// <summary>
-    /// True when the panel says the LCD is available (or stays silent when
-    /// <paramref name="treatSilenceAsAvailable"/> is true, as in normal idle polling),
-    /// false when it says unavailable, null when the exchange timed out or failed.
+    /// Four-way availability probe separating explicit available/unavailable replies,
+    /// silence/timeout, and HID transport errors (failed write or read &lt; 0).
     /// </summary>
-    private bool? IsLcdAvailable(IHidDevice device, byte[] report, bool treatSilenceAsAvailable, out bool writeFailed)
+    private LcdAvailabilityResult IsLcdAvailable(
+        IHidDevice device,
+        byte[] report,
+        bool treatSilenceAsAvailable,
+        out bool explicitReply)
     {
-        writeFailed = false;
+        explicitReply = false;
         report.AsSpan().Clear();
         report[0] = ReportIdB;
         report[1] = CmdLcdAvailable;
         if (!device.Write(report))
         {
-            writeFailed = true;
-            return null;
+            return LcdAvailabilityResult.TransportError;
         }
         Span<byte> reply = stackalloc byte[InputBufferLength];
         for (int i = 0; i < MaxStaleReads; i++)
@@ -825,20 +918,25 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             int read = device.Read(reply, AvailabilityTimeoutMs);
             if (read < 0)
             {
-                return null;
+                return LcdAvailabilityResult.TransportError;
             }
             if (read == 0)
             {
-                return treatSilenceAsAvailable ? true : null;
+                return treatSilenceAsAvailable
+                    ? LcdAvailabilityResult.Available
+                    : LcdAvailabilityResult.TimeoutOrUnknown;
             }
             if (reply[1] != CmdLcdAvailable)
             {
                 continue;
             }
+            explicitReply = true;
             int length = (reply[9] << 8) | reply[10];
-            return length == 1 && reply[BHeaderLength] == 0;
+            return length == 1 && reply[BHeaderLength] == 0
+                ? LcdAvailabilityResult.Available
+                : LcdAvailabilityResult.Unavailable;
         }
-        return null;
+        return LcdAvailabilityResult.TimeoutOrUnknown;
     }
 
     private bool ResetDevice(IHidDevice device, byte[] report)
@@ -865,8 +963,9 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         return false;
     }
 
-    private bool SendHandshake(IHidDevice device, byte[] report, bool readReply)
+    private bool SendHandshake(IHidDevice device, byte[] report, bool readReply, out bool validatedReply)
     {
+        validatedReply = false;
         LianLiAioProtocol.FillACommand(report, CmdHandshake, ReadOnlySpan<byte>.Empty);
         if (!device.Write(report))
         {
@@ -875,19 +974,22 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         Span<byte> reply = stackalloc byte[InputBufferLength];
         if (!readReply)
         {
-            // Keepalive: the reply is only drained, so the IN endpoint cannot back up.
-            device.Read(reply, AckTimeoutMs);
+            // Keepalive: drain the IN endpoint and only credit control exchange on a validated status reply.
+            int read = device.Read(reply, AckTimeoutMs);
+            validatedReply = read > 0 && ClassifyReply(reply[..read]) == LianLiAioReplyKind.Status;
             return true;
         }
         for (int attempt = 0; attempt < 4; attempt++)
         {
             reply.Clear();
-            if (device.Read(reply, HandshakeTimeoutMs) <= 0)
+            int read = device.Read(reply, HandshakeTimeoutMs);
+            if (read <= 0)
             {
                 return false;
             }
-            if (reply[1] == CmdHandshake)
+            if (ClassifyReply(reply[..read]) == LianLiAioReplyKind.Status)
             {
+                validatedReply = true;
                 return true;
             }
         }

@@ -111,7 +111,7 @@ public sealed class HidIoTraceRing
                 && entry.CancelReason == HidCancelReason.None
                 && entry.Win32Error != 0)
             {
-                _firstErrorSnapshot = FormatRecentLocked(32);
+                _firstErrorSnapshot = FormatRecentLocked(128);
             }
         }
     }
