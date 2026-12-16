@@ -135,6 +135,7 @@ public static class SupportSessionLogTagPolicy
                 "hotkeys",
                 "panel-presets",
                 "reminders",
+                "store",
                 "widgets",
             }),
         new(
@@ -169,6 +170,7 @@ public static class SupportSessionLogTagPolicy
             new[]
             {
                 "input-win",
+                "inputter-mac",
                 "shell",
                 "system-actions",
             }),
@@ -222,6 +224,7 @@ public static class SupportSessionLogTagPolicy
         "sensor-feed",
         "smart",
         "smbus",
+        "startup-diagnostics",
         "support-bundle",
         "system-specs",
         "system-specs-prewarm-service",
@@ -274,7 +277,6 @@ public static class SupportSessionLogTagPolicy
         "ibp",
         "ibp-conn",
         "ibp-lighting-writer",
-        "inputter-mac",
         "io",
         "jpeg",
         "keeb",
@@ -391,6 +393,7 @@ public static class SupportSessionLogTagPolicy
         "mac-startup",
         "mac-status-bar",
         "mac-theme",
+        "mirror-diag",
         "monitor-enum",
         "overlay-helper",
         "overlay-host",
@@ -474,7 +477,6 @@ public static class SupportSessionLogTagPolicy
         "session-ready",
         "shutdown",
         "startup-delay",
-        "store",
         "system-case",
         "system-fonts",
         "system-preview",

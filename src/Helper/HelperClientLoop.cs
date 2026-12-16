@@ -196,7 +196,7 @@ public sealed class HelperClientLoop
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[helper-client] handle failed for type={env.Type}: {ex.Message}");
+            Console.Error.WriteLine($"[helper-client] handle failed for type={env.Type}: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
         }
     }
 

@@ -365,24 +365,24 @@ internal static class Nexus2Y70Translator
             var info = new FileInfo(path);
             if (!info.Exists)
             {
-                ServiceLog.Warn($"[nexus2-import] dock tile image not found: {path}");
+                ServiceLog.Warn($"[nexus2-import] dock tile image not found: {ServiceLog.Redactable("path", path)}");
                 return null;
             }
             if (info.Length > DeckImageStore.MaxAnimatedBytes)
             {
-                ServiceLog.Warn($"[nexus2-import] dock tile image over the size cap, skipped: {path}");
+                ServiceLog.Warn($"[nexus2-import] dock tile image over the size cap, skipped: {ServiceLog.Redactable("path", path)}");
                 return null;
             }
             var id = images.Store(File.ReadAllBytes(path));
             if (id is null)
             {
-                ServiceLog.Warn($"[nexus2-import] dock tile image is unsupported or over its type cap, skipped: {path}");
+                ServiceLog.Warn($"[nexus2-import] dock tile image is unsupported or over its type cap, skipped: {ServiceLog.Redactable("path", path)}");
             }
             return id;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            ServiceLog.Warn($"[nexus2-import] dock tile image unreadable, skipped: {ex.Message}");
+            ServiceLog.Warn($"[nexus2-import] dock tile image unreadable, skipped: {ServiceLog.RedactableException(ex)}");
             return null;
         }
     }

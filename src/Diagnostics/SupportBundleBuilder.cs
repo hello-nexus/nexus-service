@@ -479,7 +479,14 @@ public static class SupportBundleBuilder
             {
                 WriteJson(zip, r, "settings.json", Redact(src.Settings), PersistenceJsonContext.Default.NexusSettings);
             }
-            WriteText(zip, r, "system-profile.txt", src.StartupSnapshot);
+            if (r.IsSupportSession)
+            {
+                WriteRawText(zip, "system-profile.txt", SupportSessionLogTagPolicy.FilterLogTextForSession(src.StartupSnapshot, r.Apply));
+            }
+            else
+            {
+                WriteText(zip, r, "system-profile.txt", src.StartupSnapshot);
+            }
             AddLogs(logs, "logs/", src.LogsDirectory, "*.log");
             foreach (var pattern in SupportBundleExtras.ExtraLogPatterns)
             {
@@ -535,11 +542,7 @@ public static class SupportBundleBuilder
                 var journalEntry = "logs/journal-" + SupportBundleExtras.JournalUnitName + ".txt";
                 if (r.IsSupportSession)
                 {
-                    var filteredJournal = SupportSessionLogTagPolicy.FilterLogTextForSession(src.JournalText, r.Apply);
-                    var entry = zip.CreateEntry(journalEntry);
-                    using var jStream = entry.Open();
-                    using var jWriter = new StreamWriter(jStream);
-                    jWriter.Write(filteredJournal);
+                    WriteRawText(zip, journalEntry, SupportSessionLogTagPolicy.FilterLogTextForSession(src.JournalText, r.Apply));
                 }
                 else
                 {
@@ -877,12 +880,15 @@ public static class SupportBundleBuilder
     internal static string UnescapeAngleBrackets(string json) =>
         AngleEscape.Replace(json, m => m.Groups[1].Value + (m.Groups[2].Value is "C" or "c" ? "<" : ">"));
 
-    private static void WriteText(ZipArchive zip, BundleRedactor r, string name, string content)
+    private static void WriteText(ZipArchive zip, BundleRedactor r, string name, string content) =>
+        WriteRawText(zip, name, r.Apply(content));
+
+    private static void WriteRawText(ZipArchive zip, string name, string content)
     {
         var entry = zip.CreateEntry(name);
         using var stream = entry.Open();
         using var writer = new StreamWriter(stream);
-        writer.Write(r.Apply(content));
+        writer.Write(content);
     }
 
     /// <summary>The startup-diagnostics block of the current run's log, so the hardware profile is readable without grepping the log.</summary>
