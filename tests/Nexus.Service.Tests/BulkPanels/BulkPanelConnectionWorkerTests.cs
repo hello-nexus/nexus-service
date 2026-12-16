@@ -210,6 +210,28 @@ public class BulkPanelConnectionWorkerTests
     }
 
     [Fact]
+    public void BulkPipeLiveness_EvictedKeyReAdded_GetsDistinctMonotonicEpoch()
+    {
+        const string target = @"\\?\usb#vid_1cbe&pid_a088#evict-target#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+        BulkPipeLiveness.ObserveUsbRemoval(target);
+        var openedEpoch = BulkPipeLiveness.RemovalEpoch(target);
+        Assert.NotEqual(0, openedEpoch);
+
+        // Fill past MaxTrackedKeys to evict target from the bounded map.
+        for (int i = 0; i <= BulkPipeLiveness.MaxTrackedKeys; i++)
+        {
+            BulkPipeLiveness.ObserveUsbRemoval($@"\\?\usb#vid_1234&pid_0001#evict-fill-{i}#{{a5dcbf10-6530-11d2-901f-00c04fb951ed}}");
+        }
+        Assert.Equal(0, BulkPipeLiveness.RemovalEpoch(target));
+
+        // Re-observing removal for the evicted key must yield a fresh epoch != openedEpoch.
+        BulkPipeLiveness.ObserveUsbRemoval(target);
+        var readdedEpoch = BulkPipeLiveness.RemovalEpoch(target);
+        Assert.NotEqual(0, readdedEpoch);
+        Assert.NotEqual(openedEpoch, readdedEpoch);
+    }
+
+    [Fact]
     public async Task A_usb_removal_notification_for_the_open_path_reopens_without_presence_missing()
     {
         const string path = @"\\?\usb#vid_1cbe&pid_a034#hs2-resume-test#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";

@@ -19,6 +19,7 @@ internal static class BulkPipeLiveness
     private static readonly object EpochLock = new();
     private static readonly Dictionary<string, int> RemovalEpochs = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Queue<string> EpochOrder = new();
+    private static int _nextEpoch;
 
     /// <summary>
     /// Records a PnP device-interface removal for <paramref name="symbolicLink"/> under both
@@ -44,16 +45,21 @@ internal static class BulkPipeLiveness
 
     private static void BumpLocked(string key)
     {
-        if (RemovalEpochs.TryGetValue(key, out var prev))
+        var epoch = unchecked(++_nextEpoch);
+        if (epoch == 0)
         {
-            RemovalEpochs[key] = unchecked(prev + 1);
+            epoch = ++_nextEpoch;
+        }
+        if (RemovalEpochs.ContainsKey(key))
+        {
+            RemovalEpochs[key] = epoch;
             return;
         }
         while (RemovalEpochs.Count >= MaxTrackedKeys && EpochOrder.Count > 0)
         {
             RemovalEpochs.Remove(EpochOrder.Dequeue());
         }
-        RemovalEpochs[key] = 1;
+        RemovalEpochs[key] = epoch;
         EpochOrder.Enqueue(key);
     }
 
