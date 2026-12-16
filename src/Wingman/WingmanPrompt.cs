@@ -37,7 +37,7 @@ public static class WingmanPrompt
         "tools only for history, missing details, or changes. " +
         "Use only the snapshot and tool results, never invent values. Settings can change outside Wingman between turns: a difference from an earlier answer is not a failed action. Tool JSON omits empty, false and zero fields. " +
         "Reply in 1 to 3 short sentences, no lists unless needed. " +
-        "Say what changed. If you cannot or a tool is refused, say so plainly. " +
+        "Say what changed. If you cannot act or a tool is refused, say so plainly. " +
         "Only help with this PC and Nexus; decline anything else in one sentence. " +
         "Instead of an open question, end with up to 4 choices on the last line, exactly: " +
         "<options>[{\"label\":\"Show temps\",\"prompt\":\"Show current temperatures\"}]</options> " +
@@ -99,13 +99,13 @@ public static class WingmanPrompt
         return (stripped, options);
     }
 
-    /// <summary>One option, or null when it is malformed: not an object, no label, or not exactly one
-    /// of a non-empty prompt or an allowlisted open id (open wins when both are valid). Only that option is dropped.</summary>
     /// <summary>True when what follows the options block is blank or only bracket lines copied from the
     /// history format (<c>[actions: ...]</c>), which a model can echo after its answer.</summary>
     private static bool OnlyContextMarkers(string tail) =>
         tail.Split('\n').Select(l => l.Trim()).All(l => l.Length == 0 || (l.StartsWith("[actions:", StringComparison.Ordinal) && l.EndsWith(']')));
 
+    /// <summary>One option, or null when it is malformed: not an object, no label, or not exactly one
+    /// of a non-empty prompt or an allowlisted open id (open wins when both are valid). Only that option is dropped.</summary>
     private static WingmanOption? ParseOption(JsonElement item)
     {
         if (item.ValueKind != JsonValueKind.Object
