@@ -115,7 +115,7 @@ public static class SupportAuthPolicy
         return sessionState.TryAuthorize(principal.SessionId, capability, effectiveDownloadKind, requiredEpoch);
     }
 
-    private static string NormalizePath(string? raw)
+    internal static string NormalizePath(string? raw)
     {
         if (string.IsNullOrEmpty(raw))
             return string.Empty;

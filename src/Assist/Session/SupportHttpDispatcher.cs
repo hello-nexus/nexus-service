@@ -245,7 +245,7 @@ public sealed partial class SupportHttpDispatcher
         if (!TryValidateRequestPath(rawPath, out var pathOnly, out _))
             return false;
 
-        var normalized = pathOnly.TrimEnd('/');
+        var normalized = SupportAuthPolicy.NormalizePath(pathOnly);
         if (string.Equals(normalized, SupportAuthPolicy.SupportBundlePath, StringComparison.OrdinalIgnoreCase))
         {
             kind = SupportDownloadKind.SupportBundle;
@@ -275,14 +275,14 @@ public sealed partial class SupportHttpDispatcher
         SupportSessionPrincipal principal,
         long leaseMaxBytes,
         Func<byte[], CancellationToken, Task<bool>> sendFrameAsync,
-        Action<SupportExportStartedInfo>? onExportStarted = null,
+        Func<SupportExportStartedInfo, CancellationToken, Task<bool>>? onExportStartAsync = null,
         CancellationToken ct = default)
         => DispatchChunkedExportCoreAsync(
             request,
             principal,
             leaseMaxBytes,
             sendFrameAsync,
-            onExportStarted,
+            onExportStartAsync,
             MaxExportChunkRawBytes,
             MaxPlaintextFrameBytes,
             ct);
@@ -292,7 +292,7 @@ public sealed partial class SupportHttpDispatcher
         SupportSessionPrincipal principal,
         long leaseMaxBytes,
         Func<byte[], CancellationToken, Task<bool>> sendFrameAsync,
-        Action<SupportExportStartedInfo>? onExportStarted,
+        Func<SupportExportStartedInfo, CancellationToken, Task<bool>>? onExportStartAsync,
         int chunkRawByteLimit,
         int envelopeByteLimit,
         CancellationToken ct)
@@ -375,7 +375,8 @@ public sealed partial class SupportHttpDispatcher
 
         try
         {
-            byte[] rawBytes;
+            using var responseBody = new BoundedMemoryStream(effectiveCap);
+            ArraySegment<byte> rawSegment;
             string routeTemplate;
             string routeClass;
 
@@ -386,7 +387,6 @@ public sealed partial class SupportHttpDispatcher
                 var ctx = BuildContext(request, pathOnly, query, principal, scope.ServiceProvider, ct);
                 SupportSessionContext.MarkChunkedExportManaged(ctx);
 
-                using var responseBody = new BoundedMemoryStream(effectiveCap);
                 ctx.Response.Body = responseBody;
 
                 try
@@ -458,14 +458,14 @@ public sealed partial class SupportHttpDispatcher
                         SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, routeTemplate, routeClass);
                 }
 
-                rawBytes = responseBody.ToArray();
+                rawSegment = responseBody.GetWrittenSegment();
             }
             finally
             {
                 _viewConcurrencyGate.Release();
             }
 
-            if (rawBytes.Length == 0)
+            if (rawSegment.Count == 0)
             {
                 var err = BuildBoundedRejection(
                     request.Id,
@@ -483,9 +483,9 @@ public sealed partial class SupportHttpDispatcher
                 throw new ArgumentOutOfRangeException(nameof(envelopeByteLimit));
 
             var exportId = Guid.NewGuid().ToString("D");
-            var sha256Digest = Convert.ToHexStringLower(SHA256.HashData(rawBytes));
-            long totalBytes = rawBytes.LongLength;
-            uint totalChunks = (uint)((rawBytes.Length + chunkRawByteLimit - 1) / chunkRawByteLimit);
+            var sha256Digest = Convert.ToHexStringLower(SHA256.HashData(rawSegment.AsSpan()));
+            long totalBytes = rawSegment.Count;
+            uint totalChunks = (uint)((rawSegment.Count + chunkRawByteLimit - 1) / chunkRawByteLimit);
 
             var startFrame = AssistControlMessages.SerializeExportStart(
                 exportId, kindString, totalBytes, totalChunks, sha256Digest);
@@ -507,6 +507,19 @@ public sealed partial class SupportHttpDispatcher
                     SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "cancelled");
             }
 
+            // Spec Section 7.5: flush checkpointed download-start audit entry BEFORE emitting export_start.
+            if (onExportStartAsync is not null)
+            {
+                var startAllowed = await onExportStartAsync(
+                    new SupportExportStartedInfo(exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate),
+                    ct).ConfigureAwait(false);
+                if (!startAllowed)
+                {
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "audit_flush_failed");
+                }
+            }
+
             // R4: count quota consumption atomically on export_start.
             if (!sessionState.TryCommitExportStart(principal.SessionId, kind))
             {
@@ -519,9 +532,6 @@ public sealed partial class SupportHttpDispatcher
                 return new SupportExportDispatchOutcome(
                     SupportExportOutcomeStatus.RejectedBeforeStart, err, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass);
             }
-
-            onExportStarted?.Invoke(new SupportExportStartedInfo(
-                exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate));
 
             var startSent = await sendFrameAsync(startFrame, ct).ConfigureAwait(false);
             if (!startSent)
@@ -539,8 +549,8 @@ public sealed partial class SupportHttpDispatcher
                 }
 
                 int offset = (int)(seq * chunkRawByteLimit);
-                int len = Math.Min(chunkRawByteLimit, rawBytes.Length - offset);
-                string base64Data = Convert.ToBase64String(rawBytes, offset, len);
+                int len = Math.Min(chunkRawByteLimit, rawSegment.Count - offset);
+                string base64Data = Convert.ToBase64String(rawSegment.AsSpan(offset, len));
                 byte[] chunkFrame = AssistControlMessages.SerializeExportChunk(exportId, seq, (uint)len, base64Data);
 
                 if (chunkFrame.Length > envelopeByteLimit)
@@ -736,6 +746,9 @@ public sealed partial class SupportHttpDispatcher
 
         public byte[] ToArray() => _inner.ToArray();
 
+        public ArraySegment<byte> GetWrittenSegment() =>
+            _inner.TryGetBuffer(out var seg) ? seg : new ArraySegment<byte>(_inner.ToArray());
+
         public override bool CanRead => false;
         public override bool CanSeek => false;
         public override bool CanWrite => true;
@@ -758,6 +771,8 @@ public sealed partial class SupportHttpDispatcher
             if (_inner.Length + count > _maxBytes)
             {
                 Overflowed = true;
+                _inner.SetLength(0);
+                _inner.Capacity = 0;
                 return;
             }
             _inner.Write(buffer, offset, count);
@@ -770,6 +785,8 @@ public sealed partial class SupportHttpDispatcher
             if (_inner.Length + buffer.Length > _maxBytes)
             {
                 Overflowed = true;
+                _inner.SetLength(0);
+                _inner.Capacity = 0;
                 return;
             }
             _inner.Write(buffer);

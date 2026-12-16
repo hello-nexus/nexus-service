@@ -260,7 +260,7 @@ public static class DiagnosticsHealthRoutes
                 OtherHostNames = identity.HostNames,
                 MachineName = Environment.MachineName,
                 IsSupportSession = SupportSessionContext.TryGetPrincipal(ctx, out _),
-            });
+            }, requestAborted);
             var fileName = $"nexus-support-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
         }).LocalhostOnly().SupportView();

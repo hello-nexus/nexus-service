@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Nexus.Service.Diagnostics.Cooling;
 using Nexus.Service.Diagnostics.Storage;
 using Nexus.Service.Models.Cooling;
@@ -262,8 +263,9 @@ public static class SupportBundleBuilder
     }
 
     /// <summary>Second pass on the same handle as the plan, so a rotation in between cannot swap the content. Redacts and writes line by line.</summary>
-    private static void WriteWindow(ZipArchive zip, BundleRedactor r, FileStream stream, WindowPlan plan)
+    private static void WriteWindow(ZipArchive zip, BundleRedactor r, FileStream stream, WindowPlan plan, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         stream.Seek(-1, SeekOrigin.End);
         var endsWithNewline = stream.ReadByte() == '\n';
         stream.Seek(plan.Start, SeekOrigin.Begin);
@@ -288,8 +290,11 @@ public static class SupportBundleBuilder
             reader.ReadLine();
         }
         var pending = reader.ReadLine();
+        var lineCount = 0;
         while (pending is not null)
         {
+            if ((++lineCount & 1023) == 0)
+                ct.ThrowIfCancellationRequested();
             var next = reader.ReadLine();
             writer.Write(r.Apply(pending));
             if (next is not null || endsWithNewline)
@@ -305,8 +310,9 @@ public static class SupportBundleBuilder
     private sealed record Shipped(WindowPlan Plan, string? TrimReason);
 
     /// <summary>Plans and writes one windowed log on a single handle. When the measured compressed size would cross the ceiling, the oldest lines are dropped at a checkpoint so the newest are kept; null when the file cannot be read.</summary>
-    private static Shipped? ShipWindowed(ZipArchive zip, MemoryStream ms, BundleRedactor r, LogCandidate c, long cap, string capName, DateTime cutoff, long ceiling)
+    private static Shipped? ShipWindowed(ZipArchive zip, MemoryStream ms, BundleRedactor r, LogCandidate c, long cap, string capName, DateTime cutoff, long ceiling, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         try
         {
             using var stream = OpenLog(c);
@@ -331,7 +337,7 @@ public static class SupportBundleBuilder
                 }
                 plan = plan with { SkipLines = mark.Line, Bytes = plan.Bytes - mark.Raw, First = mark.Stamp, CapCut = false, Trimmed = true };
             }
-            WriteWindow(zip, r, stream, plan);
+            WriteWindow(zip, r, stream, plan, ct);
             return new Shipped(plan, trim);
         }
         catch (IOException)
@@ -345,13 +351,14 @@ public static class SupportBundleBuilder
     }
 
     /// <summary>Ships one stream newest file first. The first file that is trimmed or dropped ends the stream: every older file is "not shipped", so the stream is one contiguous newest span.</summary>
-    private static (string? Reason, string First) ShipStream(ZipArchive zip, MemoryStream ms, BundleRedactor r, StringBuilder spans, IEnumerable<LogCandidate> files, long cap, string capName, bool sharedCap, DateTime cutoff, long ceiling)
+    private static (string? Reason, string First) ShipStream(ZipArchive zip, MemoryStream ms, BundleRedactor r, StringBuilder spans, IEnumerable<LogCandidate> files, long cap, string capName, bool sharedCap, DateTime cutoff, long ceiling, CancellationToken ct)
     {
         var remaining = cap;
         string? reason = null;
         var firstStamp = "";
         foreach (var c in files)
         {
+            ct.ThrowIfCancellationRequested();
             if (reason is not null)
             {
                 spans.Append(c.EntryName).Append(" not shipped, ").Append(reason).Append('\n');
@@ -364,7 +371,7 @@ public static class SupportBundleBuilder
                 spans.Append(c.EntryName).Append(" not shipped, ").Append(reason).Append('\n');
                 continue;
             }
-            if (ShipWindowed(zip, ms, r, c, fileCap, capName, cutoff, ceiling) is not { } shipped)
+            if (ShipWindowed(zip, ms, r, c, fileCap, capName, cutoff, ceiling, ct) is not { } shipped)
             {
                 continue;
             }
@@ -425,8 +432,9 @@ public static class SupportBundleBuilder
         return chosen;
     }
 
-    public static byte[] Build(Sources src)
+    public static byte[] Build(Sources src, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var now = src.NowUtc ?? DateTime.UtcNow;
         using var ms = new MemoryStream();
         var r = new BundleRedactor(src.UserNames, src.MachineName, src.OtherHostNames, src.AccountNames, stripSessionAppNames: src.IsSupportSession);
@@ -500,7 +508,7 @@ public static class SupportBundleBuilder
             // Priority is the order written: the service stream, then the link logs, then everything else, so a lower-priority log never takes room from service history.
             var serviceFiles = logs.Where(c => IsServiceStream(c.EntryName)).OrderByDescending(c => c.LastWriteUtc).ThenBy(c => c.EntryName, StringComparer.Ordinal).ToList();
             var serviceCapName = $"size cap of {MaxServiceLogBytes / (1024 * 1024)} MB";
-            var (streamReason, streamFirst) = ShipStream(zip, ms, r, spans, serviceFiles.Where(c => c.LastWriteUtc >= cutoff), MaxServiceLogBytes, serviceCapName, true, cutoff, ceiling);
+            var (streamReason, streamFirst) = ShipStream(zip, ms, r, spans, serviceFiles.Where(c => c.LastWriteUtc >= cutoff), MaxServiceLogBytes, serviceCapName, true, cutoff, ceiling, ct);
             var older = serviceFiles.Where(c => c.LastWriteUtc < cutoff).ToList();
             var rest = logs.Where(c => !IsWindowed(c.EntryName)).ToList();
             if (streamReason is null)
@@ -520,7 +528,7 @@ public static class SupportBundleBuilder
             {
                 spans.Append(c.EntryName).Append(" nothing in window\n");
             }
-            var (linkReason, linkFirst) = ShipStream(zip, ms, r, spans, linkFiles.Where(c => c.LastWriteUtc >= cutoff), MaxLogBytes, $"size cap of {MaxLogBytes / (1024 * 1024)} MB per file", false, cutoff, ceiling);
+            var (linkReason, linkFirst) = ShipStream(zip, ms, r, spans, linkFiles.Where(c => c.LastWriteUtc >= cutoff), MaxLogBytes, $"size cap of {MaxLogBytes / (1024 * 1024)} MB per file", false, cutoff, ceiling, ct);
             AppendShort(spans, "service log stream", streamReason, streamFirst, cutoff);
             AppendShort(spans, "link logs", linkReason, linkFirst, cutoff);
             var chosen = SelectWithinBudget(rest, budget);
@@ -531,6 +539,7 @@ public static class SupportBundleBuilder
             var archiveBroken = false;
             foreach (var c in chosen)
             {
+                ct.ThrowIfCancellationRequested();
                 if (IsServiceStream(c.EntryName) && (archiveBroken || afterHole.Contains(c)))
                 {
                     spans.Append(c.EntryName).Append(" not shipped, older than a missing archive\n");

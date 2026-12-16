@@ -193,9 +193,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private long _livenessDeadlineMono;
     private long _nextLivenessProbeMono;
 
-    // Live download indicator state (Spec Section 7.1, PLAN Section 4.8)
+    // Live download indicator state and export audit barrier (Spec Sections 7.1, 7.5, PLAN Section 4.8)
+    private readonly Lock _auditLifecycleLock = new();
+    private static readonly AsyncLocal<bool> IsInsideExportHandler = new();
     private AssistExportActivitySnapshot? _activeExport;
     private readonly List<AssistExportActivitySnapshot> _completedExports = new();
+    private Task? _activeExportTask;
+    internal Func<Task>? OnBeforeExportCompletionAuditForTest { get; set; }
 
     // Transport & background loops
     private ISupportRelayConnection? _restConn;
@@ -2303,10 +2307,29 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         // use the bounded export_start/export_chunk sender with per-chunk lease/revocation/freeze/end gating (Spec Section 7.1).
         if (SupportHttpDispatcher.TryGetChunkedExportKind(request.Method, request.Path, out _, out _))
         {
-            _ = Task.Run(async () =>
+            Task? exportTask = null;
+            exportTask = Task.Run(async () =>
             {
-                await HandleChunkedExportRequestAsync(request, principal, generation, leaseMaxBytes, dispatchCt).ConfigureAwait(false);
+                IsInsideExportHandler.Value = true;
+                try
+                {
+                    await HandleChunkedExportRequestAsync(request, principal, generation, leaseMaxBytes, dispatchCt).ConfigureAwait(false);
+                }
+                finally
+                {
+                    IsInsideExportHandler.Value = false;
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_activeExportTask, exportTask))
+                            _activeExportTask = null;
+                    }
+                }
             }, CancellationToken.None);
+            lock (_gate)
+            {
+                if (_activeExportTask is null || _activeExportTask.IsCompleted)
+                    _activeExportTask = exportTask;
+            }
             return;
         }
 
@@ -2373,6 +2396,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         CancellationToken dispatchCt)
     {
         ulong startedAtUtcMs = 0;
+        string? startedExportId = null;
+        string? capturedLocalSessionId = null;
+        string? capturedSessionId = null;
+        byte[]? capturedTranscriptHash = null;
+
         try
         {
             var outcome = await _httpDispatcher.DispatchChunkedExportAsync(
@@ -2380,74 +2408,138 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 principal,
                 leaseMaxBytes,
                 sendFrameAsync: (frameBytes, frameCt) => SendExportFrameGatedAsync(frameBytes, principal.SessionId, generation, frameCt),
-                onExportStarted: info =>
+                onExportStartAsync: (info, _) =>
                 {
+                    string? localSessionId;
+                    string? sessionId;
+                    byte[]? transcriptHash;
+                    ulong startUtcMs;
+                    ulong startMonoMs;
+
                     lock (_gate)
                     {
-                        if (_state == AssistProtocolState.ActiveConnected && _resumptionGeneration == generation)
+                        if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                            return Task.FromResult(false);
+
+                        startUtcMs = _clock.UtcNowUnixMs;
+                        startMonoMs = _clock.MonotonicNowMs;
+                        localSessionId = _localSessionId;
+                        sessionId = _sessionId;
+                        transcriptHash = _transcriptHash?.ToArray();
+                    }
+
+                    // Spec Section 7.5: flush checkpointed download-start audit entry BEFORE emitting export_start.
+                    if (!string.IsNullOrEmpty(localSessionId))
+                    {
+                        try
                         {
-                            startedAtUtcMs = _clock.UtcNowUnixMs;
-                            _activeExport = new AssistExportActivitySnapshot(
-                                ExportId: info.ExportId,
-                                Kind: info.Kind,
-                                Status: "in_progress",
-                                TotalBytes: info.TotalBytes,
-                                Sha256Digest: info.Sha256Digest,
-                                StartedAtUtcMs: startedAtUtcMs,
-                                CompletedAtUtcMs: null);
+                            lock (_auditLifecycleLock)
+                            {
+                                _auditStore.Append(
+                                    localSessionId,
+                                    new AuditEntryInput(
+                                        EventType: AuditEventTypes.Download,
+                                        TimestampMonoMs: startMonoMs,
+                                        TimestampUtcMs: startUtcMs,
+                                        SessionId: sessionId ?? string.Empty,
+                                        TranscriptHash: transcriptHash,
+                                        RouteTemplate: string.Empty,
+                                        RouteClass: AuditRouteClasses.None,
+                                        GrantEpoch: 0,
+                                        ChangeSeq: 0,
+                                        ResultCode: 0,
+                                        RedactedSummary: $"status=started;kind={info.Kind};export_id={info.ExportId};total_bytes={info.TotalBytes};sha256={info.Sha256Digest}"));
+                            }
+                        }
+                        catch
+                        {
+                            return Task.FromResult(false);
                         }
                     }
+
+                    lock (_gate)
+                    {
+                        if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
+                            return Task.FromResult(false);
+
+                        startedAtUtcMs = startUtcMs;
+                        startedExportId = info.ExportId;
+                        capturedLocalSessionId = localSessionId;
+                        capturedSessionId = sessionId;
+                        capturedTranscriptHash = transcriptHash;
+                        _activeExport = new AssistExportActivitySnapshot(
+                            ExportId: info.ExportId,
+                            Kind: info.Kind,
+                            Status: "in_progress",
+                            TotalBytes: info.TotalBytes,
+                            Sha256Digest: info.Sha256Digest,
+                            StartedAtUtcMs: startedAtUtcMs,
+                            CompletedAtUtcMs: null);
+                    }
+
+                    return Task.FromResult(true);
                 },
                 ct: dispatchCt).ConfigureAwait(false);
 
             if (outcome.Status == SupportExportOutcomeStatus.Completed)
             {
-                string? localSessionId = null;
-                string? sessionId = null;
-                byte[]? transcriptHash = null;
+                if (OnBeforeExportCompletionAuditForTest is { } hook)
+                    await hook().ConfigureAwait(false);
+
                 ulong completedAtUtcMs = _clock.UtcNowUnixMs;
+                ulong completedAtMonoMs = _clock.MonotonicNowMs;
+                string? localSessionId;
+                string? sessionId;
+                byte[]? transcriptHash;
 
                 lock (_gate)
                 {
-                    if (_activeExport is not null && string.Equals(_activeExport.ExportId, outcome.ExportId, StringComparison.Ordinal))
+                    if (_resumptionGeneration == generation
+                        && _activeExport is not null
+                        && string.Equals(_activeExport.ExportId, outcome.ExportId, StringComparison.Ordinal))
+                    {
                         _activeExport = null;
+                    }
 
-                    if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
-                        return;
+                    if (_state == AssistProtocolState.ActiveConnected && _resumptionGeneration == generation)
+                    {
+                        _completedExports.Add(new AssistExportActivitySnapshot(
+                            ExportId: outcome.ExportId!,
+                            Kind: outcome.Kind!,
+                            Status: "completed",
+                            TotalBytes: outcome.TotalBytes,
+                            Sha256Digest: outcome.Sha256Digest!,
+                            StartedAtUtcMs: startedAtUtcMs > 0 ? startedAtUtcMs : completedAtUtcMs,
+                            CompletedAtUtcMs: completedAtUtcMs));
+                    }
 
-                    _completedExports.Add(new AssistExportActivitySnapshot(
-                        ExportId: outcome.ExportId!,
-                        Kind: outcome.Kind!,
-                        Status: "completed",
-                        TotalBytes: outcome.TotalBytes,
-                        Sha256Digest: outcome.Sha256Digest!,
-                        StartedAtUtcMs: startedAtUtcMs > 0 ? startedAtUtcMs : completedAtUtcMs,
-                        CompletedAtUtcMs: completedAtUtcMs));
-
-                    localSessionId = _localSessionId;
-                    sessionId = _sessionId;
-                    transcriptHash = _transcriptHash?.ToArray();
+                    localSessionId = _localSessionId ?? capturedLocalSessionId;
+                    sessionId = _sessionId ?? capturedSessionId;
+                    transcriptHash = _transcriptHash?.ToArray() ?? capturedTranscriptHash;
                 }
 
-                // Spec Section 7.5: record durable checkpointed download audit entry (kind, export_id, total_bytes, sha256; no content).
+                // Spec Section 7.5: record durable checkpointed download completion entry under audit lifecycle barrier.
                 if (!string.IsNullOrEmpty(localSessionId))
                 {
                     try
                     {
-                        _auditStore.Append(
-                            localSessionId,
-                            new AuditEntryInput(
-                                EventType: AuditEventTypes.Download,
-                                TimestampMonoMs: _clock.MonotonicNowMs,
-                                TimestampUtcMs: completedAtUtcMs,
-                                SessionId: sessionId ?? string.Empty,
-                                TranscriptHash: transcriptHash,
-                                RouteTemplate: outcome.RouteTemplate,
-                                RouteClass: AuditRouteClasses.View,
-                                GrantEpoch: 0,
-                                ChangeSeq: 0,
-                                ResultCode: 200,
-                                RedactedSummary: $"kind={outcome.Kind};export_id={outcome.ExportId};total_bytes={outcome.TotalBytes};sha256={outcome.Sha256Digest}"));
+                        lock (_auditLifecycleLock)
+                        {
+                            _auditStore.Append(
+                                localSessionId,
+                                new AuditEntryInput(
+                                    EventType: AuditEventTypes.Download,
+                                    TimestampMonoMs: completedAtMonoMs,
+                                    TimestampUtcMs: completedAtUtcMs,
+                                    SessionId: sessionId ?? string.Empty,
+                                    TranscriptHash: transcriptHash,
+                                    RouteTemplate: string.Empty,
+                                    RouteClass: AuditRouteClasses.None,
+                                    GrantEpoch: 0,
+                                    ChangeSeq: 0,
+                                    ResultCode: 0,
+                                    RedactedSummary: $"status=completed;kind={outcome.Kind};export_id={outcome.ExportId};total_bytes={outcome.TotalBytes};sha256={outcome.Sha256Digest}"));
+                        }
                     }
                     catch
                     {
@@ -2459,8 +2551,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             {
                 lock (_gate)
                 {
-                    if (_activeExport is not null && string.Equals(_activeExport.ExportId, outcome.ExportId, StringComparison.Ordinal))
+                    if (_resumptionGeneration == generation
+                        && _activeExport is not null
+                        && startedExportId is not null
+                        && string.Equals(_activeExport.ExportId, startedExportId, StringComparison.Ordinal))
+                    {
                         _activeExport = null;
+                    }
 
                     if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
                         return;
@@ -2477,11 +2574,50 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             }
             else
             {
-                // AbortedMidStream: clear live active indicator; do not record a partial-success completion or download audit entry.
                 lock (_gate)
                 {
-                    if (_activeExport is not null && (outcome.ExportId is null || string.Equals(_activeExport.ExportId, outcome.ExportId, StringComparison.Ordinal)))
+                    if (_resumptionGeneration == generation
+                        && _activeExport is not null
+                        && startedExportId is not null
+                        && string.Equals(_activeExport.ExportId, startedExportId, StringComparison.Ordinal))
+                    {
                         _activeExport = null;
+                    }
+                }
+
+                if (string.Equals(outcome.AbortReason, "audit_flush_failed", StringComparison.Ordinal))
+                {
+                    await TerminateSessionAsync("audit_flush_failed", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+                    return;
+                }
+
+                // Append download abort audit entry if a download-start entry was already flushed (Spec Section 7.5).
+                if (startedExportId is not null && !string.IsNullOrEmpty(capturedLocalSessionId))
+                {
+                    try
+                    {
+                        lock (_auditLifecycleLock)
+                        {
+                            _auditStore.Append(
+                                capturedLocalSessionId,
+                                new AuditEntryInput(
+                                    EventType: AuditEventTypes.Download,
+                                    TimestampMonoMs: _clock.MonotonicNowMs,
+                                    TimestampUtcMs: _clock.UtcNowUnixMs,
+                                    SessionId: capturedSessionId ?? string.Empty,
+                                    TranscriptHash: capturedTranscriptHash,
+                                    RouteTemplate: string.Empty,
+                                    RouteClass: AuditRouteClasses.None,
+                                    GrantEpoch: 0,
+                                    ChangeSeq: 0,
+                                    ResultCode: 0,
+                                    RedactedSummary: $"status=aborted;kind={outcome.Kind};export_id={outcome.ExportId};total_bytes={outcome.TotalBytes};sha256={outcome.Sha256Digest};reason={outcome.AbortReason ?? "aborted"}"));
+                        }
+                    }
+                    catch
+                    {
+                        // Audit session may already be closed during concurrent teardown.
+                    }
                 }
             }
         }
@@ -2489,7 +2625,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         {
             lock (_gate)
             {
-                _activeExport = null;
+                if (_resumptionGeneration == generation
+                    && _activeExport is not null
+                    && startedExportId is not null
+                    && string.Equals(_activeExport.ExportId, startedExportId, StringComparison.Ordinal))
+                {
+                    _activeExport = null;
+                }
             }
         }
         catch (Exception)
@@ -2504,12 +2646,18 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             var serialized = AssistControlMessages.SerializeRelayHttpResponse(errResp);
             lock (_gate)
             {
-                var hadStarted = _activeExport is not null;
-                _activeExport = null;
+                if (_resumptionGeneration == generation
+                    && _activeExport is not null
+                    && startedExportId is not null
+                    && string.Equals(_activeExport.ExportId, startedExportId, StringComparison.Ordinal))
+                {
+                    _activeExport = null;
+                }
+
                 if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
                     return;
 
-                if (!hadStarted)
+                if (startedExportId is null)
                 {
                     AppendAuditBestEffortLocked(
                         AuditEventTypes.RouteRequest,
@@ -2535,6 +2683,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         TaskCompletionSource<bool>? sentTcs = null;
         string? terminateReason = null;
+        string? freezeReason = null;
+        long? freezeDeadlineMono = null;
 
         lock (_gate)
         {
@@ -2568,22 +2718,41 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             {
                 terminateReason = "idle_timeout";
             }
+            else if (_livenessDeadlineMono > 0 && nowMono >= _livenessDeadlineMono)
+            {
+                freezeReason = "liveness_timeout";
+                freezeDeadlineMono = checked(_livenessDeadlineMono + ReconnectWindowSeconds);
+            }
             else
             {
                 var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                if (!_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _)
-                    || activeBrand is null
-                    || !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
+                if (!_directoryService.TryGetActiveDirectory(estNow, out var dir, out var dirFail) || dir is null)
                 {
-                    terminateReason = "directory_invalid";
+                    terminateReason = dirFail == BrandDirectoryFailure.GlobalKillSwitchActive
+                        ? "global_kill_switch"
+                        : "directory_invalid";
                 }
                 else
                 {
-                    sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (!_outboundQueue.Writer.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs)))
+                    var currentBrand = dir.FindBrandById(_brand.BrandId);
+                    if (currentBrand is null || currentBrand.Status != BrandStatus.Active)
                     {
-                        sentTcs = null;
-                        return false;
+                        terminateReason = "brand_suspended";
+                    }
+                    else if (IsSigningKidRevoked(dir, _repCredential?.SigningKid)
+                        || IsSigningKidRevoked(dir, _activeLease?.SigningKid)
+                        || IsSigningKidRevoked(dir, _hostTicket?.SigningKid))
+                    {
+                        terminateReason = "api_key_revoked";
+                    }
+                    else
+                    {
+                        sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        if (!_outboundQueue.Writer.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs)))
+                        {
+                            sentTcs = null;
+                            return false;
+                        }
                     }
                 }
             }
@@ -2591,7 +2760,16 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         if (terminateReason is not null)
         {
-            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+            var reason = terminateReason;
+            _ = Task.Run(() => TerminateSessionAsync(reason, sendSealedEnd: true, notifyApiDeviceEnd: false));
+            return false;
+        }
+
+        if (freezeReason is not null)
+        {
+            var fReason = freezeReason;
+            var fDeadline = freezeDeadlineMono;
+            _ = Task.Run(() => FreezeForResumptionAsync(fReason, explicitReconnectDeadlineMono: fDeadline));
             return false;
         }
 
@@ -3665,18 +3843,36 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 try { await deadlineTask.WaitAsync(deadlineWaitCts.Token).ConfigureAwait(false); } catch { }
             }
 
+            // Wait bounded for any in-flight export handler to finish its audit append before finalizing the chain (Spec Section 7.5, H1).
+            Task? exportTaskToAwait = null;
+            if (!IsInsideExportHandler.Value)
+            {
+                lock (_gate)
+                {
+                    exportTaskToAwait = _activeExportTask;
+                }
+            }
+            if (exportTaskToAwait is not null && !exportTaskToAwait.IsCompleted)
+            {
+                using var exportWaitCts = new CancellationTokenSource(TeardownDrainTimeout);
+                try { await exportTaskToAwait.WaitAsync(exportWaitCts.Token).ConfigureAwait(false); } catch { }
+            }
+
             // Finalize local audit chain with K_dev-signed terminal session_end checkpoint.
             if (!string.IsNullOrEmpty(localSessionId))
             {
                 try
                 {
-                    _auditStore.FinalizeSession(
-                        localSessionId,
-                        _clock.MonotonicNowMs,
-                        _clock.UtcNowUnixMs,
-                        sessionId ?? string.Empty,
-                        transcriptHash,
-                        reason);
+                    lock (_auditLifecycleLock)
+                    {
+                        _auditStore.FinalizeSession(
+                            localSessionId,
+                            _clock.MonotonicNowMs,
+                            _clock.UtcNowUnixMs,
+                            sessionId ?? string.Empty,
+                            transcriptHash,
+                            reason);
+                    }
                 }
                 catch
                 {

@@ -293,10 +293,12 @@ During a Remote Assist session, diagnostics downloads (`GET /diagnostics/support
 and `GET /diagnostics/report.pdf`) stream as chunked AEAD records (`export_start` followed by
 sequential `export_chunk` frames up to 184,320 raw bytes each, serialized UTF-8 envelope <= 262,116
 bytes). Per-session download quotas (R4: at most 2 support bundles and 2 diagnostics reports per
-session, one export active at a time) are counted atomically on `export_start`: requests that fail
-before `export_start` (e.g., build error, empty output, or exceeding the 64 MiB / 16 MiB / lease
-size cap) do not consume quota, while any failed, completed, or mid-stream aborted export always
-releases the one-at-a-time export slot.
+session, one export active at a time) are counted atomically on `export_start` after the Spec 7.5
+download-start audit checkpoint flushes to disk: requests that fail before `export_start` (e.g.,
+build error, empty output, exceeding the 64 MiB / 16 MiB / lease size cap, or an audit flush
+failure) do not consume quota, while a freeze or expiry occurring in the narrow window between
+`TryCommitExportStart` and wire transmission of `export_start` conservatively consumes 1 quota unit.
+Any failed, completed, or mid-stream aborted export always releases the one-at-a-time export slot.
 
 ## Releases
 
