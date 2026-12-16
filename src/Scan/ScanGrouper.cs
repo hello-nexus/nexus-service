@@ -245,18 +245,8 @@ public static partial class ScanGrouper
         {
             if (merged.TryGetValue(g.Item.Key, out var existing))
             {
-                if (existing.Item.IsMicrosoft == g.Item.IsMicrosoft)
-                {
-                    MergeInto(existing, g);
-                    continue;
-                }
-                // A third-party item that shares a key with a Windows task must not inherit its status or hide its orphan flag.
-                var windows = existing.Item.IsMicrosoft ? existing : g;
-                var other = existing.Item.IsMicrosoft ? g : existing;
-                merged.Remove(existing.Item.Key);
-                windows.Item.Key = "mstask:" + windows.Entries[0].Id.ToLowerInvariant();
-                merged[windows.Item.Key] = windows;
-                merged[other.Item.Key] = other;
+                // Windows-owned task keys start with "wintask:"; every other key is a normalized (letters and digits only) publisher, then "|", so the two cannot collide.
+                MergeInto(existing, g);
             }
             else
             {

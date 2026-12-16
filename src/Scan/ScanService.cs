@@ -325,16 +325,17 @@ public sealed partial class ScanService
         }
         var wanted = keys.Select(k => k!).ToHashSet(StringComparer.Ordinal);
         var now = _now();
-        _store.Update(f =>
+        bool Pending(ScanItem i) => i.Status == "present" && wanted.Contains(i.Key) && i.SeenUtcMs is null or 0;
+        if (_store.Read(f => f.Items.Any(Pending)))
         {
-            foreach (var item in f.Items)
+            _store.Update(f =>
             {
-                if (wanted.Contains(item.Key) && item.SeenUtcMs is null or 0)
+                foreach (var item in f.Items.Where(Pending))
                 {
                     item.SeenUtcMs = now;
                 }
-            }
-        });
+            });
+        }
         return true;
     }
 

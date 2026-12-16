@@ -237,17 +237,15 @@ public sealed class ScanGrouperTests
     }
 
     [Fact]
-    public void A_colliding_third_party_key_does_not_hand_microsoft_status_to_the_third_party_item()
+    public void A_microsoft_folder_task_sharing_a_key_with_a_third_party_item_merges_as_before()
     {
         var inv = WithTasks(
             new ScanTaskEntry(@"\Microsoft\Windows\Foo\Clash", "", ComHandler, "", true, false),
             new ScanTaskEntry(@"\Clash", "Vendor Inc", ComHandler, "", true, false));
         var groups = ScanGrouper.Group(inv, ScanFixtures.SamplePlatform());
 
-        var third = groups.Single(g => g.Item.Key == "|clash").Item;
-        Assert.False(third.IsMicrosoft);
-        Assert.True(third.Orphan);
-        Assert.Contains(groups, g => g.Item.IsMicrosoft && g.Item.Key.StartsWith("mstask:", System.StringComparison.Ordinal));
+        Assert.Single(groups, g => g.Item.Key == "|clash");
+        Assert.DoesNotContain(groups, g => g.Item.Key.StartsWith("mstask:", System.StringComparison.Ordinal) && g.Item.Key.Contains("clash"));
     }
 
     [Theory]

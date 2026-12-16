@@ -121,11 +121,12 @@ public static class ScanMerge
 
     private const string TaskSourcePrefix = "Scheduled task: ";
 
-    /// <summary>Soft Landing tasks used to be keyed by their GUID-suffixed name. When the scan now finds the same task under its new key, the old item's first-seen time, explanation, mark, startup undo records and change history move to it. Runs on every scan and does nothing once the old keys are gone.</summary>
+    /// <summary>Soft Landing tasks used to be keyed by their GUID-suffixed name. A stored item moves to its new key only when the scan no longer produces its old key (a live item is never a source), it is not already a Windows-owned item, every source is a task, and its single task path has the Windows-owned shape. The store keeps no action command or author, so those two parts of the shape are checked at scan time only. Several old items for one new key fold into one: present beats gone, first-seen is the earliest, the seen time is the earliest non-zero one, and mark, explanation, startup undo records and history move over. Does nothing once no old keys remain.</summary>
     private static void MigrateSoftLandingKeys(ScanFindingsFile file, IReadOnlyList<ScanItem> scanned)
     {
         var fresh = scanned.Select(i => i.Key).ToHashSet(StringComparer.Ordinal);
-        foreach (var old in file.Items.Where(i => !i.Key.StartsWith("wintask:", StringComparison.Ordinal)).OrderBy(i => i.Key, StringComparer.Ordinal).ToList())
+        var byTarget = new SortedDictionary<string, List<ScanItem>>(StringComparer.Ordinal);
+        foreach (var old in file.Items.Where(i => !i.Key.StartsWith("wintask:", StringComparison.Ordinal) && !fresh.Contains(i.Key)))
         {
             var targets = old.Sources
                 .Select(s => s.Kind == ScanSourceKinds.Task && s.Detail.StartsWith(TaskSourcePrefix, StringComparison.Ordinal)
@@ -137,45 +138,89 @@ public static class ScanMerge
             {
                 continue;
             }
-            var oldKey = old.Key;
+            if (!byTarget.TryGetValue(newKey, out var list))
+            {
+                byTarget[newKey] = list = new List<ScanItem>();
+            }
+            list.Add(old);
+        }
+
+        foreach (var (newKey, olds) in byTarget)
+        {
+            var ordered = olds
+                .OrderByDescending(i => i.Status == "present")
+                .ThenByDescending(i => i.LastSeenUtcMs)
+                .ThenBy(i => i.Key, StringComparer.Ordinal)
+                .ToList();
             var into = file.Items.FirstOrDefault(i => i.Key == newKey);
+            var sources = ordered.Select(i => i.Key).ToList();
             if (into is null)
             {
-                old.Key = newKey;
+                into = ordered[0];
+                ordered.RemoveAt(0);
+                into.Key = newKey;
+            }
+            foreach (var old in ordered)
+            {
+                FoldItem(into, old);
+                file.Items.Remove(old);
+            }
+            foreach (var oldKey in sources.OrderBy(k => k, StringComparer.Ordinal))
+            {
+                MoveRecords(file, oldKey, newKey);
+            }
+        }
+    }
+
+    private static void FoldItem(ScanItem into, ScanItem old)
+    {
+        if (old.Status == "present" && into.Status != "present")
+        {
+            into.Status = "present";
+        }
+        into.LastSeenUtcMs = Math.Max(into.LastSeenUtcMs, old.LastSeenUtcMs);
+        into.FirstSeenUtcMs = Math.Min(into.FirstSeenUtcMs, old.FirstSeenUtcMs);
+        into.SeenUtcMs = (into.SeenUtcMs, old.SeenUtcMs) switch
+        {
+            (> 0, > 0) => Math.Min(into.SeenUtcMs!.Value, old.SeenUtcMs!.Value),
+            (> 0, _) => into.SeenUtcMs,
+            (_, > 0) => old.SeenUtcMs,
+            _ => into.SeenUtcMs ?? old.SeenUtcMs,
+        };
+        into.Ai ??= old.Ai;
+    }
+
+    private static void MoveRecords(ScanFindingsFile file, string oldKey, string newKey)
+    {
+        foreach (var record in file.Startup.Where(r => r.Key == oldKey).ToList())
+        {
+            var home = file.Startup.FirstOrDefault(r => r.Key == newKey);
+            if (home is null)
+            {
+                record.Key = newKey;
+                continue;
+            }
+            home.Entries.AddRange(record.Entries.Where(e => !home.Entries.Any(h => h.Kind == e.Kind && h.Id == e.Id)));
+            file.Startup.Remove(record);
+        }
+        foreach (var mark in file.Marks.Where(m => m.Key == oldKey).ToList())
+        {
+            if (file.Marks.Any(m => m.Key == newKey))
+            {
+                file.Marks.Remove(mark);
             }
             else
             {
-                into.FirstSeenUtcMs = Math.Min(into.FirstSeenUtcMs, old.FirstSeenUtcMs);
-                into.SeenUtcMs = into.SeenUtcMs is > 0 && old.SeenUtcMs is > 0 ? Math.Min(into.SeenUtcMs.Value, old.SeenUtcMs.Value) : into.SeenUtcMs ?? old.SeenUtcMs;
-                into.Ai ??= old.Ai;
-                file.Items.Remove(old);
+                mark.Key = newKey;
             }
-            foreach (var record in file.Startup.Where(r => r.Key == oldKey).ToList())
-            {
-                var home = file.Startup.FirstOrDefault(r => r.Key == newKey);
-                if (home is null)
-                {
-                    record.Key = newKey;
-                    continue;
-                }
-                home.Entries.AddRange(record.Entries.Where(e => !home.Entries.Any(h => h.Kind == e.Kind && h.Id == e.Id)));
-                file.Startup.Remove(record);
-            }
-            foreach (var mark in file.Marks.Where(m => m.Key == oldKey).ToList())
-            {
-                if (file.Marks.Any(m => m.Key == newKey))
-                {
-                    file.Marks.Remove(mark);
-                }
-                else
-                {
-                    mark.Key = newKey;
-                }
-            }
-            foreach (var change in file.Changes.Where(c => c.Key == oldKey))
-            {
-                change.Key = newKey;
-            }
+        }
+        foreach (var change in file.Changes.Where(c => c.Key == oldKey))
+        {
+            change.Key = newKey;
+        }
+        foreach (var pending in file.PendingUninstalls.Where(p => p.Key == oldKey))
+        {
+            pending.Key = newKey;
         }
     }
 
