@@ -73,12 +73,12 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
             {
                 return McpToolExecutionResult.Error("Send 'endFullSpeed' or 'acknowledgeTrip' alone, without the other guard arguments.");
             }
-            if (endFullSpeed && !_guard.GetState().RestoreAvailable)
-            {
-                return McpToolExecutionResult.Error("Nothing to restore.");
-            }
             if (endFullSpeed)
             {
+                if (!_guard.GetState().RestoreAvailable)
+                {
+                    return McpToolExecutionResult.Error("Nothing to restore.");
+                }
                 var declined = await WingmanActionCodes.AskAsync(_confirm, Name, WingmanActionCodes.GuardEndFullSpeed, null, "ending full-speed cooling", ct).ConfigureAwait(false);
                 if (declined is not null)
                 {

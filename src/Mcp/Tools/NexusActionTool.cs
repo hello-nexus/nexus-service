@@ -133,7 +133,7 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         "media.transport {action: play|pause|playpause|next|prev}; media.seek {positionMs}; media.setVolume {value 0-1}; focus.setActive {id|null}; " +
         "panel.activatePage {panel, page}; streamdeck.setPage {deck, page}; " +
         "obs.setScene {name from obs.status}; obs.toggleRecording and obs.toggleStreaming flip the state and ask the user first (read obs.status first, and only toggle streaming when asked); " +
-        "homeAssistant.setEntity {id, on?, brightnessPct?, colorTempK?, rgb?, action?: run|close|stop|lock} (light, fan and input_boolean run at once; any other entity asks the user first; unlock and open are refused); notify.show {title, body?}.\"}," +
+        "homeAssistant.setEntity {id, on?, brightnessPct?, colorTempK?, rgb?, action?: run|close|stop|lock} (light and fan run at once; any other entity asks the user first; unlock and open are refused); notify.show {title, body?}.\"}," +
         "\"args\":{\"type\":\"object\",\"description\":\"Arguments for the action, as shown.\"}" +
         "},\"required\":[\"action\"],\"additionalProperties\":false}";
 
@@ -210,9 +210,10 @@ public sealed class NexusActionTool : IWingmanOnlyTool
     /// <summary>Null when the action may run: it needs no prompt, or the user approved it. Otherwise the refusal or declined result.</summary>
     private async Task<McpToolExecutionResult?> ConfirmAsync(string action, Dictionary<string, JsonElement> args, CancellationToken ct)
     {
-        string? code;
+        string code;
         string? target = null;
         string what;
+        Func<Task<bool>>? stillTrue = null;
         switch (action)
         {
             case "obs.toggleStreaming":
@@ -221,32 +222,39 @@ public sealed class NexusActionTool : IWingmanOnlyTool
                 var streaming = action == "obs.toggleStreaming";
                 code = streaming ? WingmanActionCodes.ObsStreaming : WingmanActionCodes.ObsRecording;
                 what = streaming ? "toggling the OBS stream" : "toggling the OBS recording";
-                try
+                var obs = _services.GetRequiredService<IObsProvider>();
+                async Task<string?> Direction()
                 {
-                    var status = await _services.GetRequiredService<IObsProvider>().GetStatusAsync(ct).ConfigureAwait(false);
-                    if (status.Connected)
+                    try
                     {
-                        target = (streaming ? status.Streaming : status.Recording) ? "stop" : "start";
+                        var status = await obs.GetStatusAsync(ct).ConfigureAwait(false);
+                        return status.Connected ? ((streaming ? status.Streaming : status.Recording) ? "stop" : "start") : null;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        return null;
                     }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                target = await Direction().ConfigureAwait(false);
+                if (target is not null)
                 {
-                    // The prompt still names the action; only the start or stop hint is lost.
+                    var approvedFor = target;
+                    stillTrue = async () => await Direction().ConfigureAwait(false) == approvedFor;
                 }
                 break;
             }
             case "homeAssistant.setEntity":
             {
-                var decision = DecideHomeAssistant(args, out var friendly);
+                var decision = DecideHomeAssistant(args, out var haCode, out var friendly, out var refusal);
                 if (decision == HomeAssistantDecision.Refuse)
                 {
-                    return McpToolExecutionResult.Error("Unlocking and opening are not available here; the user does that in Home Assistant or Nexus.");
+                    return McpToolExecutionResult.Error(refusal!);
                 }
                 if (decision != HomeAssistantDecision.Confirm)
                 {
                     return null;
                 }
-                code = WingmanActionCodes.HomeAssistantControl;
+                code = haCode!;
                 target = friendly;
                 what = "that Home Assistant command";
                 break;
@@ -255,47 +263,81 @@ public sealed class NexusActionTool : IWingmanOnlyTool
                 return null;
         }
         var message = await WingmanActionCodes.AskAsync(_confirm, Name, code, target, what, ct).ConfigureAwait(false);
-        return message is null ? null : McpToolExecutionResult.Error(message);
+        if (message is not null)
+        {
+            return McpToolExecutionResult.Error(message);
+        }
+        if (stillTrue is not null && !await stillTrue().ConfigureAwait(false))
+        {
+            return McpToolExecutionResult.Error("The OBS state changed while the user was deciding, so nothing was applied. Read obs.status and ask again if it is still wanted.");
+        }
+        return null;
     }
 
     private enum HomeAssistantDecision { Run, Confirm, Refuse }
 
-    // Lights, fans and input booleans are the everyday toggles; every other domain (a script, scene, switch, button,
-    // automation, cover or lock) acts outside Nexus or can do anything, so it asks. The choice is made on the domain and
-    // service the hub resolves, never on the model's own 'action' word. An unknown or malformed call runs unprompted
-    // because the handler refuses it before anything reaches Home Assistant.
-    private HomeAssistantDecision DecideHomeAssistant(Dictionary<string, JsonElement> args, out string? friendlyName)
+    private const string UnlockRefusal = "Unlocking and opening are not available here; the user does that in Home Assistant or Nexus.";
+
+    // Lights and fans are the everyday toggles and run at once. Every other domain asks, including input_boolean (helpers
+    // often drive alarms and garage doors). The prompt code comes from the domain and service the hub resolves, never
+    // from the model's own 'action' word. Unlock and open are refused by name for any entity, and an entity the hub has
+    // not cached is refused, so a lock that appears between this check and the handler cannot be unlocked unprompted.
+    private HomeAssistantDecision DecideHomeAssistant(Dictionary<string, JsonElement> args, out string? code, out string? friendlyName, out string? refusal)
     {
+        code = null;
         friendlyName = null;
+        refusal = null;
+        var action = args.TryGetValue("action", out var verb) && verb.ValueKind == JsonValueKind.String ? verb.GetString() : null;
+        if (action is "unlock" or "open")
+        {
+            refusal = UnlockRefusal;
+            return HomeAssistantDecision.Refuse;
+        }
         if (!args.TryGetValue("id", out var idEl) || idEl.ValueKind != JsonValueKind.String || idEl.GetString()?.Trim() is not { Length: > 0 } id)
         {
             return HomeAssistantDecision.Run;
         }
         var snapshot = _services.GetRequiredService<HomeAssistantHub>().GetEntitiesResponse();
-        var entity = snapshot.Configured ? snapshot.Entities.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase)) : null;
-        if (entity is null)
+        if (!snapshot.Configured)
         {
             return HomeAssistantDecision.Run;
+        }
+        var entity = snapshot.Entities.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (entity is null)
+        {
+            refusal = "That entity is not in Nexus's Home Assistant list. Call homeAssistant.entities to refresh it first.";
+            return HomeAssistantDecision.Refuse;
         }
         var body = new HaSetEntityBody
         {
             On = args.TryGetValue("on", out var on) && on.ValueKind is JsonValueKind.True or JsonValueKind.False ? on.GetBoolean() : null,
-            Action = args.TryGetValue("action", out var verb) && verb.ValueKind == JsonValueKind.String ? verb.GetString() : null,
+            Action = action,
         };
         var (service, ok) = HomeAssistantHub.ResolveService(entity.Domain, body, entity.CodeRequired);
         if (!ok)
         {
-            // The handler refuses an unresolved pair itself; unlock and open are also refused here by name so they never depend on that.
-            return body.Action is "unlock" or "open" ? HomeAssistantDecision.Refuse : HomeAssistantDecision.Run;
+            return HomeAssistantDecision.Run;
         }
         if (service is "unlock" or "open_cover")
         {
+            refusal = UnlockRefusal;
             return HomeAssistantDecision.Refuse;
         }
-        if (entity.Domain is "light" or "fan" or "input_boolean")
+        if (entity.Domain is "light" or "fan")
         {
             return HomeAssistantDecision.Run;
         }
+        code = service switch
+        {
+            "turn_on" when entity.Domain is "scene" or "script" => WingmanActionCodes.HomeAssistantRun,
+            "turn_on" => WingmanActionCodes.HomeAssistantTurnOn,
+            "turn_off" => WingmanActionCodes.HomeAssistantTurnOff,
+            "press" => WingmanActionCodes.HomeAssistantPress,
+            "close_cover" => WingmanActionCodes.HomeAssistantClose,
+            "stop_cover" => WingmanActionCodes.HomeAssistantStop,
+            "lock" => WingmanActionCodes.HomeAssistantLock,
+            _ => WingmanActionCodes.HomeAssistantControl,
+        };
         friendlyName = string.IsNullOrWhiteSpace(entity.Name) ? entity.Id : entity.Name;
         return HomeAssistantDecision.Confirm;
     }

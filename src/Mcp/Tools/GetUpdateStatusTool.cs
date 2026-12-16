@@ -56,14 +56,15 @@ public sealed class GetUpdateStatusTool : IMcpTool
         {
             var now = NowTicks();
             var last = Interlocked.Read(ref _lastCheckTicks);
-            if (last != long.MinValue && now - last < (long)CheckInterval.TotalMilliseconds)
+            // Only the caller whose swap wins runs the check, so two at once cannot both go out.
+            if ((last != long.MinValue && now - last < (long)CheckInterval.TotalMilliseconds)
+                || Interlocked.CompareExchange(ref _lastCheckTicks, now, last) != last)
             {
                 throttled = true;
                 status = _update.Status;
             }
             else
             {
-                Interlocked.Exchange(ref _lastCheckTicks, now);
                 status = await _update.CheckNowAsync(ct).ConfigureAwait(false);
             }
         }

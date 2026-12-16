@@ -38,6 +38,13 @@ public static class WingmanActionCodes
     public const string ObsStreaming = "obs.streaming";
     public const string ObsRecording = "obs.recording";
     public const string HomeAssistantControl = "ha.control";
+    public const string HomeAssistantTurnOn = "ha.turnOn";
+    public const string HomeAssistantTurnOff = "ha.turnOff";
+    public const string HomeAssistantRun = "ha.run";
+    public const string HomeAssistantPress = "ha.press";
+    public const string HomeAssistantClose = "ha.close";
+    public const string HomeAssistantStop = "ha.stop";
+    public const string HomeAssistantLock = "ha.lock";
     public const string HealthAlertsOff = "health.alertsOff";
     public const string StartupOff = "startup.off";
     public const string UpdatesChange = "updates.change";

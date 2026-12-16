@@ -399,8 +399,7 @@ public sealed class NexusActionToolTests : IDisposable
     [Theory]
     [InlineData("light.desk")]
     [InlineData("fan.office")]
-    [InlineData("input_boolean.guest")]
-    public async Task Home_assistant_lights_fans_and_input_booleans_run_without_a_prompt(string id)
+    public async Task Home_assistant_lights_and_fans_run_without_a_prompt(string id)
     {
         Record("homeAssistant.setEntity");
 
@@ -412,16 +411,19 @@ public sealed class NexusActionToolTests : IDisposable
     }
 
     [Theory]
-    [InlineData("switch.heater", "on", true)]
-    [InlineData("script.garage", "action", "run")]
-    [InlineData("scene.movie", "action", "run")]
-    [InlineData("button.doorbell", "action", "run")]
-    [InlineData("input_button.reset", "action", "run")]
-    [InlineData("automation.night", "on", true)]
-    [InlineData("cover.blind", "action", "close")]
-    [InlineData("cover.blind", "action", "stop")]
-    [InlineData("lock.front_door", "action", "lock")]
-    public async Task Home_assistant_every_other_domain_asks_with_the_friendly_name_and_runs_only_when_approved(string id, string field, object value)
+    [InlineData("switch.heater", "on", true, "ha.turnOn")]
+    [InlineData("switch.heater", "on", false, "ha.turnOff")]
+    [InlineData("input_boolean.guest", "on", true, "ha.turnOn")]
+    [InlineData("input_boolean.guest", "on", false, "ha.turnOff")]
+    [InlineData("automation.night", "on", true, "ha.turnOn")]
+    [InlineData("script.garage", "action", "run", "ha.run")]
+    [InlineData("scene.movie", "action", "run", "ha.run")]
+    [InlineData("button.doorbell", "action", "run", "ha.press")]
+    [InlineData("input_button.reset", "action", "run", "ha.press")]
+    [InlineData("cover.blind", "action", "close", "ha.close")]
+    [InlineData("cover.blind", "action", "stop", "ha.stop")]
+    [InlineData("lock.front_door", "action", "lock", "ha.lock")]
+    public async Task Home_assistant_every_other_domain_asks_with_the_command_code_and_runs_only_when_approved(string id, string field, object value, string code)
     {
         Record("homeAssistant.setEntity");
         var args = new Dictionary<string, object?> { ["id"] = id, [field] = value };
@@ -430,7 +432,7 @@ public sealed class NexusActionToolTests : IDisposable
 
         Assert.False(approved.IsError);
         Assert.Equal("wingman-action", prompt!.Kind);
-        Assert.Equal("ha.control", prompt.Action);
+        Assert.Equal(code, prompt.Action);
         Assert.NotNull(prompt.Target);
         Assert.DoesNotContain('\u202E', prompt.Target);
         Assert.Single(_stubCalls);
@@ -506,14 +508,66 @@ public sealed class NexusActionToolTests : IDisposable
     {
         Record("homeAssistant.setEntity");
 
-        var (unknown, p1) = await RunAnswering("homeAssistant.setEntity", new { id = "light.nope", on = true }, approve: true);
         var (badAction, p2) = await RunAnswering("homeAssistant.setEntity", new { id = "cover.blind", action = 7 }, approve: true);
 
-        Assert.Null(p1);
-        Assert.False(unknown.IsError);
         Assert.Null(p2);
         Assert.False(badAction.IsError);
-        Assert.Equal(2, _stubCalls.Count);
+        Assert.Single(_stubCalls);
+    }
+
+    [Theory]
+    [InlineData("light.desk", "unlock")]
+    [InlineData("light.desk", "open")]
+    [InlineData("switch.heater", "unlock")]
+    [InlineData("light.not_cached_yet", "unlock")]
+    [InlineData("lock.not_cached_yet", "unlock")]
+    [InlineData("cover.not_cached_yet", "open")]
+    public async Task Home_assistant_unlock_and_open_are_refused_by_name_for_any_entity_cached_or_not(string id, string command)
+    {
+        Record("homeAssistant.setEntity");
+
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", new { id, action = command }, approve: true);
+
+        Assert.True(result.IsError);
+        Assert.Contains("not available here", result.Text);
+        Assert.Null(prompt);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Theory]
+    [InlineData("lock.not_cached_yet")]
+    [InlineData("light.nope")]
+    public async Task Home_assistant_an_entity_the_hub_has_not_cached_is_refused_at_the_gate(string id)
+    {
+        Record("homeAssistant.setEntity");
+
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", new { id, on = true }, approve: true);
+
+        Assert.True(result.IsError);
+        Assert.Contains("homeAssistant.entities", result.Text);
+        Assert.Null(prompt);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Fact]
+    public async Task Obs_toggle_applies_nothing_when_the_state_changed_while_the_user_decided()
+    {
+        Record("obs.toggleStreaming");
+        _obs.Streaming = false;
+        var call = _tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { action = "obs.toggleStreaming" }), CancellationToken.None);
+        for (var i = 0; i < 200 && _confirm.Current is null; i++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal("start", _confirm.Current!.Target);
+        _obs.Streaming = true;
+        Assert.True(_confirm.Answer(_confirm.Current.Id, approve: true));
+
+        var result = await call;
+
+        Assert.True(result.IsError);
+        Assert.Contains("state changed", result.Text);
+        Assert.Empty(_stubCalls);
     }
 
     [Theory]

@@ -265,6 +265,23 @@ public sealed class DiagnosticsToolsTests : IDisposable
         Assert.False(Throttled(await tool.ExecuteAsync(check, CancellationToken.None)));
     }
 
+    [Fact]
+    public async Task GetUpdateStatus_two_simultaneous_checks_run_one_check()
+    {
+        var store = NewStore();
+        var tool = new GetUpdateStatusTool(BuildUpdateService(store), BuildEmptyDeviceManager(store), new BundledFirmwareCatalog()) { NowTicks = () => 5_000 };
+        var check = JsonDocument.Parse("{\"check\":true}").RootElement;
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => tool.ExecuteAsync(check, CancellationToken.None))));
+
+        var passed = results.Count(r =>
+        {
+            using var doc = JsonDocument.Parse(r.Text);
+            return !doc.RootElement.GetProperty("checkThrottled").GetBoolean();
+        });
+        Assert.Equal(1, passed);
+    }
+
     // ── get_memory_info ─────────────────────────────────────────────────────
 
     [NonWindowsFact]

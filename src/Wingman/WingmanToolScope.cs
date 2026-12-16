@@ -43,7 +43,7 @@ public static class WingmanToolScope
             "HealthPercent is life remaining.",
         ["get_gpu_health"] = "Per-GPU driver, temperature, power, throttle reasons and TDR (driver reset) count over 30 days. NVIDIA only; An empty result means unsupported.",
         ["get_conflicts"] = "Third-party RGB, fan or peripheral apps running that compete with Nexus. Check when lighting or fan changes do not take effect.",
-        ["get_update_status"] = "Nexus and device firmware versions and whether updates are available. check:true asks the update server again first; it never installs.",
+        ["get_update_status"] = "Nexus and device firmware versions and whether updates are available. check:true asks the update server again, at most once per 10 minutes; it never installs.",
         ["get_incidents"] = "Crash, BSOD, WHEA and GPU TDR incidents over a window in days, repeats collapsed with counts.",
         ["get_temperature_history"] = "Temperature history per component over a window in hours or one 'date': average, peak and dominant foreground app per bucket.",
         ["get_history_summary"] = "Per sensor over a window: min, max (true peak) with maxAt (slot start), average, latest. Window: minutes or from/to (ISO, offset-less = PC local time, or unix). Call first for sensor ids.",
@@ -55,7 +55,7 @@ public static class WingmanToolScope
         ["get_screen_time"] = "Per-app focus time: 'date' (a day), 'date'+'hour', 'from'+'to' (per-day totals), or 'app'+'from'+'to' (one app's days). trackingEnabled false: tracking is off.",
         ["get_scan_findings"] = "Last PC scan: what each installed app, service, task and startup item is, category, gaming impact, safe to remove, memory and CPU cost, flagged first. 'query' finds one app by name.",
         ["get_process_info"] = "File, version, signature and path detail for a process by exact name. Call get_top_apps first for the name.",
-        ["set_thermal_guard"] = "Thermal guard on/off (enabled), CPU limit in C (limitC) or automatic (autoLimit); endFullSpeed ends full-speed cooling after a trip, acknowledgeTrip dismisses it. Off needs the user to confirm in the Nexus window. State: get_cooling_state.",
+        ["set_thermal_guard"] = "Thermal guard on/off (enabled), CPU limit in C (limitC) or automatic (autoLimit); endFullSpeed ends full-speed cooling, acknowledgeTrip dismisses a trip. Off, raising the limit and endFullSpeed ask the user first. State: get_cooling_state.",
         ["end_process"] = "Ends every instance of an app by exact process name (like End task). You can close apps. To free RAM or CPU: get_top_apps, say which to close, then call this; the user approves each call and can decline. Use get_process_info if unsure what an app is.",
         ["apply_cooling_preset"] = "Applies a preset (off, silent, balanced, turbo, max) to every unpinned fan channel. Pinned fans and fans on their own curve are left alone.",
         ["set_global_fan_speed"] = "Scales every curve-driven fan by a percentage (100 normal, 50 half, 0 stopped). Manually set fans are unaffected.",
@@ -79,7 +79,7 @@ public static class WingmanToolScope
         ["place_widget"] = "Adds an existing Wingman widget to the user's desktop dashboard at its first free spot, at one of its sizes.",
         ["nexus_action"] = "Runs one Nexus host action: per-device lighting color and effect, lighting sync mode, presets, per-fan speed, audio, media, focus, panel and Stream Deck pages, OBS, Home Assistant, a notification. List actions return the ids write actions take.",
         ["list_nexus_settings"] = "Settings Wingman can change, with current value, type and range: sound, lighting switches, tracking, app preferences, health notifications, performance overlay, fan names. 'group' narrows it. Call before set_nexus_setting.",
-        ["set_nexus_setting"] = "Changes one setting by key from list_nexus_settings. value: true/false, a whole number in range, or a listed option; target: fan channel id for cooling.fanName. Unlisted keys and out-of-range values are refused.",
+        ["set_nexus_setting"] = "Changes one setting by key from list_nexus_settings; some changes ask the user first (noted there). value: true/false, a whole number or a listed option; target: fan channel id for cooling.fanName. Unlisted keys and bad values are refused.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",
     };
 

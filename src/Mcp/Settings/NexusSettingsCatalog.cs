@@ -411,6 +411,6 @@ internal static partial class NexusSettingsCatalog
         key, Health, McpCapability.Devices,
         c => read(c.Store.Load().Diagnostics.Notifications),
         (c, v) => Prefs(c, new PreferencesPatch { Diagnostics = new DiagnosticsSettingsPatch { Notifications = patch(v) } }),
-        note,
+        note is null ? "turning it off asks the user to confirm" : note + "; turning it off asks the user to confirm",
         confirm: (c, v) => (bool)v || !read(c.Store.Load().Diagnostics.Notifications) ? null : (WingmanActionCodes.HealthAlertsOff, key["health.".Length..]));
 }
