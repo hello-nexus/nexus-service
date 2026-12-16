@@ -469,6 +469,8 @@ public sealed class AssistSessionEndToEndTests
             IAppEligibilityChecker? eligibilityOverride = null,
             INativeApprovalService? nativeApprovalOverride = null,
             ISupportHostUiSink? uiSinkOverride = null,
+            ISessionEnvironmentMonitor? environmentMonitorOverride = null,
+            FakeAssistClock? clockOverride = null,
             Action<WebApplication>? mapExtraRoutes = null)
         {
             var tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-e2e-" + Guid.NewGuid().ToString("N"));
@@ -479,7 +481,7 @@ public sealed class AssistSessionEndToEndTests
             var devEcdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var devKey = new TestDeviceKey(devEcdsa);
             var keyProvider = new StaticDeviceKeyProvider(devKey);
-            var clock = new FakeAssistClock(monoStartSec: 1000, utcStartSec: BaseUnixNow);
+            var clock = clockOverride ?? new FakeAssistClock(monoStartSec: 1000, utcStartSec: BaseUnixNow);
 
             var rootKeys = new PinnedKeySet([
                 new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), BaseUnixNow - 3600, BaseUnixNow + 86400, [AssistKeyPurposes.BrandDirectory]),
@@ -548,7 +550,7 @@ public sealed class AssistSessionEndToEndTests
                 multiplexHub: liveHub,
                 uiSink: uiSinkOverride ?? uiSink,
                 nativeApproval: nativeApprovalOverride ?? nativeApproval,
-                environmentMonitor: envMonitor,
+                environmentMonitor: environmentMonitorOverride ?? envMonitor,
                 appEligibility: eligibility,
                 clock: clock);
 
