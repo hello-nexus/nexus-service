@@ -715,13 +715,15 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.OK, respA.StatusCode);
         }
 
-        // Pair User B -> status, app status, cancel, end, extend ALL return 403!
+        // Pair User B -> status, app status, receipts, receipt export, cancel, end, extend ALL return 403!
         peerResolver.CurrentPeer = userBPeer;
         var tokenB = await PairDesktopTokenAsync(client);
         foreach (var (method, path) in new[]
         {
             (HttpMethod.Get, "/assist/status"),
             (HttpMethod.Get, "/assist/apps/com.ibuypower.control/status"),
+            (HttpMethod.Get, "/assist/receipts"),
+            (HttpMethod.Get, $"/assist/receipts/{startRes.LocalSessionId}/export"),
             (HttpMethod.Post, "/assist/offers/cancel"),
             (HttpMethod.Post, "/assist/session/end"),
             (HttpMethod.Post, "/assist/session/extend"),
@@ -1264,6 +1266,474 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
             Assert.False(doc.RootElement.GetProperty("extensionPending").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task HostElement_AppStatus_EdgeCases_SideloadedDevModeBundledBadSigTamperedAndNotListed()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"nexus-assist-appstatus-edge-{Guid.NewGuid():N}");
+        var bundledRoot = Path.Combine(tempRoot, "bundled");
+        var userRoot = Path.Combine(tempRoot, "user");
+        Directory.CreateDirectory(bundledRoot);
+        Directory.CreateDirectory(userRoot);
+        try
+        {
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var storeSpkiBase64 = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
+            var archiveSha = new string('b', 64);
+
+            string SignApp(string id, string version)
+            {
+                var payload = StoreSignature.Message(id, version, archiveSha);
+                return Convert.ToBase64String(storeKey.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+            }
+
+            // 1. Side-loaded (in userRoot, no provenance)
+            WriteTestApp(userRoot, "com.test.sideloaded", "1.0.0", supportAssist: true);
+            // 2. Bundled (in bundledRoot)
+            WriteTestApp(bundledRoot, "com.test.bundled", "1.0.0", supportAssist: true);
+            // 3. Developer-mode provenance
+            WriteTestApp(userRoot, "com.test.devmode", "1.0.0", supportAssist: true);
+            // 4. Bad StoreSignature
+            WriteTestApp(userRoot, "com.test.badsig", "1.0.0", supportAssist: true);
+            // 5. Tampered manifest after provenance recording
+            WriteTestApp(userRoot, "com.test.tampered", "1.0.0", supportAssist: true);
+            // 6. Valid Marketplace app, approved, but NOT listed in the loaded brand directory
+            WriteTestApp(userRoot, "com.test.notlisted", "1.0.0", supportAssist: true);
+
+            var registry = new AppRegistry(() => new[]
+            {
+                new AppInstallPaths.Root(bundledRoot, AppInstallPaths.Source.Bundled),
+                new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User),
+            });
+            registry.Refresh();
+
+            var provenance = new StoreProvenanceStore(tempRoot);
+            var devManifestSha = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(userRoot, "com.test.devmode", "manifest.json"));
+            provenance.RecordMarketplaceInstall("com.test.devmode", "1.0.0", archiveSha, SignApp("com.test.devmode", "1.0.0"), devManifestSha, declaredSupportAssist: true, isDeveloperMode: true);
+
+            var badSigManifestSha = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(userRoot, "com.test.badsig", "manifest.json"));
+            provenance.RecordMarketplaceInstall("com.test.badsig", "1.0.0", archiveSha, Convert.ToBase64String(new byte[64]), badSigManifestSha, declaredSupportAssist: true);
+
+            var tamperedManifestPath = Path.Combine(userRoot, "com.test.tampered", "manifest.json");
+            var tamperedManifestSha = StoreProvenanceStore.ComputeFileSha256Hex(tamperedManifestPath);
+            provenance.RecordMarketplaceInstall("com.test.tampered", "1.0.0", archiveSha, SignApp("com.test.tampered", "1.0.0"), tamperedManifestSha, declaredSupportAssist: true);
+            File.AppendAllText(tamperedManifestPath, "\n"); // tamper on-disk manifest
+
+            var notListedManifestSha = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(userRoot, "com.test.notlisted", "manifest.json"));
+            provenance.RecordMarketplaceInstall("com.test.notlisted", "1.0.0", archiveSha, SignApp("com.test.notlisted", "1.0.0"), notListedManifestSha, declaredSupportAssist: true);
+            Assert.True(provenance.SetSupportAssistApproved("com.test.notlisted", approved: true));
+
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+            var smbiosChecker = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70"));
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, env.DirectoryService, env.Clock, storeSpkiBase64);
+
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                    services.RemoveAll<MarketplaceAppEligibilityChecker>();
+                    services.AddSingleton(checker);
+                    services.RemoveAll<ISmbiosProofChecker>();
+                    services.AddSingleton<ISmbiosProofChecker>(smbiosChecker);
+                    services.RemoveAll<AssistSessionCoordinator>();
+                    services.AddSingleton(env.Coordinator);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            var token = await PairDesktopTokenAsync(client);
+
+            // Query-string token must be refused on live HTTP (401/403).
+            using (var qResp = await client.GetAsync($"/assist/apps/com.test.notlisted/status?token={Uri.EscapeDataString(token)}"))
+            {
+                Assert.True(qResp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden, $"Got {qResp.StatusCode}");
+            }
+
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            foreach (var badApp in new[] { "com.test.sideloaded", "com.test.bundled", "com.test.devmode", "com.test.badsig", "com.test.tampered" })
+            {
+                using var resp = await client.GetAsync($"/assist/apps/{badApp}/status");
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                Assert.False(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean(), badApp);
+                Assert.False(doc.RootElement.GetProperty("approved").GetBoolean(), badApp);
+            }
+
+            // Valid approved app NOT listed in loaded directory -> directoryListed: false, pcEligible/brandId/brandName omitted
+            using (var resp = await client.GetAsync("/assist/apps/com.test.notlisted/status"))
+            {
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                var body = await resp.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(body);
+                Assert.True(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("approved").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("directoryListed").GetBoolean());
+                Assert.False(doc.RootElement.TryGetProperty("pcEligible", out _), body);
+                Assert.False(doc.RootElement.TryGetProperty("brandId", out _), body);
+                Assert.False(doc.RootElement.TryGetProperty("brandName", out _), body);
+            }
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task HostElement_ConsentVersion_BoundaryDates_StartOfferValidation_AndAuditChainVerification()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        // Boundary validation unit checks (L2: DateOnly.TryParseExact)
+        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-00-15-v1")); // month 00
+        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-12-00-v1")); // day 00
+        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-12-32-v1")); // day 32
+        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-02-31-v1")); // impossible date
+        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2025-02-29-v1")); // non-leap year
+        Assert.True(AssistSessionCoordinator.IsValidConsentVersion("2024-02-29-v1"));  // leap year
+        var exact32 = "2026-12-15-v12345678901234567890";
+        Assert.Equal(32, exact32.Length);
+        Assert.True(AssistSessionCoordinator.IsValidConsentVersion(exact32));
+        Assert.False(AssistSessionCoordinator.IsValidConsentVersion(exact32 + "1")); // length 33
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+
+        // Direct StartOfferAsync rejects invalid non-null consentVersion (defense in depth, L2).
+        var badDirect = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-02-31-v1");
+        Assert.False(badDirect.Succeeded);
+        var badInject = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-12-15-v1;evil=1");
+        Assert.False(badInject.Succeeded);
+
+        // 1. Receipt WITH whitespace-padded consentVersion -> trimmed, stored, and passes AuditChainVerifier + ExportReceiptJson
+        var consentOffer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: " 2026-12-15-v1 ");
+        Assert.True(consentOffer.Succeeded, consentOffer.FailureReason);
+        var consentLocalId = consentOffer.LocalSessionId!;
+        await env.Coordinator.CancelOfferAsync();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+        var consentReceipt = env.AuditStore.LoadSession(consentLocalId);
+        Assert.NotNull(consentReceipt);
+        var consentVerify = AuditChainVerifier.VerifyChain(
+            consentReceipt!.Entries,
+            consentReceipt.Checkpoints,
+            env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true,
+            requireTerminalEvent: true);
+        Assert.True(consentVerify.IsValid, consentVerify.Error);
+        var consentExportJson = Encoding.UTF8.GetString(env.AuditStore.ExportReceiptJson(consentLocalId));
+        Assert.Contains("consent=2026-12-15-v1", consentExportJson, StringComparison.Ordinal);
+
+        // 2. Legacy receipt WITHOUT consentVersion -> passes AuditChainVerifier + ExportReceiptJson
+        var legacyOffer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: null);
+        Assert.True(legacyOffer.Succeeded, legacyOffer.FailureReason);
+        var legacyLocalId = legacyOffer.LocalSessionId!;
+        await env.Coordinator.CancelOfferAsync();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+        var legacyReceipt = env.AuditStore.LoadSession(legacyLocalId);
+        Assert.NotNull(legacyReceipt);
+        var legacyVerify = AuditChainVerifier.VerifyChain(
+            legacyReceipt!.Entries,
+            legacyReceipt.Checkpoints,
+            env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true,
+            requireTerminalEvent: true);
+        Assert.True(legacyVerify.IsValid, legacyVerify.Error);
+        var legacyExportJson = Encoding.UTF8.GetString(env.AuditStore.ExportReceiptJson(legacyLocalId));
+        Assert.DoesNotContain("consent=", legacyExportJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HostElement_GetReceipts_HostileRepName_AbortedAndReportExports_ExpiredDirLegacy_AndNoSecrets()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var reportBytes = new byte[16 * 1024];
+        for (int i = 0; i < reportBytes.Length; i++)
+            reportBytes[i] = (byte)(i % 199);
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(mapExtraRoutes: app =>
+        {
+            app.MapGet("/diagnostics/report.pdf", () => Results.Bytes(reportBytes, "application/pdf"))
+                .LocalhostOnly()
+                .SupportView();
+        });
+
+        // Inject hostile repDisplayName (control chars, bidi override U+202E, semicolon injection; <=64 chars for handshake).
+        var hostileRep = "\u0007\u202EJane;consent=evil\nSupport";
+        env.Api.RepDisplayNameOverride = hostileRep;
+
+        var startRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-12-15-v1");
+        Assert.True(startRes.Succeeded, startRes.FailureReason);
+        var displayCode = startRes.Code!.DisplayCode;
+        var locator4 = startRes.Code.Locator4;
+        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(displayCode);
+        var console = env.CreateConsole(startRes.Code.SessionId, locator4);
+        await console.CompleteInitialHandshakeAsync(prs);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+
+        _ = await console.ReadNextSealedJsonAsync(); // identity_decision
+        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+        // 1. Completed diagnostics_report export
+        await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new Nexus.Service.Models.Panel.RelayHttpRequest
+        {
+            Id = 1,
+            Method = "GET",
+            Path = "/diagnostics/report.pdf",
+        }));
+        _ = await console.ReadNextSealedJsonAsync(); // export_start
+        _ = await console.ReadNextSealedJsonAsync(); // export_chunk 0
+        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 1 });
+
+        // 2. Append a second aborted export in the audit chain to verify aborted export merging.
+        env.AuditStore.Append(
+            startRes.LocalSessionId!,
+            new AuditEntryInput(
+                EventType: AuditEventTypes.Download,
+                TimestampMonoMs: env.Clock.MonotonicNowMs,
+                TimestampUtcMs: env.Clock.UtcNowUnixMs,
+                SessionId: startRes.Code.SessionId,
+                RedactedSummary: "status=started;kind=support_bundle;export_id=exp-abort-1;total_bytes=4096;sha256=deadbeef"));
+        env.Clock.AdvanceSeconds(2);
+        env.AuditStore.Append(
+            startRes.LocalSessionId!,
+            new AuditEntryInput(
+                EventType: AuditEventTypes.Download,
+                TimestampMonoMs: env.Clock.MonotonicNowMs,
+                TimestampUtcMs: env.Clock.UtcNowUnixMs,
+                SessionId: startRes.Code.SessionId,
+                RedactedSummary: "status=aborted;kind=support_bundle;export_id=exp-abort-1;total_bytes=4096;sha256=deadbeef;reason=lease_expired"));
+
+        await env.Coordinator.EndSessionByCustomerAsync();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+        // 3. Also create a legacy receipt without consent= or rep_name=, AND a receipt with a >64-char hostile rep_name in audit.
+        var legacyStart = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: null);
+        Assert.True(legacyStart.Succeeded, legacyStart.FailureReason);
+        await env.Coordinator.CancelOfferAsync();
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+        var overlongLocalId = Guid.NewGuid().ToString("D");
+        var overlongSessionId = Guid.NewGuid().ToString("D");
+        var overlongTh = new byte[32];
+        overlongTh[0] = 0x55;
+        env.AuditStore.StartSession(
+            overlongLocalId,
+            new AuditEntryInput(
+                EventType: AuditEventTypes.OfferCreated,
+                TimestampMonoMs: env.Clock.MonotonicNowMs,
+                TimestampUtcMs: env.Clock.UtcNowUnixMs,
+                SessionId: overlongSessionId,
+                RedactedSummary: "brand=ibuypower;locator=ABCD"));
+        env.Clock.AdvanceSeconds(1);
+        env.AuditStore.Append(
+            overlongLocalId,
+            new AuditEntryInput(
+                EventType: AuditEventTypes.HandshakeComplete,
+                TimestampMonoMs: env.Clock.MonotonicNowMs,
+                TimestampUtcMs: env.Clock.UtcNowUnixMs,
+                SessionId: overlongSessionId,
+                TranscriptHash: overlongTh,
+                RedactedSummary: "rep=rep-9;epoch=0;rep_name=\u0007\u202E" + new string('Z', 80)));
+        env.Clock.AdvanceSeconds(1);
+        env.AuditStore.FinalizeSession(
+            overlongLocalId,
+            env.Clock.MonotonicNowMs,
+            env.Clock.UtcNowUnixMs,
+            overlongSessionId,
+            transcriptHash: overlongTh,
+            endReason: "customer_ended");
+
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IBrandDirectoryService>();
+                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                services.RemoveAll<IAssistClock>();
+                services.AddSingleton<IAssistClock>(env.Clock);
+                services.RemoveAll<ILocalAuditChainStore>();
+                services.AddSingleton<ILocalAuditChainStore>(env.AuditStore);
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        using var client = factory.CreateClient();
+        var token = await PairDesktopTokenAsync(client);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using (var resp = await client.GetAsync("/assist/receipts"))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            var json = await resp.Content.ReadAsStringAsync();
+
+            // Negative assertions: no PRS, displayCode, locator4, or key material in receipt summaries.
+            Assert.DoesNotContain(displayCode, json, StringComparison.Ordinal);
+            Assert.DoesNotContain(prs, json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(locator4, json, StringComparison.Ordinal);
+            Assert.DoesNotContain("BEGIN PRIVATE KEY", json, StringComparison.Ordinal);
+
+            using var doc = JsonDocument.Parse(json);
+            var receipts = doc.RootElement.GetProperty("receipts").EnumerateArray().ToList();
+            var mainSummary = receipts.Single(r => r.GetProperty("localSessionId").GetString() == startRes.LocalSessionId);
+
+            // Hostile repDisplayName must be sanitized: no control chars, no U+202E, no ';', <= 64 chars, consentVersion intact.
+            var repName = mainSummary.GetProperty("repDisplayName").GetString()!;
+            Assert.True(repName.Length is > 0 and <= 64, repName);
+            Assert.DoesNotContain('\u0007', repName);
+            Assert.DoesNotContain('\u202E', repName);
+            Assert.DoesNotContain('\n', repName);
+            Assert.DoesNotContain(';', repName);
+            Assert.Equal("2026-12-15-v1", mainSummary.GetProperty("consentVersion").GetString());
+            Assert.Equal("iBUYPOWER", mainSummary.GetProperty("brandName").GetString());
+
+            var exports = mainSummary.GetProperty("exports").EnumerateArray().ToList();
+            Assert.Equal(2, exports.Count);
+            Assert.Contains(exports, e => e.GetProperty("kind").GetString() == "diagnostics_report" && e.GetProperty("status").GetString() == "completed");
+            Assert.Contains(exports, e => e.GetProperty("exportId").GetString() == "exp-abort-1" && e.GetProperty("kind").GetString() == "support_bundle" && e.GetProperty("status").GetString() == "aborted");
+
+            // Legacy receipt has no repDisplayName and no consentVersion.
+            var legacySummary = receipts.Single(r => r.GetProperty("localSessionId").GetString() == legacyStart.LocalSessionId);
+            Assert.False(legacySummary.TryGetProperty("repDisplayName", out _));
+            Assert.False(legacySummary.TryGetProperty("consentVersion", out _));
+
+            // Overlong (>64 chars) hostile rep_name in audit is sanitized and truncated to <= 64 chars on read.
+            var overlongSummary = receipts.Single(r => r.GetProperty("localSessionId").GetString() == overlongLocalId);
+            var overlongRep = overlongSummary.GetProperty("repDisplayName").GetString()!;
+            Assert.Equal(64, overlongRep.Length);
+            Assert.DoesNotContain('\u0007', overlongRep);
+            Assert.DoesNotContain('\u202E', overlongRep);
+        }
+
+        // Advance clock past directory expiry -> brandName omitted/null.
+        env.Clock.AdvanceSeconds(100_000);
+        using (var respExpired = await client.GetAsync("/assist/receipts"))
+        {
+            Assert.Equal(HttpStatusCode.OK, respExpired.StatusCode);
+            using var docExpired = JsonDocument.Parse(await respExpired.Content.ReadAsStringAsync());
+            var summary = docExpired.RootElement.GetProperty("receipts").EnumerateArray()
+                .Single(r => r.GetProperty("localSessionId").GetString() == startRes.LocalSessionId);
+            Assert.False(summary.TryGetProperty("brandName", out _));
+        }
+    }
+
+    [Fact]
+    public async Task HostElement_ExtensionPending_FullLifecycle_PromptTimeout_ApproveCommitNoGap_4xx_5xx_AndSessionEnd()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        // Part 1: Prompt timeout immediately clears extensionPending (even before deadline tick),
+        // then 5xx/4xx API failures clear extensionPending, then approve -> in-flight -> commit has ZERO gap.
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
+        {
+            var (_, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+            // 1a. Request extension -> extensionPending == true; advance past 60s prompt deadline -> immediately false!
+            Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
+            Assert.True(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
+            env.Clock.AdvanceSeconds(65);
+            Assert.False(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
+
+            // 1b. Request again -> approve with 5xx failure -> extensionPending returns to false, PENDING_COMMIT kept (canExtend still true)
+            env.Api.OnExtendSessionAsync = (_, _, _) => throw new AssistApiException(503, "Transient 503");
+            Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
+            var id5xx = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+            var res5xx = await env.Coordinator.SubmitExtensionDecisionAsync(id5xx, allowed: true);
+            Assert.False(res5xx.Succeeded);
+            var snap5xx = env.Coordinator.GetHostStatusSnapshot();
+            Assert.False(snap5xx.ExtensionPending);
+            Assert.False(snap5xx.Extended);
+            Assert.True(snap5xx.CanExtend);
+
+            // 1c. Request again -> approve with 4xx rejection -> extensionPending returns to false, PENDING_COMMIT cleared
+            env.Api.OnExtendSessionAsync = (_, _, _) => throw new AssistApiException(409, "Rejected 409");
+            Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
+            var id4xx = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+            var res4xx = await env.Coordinator.SubmitExtensionDecisionAsync(id4xx, allowed: true);
+            Assert.False(res4xx.Succeeded);
+            var snap4xx = env.Coordinator.GetHostStatusSnapshot();
+            Assert.False(snap4xx.ExtensionPending);
+            Assert.False(snap4xx.Extended);
+            Assert.True(snap4xx.CanExtend);
+
+            // 1d. Request again -> pause /extend in flight -> verify extensionPending == true continuously across
+            // approval hand-off, API flight, and commit (NEVER observes extensionPending==false && extended==false).
+            var apiEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var apiRelease = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+            env.Api.OnExtendSessionAsync = async (_, envelopeBytes, _) =>
+            {
+                var payload = AssistSessionEndToEndTests.FakeAssistApiClient.ExtractSignedEnvelopePayload(envelopeBytes);
+                using var doc = JsonDocument.Parse(payload);
+                var newMax = doc.RootElement.GetProperty("new_max_session_exp").GetInt64();
+                apiEntered.TrySetResult();
+                var confirmedMax = await apiRelease.Task;
+                return new AssistExtendResponse("extended", confirmedMax == 0 ? newMax : confirmedMax);
+            };
+
+            Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
+            var idCommit = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+            Assert.True(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
+
+            bool sawFalseGap = false;
+            using var pollCts = new CancellationTokenSource();
+            var pollTask = Task.Run(() =>
+            {
+                while (!pollCts.IsCancellationRequested)
+                {
+                    var s = env.Coordinator.GetHostStatusSnapshot();
+                    if (!s.ExtensionPending && !s.Extended)
+                    {
+                        Volatile.Write(ref sawFalseGap, true);
+                    }
+                }
+            });
+
+            var commitTask = env.Coordinator.SubmitExtensionDecisionAsync(idCommit, allowed: true);
+            await apiEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
+            Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
+
+            apiRelease.TrySetResult(0);
+            var commitRes = await commitTask.WaitAsync(TimeSpan.FromSeconds(5));
+            pollCts.Cancel();
+            await pollTask;
+
+            Assert.True(commitRes.Succeeded, commitRes.FailureReason);
+            Assert.False(sawFalseGap, "Observed false gap where extensionPending==false && extended==false during approve->commit!");
+            var snapDone = env.Coordinator.GetHostStatusSnapshot();
+            Assert.False(snapDone.ExtensionPending);
+            Assert.True(snapDone.Extended);
+        }
+
+        // Part 2: Session end while an extension prompt is pending clears extensionPending.
+        await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
+        {
+            var (_, console) = await env.StartActiveSessionAsync();
+            _ = await console.ReadNextSealedJsonAsync();
+
+            Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
+            Assert.True(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
+
+            await env.Coordinator.EndSessionByCustomerAsync();
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            Assert.False(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
         }
     }
 

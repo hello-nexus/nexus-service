@@ -1156,6 +1156,8 @@ public sealed class AssistSessionEndToEndTests
             return Task.CompletedTask;
         }
 
+        public string? RepDisplayNameOverride { get; set; }
+
         public byte[] MintRepCredential(
             string sessionId,
             string consoleKeyFpHex,
@@ -1164,6 +1166,7 @@ public sealed class AssistSessionEndToEndTests
             string? webCommit = null,
             long? expOffset = null)
         {
+            var repNameJson = JsonSerializer.Serialize(RepDisplayNameOverride ?? "Jane D.");
             var json = $$"""
             {
               "v": 3,
@@ -1171,7 +1174,7 @@ public sealed class AssistSessionEndToEndTests
               "brand_id": "{{brandId ?? "ibuypower"}}",
               "brand_name": "iBUYPOWER",
               "rep_id": "rep-100",
-              "rep_display_name": "Jane D.",
+              "rep_display_name": {{repNameJson}},
               "device_key_fp": "{{_deviceKey.FingerprintHex}}",
               "console_key_fp": "{{consoleKeyFpHex}}",
               "web_commit": "{{webCommit ?? ValidWebCommit}}",

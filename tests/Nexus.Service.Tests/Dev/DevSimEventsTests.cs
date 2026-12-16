@@ -515,13 +515,23 @@ public class DevSimEventsTests
             Assert.Null(DevSimEvents.Current);
             Assert.Null(sim.EffectiveLimit);
             Assert.Equal(DevSimEvents.FallbackLimitC, sim.CurrentLimitC);
+
+            // Disposing an older instance after a newer one replaces Current must NOT clear Current.
+            var older = new DevSimEvents(registerAsCurrent: true) { EffectiveLimit = () => 80 };
+            var newer = new DevSimEvents(registerAsCurrent: true) { EffectiveLimit = () => 95 };
+            Assert.Same(newer, DevSimEvents.Current);
+
+            older.Dispose();
+            Assert.Same(newer, DevSimEvents.Current);
+            Assert.Null(older.EffectiveLimit);
+            Assert.Equal(95, newer.CurrentLimitC);
+
+            newer.Dispose();
+            Assert.Null(DevSimEvents.Current);
         }
         finally
         {
-            if (previous is not null && !ReferenceEquals(DevSimEvents.Current, previous))
-            {
-                // Restore only if another host was active before this unit test ran.
-            }
+            DevSimEvents.RestoreCurrentForTest(previous);
         }
     }
 
