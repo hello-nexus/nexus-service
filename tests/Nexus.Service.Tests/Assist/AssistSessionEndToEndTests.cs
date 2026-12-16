@@ -597,7 +597,7 @@ public sealed class AssistSessionEndToEndTests
               "api_keys": [
                 {
                   "kid": "api-1",
-                  "spki_der": "{{Convert.ToBase64String(apiKey.ExportSubjectPublicKeyInfo())}}",
+                  "spki_der": "{{AssistControlMessages.Base64UrlEncode(apiKey.ExportSubjectPublicKeyInfo())}}",
                   "not_before": {{now - 60}},
                   "not_after": {{now + 86400}},
                   "purposes": ["rep_cred", "lease", "host_ticket", "revoke"]

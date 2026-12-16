@@ -984,7 +984,7 @@ public sealed class AssistSessionUnitTests : IDisposable
           "api_keys": [
             {
               "kid": "{{apiKid}}",
-              "spki_der": "{{Convert.ToBase64String(apiSpki)}}",
+              "spki_der": "{{AssistControlMessages.Base64UrlEncode(apiSpki)}}",
               "not_before": {{BaseNow - 60}},
               "not_after": {{BaseNow + 86400}},
               "purposes": ["rep_cred", "lease", "host_ticket", "revoke"]

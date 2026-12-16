@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Envelope;
+using Nexus.Service.Assist.Session;
 using Xunit;
 
 namespace Nexus.Service.Tests.Assist;
@@ -61,7 +62,7 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
             ? "\"" + string.Join("\",\"", revokedApiKids) + "\""
             : string.Empty;
 
-        var apiSpkiB64 = Convert.ToBase64String(apiSpkiDer);
+        var apiSpkiB64 = AssistControlMessages.Base64UrlEncode(apiSpkiDer);
         var commit = "0123456789abcdef0123456789abcdef01234567";
 
         return $$"""
@@ -678,22 +679,23 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
             }
 
             // Duplicate kid in api_keys[] rejected.
+            var apiSpkiB64Url = AssistControlMessages.Base64UrlEncode(apiEntry.SpkiDer.Span);
             var dupApiKeyJson = validJson.Replace(
                 "\"purposes\": [\"rep_cred\", \"lease\", \"host_ticket\", \"revoke\"]\n    }",
-                "\"purposes\": [\"lease\"]\n    },\n    {\n      \"kid\": \"" + apiEntry.Kid + "\",\n      \"spki_der\": \"" + Convert.ToBase64String(apiEntry.SpkiDer.Span) + "\",\n      \"not_before\": " + (BaseNow - 60) + ",\n      \"not_after\": " + (BaseNow + 3600) + ",\n      \"purposes\": [\"lease\"]\n    }",
+                "\"purposes\": [\"lease\"]\n    },\n    {\n      \"kid\": \"" + apiEntry.Kid + "\",\n      \"spki_der\": \"" + apiSpkiB64Url + "\",\n      \"not_before\": " + (BaseNow - 60) + ",\n      \"not_after\": " + (BaseNow + 3600) + ",\n      \"purposes\": [\"lease\"]\n    }",
                 StringComparison.Ordinal);
             Assert.NotEqual(validJson, dupApiKeyJson);
             Assert.Equal(BrandDirectoryFailure.InvalidSchema,
                 svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(dupApiKeyJson), dirKey), BaseNow).Failure);
 
-            // Invalid spki_der (bad base64 and wrong curve P-384) in api_keys[] rejected.
-            var badB64Json = validJson.Replace(Convert.ToBase64String(apiEntry.SpkiDer.Span), "!!!not-base64!!!", StringComparison.Ordinal);
+            // Invalid spki_der (bad base64url and wrong curve P-384) in api_keys[] rejected.
+            var badB64Json = validJson.Replace(apiSpkiB64Url, "!!!not-base64!!!", StringComparison.Ordinal);
             Assert.Equal(BrandDirectoryFailure.InvalidSchema,
                 svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(badB64Json), dirKey), BaseNow).Failure);
 
             using (var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384))
             {
-                var p384Json = validJson.Replace(Convert.ToBase64String(apiEntry.SpkiDer.Span), Convert.ToBase64String(p384.ExportSubjectPublicKeyInfo()), StringComparison.Ordinal);
+                var p384Json = validJson.Replace(apiSpkiB64Url, AssistControlMessages.Base64UrlEncode(p384.ExportSubjectPublicKeyInfo()), StringComparison.Ordinal);
                 Assert.Equal(BrandDirectoryFailure.InvalidSchema,
                     svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(p384Json), dirKey), BaseNow).Failure);
             }
@@ -778,6 +780,138 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
                 if (System.IO.Directory.Exists(stateTmpPath))
                     System.IO.Directory.Delete(stateTmpPath, recursive: true);
             }
+        }
+    }
+
+    [Fact]
+    public void BrandDirectory_EnforcesAlignedVerifierRules_Rows1To11()
+    {
+        var (dirKey, dirEntry) = CreateKey("dir-root-2026-01", [AssistKeyPurposes.BrandDirectory], BaseNow - 100, BaseNow + 3600);
+        var (apiKey, apiEntry) = CreateKey("api-p256-2026-01", [AssistKeyPurposes.Lease], BaseNow - 60, BaseNow + 3600);
+        using (dirKey)
+        using (apiKey)
+        {
+            var spkiBytes = apiEntry.SpkiDer.ToArray();
+            Assert.Equal(91, spkiBytes.Length);
+            var spkiB64Url = AssistControlMessages.Base64UrlEncode(spkiBytes);
+            var spkiStdB64 = Convert.ToBase64String(spkiBytes);
+            Assert.Equal(122, spkiB64Url.Length);
+            Assert.Equal(124, spkiStdB64.Length);
+            Assert.EndsWith("==", spkiStdB64, StringComparison.Ordinal);
+
+            var validJson = BuildDirectoryPayloadJson(1, BaseNow - 60, BaseNow + 3600, false, apiEntry.Kid, spkiBytes);
+            var dirKeySet = new PinnedKeySet([dirEntry]);
+
+            BrandDirectoryUpdateResult Apply(string json, ulong minVer = 1)
+            {
+                var subRoot = Path.Combine(_tempRoot, "aligned-" + Guid.NewGuid().ToString("N"));
+                var svc = new BrandDirectoryService(dirKeySet, pinnedMinVersion: minVer, protectedDataRoot: subRoot);
+                var env = SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(json), dirKey);
+                return svc.ApplySignedDirectory(env, BaseNow);
+            }
+
+            // Row 1: 91-byte SPKI as 122-char unpadded canonical base64url accepted; padded standard base64 and non-zero trailing bits rejected.
+            Assert.True(Apply(validJson).IsValid);
+            var paddedSpkiJson = validJson.Replace(spkiB64Url, spkiStdB64, StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(paddedSpkiJson).Failure);
+            const string b64UrlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            var lastIdx = b64UrlAlphabet.IndexOf(spkiB64Url[^1]);
+            Assert.True(lastIdx >= 0 && (lastIdx & 0x0F) == 0);
+            var nonCanonicalSpki = spkiB64Url[..^1] + b64UrlAlphabet[lastIdx + 1];
+            Assert.Equal(122, nonCanonicalSpki.Length);
+            var nonCanonicalSpkiJson = validJson.Replace(spkiB64Url, nonCanonicalSpki, StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(nonCanonicalSpkiJson).Failure);
+            // Pinned K_dir config decoder still accepts standard base64.
+            Assert.True(PinnedKeyEntry.TryDecodeSpkiBase64(spkiStdB64, out var decodedCfg));
+            Assert.Equal(spkiBytes, decodedCfg);
+
+            // Row 2: version == 0 rejected.
+            var v0Json = validJson.Replace("\"version\": 1,", "\"version\": 0,", StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(v0Json).Failure);
+
+            // Row 3: empty relay_allowlist, api_keys, brands each rejected.
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace("\"relay_allowlist\": [\"wss://relay.hellonexus.com:443/ws/support\"]", "\"relay_allowlist\": []", StringComparison.Ordinal)).Failure);
+            var apiKeysStart = validJson.IndexOf("\"api_keys\": [", StringComparison.Ordinal);
+            var apiKeysEnd = validJson.IndexOf("\"revoked_api_kids\":", StringComparison.Ordinal);
+            var emptyApiKeysJson = validJson[..apiKeysStart] + "\"api_keys\": [],\n  " + validJson[apiKeysEnd..];
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(emptyApiKeysJson).Failure);
+            var brandsStart = validJson.IndexOf("\"brands\": [", StringComparison.Ordinal);
+            var emptyBrandsJson = validJson[..brandsStart] + "\"brands\": []\n}";
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(emptyBrandsJson).Failure);
+
+            // Row 4: relay_allowlist uppercase scheme, >512 chars, root path '/', '%', '\', and dot-segments rejected.
+            var url513 = "wss://relay.hellonexus.com:443/ws/" + new string('a', 513 - "wss://relay.hellonexus.com:443/ws/".Length);
+            Assert.Equal(513, url513.Length);
+            foreach (var badRelay in new[]
+            {
+                "WSS://relay.hellonexus.com:443/ws/support",
+                url513,
+                "wss://relay.hellonexus.com:443/",
+                "wss://relay.hellonexus.com:443/ws%2Fsupport",
+                "wss://relay.hellonexus.com:443/ws\\\\support",
+                "wss://relay.hellonexus.com:443/ws/./support",
+                "wss://relay.hellonexus.com:443/ws/../support",
+            })
+            {
+                var mutated = validJson.Replace("wss://relay.hellonexus.com:443/ws/support", badRelay, StringComparison.Ordinal);
+                Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(mutated).Failure);
+            }
+
+            // Row 5: api_keys[].not_after == not_before rejected.
+            var zeroWidthApiKeyJson = validJson.Replace(
+                $"\"not_after\": {BaseNow + 3660}",
+                $"\"not_after\": {BaseNow - 120}",
+                StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(zeroWidthApiKeyJson).Failure);
+
+            // Row 6: brands[].brand_name > 64 rejected, == 64 accepted.
+            Assert.True(Apply(validJson.Replace("\"brand_name\": \"iBUYPOWER Support\"", $"\"brand_name\": \"{new string('A', 64)}\"", StringComparison.Ordinal)).IsValid);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace("\"brand_name\": \"iBUYPOWER Support\"", $"\"brand_name\": \"{new string('A', 65)}\"", StringComparison.Ordinal)).Failure);
+
+            // Row 7: brands[].pc_proof.min_level > 4 rejected, 4 accepted.
+            Assert.True(Apply(validJson.Replace("\"min_level\": 1", "\"min_level\": 4", StringComparison.Ordinal)).IsValid);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace("\"min_level\": 1", "\"min_level\": 5", StringComparison.Ordinal)).Failure);
+
+            // Row 8: brands[].pc_proof.attestation_pubkeys item > 256 rejected, == 256 accepted.
+            Assert.True(Apply(validJson.Replace("\"attestation_pubkeys\": []", $"\"attestation_pubkeys\": [\"{new string('k', 256)}\"]", StringComparison.Ordinal)).IsValid);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace("\"attestation_pubkeys\": []", $"\"attestation_pubkeys\": [\"{new string('k', 257)}\"]", StringComparison.Ordinal)).Failure);
+
+            // Row 9: duplicate brand_id, duplicate entry_point_app_ids across brands, duplicate web_commit rejected.
+            var dupBrandIdJson = validJson.Replace(
+                "\"allowed_change_groups\": [\"lighting\", \"cooling\"]\n      }\n    }",
+                "\"allowed_change_groups\": [\"lighting\", \"cooling\"]\n      }\n    },\n    {\n      \"brand_id\": \"ibuypower\",\n      \"brand_name\": \"Other\",\n      \"status\": \"active\",\n      \"entry_point_app_ids\": [\"com.other.app\"],\n      \"pc_proof\": { \"min_level\": 1, \"smbios_manufacturers\": [\"Other\"], \"attestation_pubkeys\": [] },\n      \"session_policy\": { \"default_duration_min\": 30, \"max_duration_min\": 60, \"allowed_change_groups\": [\"lighting\"] }\n    }",
+                StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(dupBrandIdJson).Failure);
+
+            var dupAppIdJson = dupBrandIdJson
+                .Replace("\"brand_id\": \"ibuypower\",\n      \"brand_name\": \"Other\"", "\"brand_id\": \"other-brand\",\n      \"brand_name\": \"Other\"", StringComparison.Ordinal)
+                .Replace("\"com.other.app\"", "\"com.ibuypower.control\"", StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema, Apply(dupAppIdJson).Failure);
+
+            // Row 10: directory kids enforce /^[a-zA-Z0-9._-]{1,64}$/, generic SignedEnvelope accepts Spec 3.3 NUL-free ASCII.
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace($"\"kid\": \"{apiEntry.Kid}\"", "\"kid\": \"api:bad/kid\"", StringComparison.Ordinal)).Failure);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace("\"revoked_api_kids\": []", "\"revoked_api_kids\": [\"bad kid!\"]", StringComparison.Ordinal)).Failure);
+            var (badDirKey, badDirEntry) = CreateKey("dir:bad/kid", [AssistKeyPurposes.BrandDirectory], BaseNow - 100, BaseNow + 3600);
+            using (badDirKey)
+            {
+                Assert.Throws<ArgumentException>(() => new BrandDirectoryService(new PinnedKeySet([badDirEntry]), 1, protectedDataRoot: _tempRoot));
+                // Generic SignedEnvelope still accepts Spec 3.3 NUL-free ASCII kid.
+                var genericEnv = SignedEnvelope.Create(AssistDomainSeparators.Lease, badDirEntry.Kid, Encoding.UTF8.GetBytes("{\"ok\":true}"), badDirKey);
+                var genericKs = new PinnedKeySet([new PinnedKeyEntry(badDirEntry.Kid, badDirEntry.SpkiDer.Span, BaseNow - 100, BaseNow + 3600, [AssistKeyPurposes.Lease])]);
+                Assert.True(SignedEnvelope.Verify(genericEnv, AssistDomainSeparators.Lease, AssistKeyPurposes.Lease, genericKs, BaseNow).IsValid);
+            }
+
+            // Row 11: whitespace-only strings rejected in required non-empty fields.
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace("\"brand_name\": \"iBUYPOWER Support\"", "\"brand_name\": \"   \"", StringComparison.Ordinal)).Failure);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                Apply(validJson.Replace("\"sha384-testdigest\"", "\"   \"", StringComparison.Ordinal)).Failure);
         }
     }
 }

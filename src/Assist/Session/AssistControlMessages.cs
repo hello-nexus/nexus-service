@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Text;
 using System.Text.Json;
+using Nexus.Service.Assist.Crypto;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Models.Panel;
 
@@ -527,55 +528,11 @@ public static class AssistControlMessages
         return true;
     }
 
-    public static string Base64UrlEncode(ReadOnlySpan<byte> data)
-    {
-        var b64 = Convert.ToBase64String(data);
-        return b64.TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
+    public static string Base64UrlEncode(ReadOnlySpan<byte> data) =>
+        AssistWireEncoding.Base64UrlEncode(data);
 
-    public static bool TryBase64UrlDecode(string? input, out byte[] bytes)
-    {
-        bytes = Array.Empty<byte>();
-        if (string.IsNullOrEmpty(input))
-            return false;
-
-        // Reject padding '=' or non-base64url characters per Spec Section 0.1.
-        for (var i = 0; i < input.Length; i++)
-        {
-            var c = input[i];
-            var ok = (c >= 'A' && c <= 'Z')
-                || (c >= 'a' && c <= 'z')
-                || (c >= '0' && c <= '9')
-                || c == '-'
-                || c == '_';
-            if (!ok)
-                return false;
-        }
-
-        var rem = input.Length % 4;
-        if (rem == 1)
-            return false;
-
-        var padded = input.Replace('-', '+').Replace('_', '/');
-        if (rem == 2)
-            padded += "==";
-        else if (rem == 3)
-            padded += "=";
-
-        try
-        {
-            var decoded = Convert.FromBase64String(padded);
-            // Enforce canonical RFC 4648 Section 5 base64url (reject non-zero unused trailing bits).
-            if (!string.Equals(Base64UrlEncode(decoded), input, StringComparison.Ordinal))
-                return false;
-            bytes = decoded;
-            return true;
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-    }
+    public static bool TryBase64UrlDecode(string? input, out byte[] bytes) =>
+        AssistWireEncoding.TryBase64UrlDecode(input, out bytes);
 }
 
 public sealed record SealedRestMessage(

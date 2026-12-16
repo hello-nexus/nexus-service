@@ -92,6 +92,11 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
             throw new ArgumentOutOfRangeException(nameof(pinnedMinVersion), "pinnedMinVersion must be >= 1.");
 
         _directoryRootKeys = directoryRootKeys ?? PinnedKeySet.Empty;
+        foreach (var dirKid in _directoryRootKeys.Kids)
+        {
+            if (!PinnedKeyEntry.IsValidDirectoryKid(dirKid))
+                throw new ArgumentException($"Invalid K_dir keyring kid '{dirKid}'.", nameof(directoryRootKeys));
+        }
         PinnedMinVersion = pinnedMinVersion;
         _bootstrapApiKeys = ValidateBootstrapApiKeys(bootstrapApiKeys);
         _log = log ?? (msg => Console.Error.WriteLine(msg));
@@ -121,6 +126,13 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
             return BrandDirectoryUpdateResult.Fail(
                 BrandDirectoryFailure.InvalidEnvelope,
                 envResult.Error ?? "Brand directory envelope verification failed.");
+        }
+
+        if (!PinnedKeyEntry.IsValidDirectoryKid(verified.Kid))
+        {
+            return BrandDirectoryUpdateResult.Fail(
+                BrandDirectoryFailure.InvalidEnvelope,
+                $"Brand directory signing kid '{verified.Kid}' is invalid.");
         }
 
         // Step 2: Strict JSON parsing and schema validation (Spec Section 3.3 Rule 3 and Section 6.1).
