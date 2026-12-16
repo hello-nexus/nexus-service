@@ -13,15 +13,27 @@ public interface ILocalAuditChainStore
     string AuditDirectoryPath { get; }
 
     /// <summary>
+    /// True when chain verification or startup recovery detected a corrupt, tampered,
+    /// or key-mismatched audit file. When true, new sessions fail closed.
+    /// </summary>
+    bool IsChainIntegrityCompromised { get; }
+
+    /// <summary>
+    /// Paths of audit files that failed integrity verification or recovery.
+    /// </summary>
+    IReadOnlyList<string> CompromisedSessionFiles { get; }
+
+    /// <summary>
     /// Creates a new local audit session chain with a fresh UUID local_session_id and persists the genesis entry.
+    /// Fails closed if the store has detected a broken audit chain.
     /// </summary>
     AuditSessionReceipt StartSession(
         string localSessionId,
         AuditEntryInput genesisEntry);
 
     /// <summary>
-    /// Appends a canonical hash-chained entry to an open local session, signs a checkpoint if required
-    /// (or if forceCheckpoint is true), and durably flushes to disk before returning.
+    /// Verifies the existing chain and device key, appends a canonical hash-chained entry to an open local session,
+    /// signs a checkpoint if required (or if forceCheckpoint is true), and durably flushes to disk before returning.
     /// </summary>
     AuditEntry Append(
         string localSessionId,
@@ -42,7 +54,7 @@ public interface ILocalAuditChainStore
         uint grantEpoch = 0);
 
     /// <summary>
-    /// Loads and verifies a stored session receipt from disk.
+    /// Loads a stored session receipt from disk.
     /// </summary>
     AuditSessionReceipt? LoadSession(string localSessionId);
 
@@ -53,7 +65,9 @@ public interface ILocalAuditChainStore
 
     /// <summary>
     /// Scans the audit directory for any unclosed session chains after an abrupt shutdown,
-    /// verifies intact hash links, appends a session_abrupted entry + signed checkpoint, and marks closed.
+    /// verifies device key continuity, intact hash links, and existing checkpoints on the intact prefix,
+    /// appends a session_abrupted entry + signed checkpoint, and marks closed.
+    /// Corrupt, tampered, or key-mismatched files are reported and cause new sessions to fail closed.
     /// </summary>
     IReadOnlyList<string> RecoverUnclosedSessions(ulong timestampMonoMs, ulong timestampUtcMs);
 }
@@ -67,15 +81,42 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
     private readonly object _gate = new();
     private readonly IDeviceIdentityKeyProvider _deviceKeyProvider;
     private readonly string _auditDir;
+    private readonly Action<string> _log;
+    private readonly List<string> _compromisedFiles = new();
+    private bool _chainIntegrityCompromised;
 
     public string AuditDirectoryPath => _auditDir;
 
+    public bool IsChainIntegrityCompromised
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _chainIntegrityCompromised;
+            }
+        }
+    }
+
+    public IReadOnlyList<string> CompromisedSessionFiles
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _compromisedFiles.ToArray();
+            }
+        }
+    }
+
     public LocalAuditChainStore(
         IDeviceIdentityKeyProvider deviceKeyProvider,
-        string? protectedDataRoot = null)
+        string? protectedDataRoot = null,
+        Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(deviceKeyProvider);
         _deviceKeyProvider = deviceKeyProvider;
+        _log = log ?? (msg => Console.Error.WriteLine(msg));
 
         var root = string.IsNullOrWhiteSpace(protectedDataRoot)
             ? NexusDataPaths.NexusRoot()
@@ -90,6 +131,12 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
 
         lock (_gate)
         {
+            if (_chainIntegrityCompromised)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot start new audit session '{localSessionId}': local audit chain integrity is compromised ({_compromisedFiles.Count} file(s)).");
+            }
+
             var path = SessionFilePath(localSessionId);
             if (File.Exists(path))
                 throw new InvalidOperationException($"Audit session '{localSessionId}' already exists.");
@@ -159,14 +206,51 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         lock (_gate)
         {
             var path = SessionFilePath(localSessionId);
-            var existing = LoadReceiptUnlocked(path)
-                ?? throw new InvalidOperationException($"Audit session '{localSessionId}' does not exist.");
+            if (!File.Exists(path))
+                throw new InvalidOperationException($"Audit session '{localSessionId}' does not exist.");
+
+            if (!TryLoadReceiptUnlocked(path, out var existing, out var parseError) || existing is null)
+            {
+                RecordCompromisedFile(path, $"Audit session '{localSessionId}' failed JSON parsing before append: {parseError}");
+                throw new InvalidOperationException($"Audit session '{localSessionId}' is corrupt and cannot be appended: {parseError}");
+            }
 
             if (existing.IsClosed)
                 throw new InvalidOperationException($"Audit session '{localSessionId}' is already closed.");
 
             var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+
+            // Verify device key continuity before appending.
+            if (!CryptographicOperations.FixedTimeEquals(existing.DeviceKeySpkiDer, deviceKey.PublicKeySpkiDer.Span))
+            {
+                RecordCompromisedFile(path, $"Audit session '{localSessionId}' device key SPKI does not match active device identity key.");
+                throw new InvalidOperationException($"Audit session '{localSessionId}' device key mismatch; refusing to append.");
+            }
+
+            // Verify existing chain hashes and all intermediate checkpoints before appending.
+            var existingVerify = AuditChainVerifier.VerifyChain(
+                existing.Entries,
+                existing.Checkpoints,
+                deviceKey.PublicKeySpkiDer.Span,
+                requireFinalCheckpoint: false,
+                requireTerminalEvent: false);
+            if (!existingVerify.IsValid)
+            {
+                RecordCompromisedFile(
+                    path,
+                    $"Audit session '{localSessionId}' failed integrity verification before append: {existingVerify.Failure} ({existingVerify.Error}).");
+                throw new InvalidOperationException(
+                    $"Audit session '{localSessionId}' integrity check failed ({existingVerify.Failure}); refusing to append.");
+            }
+
             var prevEntry = existing.Entries[^1];
+            if (input.TimestampMonoMs < prevEntry.TimestampMonoMs)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(input),
+                    $"TimestampMonoMs ({input.TimestampMonoMs}) cannot be less than previous entry ({prevEntry.TimestampMonoMs}).");
+            }
+
             var nextSeq = checked(prevEntry.EventSeq + 1);
             var effectiveSessionId = string.IsNullOrEmpty(input.SessionId) ? existing.SessionId : input.SessionId;
             var effectiveTHash = input.TranscriptHash ?? prevEntry.TranscriptHash;
@@ -265,7 +349,8 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         ValidateLocalSessionId(localSessionId);
         lock (_gate)
         {
-            return LoadReceiptUnlocked(SessionFilePath(localSessionId));
+            var path = SessionFilePath(localSessionId);
+            return TryLoadReceiptUnlocked(path, out var receipt, out _) ? receipt : null;
         }
     }
 
@@ -274,8 +359,9 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         ValidateLocalSessionId(localSessionId);
         lock (_gate)
         {
-            var receipt = LoadReceiptUnlocked(SessionFilePath(localSessionId))
-                ?? throw new FileNotFoundException($"Audit session '{localSessionId}' not found.");
+            var path = SessionFilePath(localSessionId);
+            if (!TryLoadReceiptUnlocked(path, out var receipt, out _) || receipt is null)
+                throw new FileNotFoundException($"Audit session '{localSessionId}' not found.");
             return AuditChainVerifier.SerializeReceiptJson(receipt);
         }
     }
@@ -294,16 +380,74 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
             for (var i = 0; i < files.Length; i++)
             {
                 var file = files[i];
-                var receipt = LoadReceiptUnlocked(file);
-                if (receipt is null || receipt.IsClosed || receipt.Entries.Count == 0)
+                if (!TryLoadReceiptUnlocked(file, out var receipt, out var parseError) || receipt is null)
+                {
+                    RecordCompromisedFile(file, $"Corrupt audit receipt JSON during recovery: {parseError}");
                     continue;
+                }
 
-                // Verify intact prefix before appending session_abrupted.
+                if (receipt.Entries.Count == 0)
+                {
+                    RecordCompromisedFile(file, "Audit receipt contains zero entries.");
+                    continue;
+                }
+
+                if (!CryptographicOperations.FixedTimeEquals(receipt.DeviceKeySpkiDer, deviceKey.PublicKeySpkiDer.Span))
+                {
+                    RecordCompromisedFile(
+                        file,
+                        $"Audit receipt '{receipt.LocalSessionId}' device key SPKI does not match current device key.");
+                    continue;
+                }
+
+                if (receipt.IsClosed)
+                {
+                    var closedVerify = AuditChainVerifier.VerifyChain(
+                        receipt.Entries,
+                        receipt.Checkpoints,
+                        deviceKey.PublicKeySpkiDer.Span,
+                        requireFinalCheckpoint: true,
+                        requireTerminalEvent: true);
+                    if (!closedVerify.IsValid)
+                    {
+                        RecordCompromisedFile(
+                            file,
+                            $"Closed audit receipt '{receipt.LocalSessionId}' failed integrity check: {closedVerify.Failure} ({closedVerify.Error}).");
+                    }
+                    continue;
+                }
+
+                // Verify intact prefix and all existing checkpoints on that prefix before appending session_abrupted.
                 var intact = ExtractIntactPrefix(receipt.Entries);
                 if (intact.Count == 0)
+                {
+                    RecordCompromisedFile(file, $"Unclosed audit receipt '{receipt.LocalSessionId}' has no intact genesis entry.");
                     continue;
+                }
 
                 var lastIntact = intact[^1];
+                var prefixCheckpoints = new List<AuditSignedCheckpoint>();
+                for (var c = 0; c < receipt.Checkpoints.Count; c++)
+                {
+                    if (receipt.Checkpoints[c].EventSeq <= lastIntact.EventSeq)
+                        prefixCheckpoints.Add(receipt.Checkpoints[c]);
+                }
+
+                var prefixVerify = AuditChainVerifier.VerifyChain(
+                    intact,
+                    prefixCheckpoints,
+                    deviceKey.PublicKeySpkiDer.Span,
+                    requireFinalCheckpoint: false,
+                    requireTerminalEvent: false);
+                if (!prefixVerify.IsValid)
+                {
+                    RecordCompromisedFile(
+                        file,
+                        $"Unclosed audit receipt '{receipt.LocalSessionId}' intact prefix failed checkpoint/chain verification: {prefixVerify.Failure} ({prefixVerify.Error}).");
+                    continue;
+                }
+
+                var effectiveMonoMs = Math.Max(timestampMonoMs, lastIntact.TimestampMonoMs);
                 var nextSeq = checked(lastIntact.EventSeq + 1);
                 var summary = intact.Count == receipt.Entries.Count
                     ? "recovered_after_abrupt_termination"
@@ -314,7 +458,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
                     localSessionId: receipt.LocalSessionId,
                     sessionId: lastIntact.SessionId,
                     transcriptHash: lastIntact.TranscriptHash,
-                    timestampMonoMs: timestampMonoMs,
+                    timestampMonoMs: effectiveMonoMs,
                     timestampUtcMs: timestampUtcMs,
                     eventType: AuditEventTypes.SessionAbrupted,
                     routeTemplate: string.Empty,
@@ -330,7 +474,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
                     LocalSessionId: receipt.LocalSessionId,
                     SessionId: lastIntact.SessionId,
                     TranscriptHash: lastIntact.TranscriptHash?.ToArray(),
-                    TimestampMonoMs: timestampMonoMs,
+                    TimestampMonoMs: effectiveMonoMs,
                     TimestampUtcMs: timestampUtcMs,
                     EventType: AuditEventTypes.SessionAbrupted,
                     RouteTemplate: string.Empty,
@@ -343,14 +487,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
                     EntryHash: entryHash);
 
                 intact.Add(abruptedEntry);
-
-                var checkpoints = new List<AuditSignedCheckpoint>();
-                for (var c = 0; c < receipt.Checkpoints.Count; c++)
-                {
-                    if (receipt.Checkpoints[c].EventSeq <= lastIntact.EventSeq)
-                        checkpoints.Add(receipt.Checkpoints[c]);
-                }
-                checkpoints.Add(CreateSignedCheckpoint(deviceKey, abruptedEntry));
+                prefixCheckpoints.Add(CreateSignedCheckpoint(deviceKey, abruptedEntry));
 
                 var closedReceipt = new AuditSessionReceipt(
                     receipt.LocalSessionId,
@@ -359,7 +496,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
                     deviceKey.PublicKeySpkiDer.ToArray(),
                     IsClosed: true,
                     intact,
-                    checkpoints);
+                    prefixCheckpoints);
 
                 PersistReceiptAtomically(file, closedReceipt);
                 recovered.Add(receipt.LocalSessionId);
@@ -367,6 +504,14 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         }
 
         return recovered;
+    }
+
+    private void RecordCompromisedFile(string filePath, string reason)
+    {
+        _chainIntegrityCompromised = true;
+        if (!_compromisedFiles.Contains(filePath))
+            _compromisedFiles.Add(filePath);
+        _log($"[assist-audit] INTEGRITY FAILURE ({filePath}): {reason}");
     }
 
     private static List<AuditEntry> ExtractIntactPrefix(IReadOnlyList<AuditEntry> entries)
@@ -428,56 +573,43 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         return new AuditSignedCheckpoint(entry.EventSeq, entry.EventType, entry.EntryHashHex, envelope);
     }
 
-    private static AuditSessionReceipt? LoadReceiptUnlocked(string path)
+    private static bool TryLoadReceiptUnlocked(string path, out AuditSessionReceipt? receipt, out string? error)
     {
+        receipt = null;
+        error = null;
         if (!File.Exists(path))
-            return null;
+            return false;
 
-        var bytes = File.ReadAllBytes(path);
-        if (!AuditChainVerifier.TryParseReceiptJson(bytes, out var receipt, out _))
-            return null;
-
-        return receipt;
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            return AuditChainVerifier.TryParseReceiptJson(bytes, out receipt, out error);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     private void PersistReceiptAtomically(string path, AuditSessionReceipt receipt)
     {
-        System.IO.Directory.CreateDirectory(_auditDir);
-        NexusDataPaths.CreateRestrictedDirectory(_auditDir);
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
-            try
-            {
-                File.SetUnixFileMode(
-                    _auditDir,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
-            catch
-            {
-                // Best-effort on filesystems without POSIX mode support.
-            }
+            System.IO.Directory.CreateDirectory(_auditDir);
+            NexusDataPaths.CreateRestrictedDirectory(_auditDir);
+        }
+        else
+        {
+            const UnixFileMode dirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            System.IO.Directory.CreateDirectory(_auditDir, dirMode);
+            File.SetUnixFileMode(_auditDir, dirMode);
         }
 
         var jsonBytes = AuditChainVerifier.SerializeReceiptJson(receipt);
         var tmpPath = AtomicJsonFile.TempPathFor(path);
         NexusDataPaths.CreateRestricted(tmpPath);
-        if (!OperatingSystem.IsWindows())
-        {
-            try
-            {
-                if (!File.Exists(tmpPath))
-                {
-                    using var _ = File.Create(tmpPath);
-                }
-                File.SetUnixFileMode(tmpPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-            catch
-            {
-                // Best-effort on filesystems without POSIX mode support.
-            }
-        }
-
-        AtomicJsonFile.Write(path, jsonBytes, keepBackup: false, flushToDisk: true);
+        AtomicJsonFile.Write(path, jsonBytes, keepBackup: false, flushToDisk: true, restrictToOwner: true);
     }
 
     private string SessionFilePath(string localSessionId) =>

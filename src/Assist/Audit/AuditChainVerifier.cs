@@ -17,7 +17,8 @@ public static class AuditChainVerifier
         IReadOnlyList<AuditEntry> entries,
         IReadOnlyList<AuditSignedCheckpoint> checkpoints,
         ReadOnlySpan<byte> devicePublicKeySpkiDer,
-        bool requireFinalCheckpoint = true)
+        bool requireFinalCheckpoint = true,
+        bool requireTerminalEvent = false)
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(checkpoints);
@@ -34,6 +35,17 @@ public static class AuditChainVerifier
 
         var expectedDeviceFpHex = Convert.ToHexStringLower(SHA256.HashData(devicePublicKeySpkiDer));
         var expectedLocalSessionId = entries[0].LocalSessionId;
+        if (!StrictJsonReader.IsCanonicalUuid(expectedLocalSessionId))
+        {
+            return AuditVerificationResult.Fail(
+                AuditVerificationFailure.InvalidSchema,
+                "local_session_id must be a canonical lowercase UUID.",
+                0);
+        }
+
+        string? establishedSessionId = null;
+        byte[]? establishedTranscriptHash = null;
+        var handshakeCompleted = false;
 
         for (var i = 0; i < entries.Count; i++)
         {
@@ -54,6 +66,81 @@ public static class AuditChainVerifier
                     AuditVerificationFailure.LocalSessionIdMismatch,
                     $"Entry {entry.EventSeq} has mismatched local_session_id.",
                     entry.EventSeq);
+            }
+
+            if (i > 0 && entry.TimestampMonoMs < entries[i - 1].TimestampMonoMs)
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.NonMonotonicTimestamp,
+                    $"Entry {entry.EventSeq} timestamp_mono_ms ({entry.TimestampMonoMs}) regressed below prior entry ({entries[i - 1].TimestampMonoMs}).",
+                    entry.EventSeq);
+            }
+
+            if (AuditEventTypes.IsTerminal(entry.EventType) && i != entries.Count - 1)
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.InvalidSchema,
+                    $"Terminal event '{entry.EventType}' at seq {entry.EventSeq} must be the final entry.",
+                    entry.EventSeq);
+            }
+
+            if (!string.IsNullOrEmpty(entry.SessionId))
+            {
+                if (establishedSessionId is null)
+                {
+                    establishedSessionId = entry.SessionId;
+                }
+                else if (!string.Equals(entry.SessionId, establishedSessionId, StringComparison.Ordinal))
+                {
+                    return AuditVerificationResult.Fail(
+                        AuditVerificationFailure.SessionIdMismatch,
+                        $"Entry {entry.EventSeq} session_id changed from '{establishedSessionId}' to '{entry.SessionId}'.",
+                        entry.EventSeq);
+                }
+            }
+            else if (establishedSessionId is not null)
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.SessionIdMismatch,
+                    $"Entry {entry.EventSeq} cleared previously established session_id '{establishedSessionId}'.",
+                    entry.EventSeq);
+            }
+
+            if (string.Equals(entry.EventType, AuditEventTypes.HandshakeComplete, StringComparison.Ordinal))
+                handshakeCompleted = true;
+
+            if (handshakeCompleted)
+            {
+                if (entry.TranscriptHash is null || entry.TranscriptHash.Length != AuditEntry.HashLength)
+                {
+                    return AuditVerificationResult.Fail(
+                        AuditVerificationFailure.TranscriptHashMismatch,
+                        $"Entry {entry.EventSeq} is missing required 32-byte t_hash after handshake_complete.",
+                        entry.EventSeq);
+                }
+            }
+
+            if (entry.TranscriptHash is not null)
+            {
+                if (entry.TranscriptHash.Length != AuditEntry.HashLength)
+                {
+                    return AuditVerificationResult.Fail(
+                        AuditVerificationFailure.TranscriptHashMismatch,
+                        $"Entry {entry.EventSeq} has invalid t_hash length.",
+                        entry.EventSeq);
+                }
+
+                if (establishedTranscriptHash is null)
+                {
+                    establishedTranscriptHash = entry.TranscriptHash;
+                }
+                else if (!CryptographicOperations.FixedTimeEquals(establishedTranscriptHash, entry.TranscriptHash))
+                {
+                    return AuditVerificationResult.Fail(
+                        AuditVerificationFailure.TranscriptHashMismatch,
+                        $"Entry {entry.EventSeq} t_hash does not match established transcript hash.",
+                        entry.EventSeq);
+                }
             }
 
             if (entry.PrevHash.Length != AuditEntry.HashLength || entry.EntryHash.Length != AuditEntry.HashLength)
@@ -107,8 +194,9 @@ public static class AuditChainVerifier
             }
         }
 
-        var verifiedFinalCheckpoint = false;
         var finalEntrySeq = (ulong)(entries.Count - 1);
+        var verifiedCheckpointSeqs = new HashSet<ulong>();
+        ulong? lastCheckpointSeq = null;
 
         for (var i = 0; i < checkpoints.Count; i++)
         {
@@ -165,6 +253,7 @@ public static class AuditChainVerifier
             var targetEntry = entries[(int)payload.EventSeq];
             if (!string.Equals(payload.ChainHeadHex, targetEntry.EntryHashHex, StringComparison.Ordinal) ||
                 !string.Equals(payload.EventType, targetEntry.EventType, StringComparison.Ordinal) ||
+                !string.Equals(cp.EventType, targetEntry.EventType, StringComparison.Ordinal) ||
                 !string.Equals(payload.SessionId, targetEntry.SessionId, StringComparison.Ordinal) ||
                 payload.TimestampMonoMs != targetEntry.TimestampMonoMs ||
                 payload.TimestampUtcMs != targetEntry.TimestampUtcMs ||
@@ -177,11 +266,48 @@ public static class AuditChainVerifier
                     payload.EventSeq);
             }
 
-            if (payload.EventSeq == finalEntrySeq)
-                verifiedFinalCheckpoint = true;
+            if (lastCheckpointSeq.HasValue && payload.EventSeq <= lastCheckpointSeq.Value)
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.CheckpointMismatch,
+                    $"Checkpoints must have strictly increasing unique event_seq (duplicate or out-of-order seq {payload.EventSeq}).",
+                    payload.EventSeq);
+            }
+
+            if (!verifiedCheckpointSeqs.Add(payload.EventSeq))
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.CheckpointMismatch,
+                    $"Duplicate checkpoint for event_seq {payload.EventSeq}.",
+                    payload.EventSeq);
+            }
+
+            lastCheckpointSeq = payload.EventSeq;
         }
 
-        if (requireFinalCheckpoint && !verifiedFinalCheckpoint)
+        // Every lifecycle milestone entry must have a verified signed checkpoint.
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass) &&
+                !verifiedCheckpointSeqs.Contains(entry.EventSeq))
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.MissingRequiredCheckpoint,
+                    $"Required checkpoint missing for '{entry.EventType}' at seq {entry.EventSeq}.",
+                    entry.EventSeq);
+            }
+        }
+
+        if (requireTerminalEvent && !AuditEventTypes.IsTerminal(entries[^1].EventType))
+        {
+            return AuditVerificationResult.Fail(
+                AuditVerificationFailure.MissingTerminalEvent,
+                $"Final audit entry (seq {finalEntrySeq}, '{entries[^1].EventType}') is not a terminal event (session_end or session_abrupted); possible tail truncation.",
+                finalEntrySeq);
+        }
+
+        if (requireFinalCheckpoint && !verifiedCheckpointSeqs.Contains(finalEntrySeq))
         {
             return AuditVerificationResult.Fail(
                 AuditVerificationFailure.MissingFinalCheckpoint,
@@ -297,6 +423,10 @@ public static class AuditChainVerifier
             string? deviceKeyFp = null;
             string? spkiB64 = null;
             bool? closed = null;
+            ulong? entryCount = null;
+            string? chainHead = null;
+            bool finalCheckpointSeen = false;
+            AuditSignedCheckpoint? finalCheckpoint = null;
             List<AuditEntry>? entries = null;
             List<AuditSignedCheckpoint>? checkpoints = null;
 
@@ -342,6 +472,22 @@ public static class AuditChainVerifier
                         }
                         closed = reader.GetBoolean();
                         break;
+                    case "entry_count":
+                        if (!StrictJsonReader.TryReadSafeUInt64(ref reader, out var ec))
+                        {
+                            error = "entry_count must be a safe uint64.";
+                            return false;
+                        }
+                        entryCount = ec;
+                        break;
+                    case "chain_head":
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "chain_head must be a string.";
+                            return false;
+                        }
+                        chainHead = reader.GetString();
+                        break;
                     case "entries":
                         if (!TryReadEntries(ref reader, out entries, out error))
                             return false;
@@ -350,6 +496,17 @@ public static class AuditChainVerifier
                         if (!TryReadCheckpoints(ref reader, out checkpoints, out error))
                             return false;
                         break;
+                    case "final_checkpoint":
+                        finalCheckpointSeen = true;
+                        if (reader.TokenType == JsonTokenType.Null)
+                        {
+                            finalCheckpoint = null;
+                        }
+                        else if (!TryReadCheckpointObject(ref reader, out finalCheckpoint, out error))
+                        {
+                            return false;
+                        }
+                        break;
                     default:
                         reader.Skip();
                         break;
@@ -357,16 +514,69 @@ public static class AuditChainVerifier
             }
 
             if (version != 3 ||
-                string.IsNullOrEmpty(localSessionId) ||
+                !StrictJsonReader.IsCanonicalUuid(localSessionId) ||
                 sessionId is null ||
                 !StrictJsonReader.IsLowercaseHex(deviceKeyFp, 64) ||
                 !PinnedKeyEntry.TryDecodeSpkiBase64(spkiB64, out var spkiDer) ||
                 closed is null ||
+                entryCount is null ||
+                chainHead is null ||
+                !finalCheckpointSeen ||
                 entries is null ||
                 checkpoints is null)
             {
                 error = "Receipt JSON is missing or has invalid required fields.";
                 return false;
+            }
+
+            if (entryCount.Value != (ulong)entries.Count)
+            {
+                error = $"Receipt entry_count ({entryCount.Value}) does not match entries length ({entries.Count}).";
+                return false;
+            }
+
+            var expectedChainHead = entries.Count > 0 ? entries[^1].EntryHashHex : string.Empty;
+            if (!string.Equals(chainHead, expectedChainHead, StringComparison.Ordinal))
+            {
+                error = "Receipt chain_head does not match final entry entry_hash.";
+                return false;
+            }
+
+            if (entries.Count > 0)
+            {
+                if (!string.Equals(localSessionId, entries[0].LocalSessionId, StringComparison.Ordinal))
+                {
+                    error = "Receipt local_session_id does not match entries[0].local_session_id.";
+                    return false;
+                }
+
+                if (!string.Equals(sessionId, entries[^1].SessionId, StringComparison.Ordinal))
+                {
+                    error = "Receipt session_id does not match final entry session_id.";
+                    return false;
+                }
+            }
+
+            var expectedFinalCp = checkpoints.Count > 0 ? checkpoints[^1] : null;
+            if (expectedFinalCp is null)
+            {
+                if (finalCheckpoint is not null)
+                {
+                    error = "Receipt final_checkpoint must be null when checkpoints array is empty.";
+                    return false;
+                }
+            }
+            else
+            {
+                if (finalCheckpoint is null ||
+                    finalCheckpoint.EventSeq != expectedFinalCp.EventSeq ||
+                    !string.Equals(finalCheckpoint.EventType, expectedFinalCp.EventType, StringComparison.Ordinal) ||
+                    !string.Equals(finalCheckpoint.ChainHeadHex, expectedFinalCp.ChainHeadHex, StringComparison.Ordinal) ||
+                    !finalCheckpoint.EnvelopeBytes.AsSpan().SequenceEqual(expectedFinalCp.EnvelopeBytes))
+                {
+                    error = "Receipt final_checkpoint does not match the last entry in checkpoints.";
+                    return false;
+                }
             }
 
             var actualFp = Convert.ToHexStringLower(SHA256.HashData(spkiDer));
@@ -377,7 +587,7 @@ public static class AuditChainVerifier
             }
 
             receipt = new AuditSessionReceipt(
-                localSessionId,
+                localSessionId!,
                 sessionId,
                 deviceKeyFp!,
                 spkiDer,
@@ -397,7 +607,8 @@ public static class AuditChainVerifier
     public static AuditVerificationResult VerifyReceiptJson(
         ReadOnlySpan<byte> receiptJson,
         ReadOnlySpan<byte> expectedDeviceSpkiDer = default,
-        bool requireFinalCheckpoint = true)
+        bool requireFinalCheckpoint = true,
+        bool requireTerminalEvent = true)
     {
         if (!TryParseReceiptJson(receiptJson, out var receipt, out var error) || receipt is null)
             return AuditVerificationResult.Fail(AuditVerificationFailure.InvalidJson, error ?? "Invalid receipt JSON.");
@@ -410,7 +621,21 @@ public static class AuditChainVerifier
                 "Receipt device_key_spki_der does not match expected device key.");
         }
 
-        return VerifyChain(receipt.Entries, receipt.Checkpoints, receipt.DeviceKeySpkiDer, requireFinalCheckpoint);
+        if (requireTerminalEvent && !receipt.IsClosed)
+        {
+            return AuditVerificationResult.Fail(
+                AuditVerificationFailure.MissingTerminalEvent,
+                "Receipt is marked open (closed=false) where a closed terminal receipt is required.");
+        }
+
+        var mustHaveTerminal = requireTerminalEvent || receipt.IsClosed;
+        var mustHaveFinalCp = requireFinalCheckpoint || receipt.IsClosed;
+        return VerifyChain(
+            receipt.Entries,
+            receipt.Checkpoints,
+            receipt.DeviceKeySpkiDer,
+            requireFinalCheckpoint: mustHaveFinalCp,
+            requireTerminalEvent: mustHaveTerminal);
     }
 
     internal static byte[] SerializeCheckpointPayload(
@@ -801,78 +1026,89 @@ public static class AuditChainVerifier
                 return true;
             }
 
-            if (reader.TokenType != JsonTokenType.StartObject)
-            {
-                error = "checkpoints elements must be objects.";
+            if (!TryReadCheckpointObject(ref reader, out var checkpoint, out error) || checkpoint is null)
                 return false;
-            }
 
-            ulong? eventSeq = null;
-            string? eventType = null;
-            string? chainHeadHex = null;
-            string? envelopeB64 = null;
-
-            while (reader.Read())
-            {
-                if (reader.TokenType == JsonTokenType.EndObject)
-                    break;
-
-                var prop = reader.GetString()!;
-                if (!reader.Read())
-                {
-                    error = "Unexpected end of checkpoint entry.";
-                    return false;
-                }
-
-                switch (prop)
-                {
-                    case "event_seq":
-                        if (!StrictJsonReader.TryReadSafeUInt64(ref reader, out var seq))
-                        {
-                            error = "checkpoint.event_seq invalid.";
-                            return false;
-                        }
-                        eventSeq = seq;
-                        break;
-                    case "event_type":
-                        eventType = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
-                        break;
-                    case "chain_head":
-                        chainHeadHex = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
-                        break;
-                    case "envelope_b64":
-                        envelopeB64 = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
-                        break;
-                    default:
-                        reader.Skip();
-                        break;
-                }
-            }
-
-            if (eventSeq is null ||
-                string.IsNullOrEmpty(eventType) ||
-                !StrictJsonReader.IsLowercaseHex(chainHeadHex, 64) ||
-                string.IsNullOrWhiteSpace(envelopeB64))
-            {
-                error = "Checkpoint entry is missing or has invalid fields.";
-                return false;
-            }
-
-            byte[] envBytes;
-            try
-            {
-                envBytes = Convert.FromBase64String(envelopeB64);
-            }
-            catch (FormatException)
-            {
-                error = "checkpoint.envelope_b64 is not valid base64.";
-                return false;
-            }
-
-            checkpoints.Add(new AuditSignedCheckpoint(eventSeq.Value, eventType, chainHeadHex!, envBytes));
+            checkpoints.Add(checkpoint);
         }
 
         error = "Unexpected end of checkpoints array.";
         return false;
+    }
+
+    private static bool TryReadCheckpointObject(ref Utf8JsonReader reader, out AuditSignedCheckpoint? checkpoint, out string? error)
+    {
+        checkpoint = null;
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            error = "checkpoint element must be an object.";
+            return false;
+        }
+
+        ulong? eventSeq = null;
+        string? eventType = null;
+        string? chainHeadHex = null;
+        string? envelopeB64 = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+                break;
+
+            var prop = reader.GetString()!;
+            if (!reader.Read())
+            {
+                error = "Unexpected end of checkpoint entry.";
+                return false;
+            }
+
+            switch (prop)
+            {
+                case "event_seq":
+                    if (!StrictJsonReader.TryReadSafeUInt64(ref reader, out var seq))
+                    {
+                        error = "checkpoint.event_seq invalid.";
+                        return false;
+                    }
+                    eventSeq = seq;
+                    break;
+                case "event_type":
+                    eventType = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    break;
+                case "chain_head":
+                    chainHeadHex = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    break;
+                case "envelope_b64":
+                    envelopeB64 = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    break;
+                default:
+                    reader.Skip();
+                    break;
+            }
+        }
+
+        if (eventSeq is null ||
+            string.IsNullOrEmpty(eventType) ||
+            !StrictJsonReader.IsLowercaseHex(chainHeadHex, 64) ||
+            string.IsNullOrWhiteSpace(envelopeB64))
+        {
+            error = "Checkpoint entry is missing or has invalid fields.";
+            return false;
+        }
+
+        byte[] envBytes;
+        try
+        {
+            envBytes = Convert.FromBase64String(envelopeB64);
+        }
+        catch (FormatException)
+        {
+            error = "checkpoint.envelope_b64 is not valid base64.";
+            return false;
+        }
+
+        checkpoint = new AuditSignedCheckpoint(eventSeq.Value, eventType, chainHeadHex!, envBytes);
+        error = null;
+        return true;
     }
 }

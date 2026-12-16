@@ -253,13 +253,18 @@ public enum AuditVerificationFailure
     InvalidSchema,
     SequenceMismatch,
     LocalSessionIdMismatch,
+    SessionIdMismatch,
+    TranscriptHashMismatch,
+    NonMonotonicTimestamp,
     InvalidGenesisPrevHash,
     BrokenHashLink,
     EntryHashMismatch,
     InvalidCheckpointSignature,
     InvalidCheckpointPayload,
     CheckpointMismatch,
+    MissingRequiredCheckpoint,
     MissingFinalCheckpoint,
+    MissingTerminalEvent,
     DeviceKeyMismatch,
 }
 
