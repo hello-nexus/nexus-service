@@ -948,8 +948,13 @@ public sealed class AssistSessionEndToEndTests
             Interlocked.Add(ref _utcSec, seconds);
         }
 
+        public Func<TimeSpan, CancellationToken, Task>? CustomDelayHandler { get; set; }
+
         public Task DelayAsync(TimeSpan delay, CancellationToken ct)
         {
+            if (CustomDelayHandler is { } handler)
+                return handler(delay, ct);
+
             var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (ct.CanBeCanceled)
                 ct.Register(() => tcs.TrySetCanceled(ct));

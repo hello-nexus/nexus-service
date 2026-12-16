@@ -469,10 +469,13 @@ public sealed class AssistSessionMustCoverageTests
             await console.AttachLiveAsync();
 
             // Corrupt rid_live frame -> freezes BOTH legs!
+            var prevConnects = env.Relay.HostConnectAttempts;
             var badLive = new byte[40];
             badLive[0] = (byte)SupportDirection.ClientToHost;
             await console.LiveConn!.SendBinaryAsync(badLive, CancellationToken.None);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption &&
+                                       env.Relay.HostConnectAttempts > prevConnects &&
+                                       env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
 
             // Resume to epoch 1, re-attach rid_live, then advance past lease expiry WITHOUT calling CheckDeadlinesOnceAsync:
             // sending a frame on rid_live MUST synchronously terminate the session (H6)!
@@ -948,6 +951,7 @@ public sealed class AssistSessionMustCoverageTests
             sw.Stop();
 
             Assert.Equal("offer_expired", reason);
+            Assert.Equal(0, env.Coordinator.DeadlineTaskWaitCountForTest);
             Assert.True(sw.ElapsedMilliseconds < 500, $"Timer-driven termination took {sw.ElapsedMilliseconds} ms (self-wait regression).");
         }
 
@@ -982,6 +986,57 @@ public sealed class AssistSessionMustCoverageTests
             var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
             Assert.NotNull(receipt);
             Assert.True(receipt!.IsClosed);
+        }
+    }
+
+    [Fact]
+    public async Task L1_ReceiveLoopTerminationAfterLivenessFreeze_StillJoinsDeadlineTask()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (_, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+
+        await WaitUntilAsync(() => env.Clock.HasPendingDelays);
+
+        var prevConnects = env.Relay.HostConnectAttempts;
+        var deadlineLoopReentered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDeadlineTask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Hold RunDeadlineWatcherAsync open on its next loop iteration (after the liveness-timeout freeze returns)
+        // so deadlineTask.IsCompleted remains false when receive-loop termination reaches the bounded join.
+        env.Clock.CustomDelayHandler = (_, _) =>
+        {
+            deadlineLoopReentered.TrySetResult();
+            return releaseDeadlineTask.Task;
+        };
+
+        try
+        {
+            // Trigger liveness-timeout freeze from inside RunDeadlineWatcherAsync (15s liveness deadline, 60s reconnect window).
+            env.Clock.AdvanceSeconds(20);
+            env.Clock.ReleasePendingDelays();
+
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption &&
+                                       env.Relay.HostConnectAttempts > prevConnects &&
+                                       env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await deadlineLoopReentered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            await console.ReconnectRestAsync(env.Relay);
+            await console.CompleteResumptionAsync(epoch: 1);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1);
+            _ = await console.ReadNextSealedJsonAsync();
+
+            env.Coordinator.OnDeadlineTaskWaitForTest = () => releaseDeadlineTask.TrySetResult();
+
+            // Drive termination from RunRestReceiveLoopAsync (spawned during the liveness-timeout freeze).
+            await console.SendSealedAsync(AssistControlMessages.SerializeSessionEnd("remote_end"));
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+
+            Assert.Equal(1, env.Coordinator.DeadlineTaskWaitCountForTest);
+        }
+        finally
+        {
+            releaseDeadlineTask.TrySetResult();
         }
     }
 

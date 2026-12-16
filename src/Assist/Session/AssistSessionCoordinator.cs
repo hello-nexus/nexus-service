@@ -115,7 +115,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private static readonly TimeSpan TeardownDrainTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PostAbortDrainTimeout = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan TerminalSessionEndSendTimeout = TimeSpan.FromMilliseconds(300);
-    private static readonly AsyncLocal<bool> s_inDeadlineWatcher = new();
+    private int _deadlineTaskWaitCountForTest;
 
     private readonly AssistCoordinatorOptions _options;
 
@@ -735,7 +735,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     /// Re-evaluates the current offer or active session against the brand directory (Spec Section 6.1).
     /// Terminates immediately on directory expiration, global_kill_switch, brand suspension, or revoked_api_kids.
     /// </summary>
-    public async Task EvaluateDirectoryPolicyAsync()
+    public Task EvaluateDirectoryPolicyAsync() => EvaluateDirectoryPolicyInternalAsync(fromDeadlineWatcher: false);
+
+    private async Task EvaluateDirectoryPolicyInternalAsync(bool fromDeadlineWatcher)
     {
         string? terminateReason = null;
         lock (_gate)
@@ -768,7 +770,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         if (terminateReason is not null)
         {
-            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false, fromDeadlineWatcher: fromDeadlineWatcher).ConfigureAwait(false);
         }
     }
 
@@ -798,13 +800,17 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         }
     }
 
+    internal int DeadlineTaskWaitCountForTest => Volatile.Read(ref _deadlineTaskWaitCountForTest);
+
+    internal Action? OnDeadlineTaskWaitForTest { get; set; }
+
     /// <summary>
     /// Triggers a single deterministic deadline/liveness check (also invoked periodically by the deadline watcher).
     /// Exposed internally for deterministic testing with a fake clock.
     /// </summary>
-    internal async Task CheckDeadlinesOnceAsync()
+    internal async Task CheckDeadlinesOnceAsync(bool fromDeadlineWatcher = false)
     {
-        await EvaluateDirectoryPolicyAsync().ConfigureAwait(false);
+        await EvaluateDirectoryPolicyInternalAsync(fromDeadlineWatcher).ConfigureAwait(false);
 
         string? termReason = null;
         bool burnOffer = false;
@@ -909,17 +915,17 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         if (burnOffer)
         {
-            await BurnOfferAndTerminateAsync().ConfigureAwait(false);
+            await BurnOfferAndTerminateAsync(fromDeadlineWatcher).ConfigureAwait(false);
         }
         else if (termReason is not null)
         {
             var notifyApi = termReason is "identity_timeout" or "local_error";
-            await TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: notifyApi).ConfigureAwait(false);
+            await TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: notifyApi, fromDeadlineWatcher: fromDeadlineWatcher).ConfigureAwait(false);
         }
         else if (freezeForLiveness)
         {
             // Spec Section 7.2: reconnect_deadline_mono = liveness_deadline_mono + 60 (measured from missed deadline).
-            await FreezeForResumptionAsync("liveness_timeout", checked(missedLivenessDeadline + ReconnectWindowSeconds)).ConfigureAwait(false);
+            await FreezeForResumptionAsync("liveness_timeout", checked(missedLivenessDeadline + ReconnectWindowSeconds), fromDeadlineWatcher: fromDeadlineWatcher).ConfigureAwait(false);
         }
     }
 
@@ -950,22 +956,17 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
     private async Task RunDeadlineWatcherAsync(CancellationToken ct)
     {
-        s_inDeadlineWatcher.Value = true;
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 await _clock.DelayAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
-                await CheckDeadlinesOnceAsync().ConfigureAwait(false);
+                await CheckDeadlinesOnceAsync(fromDeadlineWatcher: true).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
         {
             // Normal shutdown.
-        }
-        finally
-        {
-            s_inDeadlineWatcher.Value = false;
         }
     }
 
@@ -1981,7 +1982,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         }, CancellationToken.None);
     }
 
-    private async Task FreezeForResumptionAsync(string reason, long? explicitReconnectDeadlineMono = null)
+    private async Task FreezeForResumptionAsync(string reason, long? explicitReconnectDeadlineMono = null, bool fromDeadlineWatcher = false)
     {
         ISupportRelayConnection? oldRest;
         ISupportRelayConnection? oldLive;
@@ -2061,7 +2062,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
         if (!shouldReconnect)
         {
-            await TerminateSessionAsync("reconnect_impossible", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            await TerminateSessionAsync("reconnect_impossible", sendSealedEnd: false, notifyApiDeviceEnd: true, fromDeadlineWatcher: fromDeadlineWatcher).ConfigureAwait(false);
             return;
         }
 
@@ -2820,7 +2821,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         }
     }
 
-    private async Task BurnOfferAndTerminateAsync()
+    private async Task BurnOfferAndTerminateAsync(bool fromDeadlineWatcher = false)
     {
         string? sessionId;
         lock (_gate)
@@ -2828,7 +2829,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             sessionId = _sessionId;
         }
 
-        await TerminateSessionAsync("offer_burned", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+        await TerminateSessionAsync("offer_burned", sendSealedEnd: false, notifyApiDeviceEnd: false, fromDeadlineWatcher: fromDeadlineWatcher).ConfigureAwait(false);
 
         if (!string.IsNullOrEmpty(sessionId))
         {
@@ -2847,7 +2848,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         }
     }
 
-    private async Task TerminateSessionAsync(string reason, bool sendSealedEnd, bool notifyApiDeviceEnd)
+    private async Task TerminateSessionAsync(string reason, bool sendSealedEnd, bool notifyApiDeviceEnd, bool fromDeadlineWatcher = false)
     {
         ISupportRelayConnection? restConn;
         ISupportRelayConnection? liveConn;
@@ -2997,9 +2998,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             if (restConn is not null)
                 await restConn.DisposeAsync().ConfigureAwait(false);
 
-            // Await deadline watcher exit only when not executing inside RunDeadlineWatcherAsync itself (M1).
-            if (deadlineTask is not null && !s_inDeadlineWatcher.Value && !deadlineTask.IsCompleted)
+            // Await deadline watcher exit only when not executing inside RunDeadlineWatcherAsync itself (M1, L1).
+            if (deadlineTask is not null && !fromDeadlineWatcher && !deadlineTask.IsCompleted)
             {
+                Interlocked.Increment(ref _deadlineTaskWaitCountForTest);
+                OnDeadlineTaskWaitForTest?.Invoke();
                 using var deadlineWaitCts = new CancellationTokenSource(TeardownDrainTimeout);
                 try { await deadlineTask.WaitAsync(deadlineWaitCts.Token).ConfigureAwait(false); } catch { }
             }
