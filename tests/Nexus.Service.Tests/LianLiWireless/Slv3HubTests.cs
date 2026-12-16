@@ -4294,6 +4294,58 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public async System.Threading.Tasks.Task Resume_before_suspend_tail_runs_skips_remaining_savecfg_and_leaves_aio_brightness_clear()
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        using var enteredSleep = new System.Threading.ManualResetEventSlim();
+        using var releaseSleep = new System.Threading.ManualResetEventSlim();
+        var net = new FakeSlv3Network();
+        var tx = new FakeTxTransport(net);
+        var rx = new FakeRxTransport(net);
+        var hub = new Slv3Hub(new FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx, clock.NowMs, state)
+        {
+            ConfirmNewChains = false,
+            SleepMs = _ =>
+            {
+                enteredSleep.Set();
+                releaseSleep.Wait(TimeSpan.FromSeconds(5));
+            },
+        };
+        Assert.True(hub.EnsureConnected());
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        hub.UsbAioMac = () => Convert.ToHexString(FanMac);
+        hub.SleepBlackoutEnabled = () => true;
+
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), 50));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        tx.SentFrames.Clear();
+        var suspendTask = hub.OnSystemSuspending();
+        Assert.True(enteredSleep.Wait(TimeSpan.FromSeconds(5)));
+
+        // System resumes before the suspend tail (SaveCfg #2/#3 + zeroing) runs.
+        hub.OnSystemResumed();
+        releaseSleep.Set();
+        await suspendTask;
+
+        // Only SaveCfg #1 ran; SaveCfg #2/#3 and brightness zeroing were skipped.
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
+
+        // Next drive tick sends the user's brightness (flag stayed clear).
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
     public void A_usb_connected_aio_with_nexus_widgets_goes_dark_while_its_streamed_panel_is_lock_dark_and_restores_on_unlock()
     {
         var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
