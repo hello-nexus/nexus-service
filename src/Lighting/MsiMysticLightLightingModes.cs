@@ -168,9 +168,104 @@ public static class MsiMysticLightLightingModes
     }
 
     /// <summary>
-    /// Builds the built-in <see cref="RgbMode"/> to apply when leaving Direct mode (Nexus Control off
-    /// or graceful service shutdown): uses the user's persisted effect when set, or falls back to
-    /// default rainbow Wave so the board is never left frozen on the last streamed frame.
+    /// Canonical signature of the user's selected built-in effect and parameters, or null when no effect is set.
+    /// Used to avoid duplicate flash writes and to reconcile after a crash or edit during Nexus Control.
+    /// </summary>
+    public static string? ComputeSignature(MsiMysticLightLightingSettings settings)
+    {
+        var info = Find(settings.Effect);
+        if (info is null)
+            return null;
+
+        var speed = info.HasSpeed ? Math.Clamp(settings.Speed, SpeedMin, SpeedMax) : 0;
+        var brightness = info.HasBrightness ? Math.Clamp(settings.Brightness, BrightnessMin, BrightnessMax) : 0;
+        var rainbow = info.HasRainbow && settings.Rainbow ? 1 : 0;
+        var direction = info.HasDirection ? Math.Clamp(settings.Direction, DirectionMin, DirectionMax) : 0;
+
+        if (info.Colors == 0)
+        {
+            return $"{info.Id}|{speed}|{brightness}|{rainbow}|{direction}";
+        }
+
+        var parts = new string[info.Colors];
+        for (var i = 0; i < info.Colors; i++)
+        {
+            var rawHex = i < settings.Colors.Count ? settings.Colors[i] : DefaultColors[Math.Min(i, DefaultColors.Length - 1)];
+            if (!TryParseHexColor(rawHex, out _, out var norm))
+            {
+                TryParseHexColor(DefaultColors[Math.Min(i, DefaultColors.Length - 1)], out _, out norm);
+            }
+            parts[i] = norm;
+        }
+        return $"{info.Id}|{speed}|{brightness}|{rainbow}|{direction}|{string.Join(',', parts)}";
+    }
+
+    /// <summary>
+    /// Extracts the board's currently active non-Direct built-in mode as a restorable baseline.
+    /// Returns null when the board is in Direct mode or active_mode does not match a known built-in effect.
+    /// </summary>
+    public static MsiMysticLightBaselineSettings? TryCapturePreNexusBaseline(
+        RgbDevice device,
+        uint protocolVersion = OpenRgbProtocol.CurrentProtocolVersion)
+    {
+        if (device.ActiveMode < 0 || device.ActiveMode >= device.Modes.Count)
+            return null;
+
+        var active = device.Modes[device.ActiveMode];
+        if (string.Equals(active.Name, "Direct", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        MsiMysticLightEffectInfo? info = null;
+        foreach (var entry in Catalog)
+        {
+            if (string.Equals(entry.OpenRgbModeName, active.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                info = entry;
+                break;
+            }
+        }
+        if (info is null)
+            return null;
+
+        var speed = 1;
+        var brightness = BrightnessMax;
+        var direction = 0;
+        var rainbow = info.Id == "wave";
+        var colors = new List<string>();
+
+        if (OpenRgbProtocol.TryReadModeFields(active.Bytes, protocolVersion, out var rawSpeed, out var rawBri, out var rawDir, out var rawColorMode, out var rawColors))
+        {
+            speed = Math.Clamp((int)rawSpeed, SpeedMin, SpeedMax);
+            var effectiveBri = active.ReportedBrightness ?? rawBri;
+            brightness = Math.Clamp((int)effectiveBri, BrightnessMin, BrightnessMax);
+            direction = Math.Clamp((int)rawDir, DirectionMin, DirectionMax);
+            rainbow = info.HasRainbow ? rawColorMode == ColorModeRandom : info.Id == "wave";
+            for (var i = 0; i < Math.Min(rawColors.Length, info.Colors); i++)
+            {
+                colors.Add($"#{rawColors[i].R:X2}{rawColors[i].G:X2}{rawColors[i].B:X2}");
+            }
+        }
+        else if (active.ReportedBrightness.HasValue)
+        {
+            brightness = Math.Clamp((int)active.ReportedBrightness.Value, BrightnessMin, BrightnessMax);
+        }
+
+        return new MsiMysticLightBaselineSettings
+        {
+            Effect = info.Id,
+            Colors = colors,
+            Speed = speed,
+            Brightness = brightness,
+            Rainbow = rainbow,
+            Direction = direction,
+        };
+    }
+
+    /// <summary>
+    /// Builds the built-in <see cref="RgbMode"/> to apply when leaving Direct mode (Nexus Control off,
+    /// Lighting feature off, or graceful service shutdown): uses the user's persisted effect when set,
+    /// otherwise the board's first observed pre-Nexus non-Direct mode, falling back to rainbow Wave only
+    /// when no non-Direct mode has ever been seen.
     /// </summary>
     public static RgbMode? BuildRestoreMode(
         RgbDevice device,
@@ -180,6 +275,21 @@ public static class MsiMysticLightLightingModes
         if (Find(settings.Effect) is not null)
         {
             return BuildPatchedMode(device, settings, protocolVersion);
+        }
+        if (settings.PreNexusBaseline is { } baseline && Find(baseline.Effect) is not null)
+        {
+            return BuildPatchedMode(
+                device,
+                new MsiMysticLightLightingSettings
+                {
+                    Effect = baseline.Effect,
+                    Colors = new List<string>(baseline.Colors),
+                    Speed = baseline.Speed,
+                    Brightness = baseline.Brightness,
+                    Rainbow = baseline.Rainbow,
+                    Direction = baseline.Direction,
+                },
+                protocolVersion);
         }
         return BuildPatchedMode(
             device,

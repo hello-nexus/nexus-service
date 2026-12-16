@@ -671,9 +671,11 @@ public sealed class RgbBridge : IDisposable
         TimeSpan elapsed,
         Func<bool>? consumeReleaseMarker = null)
     {
-        if (!osShutdown && _msiMysticLight is not null)
+        var restoreElapsed = TimeSpan.Zero;
+        if (!osShutdown && !OsShuttingDown() && _msiMysticLight is not null)
         {
-            using var restoreCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var restoreCts = new CancellationTokenSource(Msi761ShutdownRestoreBudget);
             try
             {
                 await _msiMysticLight.RestoreForShutdownAsync(Devices, restoreCts.Token).ConfigureAwait(false);
@@ -682,21 +684,23 @@ public sealed class RgbBridge : IDisposable
             {
                 ServiceLog.Warn($"[rgb-bridge] MSI 761 shutdown restore failed: {ex.Message}");
             }
+            restoreElapsed = sw.Elapsed;
         }
         var cap = osShutdown
             ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
             : Lifecycle.HostShutdown.FastTeardownBudget;
-        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline);
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed + restoreElapsed, DaemonExitDeadline);
         var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
         return await StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the
-    /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller
-    /// that needs the devices dark awaits <see cref="BlackoutAsync"/> first.
+    /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware unless
+    /// <paramref name="restoreMsi761"/> is requested (Lighting feature suspend); a caller that
+    /// needs the devices dark (StopAll) awaits <see cref="BlackoutAsync"/> first.
     /// </summary>
-    public void Deactivate(bool release = false)
+    public void Deactivate(bool release = false, bool restoreMsi761 = false)
     {
         Action<ReadOnlyMemory<byte>>? frameHandler;
         Action? deviceListHandler;
@@ -762,10 +766,10 @@ public sealed class RgbBridge : IDisposable
                 { await pendingStart.ConfigureAwait(false); }
                 catch { }
             }
-            // Restore MSI 761 boards out of Direct mode before stopping OpenRGB so they never freeze.
-            if (_msiMysticLight is not null && devicesSnapshot.Count > 0)
+            // Restore MSI 761 boards only when explicitly requested (Lighting feature suspend) and never on OS shutdown.
+            if (restoreMsi761 && !OsShuttingDown() && _msiMysticLight is not null && devicesSnapshot.Count > 0)
             {
-                using var restoreCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                using var restoreCts = new CancellationTokenSource(Msi761ShutdownRestoreBudget);
                 try
                 {
                     await _msiMysticLight.RestoreForShutdownAsync(devicesSnapshot, restoreCts.Token).ConfigureAwait(false);
@@ -1151,6 +1155,7 @@ public sealed class RgbBridge : IDisposable
 
     private static readonly TimeSpan RestoreOffBudget = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LightingOffRestoreBudget = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan Msi761ShutdownRestoreBudget = TimeSpan.FromMilliseconds(500);
 
     /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Skips at once when nothing is flagged or the daemon is not connected; a failure keeps the flag.</summary>
     internal void RestoreSavedOffForLightingOff()
@@ -2352,7 +2357,7 @@ public sealed class RgbBridge : IDisposable
     /// controller is not connected it only republishes first-party contributor
     /// frames (see <see cref="PublishContributorFramesOnlyAsync"/>).
     /// </summary>
-    private async Task RefreshDevicesAsync()
+    internal async Task RefreshDevicesAsync()
     {
         if (!IsActive)
         {

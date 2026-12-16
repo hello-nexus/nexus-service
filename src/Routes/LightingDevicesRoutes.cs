@@ -950,6 +950,15 @@ public static partial class DevicesRoutes
                 // Only this click allows a held-off controller: a preset switch also drops the key from the uncontrolled list.
                 store.Update(s => Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.AllowFor(s, excludedBase));
             }
+            // Clear MSI 761 HardwareModeActive before marking cards controlled so a concurrent
+            // refresh tick cannot re-mark the board uncontrolled and swallow the click.
+            if (body.Controlled && msiMysticLight is not null)
+            {
+                foreach (var id in group)
+                {
+                    await msiMysticLight.OnLightingCardControlledChangedAsync(id, true, ct).ConfigureAwait(false);
+                }
+            }
             foreach (var id in group)
             {
                 Nexus.Service.Lighting.LightingControlledState.SetControlled(id, body.Controlled, store);
@@ -958,11 +967,11 @@ public static partial class DevicesRoutes
                     smart.RestoreStatic(id);
                 }
             }
-            if (msiMysticLight is not null)
+            if (!body.Controlled && msiMysticLight is not null)
             {
                 foreach (var id in group)
                 {
-                    await msiMysticLight.OnLightingCardControlledChangedAsync(id, body.Controlled, ct).ConfigureAwait(false);
+                    await msiMysticLight.OnLightingCardControlledChangedAsync(id, false, ct).ConfigureAwait(false);
                 }
             }
             CaptureDeviceStateIntoActive(store);

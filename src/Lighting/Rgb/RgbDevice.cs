@@ -22,6 +22,8 @@ public sealed class RgbDevice
     public List<string> LedNames { get; set; } = new();
     public List<RgbZone> Zones { get; set; } = new();
     public List<RgbMode> Modes { get; set; } = new();
+    /// <summary>Controller's reported active_mode index, or -1 when unknown.</summary>
+    public int ActiveMode { get; set; } = -1;
 
     /// <summary>
     /// Pick the best "per-LED control" mode using OpenRGB's own priority order:
@@ -251,4 +253,6 @@ public sealed class RgbMode
     public const uint FlagAutomaticSave = 1u << 9;
     /// <summary>Raw mode-entry bytes as they appeared in the controller-data response.</summary>
     public byte[] Bytes { get; set; } = System.Array.Empty<byte>();
+    /// <summary>Brightness value reported by the device before ForceModeBrightnessMax ran, if present (v3+).</summary>
+    public uint? ReportedBrightness { get; set; }
 }

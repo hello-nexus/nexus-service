@@ -142,16 +142,14 @@ public static class OpenRgbGamepadDefaults
         return false;
     }
 
-    /// <summary>True when (vid, pid, optional usage) belongs to a held-off device, which no re-detect can find.</summary>
-    public static bool IsHeldOff(NexusSettings s, int vendorId, int productId, ushort? usagePage = null, ushort? usage = null)
+    /// <summary>True when (vid, pid) belongs to a held-off device with no HID usage filter, which no re-detect can find.</summary>
+    public static bool IsHeldOff(NexusSettings s, int vendorId, int productId)
     {
         foreach (var e in Entries)
         {
             if (e.VendorId != vendorId || e.ProductId != productId)
                 continue;
-            if (e.UsagePage.HasValue && (!usagePage.HasValue || usagePage.Value != e.UsagePage.Value))
-                continue;
-            if (e.Usage.HasValue && (!usage.HasValue || usage.Value != e.Usage.Value))
+            if (e.UsagePage.HasValue || e.Usage.HasValue)
                 continue;
             if (IsDetectorHeldOff(s, e.Detector))
                 return true;

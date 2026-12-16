@@ -5,12 +5,9 @@ using Nexus.Service.Lighting;
 namespace Nexus.Service.Devices.Handlers;
 
 /// <summary>
-/// MSI 761-byte Mystic Light motherboards (0DB0:0076, HID usage 0xFF00:0x01).
-/// Detected by HID usage page/usage so 185-byte MSI boards sharing 0DB0:0076
-/// (usage 0x0001:0x00) never match. Nexus Control is toggled on the device page
-/// (LightingPageSwitch -> POST /devices/control) and on the Lighting page, so
-/// SupportsNexusControl is false here to keep the sidebar row visible without
-/// a redundant off-state badge.
+/// MSI 761-byte Mystic Light boards (0DB0:0076, HID usage 0xFF00:0x01; never 185-byte 0x0001:0x00).
+/// SupportsNexusControl is false so the sidebar stays visible regardless of Nexus Control while
+/// the page reads nexusControl from GET /devices/msi-mystic-light/lighting.
 /// </summary>
 public sealed class MsiMysticLightHandler : IDeviceHandler
 {

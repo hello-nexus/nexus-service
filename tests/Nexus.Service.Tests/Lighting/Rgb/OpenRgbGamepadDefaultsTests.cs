@@ -228,9 +228,7 @@ public class OpenRgbGamepadDefaultsTests
     {
         var settings = new NexusSettings();
 
-        Assert.True(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x0DB0, 0x0076, 0xFF00, 0x01));
-        Assert.False(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x0DB0, 0x0076, 0x0001, 0x00));
-        // USB topology without HID usage must not suppress 0DB0:0076 arrivals for 185-byte boards.
+        // USB topology (VID/PID only, no HID usage) must never suppress 0DB0:0076 arrivals for 185-byte boards.
         Assert.False(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x0DB0, 0x0076));
 
         var msiEntry = Assert.Single(OpenRgbGamepadDefaults.Entries, e => e.Detector == OpenRgbGamepadDefaults.Msi761Detector);

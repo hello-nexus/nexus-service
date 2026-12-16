@@ -173,6 +173,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(NollieStandaloneSettings))]
 [JsonSerializable(typeof(Dictionary<string, NollieStandaloneSettings>))]
 [JsonSerializable(typeof(Galahad2LightingSettings))]
+[JsonSerializable(typeof(MsiMysticLightLightingSettings))]
+[JsonSerializable(typeof(MsiMysticLightBaselineSettings))]
 [JsonSerializable(typeof(Galahad2LcdRingEffectSettings))]
 [JsonSerializable(typeof(GlacialLcdSettings))]
 [JsonSerializable(typeof(GlacialLcdSlot))]

@@ -3296,6 +3296,23 @@ public sealed class MsiMysticLightLightingSettings
     public int Brightness { get; set; } = 5;
     public bool Rainbow { get; set; }
     public int Direction { get; set; }
+    /// <summary>Canonical signature of the last built-in effect committed to board flash via SaveMode.</summary>
+    public string? LastSavedSignature { get; set; }
+    /// <summary>First non-Direct built-in mode observed on the board before Nexus took control; restore target when Effect is null.</summary>
+    public MsiMysticLightBaselineSettings? PreNexusBaseline { get; set; }
+}
+
+public sealed class MsiMysticLightBaselineSettings
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public string Effect { get; set; } = "wave";
+    public List<string> Colors { get; set; } = new();
+    public int Speed { get; set; } = 1;
+    public int Brightness { get; set; } = 5;
+    public bool Rainbow { get; set; }
+    public int Direction { get; set; }
 }
 
 public sealed class AsiahorseUmbraSettings

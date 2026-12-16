@@ -339,6 +339,7 @@ public static class OpenRgbProtocol
         var modeCount = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(pos, 2));
         pos += 2;
         EnsureBytes(body, pos, 4, "active_mode");
+        var activeMode = (int)BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(pos, 4));
         pos += 4; // active_mode (uint32) - present at all protocol versions
         var modes = new List<RgbMode>(modeCount);
         for (int i = 0; i < modeCount; i++)
@@ -346,8 +347,13 @@ public static class OpenRgbProtocol
             var modeStart = pos;
             var (modeName, colorMode, modeFlags) = ReadMode(body, ref pos, protocolVersion, $"mode[{i}]");
             var modeBytes = body.Slice(modeStart, pos - modeStart).ToArray();
+            uint? reportedBrightness = null;
             if (protocolVersion >= 3)
             {
+                if (TryReadModeFields(modeBytes, protocolVersion, out _, out var bri, out _, out _, out _))
+                {
+                    reportedBrightness = bri;
+                }
                 ForceModeBrightnessMax(modeBytes, protocolVersion);
             }
             modes.Add(new RgbMode
@@ -357,6 +363,7 @@ public static class OpenRgbProtocol
                 ColorMode = colorMode,
                 Flags = modeFlags,
                 Bytes = modeBytes,
+                ReportedBrightness = reportedBrightness,
             });
         }
 
@@ -486,6 +493,7 @@ public static class OpenRgbProtocol
             LedNames = ledNames,
             Zones = zones,
             Modes = modes,
+            ActiveMode = activeMode,
         };
     }
 
@@ -539,6 +547,55 @@ public static class OpenRgbProtocol
         }
         var brightnessMax = BinaryPrimitives.ReadUInt32LittleEndian(modeBytes.AsSpan(fixedStart + 20, 4));
         BinaryPrimitives.WriteUInt32LittleEndian(modeBytes.AsSpan(fixedStart + 36, 4), brightnessMax);
+    }
+
+    /// <summary>
+    /// Reads the live speed, brightness, direction, color_mode and colors[] from a v3+ mode entry.
+    /// </summary>
+    public static bool TryReadModeFields(
+        ReadOnlySpan<byte> modeBytes,
+        uint protocolVersion,
+        out uint speed,
+        out uint brightness,
+        out uint direction,
+        out uint colorMode,
+        out RgbColor[] colors)
+    {
+        speed = 0;
+        brightness = 0;
+        direction = 0;
+        colorMode = 0;
+        colors = Array.Empty<RgbColor>();
+        if (protocolVersion < 3 || modeBytes.Length < 2)
+        {
+            return false;
+        }
+        var nameLen = BinaryPrimitives.ReadUInt16LittleEndian(modeBytes.Slice(0, 2));
+        var fixedStart = 2 + nameLen - (protocolVersion >= 6 ? 4 : 0);
+        var colorCountOffset = fixedStart + 48;
+        if (fixedStart + 4 < 0 || colorCountOffset + 2 > modeBytes.Length)
+        {
+            return false;
+        }
+        var colorCount = BinaryPrimitives.ReadUInt16LittleEndian(modeBytes.Slice(colorCountOffset, 2));
+        if (colorCountOffset + 2 + (colorCount * 4) > modeBytes.Length)
+        {
+            return false;
+        }
+        speed = BinaryPrimitives.ReadUInt32LittleEndian(modeBytes.Slice(fixedStart + 32, 4));
+        brightness = BinaryPrimitives.ReadUInt32LittleEndian(modeBytes.Slice(fixedStart + 36, 4));
+        direction = BinaryPrimitives.ReadUInt32LittleEndian(modeBytes.Slice(fixedStart + 40, 4));
+        colorMode = BinaryPrimitives.ReadUInt32LittleEndian(modeBytes.Slice(fixedStart + 44, 4));
+        if (colorCount > 0)
+        {
+            colors = new RgbColor[colorCount];
+            for (var i = 0; i < colorCount; i++)
+            {
+                var off = colorCountOffset + 2 + (i * 4);
+                colors[i] = new RgbColor(modeBytes[off + 0], modeBytes[off + 1], modeBytes[off + 2]);
+            }
+        }
+        return true;
     }
 
     /// <summary>
