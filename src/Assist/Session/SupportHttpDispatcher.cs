@@ -37,6 +37,13 @@ public enum SupportExportOutcomeStatus
     AbortedMidStream = 2,
 }
 
+public enum SupportExportStartAuditResult
+{
+    Allowed = 0,
+    StateChanged = 1,
+    AuditFlushFailed = 2,
+}
+
 public sealed record SupportExportDispatchOutcome(
     SupportExportOutcomeStatus Status,
     SupportDispatchOutcome? ErrorResponse,
@@ -275,7 +282,7 @@ public sealed partial class SupportHttpDispatcher
         SupportSessionPrincipal principal,
         long leaseMaxBytes,
         Func<byte[], CancellationToken, Task<bool>> sendFrameAsync,
-        Func<SupportExportStartedInfo, CancellationToken, Task<bool>>? onExportStartAsync = null,
+        Func<SupportExportStartedInfo, CancellationToken, Task<SupportExportStartAuditResult>>? onExportStartAsync = null,
         CancellationToken ct = default)
         => DispatchChunkedExportCoreAsync(
             request,
@@ -292,7 +299,7 @@ public sealed partial class SupportHttpDispatcher
         SupportSessionPrincipal principal,
         long leaseMaxBytes,
         Func<byte[], CancellationToken, Task<bool>> sendFrameAsync,
-        Func<SupportExportStartedInfo, CancellationToken, Task<bool>>? onExportStartAsync,
+        Func<SupportExportStartedInfo, CancellationToken, Task<SupportExportStartAuditResult>>? onExportStartAsync,
         int chunkRawByteLimit,
         int envelopeByteLimit,
         CancellationToken ct)
@@ -510,13 +517,16 @@ public sealed partial class SupportHttpDispatcher
             // Spec Section 7.5: flush checkpointed download-start audit entry BEFORE emitting export_start.
             if (onExportStartAsync is not null)
             {
-                var startAllowed = await onExportStartAsync(
+                var startResult = await onExportStartAsync(
                     new SupportExportStartedInfo(exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate),
                     ct).ConfigureAwait(false);
-                if (!startAllowed)
+                if (startResult != SupportExportStartAuditResult.Allowed)
                 {
+                    var abortReason = startResult == SupportExportStartAuditResult.AuditFlushFailed
+                        ? "audit_flush_failed"
+                        : "state_changed";
                     return new SupportExportDispatchOutcome(
-                        SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "audit_flush_failed");
+                        SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, abortReason);
                 }
             }
 
