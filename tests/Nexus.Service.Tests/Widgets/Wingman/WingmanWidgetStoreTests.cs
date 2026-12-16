@@ -144,6 +144,36 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         Assert.Equal(to, WingmanWidgetStore.BumpPatch(from));
 
     [Fact]
+    public void Listing_is_last_modified_first_with_name_as_the_tie_break()
+    {
+        var ids = new[] { "Alpha", "Bravo", "Charlie" }
+            .Select(name => _store.Create(null, Spec(s => s.Name = name)).Id!).ToArray();
+        var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        // Alpha and Charlie share a time, Bravo is newer.
+        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, ids[0], "manifest.json"), stamp);
+        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, ids[1], "manifest.json"), stamp.AddHours(1));
+        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, ids[2], "manifest.json"), stamp);
+        _registry.Refresh();
+
+        var names = WingmanWidgetStore.NewestFirst(_store.Entries().Select(_store.ToDto)).Select(w => w.Name);
+        Assert.Equal(new[] { "Bravo", "Alpha", "Charlie" }, names);
+    }
+
+    [Fact]
+    public void An_edit_moves_the_widget_to_the_top()
+    {
+        var first = _store.Create(null, Spec(s => s.Name = "Alpha")).Id!;
+        var second = _store.Create(null, Spec(s => s.Name = "Bravo")).Id!;
+        var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, first, "manifest.json"), old);
+        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, second, "manifest.json"), old);
+        Assert.True(_store.Update(first, new WingmanWidgetSpec { Name = "Alpha 2" }, renameOnly: true).Ok);
+
+        var ids2 = WingmanWidgetStore.NewestFirst(_store.Entries().Select(_store.ToDto)).Select(w => w.Id);
+        Assert.Equal(new[] { first, second }, ids2);
+    }
+
+    [Fact]
     public void Wingman_widgets_are_listed_with_source_wingman_and_stay_out_of_the_install_catalogue()
     {
         _store.Create(null, Spec());

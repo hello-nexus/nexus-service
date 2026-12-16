@@ -36,6 +36,8 @@ public sealed class WingmanWidgetDto
     public bool ReadsPcIdentity { get; set; }
     /// <summary>Errors held for the model to read (load and runtime), newest last.</summary>
     public int ErrorCount { get; set; }
+    /// <summary>When the widget was last written (create, edit or rename), in Unix milliseconds.</summary>
+    public long ModifiedAt { get; set; }
 }
 
 /// <summary>Body for POST /wingman/widgets/{id}/rename.</summary>

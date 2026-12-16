@@ -235,8 +235,26 @@ public sealed class WingmanWidgetStore
             Pending = new WingmanWidgetPendingList { Hosts = state.PendingHosts.ToList() },
             ReadsPcIdentity = state.ApprovedActions.Any(a => WingmanWidgetApprovals.IdentityActions.Contains(a)),
             ErrorCount = _errors.Count(entry.Id),
+            ModifiedAt = ModifiedAtOf(entry),
         };
     }
+
+    /// <summary>The manifest is written last on every create, edit and rename, so its write time is the widget's; widgets saved before this field existed get theirs the same way.</summary>
+    private static long ModifiedAtOf(AppEntry entry)
+    {
+        try
+        {
+            return new DateTimeOffset(File.GetLastWriteTimeUtc(Path.Combine(entry.RootPath, "manifest.json"))).ToUnixTimeMilliseconds();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentOutOfRangeException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>Last modified first; equal times fall back to name, then id.</summary>
+    public static IEnumerable<WingmanWidgetDto> NewestFirst(IEnumerable<WingmanWidgetDto> widgets) =>
+        widgets.OrderByDescending(w => w.ModifiedAt).ThenBy(w => w.Name, StringComparer.OrdinalIgnoreCase).ThenBy(w => w.Id, StringComparer.Ordinal);
 
     public void NotifyApprovalChanged(string id) => PanelTopics.BroadcastWingmanWidgets(_hub, "approval", id);
 

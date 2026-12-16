@@ -23,10 +23,7 @@ public static class WingmanWidgetRoutes
         app.MapGet("/wingman/widgets", (WingmanWidgetStore store) =>
         {
             var response = new WingmanWidgetListResponse();
-            foreach (var entry in store.Entries())
-            {
-                response.Widgets.Add(store.ToDto(entry));
-            }
+            response.Widgets.AddRange(WingmanWidgetStore.NewestFirst(store.Entries().Select(store.ToDto)));
             return Results.Json(response, AppJsonContext.Default.WingmanWidgetListResponse);
         });
 
