@@ -38,7 +38,7 @@ public static class LightingRoutes
     private static Models.Lighting.GlobalBrightnessBody ToGlobalBrightnessBody(Nexus.Service.Persistence.NexusSettings settings) =>
         Nexus.Service.Lighting.MasterBrightnessSettings.Read(settings);
 
-    private static Models.Lighting.BrightnessScheduleBody BuildBrightnessScheduleBody(
+    internal static Models.Lighting.BrightnessScheduleBody BuildBrightnessScheduleBody(
         Nexus.Service.Persistence.BrightnessSchedule schedule, Nexus.Service.Lighting.Sun.SunLocationResolver resolver, bool forceResolve = false)
     {
         // The lookup runs in the background; this response reports no-location until it lands.
@@ -155,6 +155,113 @@ public static class LightingRoutes
     private static Models.Lighting.SunLocationDto ToDto(Nexus.Service.Persistence.WeatherSavedLocation l) =>
         new() { Lat = l.Lat, Lon = l.Lon, Label = l.Label, Cc = l.Cc };
 
+    /// <summary>The write behind POST /lighting/brightness-schedule, shared with Wingman's settings tool; the saved schedule, or the refusal text.</summary>
+    internal static (Models.Lighting.BrightnessScheduleBody? Saved, string? Error) SaveBrightnessSchedule(
+        Models.Lighting.BrightnessScheduleBody body, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub,
+        Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver)
+    {
+        // Below the editor's floor there is no curve to interpolate. Values
+        // are clamped rather than refused so an out-of-range hand edit still
+        // saves. One point per hour, the last sent winning, so the writers
+        // and the web readout never disagree on a shared hour.
+        if (body.Points is null || body.Points.Count < 2)
+        {
+            return (null, "at least two points");
+        }
+        Nexus.Service.Persistence.WeatherSavedLocation? location = null;
+        if (body.LocationSpecified && body.Location is { } l)
+        {
+            if (l.Lat is not { } lat || l.Lon is not { } lon)
+            {
+                return (null, "location needs lat and lon");
+            }
+            if (!double.IsFinite(lat) || !double.IsFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180)
+            {
+                return (null, "location out of range");
+            }
+            var label = (l.Label ?? "").Trim();
+            if (label.Length > MaxSunLabelLength)
+            {
+                label = label.Substring(0, MaxSunLabelLength);
+            }
+            var cc = (l.Cc ?? "").Trim().ToUpperInvariant();
+            if (cc.Length > 3)
+            {
+                cc = cc.Substring(0, 3);
+            }
+            location = new() { Lat = lat, Lon = lon, Label = label, Cc = cc };
+        }
+        if (body.SunNight is < 0 or > 100)
+        {
+            return (null, "sunNight must be within 0..100");
+        }
+        if (body.SunDay is < 0 or > 100)
+        {
+            return (null, "sunDay must be within 0..100");
+        }
+        var byHour = new SortedDictionary<int, Nexus.Service.Persistence.BrightnessSchedulePoint>();
+        foreach (var p in body.Points)
+        {
+            var hour = Math.Clamp(p.Hour, 0, 23);
+            byHour[hour] = new Nexus.Service.Persistence.BrightnessSchedulePoint
+            {
+                Hour = hour,
+                Brightness = Math.Clamp(p.Brightness, 0, 100),
+            };
+        }
+        var points = new List<Nexus.Service.Persistence.BrightnessSchedulePoint>(byHour.Values);
+        // Replace the object, never mutate the list: frame writers walk the
+        // reference they read, unlocked.
+        var changed = false;
+        string? levelError = null;
+        store.Update(s =>
+        {
+            var current = s.Lighting.BrightnessSchedule;
+            // Checked against the stored pair under the store's update, and both
+            // resolved values saved, so the saved pair is the checked pair.
+            int? savedNight = current?.SunNight;
+            int? savedDay = current?.SunDay;
+            if (body.SunNight is not null || body.SunDay is not null)
+            {
+                var night = body.SunNight ?? current?.SunNightLevel ?? Nexus.Service.Persistence.BrightnessSchedule.DefaultSunNight;
+                var day = body.SunDay ?? current?.SunDayLevel ?? Nexus.Service.Persistence.BrightnessSchedule.DefaultSunDay;
+                if (night > day)
+                {
+                    levelError = "sunNight must not be above sunDay";
+                    return;
+                }
+                savedNight = night;
+                savedDay = day;
+            }
+            // Pin the resolved choice on first save so editing the curve
+            // cannot flip an unchosen sun shift from on to off.
+            var sunShift = body.SunShift ?? current?.SunShiftOn ?? true;
+            var newLocation = body.LocationSpecified ? location : current?.SunLocation;
+            var old = current?.SunLocation;
+            changed = body.Enabled != (current?.Enabled ?? false)
+                || sunShift != (current?.SunShiftOn ?? true)
+                || old?.Lat != newLocation?.Lat
+                || old?.Lon != newLocation?.Lon;
+            s.Lighting.BrightnessSchedule = new()
+            {
+                Enabled = body.Enabled,
+                LightingFollows = body.LightingFollows ?? current?.LightingFollows,
+                Points = points,
+                SunShift = sunShift,
+                SunNight = savedNight,
+                SunDay = savedDay,
+                SunLocation = newLocation,
+            };
+        });
+        if (levelError is not null)
+        {
+            return (null, levelError);
+        }
+        var saved = store.Load().Lighting.BrightnessSchedule;
+        PanelTopics.BroadcastLighting(hub);
+        return (BuildBrightnessScheduleBody(saved, sunResolver, forceResolve: changed), null);
+    }
+
     public static void MapLightingEndpoints(this WebApplication app)
     {
         app.MapPost("/lighting/stop", (ILightingProvider l, MultiplexHub hub) => { l.StopAll(); ResetEffectSignature(); PanelTopics.BroadcastLighting(hub); return ApiResponse.Ok(); }).AllowPanel();
@@ -163,8 +270,7 @@ public static class LightingRoutes
         // effect (engine not running); returns the resulting paused state either way.
         app.MapPost("/lighting/pause", (Models.Lighting.LightingPauseBody body, ILightingProvider l, MultiplexHub hub) =>
         {
-            l.SetPaused(body.Paused);
-            PanelTopics.BroadcastLighting(hub);
+            Nexus.Service.Settings.AppSettingOps.SetLightingPaused(l, hub, body.Paused);
             return Results.Json(new Models.Lighting.LightingPauseResponse { Paused = l.IsPaused }, AppJsonContext.Default.LightingPauseResponse);
         }).AllowPanel();
         app.MapGet("/lighting/animate/settings", (Nexus.Service.Persistence.IConfigStore store) =>
@@ -230,8 +336,7 @@ public static class LightingRoutes
             ILightingProvider l,
             MultiplexHub hub) =>
         {
-            l.SetMusicReactive(body.Enabled);
-            PanelTopics.BroadcastLighting(hub);
+            Nexus.Service.Settings.AppSettingOps.SetMusicReactive(l, hub, body.Enabled);
             return ApiResponse.Ok();
         }).AllowPanel();
         app.MapGet("/lighting/music-reactive", (Nexus.Service.Persistence.IConfigStore store) =>
@@ -252,19 +357,11 @@ public static class LightingRoutes
             Nexus.Service.Persistence.IConfigStore store,
             MultiplexHub hub) =>
         {
-            var direction = string.IsNullOrEmpty(body.Direction) ? "output" : body.Direction;
-            if (direction != "output" && direction != "input")
+            // Settings and the lighting canvas each show the pick; the broadcast makes the other re-read it.
+            if (Nexus.Service.Settings.AppSettingOps.SetAudioOutput(store, hub, body.DeviceId, body.DeviceName, body.Direction) is { } directionError)
             {
-                return Results.Json(ApiResponse.Fail("direction must be output or input"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+                return Results.Json(ApiResponse.Fail(directionError), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
-            store.Update(s =>
-            {
-                s.Lighting.AudioOutputDeviceId = body.DeviceId ?? "";
-                s.Lighting.AudioOutputDeviceName = body.DeviceName ?? "";
-                s.Lighting.AudioOutputDeviceDirection = direction;
-            });
-            // Settings and the lighting canvas each show the pick; the bump makes the other re-read it.
-            PanelTopics.BroadcastLighting(hub);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         }).AllowPanel();
         // Blank lighting while the host sleeps. Host-only: this is a property of
@@ -275,13 +372,9 @@ public static class LightingRoutes
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.SleepBlackoutCoordinator blackout) =>
         {
-            store.Update(s => s.Lighting.SleepBlackout = body.Enabled);
             // Turning it off mid-blackout (only reachable if a resume event was
             // missed) must give the user their lighting back, not leave them dark.
-            if (!body.Enabled)
-            {
-                blackout.OnResumed();
-            }
+            Nexus.Service.Settings.AppSettingOps.SetSleepBlackout(store, blackout, body.Enabled);
             return ApiResponse.Ok();
         }).LocalhostOnly();
         // Blank lighting while the session is locked. Host-only for the same
@@ -292,13 +385,9 @@ public static class LightingRoutes
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.SleepBlackoutCoordinator blackout) =>
         {
-            store.Update(s => s.Lighting.LockBlackout = body.Enabled);
             // Turning it off while a lock blackout is engaged (a missed unlock
             // event) must give the lighting back, not leave the user dark.
-            if (!body.Enabled)
-            {
-                blackout.OnSessionUnlocked();
-            }
+            Nexus.Service.Settings.AppSettingOps.SetLockBlackout(store, blackout, body.Enabled);
             return ApiResponse.Ok();
         }).LocalhostOnly();
         app.MapGet("/lighting/shaders/{name}", (string name, Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
@@ -384,106 +473,8 @@ public static class LightingRoutes
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub,
             Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver) =>
         {
-            // Below the editor's floor there is no curve to interpolate. Values
-            // are clamped rather than refused so an out-of-range hand edit still
-            // saves. One point per hour, the last sent winning, so the writers
-            // and the web readout never disagree on a shared hour.
-            if (body.Points is null || body.Points.Count < 2)
-            {
-                return Results.BadRequest(ApiResponse.Fail("at least two points"));
-            }
-            Nexus.Service.Persistence.WeatherSavedLocation? location = null;
-            if (body.LocationSpecified && body.Location is { } l)
-            {
-                if (l.Lat is not { } lat || l.Lon is not { } lon)
-                {
-                    return Results.BadRequest(ApiResponse.Fail("location needs lat and lon"));
-                }
-                if (!double.IsFinite(lat) || !double.IsFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180)
-                {
-                    return Results.BadRequest(ApiResponse.Fail("location out of range"));
-                }
-                var label = (l.Label ?? "").Trim();
-                if (label.Length > MaxSunLabelLength)
-                {
-                    label = label.Substring(0, MaxSunLabelLength);
-                }
-                var cc = (l.Cc ?? "").Trim().ToUpperInvariant();
-                if (cc.Length > 3)
-                {
-                    cc = cc.Substring(0, 3);
-                }
-                location = new() { Lat = lat, Lon = lon, Label = label, Cc = cc };
-            }
-            if (body.SunNight is < 0 or > 100)
-            {
-                return Results.BadRequest(ApiResponse.Fail("sunNight must be within 0..100"));
-            }
-            if (body.SunDay is < 0 or > 100)
-            {
-                return Results.BadRequest(ApiResponse.Fail("sunDay must be within 0..100"));
-            }
-            var byHour = new SortedDictionary<int, Nexus.Service.Persistence.BrightnessSchedulePoint>();
-            foreach (var p in body.Points)
-            {
-                var hour = Math.Clamp(p.Hour, 0, 23);
-                byHour[hour] = new Nexus.Service.Persistence.BrightnessSchedulePoint
-                {
-                    Hour = hour,
-                    Brightness = Math.Clamp(p.Brightness, 0, 100),
-                };
-            }
-            var points = new List<Nexus.Service.Persistence.BrightnessSchedulePoint>(byHour.Values);
-            // Replace the object, never mutate the list: frame writers walk the
-            // reference they read, unlocked.
-            var changed = false;
-            string? levelError = null;
-            store.Update(s =>
-            {
-                var current = s.Lighting.BrightnessSchedule;
-                // Checked against the stored pair under the store's update, and both
-                // resolved values saved, so the saved pair is the checked pair.
-                int? savedNight = current?.SunNight;
-                int? savedDay = current?.SunDay;
-                if (body.SunNight is not null || body.SunDay is not null)
-                {
-                    var night = body.SunNight ?? current?.SunNightLevel ?? Nexus.Service.Persistence.BrightnessSchedule.DefaultSunNight;
-                    var day = body.SunDay ?? current?.SunDayLevel ?? Nexus.Service.Persistence.BrightnessSchedule.DefaultSunDay;
-                    if (night > day)
-                    {
-                        levelError = "sunNight must not be above sunDay";
-                        return;
-                    }
-                    savedNight = night;
-                    savedDay = day;
-                }
-                // Pin the resolved choice on first save so editing the curve
-                // cannot flip an unchosen sun shift from on to off.
-                var sunShift = body.SunShift ?? current?.SunShiftOn ?? true;
-                var newLocation = body.LocationSpecified ? location : current?.SunLocation;
-                var old = current?.SunLocation;
-                changed = body.Enabled != (current?.Enabled ?? false)
-                    || sunShift != (current?.SunShiftOn ?? true)
-                    || old?.Lat != newLocation?.Lat
-                    || old?.Lon != newLocation?.Lon;
-                s.Lighting.BrightnessSchedule = new()
-                {
-                    Enabled = body.Enabled,
-                    LightingFollows = body.LightingFollows ?? current?.LightingFollows,
-                    Points = points,
-                    SunShift = sunShift,
-                    SunNight = savedNight,
-                    SunDay = savedDay,
-                    SunLocation = newLocation,
-                };
-            });
-            if (levelError is not null)
-            {
-                return Results.BadRequest(ApiResponse.Fail(levelError));
-            }
-            var saved = store.Load().Lighting.BrightnessSchedule;
-            PanelTopics.BroadcastLighting(hub);
-            return Results.Ok(BuildBrightnessScheduleBody(saved, sunResolver, forceResolve: changed));
+            var (saved, error) = SaveBrightnessSchedule(body, store, hub, sunResolver);
+            return error is null ? Results.Ok(saved) : Results.BadRequest(ApiResponse.Fail(error));
         }).AllowPanel();
         // Which devices follow the schedule, with the cap each wears now. A
         // device follows only once the user opted it in (the default is off);
@@ -559,18 +550,9 @@ public static class LightingRoutes
         app.MapPost("/lighting/idle-dim", (Models.Lighting.IdleDimBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub) =>
         {
-            var timeout = body.TimeoutSeconds;
-            if (timeout != 0
-                && (timeout < Nexus.Service.Lighting.IdleDim.IdleDimController.MinTimeoutSeconds
-                    || timeout > Nexus.Service.Lighting.IdleDim.IdleDimController.MaxTimeoutSeconds))
-            {
-                return Results.BadRequest(ApiResponse.Fail($"timeoutSeconds must be 0 or {Nexus.Service.Lighting.IdleDim.IdleDimController.MinTimeoutSeconds}..{Nexus.Service.Lighting.IdleDim.IdleDimController.MaxTimeoutSeconds}"));
-            }
-            var level = Math.Clamp(body.Level, 0, 100);
-            // Replace the object, never mutate it: the controller reads a snapshot.
-            store.Update(s => s.Lighting.IdleDim = new() { Enabled = body.Enabled, TimeoutSeconds = timeout, Level = level });
-            PanelTopics.BroadcastLighting(hub);
-            return Results.Ok(ApiResponse.Ok());
+            return Nexus.Service.Settings.AppSettingOps.SetIdleDim(store, hub, body.Enabled, body.TimeoutSeconds, body.Level) is { } error
+                ? Results.BadRequest(ApiResponse.Fail(error))
+                : Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
         // Render-GPU selection (which card runs the lighting shaders). Host-only
         // (LocalhostOnly) -- a paired phone must not flip the host's GPU. The POST

@@ -33,11 +33,7 @@ public static class FpsRoutes
 
         app.MapPost("/api/fps/tracking", (SetTrackingBody body, IConfigStore config) =>
         {
-            config.Update(s =>
-            {
-                s.Fps ??= new FpsSettings();
-                s.Fps.TrackingEnabled = body.Enabled;
-            });
+            Nexus.Service.Settings.AppSettingOps.SetFpsTracking(config, body.Enabled);
             return new TrackingStatus { Enabled = body.Enabled };
         });
 
@@ -63,11 +59,7 @@ public static class FpsRoutes
 
         app.MapPost("/api/fps/reports/enabled", (SetTrackingBody body, IConfigStore config) =>
         {
-            config.Update(s =>
-            {
-                s.Fps ??= new FpsSettings();
-                s.Fps.SessionReportsEnabled = body.Enabled;
-            });
+            Nexus.Service.Settings.AppSettingOps.SetFpsReports(config, body.Enabled);
             return new TrackingStatus { Enabled = body.Enabled };
         });
 

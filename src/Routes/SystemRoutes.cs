@@ -168,8 +168,7 @@ public static class SystemRoutes
         app.MapGet("/system/volume", (IVolumeProvider v) => v.GetState()).AllowPanel();
         app.MapPost("/system/volume", (SetVolumeBody body, IVolumeProvider v, MultiplexHub hub) =>
         {
-            v.SetVolume(body.Volume);
-            PanelTopics.BroadcastVolume(hub);
+            Nexus.Service.Settings.AppSettingOps.SetOutputVolume(v, hub, body.Volume);
             return ApiResponse.Ok();
         }).AllowPanel();
         app.MapPost("/system/volume/mute", (SetMutedBody body, IVolumeProvider v, MultiplexHub hub) =>
@@ -183,7 +182,7 @@ public static class SystemRoutes
         app.MapGet("/system/mic", (IVolumeProvider v) => v.GetCaptureState()).AllowPanel();
         app.MapPost("/system/mic", (SetVolumeBody body, IVolumeProvider v) =>
         {
-            v.SetCaptureVolume(body.Volume);
+            Nexus.Service.Settings.AppSettingOps.SetMicVolume(v, body.Volume);
             return v.GetCaptureState();
         }).AllowPanel();
         app.MapPost("/system/mic/mute", (SetMutedBody body, IVolumeProvider v) =>

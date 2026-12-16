@@ -85,11 +85,7 @@ public static class ActivityRoutes
 
         app.MapPost("/api/screentime/tracking", (SetTrackingBody body, IConfigStore config) =>
         {
-            config.Update(s =>
-            {
-                s.ScreenTime ??= new ScreenTimeSettings();
-                s.ScreenTime.TrackingEnabled = body.Enabled;
-            });
+            Nexus.Service.Settings.AppSettingOps.SetScreenTimeTracking(config, body.Enabled);
             return new TrackingStatus { Enabled = body.Enabled };
         });
 

@@ -313,27 +313,7 @@ public static class CoolingRoutes
             id = Uri.UnescapeDataString(id);
             // A wireless chain's name is shared with the lighting list, whose own
             // older entry for it is dropped so the new name is the one it shows.
-            var chain = Nexus.Service.Lighting.LightingDeviceNames.IsWirelessChainId(id);
-            store.Update(s =>
-            {
-                if (chain)
-                {
-                    Nexus.Service.Lighting.LightingDeviceNames.SetName(s, id, body.Name);
-                }
-                else if (string.IsNullOrWhiteSpace(body.Name))
-                {
-                    s.Cooling.FanNames.Remove(id);
-                }
-                else
-                {
-                    s.Cooling.FanNames[id] = body.Name.Trim();
-                }
-            });
-            if (chain)
-            {
-                PanelTopics.BroadcastLighting(hub);
-            }
-            PanelTopics.BroadcastCooling(hub);
+            Nexus.Service.Settings.AppSettingOps.SetFanName(store, hub, id, body.Name);
             return Results.Ok(ApiResponse.Ok());
         });
 
