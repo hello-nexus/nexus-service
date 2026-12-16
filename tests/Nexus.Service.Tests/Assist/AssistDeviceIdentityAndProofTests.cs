@@ -95,6 +95,8 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
 
         // 1. Garbage / invalid PKCS#8 bytes.
         File.WriteAllBytes(keyPath, [0x30, 0x01, 0x02, 0x03]);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         using (var storeBad = new ProtectedFileDeviceIdentityKeyStore(_tempRoot))
         {
             Assert.Throws<CryptographicException>(() => storeBad.GetOrCreateKey());
@@ -110,6 +112,8 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
             pkcs8.CopyTo(withTrailing, 0);
             withTrailing[^1] = 0xAA;
             File.WriteAllBytes(keyPath, withTrailing);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
         using (var storeTrailing = new ProtectedFileDeviceIdentityKeyStore(_tempRoot))
         {
@@ -120,10 +124,27 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         using (var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384))
         {
             File.WriteAllBytes(keyPath, p384.ExportPkcs8PrivateKey());
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
         using (var storeP384 = new ProtectedFileDeviceIdentityKeyStore(_tempRoot))
         {
             Assert.Throws<CryptographicException>(() => storeP384.GetOrCreateKey());
+        }
+
+        // 4. Overly permissive existing key file on Unix must fail closed (never silently chmod 0600).
+        if (!OperatingSystem.IsWindows())
+        {
+            using (var validP256 = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+            {
+                File.WriteAllBytes(keyPath, validP256.ExportPkcs8PrivateKey());
+            }
+            File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+            using var storePermissive = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
+            Assert.Throws<UnauthorizedAccessException>(() => storePermissive.GetOrCreateKey());
+            Assert.False(storePermissive.TryGetOrCreateKey(out _, out var permStatus));
+            Assert.Equal(DeviceKeyCapabilityState.UnavailableKeyStoreError, permStatus.State);
+            Assert.NotEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyPath));
         }
     }
 

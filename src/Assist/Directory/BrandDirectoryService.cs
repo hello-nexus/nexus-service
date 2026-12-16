@@ -453,7 +453,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
             if (OperatingSystem.IsWindows())
             {
                 System.IO.Directory.CreateDirectory(dir);
-                NexusDataPaths.CreateRestrictedDirectory(dir);
+                NexusDataPaths.CreateRestrictedDirectory(dir, failClosed: true);
             }
             else
             {
@@ -473,7 +473,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
             }
 
             var tmpPath = AtomicJsonFile.TempPathFor(_stateFilePath);
-            NexusDataPaths.CreateRestricted(tmpPath);
+            NexusDataPaths.CreateRestricted(tmpPath, failClosed: true);
             AtomicJsonFile.Write(_stateFilePath, ms.ToArray(), keepBackup: false, flushToDisk: true, restrictToOwner: true);
             error = null;
             return true;

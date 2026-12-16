@@ -71,10 +71,12 @@ internal static class NexusDataPaths
     ///
     /// No-op off the daemon path: those files sit inside a per-user home already.
     /// </summary>
-    internal static void CreateRestricted(string path)
+    internal static void CreateRestricted(string path, bool failClosed = false)
     {
         if (OperatingSystem.IsWindows())
         {
+            if (failClosed && Platform.WindowsDirectorySecurity.IsReparsePoint(path))
+                throw new IOException($"Refusing to restrict reparse point file: {path}");
             if (!Platform.WindowsDirectorySecurity.IsLocalSystem()
                 && !Platform.ProcessElevation.GetCurrent().IsElevated)
             {
@@ -87,6 +89,8 @@ internal static class NexusDataPaths
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+                if (failClosed)
+                    throw;
             }
             return;
         }
@@ -103,6 +107,8 @@ internal static class NexusDataPaths
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+            if (failClosed)
+                throw;
         }
     }
 
@@ -113,10 +119,12 @@ internal static class NexusDataPaths
     /// before the daemon moved to a shared root. On Windows, applies a protected
     /// SYSTEM + Administrators-only ACL. No-op on per-user macOS/Linux paths.
     /// </summary>
-    internal static void CreateRestrictedDirectory(string path)
+    internal static void CreateRestrictedDirectory(string path, bool failClosed = false)
     {
         if (OperatingSystem.IsWindows())
         {
+            if (failClosed && Platform.WindowsDirectorySecurity.IsReparsePoint(path))
+                throw new IOException($"Refusing to restrict reparse point directory: {path}");
             if (!Platform.WindowsDirectorySecurity.IsLocalSystem()
                 && !Platform.ProcessElevation.GetCurrent().IsElevated)
             {
@@ -129,6 +137,8 @@ internal static class NexusDataPaths
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+                if (failClosed)
+                    throw;
             }
             return;
         }
@@ -143,6 +153,8 @@ internal static class NexusDataPaths
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+            if (failClosed)
+                throw;
         }
     }
 

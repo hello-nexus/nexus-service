@@ -51,7 +51,7 @@ internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyPr
             ECDsa ecdsa;
             if (File.Exists(_keyFilePath))
             {
-                EnforceOwnerOnlyFile(_keyFilePath);
+                VerifyOwnerOnlyFile(_keyFilePath);
                 var pkcs8 = File.ReadAllBytes(_keyFilePath);
                 try
                 {
@@ -82,7 +82,7 @@ internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyPr
                 try
                 {
                     var tmpPath = AtomicJsonFile.TempPathFor(_keyFilePath);
-                    NexusDataPaths.CreateRestricted(tmpPath);
+                    NexusDataPaths.CreateRestricted(tmpPath, failClosed: true);
                     AtomicJsonFile.Write(_keyFilePath, pkcs8, keepBackup: false, flushToDisk: true, restrictToOwner: true);
                 }
                 catch
@@ -172,7 +172,7 @@ internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyPr
         if (OperatingSystem.IsWindows())
         {
             System.IO.Directory.CreateDirectory(dirPath);
-            NexusDataPaths.CreateRestrictedDirectory(dirPath);
+            NexusDataPaths.CreateRestrictedDirectory(dirPath, failClosed: true);
             return;
         }
 
@@ -181,12 +181,21 @@ internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyPr
         File.SetUnixFileMode(dirPath, dirMode);
     }
 
-    private static void EnforceOwnerOnlyFile(string filePath)
+    private static void VerifyOwnerOnlyFile(string filePath)
     {
         if (OperatingSystem.IsWindows())
             return;
 
-        File.SetUnixFileMode(filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        const UnixFileMode forbiddenMask =
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+        var mode = File.GetUnixFileMode(filePath);
+        if ((mode & forbiddenMask) != 0)
+        {
+            throw new UnauthorizedAccessException(
+                $"Device identity key file '{filePath}' has overly permissive Unix mode ({Convert.ToString((int)mode, 8)}); refusing to load potentially exposed key.");
+        }
     }
 
     private sealed class ProtectedDeviceIdentityKey : IDeviceIdentityKey

@@ -1,20 +1,25 @@
 #if WINDOWS
 using System;
+using System.IO;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text.Json;
 using Nexus.Service.Assist.Envelope;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Assist.Identity;
 
 /// <summary>
 /// Windows device identity key store (Spec Section 6.2).
 /// Prefers the Windows TPM 2.0 Platform Crypto Provider (hardware-backed, non-exportable)
-/// and uses the Windows CNG machine key storage provider only when no usable TPM is present
-/// and no TPM key exists. Keys are created non-exportable with a protected DACL restricted
-/// to SYSTEM and verified on every open (provider, machine scope, export policy, key usage,
-/// DACL, canonical P-256 SPKI). Fails closed on any security check or open failure.
+/// and uses the Windows CNG machine key storage provider ONLY when the TPM provider is
+/// genuinely absent or reports itself unsupported (explicit HRESULT allowlist) and no prior
+/// TPM key was recorded for this install. Any other error from probing, creating, opening,
+/// or verifying a TPM key fails closed. Keys are created non-exportable with a protected
+/// SYSTEM-owned, SYSTEM-only DACL and verified on every open (provider, machine scope,
+/// export policy, key usage, owner, DACL, canonical P-256 SPKI).
 /// Isolated from non-Windows builds via #if WINDOWS and csproj Compile Remove.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -23,26 +28,84 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
     public const string DefaultKeyName = "NexusAssistDeviceIdentityKeyV1";
     public const string PlatformCryptoProviderName = "Microsoft Platform Crypto Provider";
     public const string SoftwareKeyStorageProviderName = "Microsoft Software Key Storage Provider";
+    public const string ProviderStateFileName = "device-identity-provider.json";
 
     private const string SecurityDescriptorPropertyName = "Security Descr";
+    private const CngPropertyOptions OwnerSecurityInformation = (CngPropertyOptions)0x00000001;
     private const CngPropertyOptions DaclSecurityInformation = (CngPropertyOptions)0x00000004;
+    private const CngPropertyOptions OwnerAndDaclSecurityInformation = OwnerSecurityInformation | DaclSecurityInformation;
     private const int GenericAllAccessMask = unchecked((int)0x10000000);
 
+    // Explicit allowlist of HRESULTs where the Windows TPM Platform Crypto Provider is
+    // genuinely absent, disabled/deactivated in firmware, or does not support the required
+    // P-256 operation. Any other error (e.g. NTE_PERM, NTE_EXISTS, NTE_DEVICE_NOT_READY,
+    // TPM lockout, TBS internal/service errors, UnauthorizedAccessException) fails closed
+    // and is never treated as "no TPM".
+    internal const int HResultTbsTpmNotFound = unchecked((int)0x8028400F);    // TBS_E_TPM_NOT_FOUND
+    internal const int HResultTpmDisabled = unchecked((int)0x80280007);       // TPM_E_DISABLED
+    internal const int HResultTpmDeactivated = unchecked((int)0x80280006);    // TPM_E_DEACTIVATED
+    internal const int HResultNteDeviceNotFound = unchecked((int)0x80090035); // NTE_DEVICE_NOT_FOUND
+    internal const int HResultNteNotSupported = unchecked((int)0x80090029);   // NTE_NOT_SUPPORTED
+    internal const int HResultNteProvTypeNotDef = unchecked((int)0x80090017); // NTE_PROV_TYPE_NOT_DEF
+
+    private const string BackendValueTpm = "windows_tpm";
+    private const string BackendValueCngMachine = "windows_cng_machine";
+
     private readonly object _gate = new();
+    private readonly ICngKeyStoreBackend _backend;
     private readonly string _keyName;
+    private readonly string _stateFilePath;
     private readonly Action<string> _log;
-    private WindowsDeviceIdentityKey? _cached;
+    private IOwnedDeviceIdentityKey? _cached;
     private DeviceKeyCapabilityStatus? _lastStatus;
     private bool _disposed;
 
+    public string ProviderStateFilePath => _stateFilePath;
+
     public WindowsDeviceIdentityKeyStore(
         string keyName = DefaultKeyName,
+        string? protectedDataRoot = null,
+        Action<string>? log = null)
+        : this(RealCngKeyStoreBackend.Instance, keyName, protectedDataRoot, log)
+    {
+    }
+
+    internal WindowsDeviceIdentityKeyStore(
+        ICngKeyStoreBackend backend,
+        string keyName = DefaultKeyName,
+        string? protectedDataRoot = null,
         Action<string>? log = null)
     {
+        ArgumentNullException.ThrowIfNull(backend);
         if (string.IsNullOrWhiteSpace(keyName))
             throw new ArgumentException("keyName must not be empty.", nameof(keyName));
+
+        _backend = backend;
         _keyName = keyName;
+        var root = string.IsNullOrWhiteSpace(protectedDataRoot)
+            ? NexusDataPaths.NexusRoot()
+            : Path.GetFullPath(protectedDataRoot);
+        _stateFilePath = Path.Combine(root, "assist", ProviderStateFileName);
         _log = log ?? (msg => Console.Error.WriteLine(msg));
+    }
+
+    internal static bool IsTpmAbsentOrUnsupportedError(Exception ex)
+    {
+        if (ex is PlatformNotSupportedException)
+            return true;
+
+        if (ex is CryptographicException cryptoEx)
+        {
+            return cryptoEx.HResult is
+                HResultTbsTpmNotFound or
+                HResultTpmDisabled or
+                HResultTpmDeactivated or
+                HResultNteDeviceNotFound or
+                HResultNteNotSupported or
+                HResultNteProvTypeNotDef;
+        }
+
+        return false;
     }
 
     public IDeviceIdentityKey GetOrCreateKey()
@@ -67,45 +130,103 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
                 return true;
             }
 
-            var tpmProvider = new CngProvider(PlatformCryptoProviderName);
-            var softwareProvider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
-
-            // Step 1: Check whether a TPM key already exists. If it does, we must open and
-            // verify it; never silently fall back to Software CNG when a TPM key exists.
-            var tpmAvailable = TryCheckKeyExists(tpmProvider, out var tpmKeyExists, out var tpmProbeError);
-            if (tpmKeyExists)
+            if (!TryLoadPersistedProviderState(out var persisted, out var stateError))
             {
+                key = null;
+                status = RecordFailure(
+                    DeviceKeyCapabilityState.UnavailableSecurityCheckFailed,
+                    $"Persisted device identity provider state is invalid or unreadable: {stateError}");
+                return false;
+            }
+
+            // Step 1: Probe TPM provider. Only allowlisted "no TPM / unsupported" results may
+            // be treated as TPM absence; any other error fails closed immediately.
+            var tpmProbe = ProbeKeyExists(PlatformCryptoProviderName, isTpm: true, out var tpmProbeError);
+            if (tpmProbe == ProbeOutcome.Error)
+            {
+                key = null;
+                status = RecordFailure(
+                    DeviceKeyCapabilityState.UnavailableKeyStoreError,
+                    $"TPM provider probe failed; refusing silent fallback to Software CNG: {tpmProbeError}");
+                return false;
+            }
+
+            if (tpmProbe == ProbeOutcome.KeyExists)
+            {
+                if (persisted is not null && persisted.Backend != DeviceKeyStorageBackend.WindowsTpm)
+                {
+                    key = null;
+                    status = RecordFailure(
+                        DeviceKeyCapabilityState.UnavailableSecurityCheckFailed,
+                        $"Found TPM device identity key, but persisted provider state expects '{persisted.ProviderName}'.");
+                    return false;
+                }
+
                 return TryOpenExistingAndCache(
-                    tpmProvider,
                     PlatformCryptoProviderName,
                     DeviceKeyStorageBackend.WindowsTpm,
                     isHardwareBacked: true,
+                    persisted,
                     out key,
                     out status);
+            }
+
+            // If this install previously provisioned a TPM key, never downgrade to Software CNG.
+            if (persisted is not null && persisted.Backend == DeviceKeyStorageBackend.WindowsTpm)
+            {
+                key = null;
+                var detail = tpmProbe == ProbeOutcome.ProviderAbsentOrUnsupported
+                    ? $"TPM provider reported unavailable ({tpmProbeError})"
+                    : "previously provisioned TPM key is missing";
+                status = RecordFailure(
+                    DeviceKeyCapabilityState.UnavailableKeyStoreError,
+                    $"Previously provisioned TPM device identity key cannot be used ({detail}); refusing downgrade to Software CNG.");
+                return false;
             }
 
             // Step 2: Check whether a Software CNG machine key already exists.
-            var softwareAvailable = TryCheckKeyExists(softwareProvider, out var softwareKeyExists, out var softwareProbeError);
-            if (softwareKeyExists)
+            var softwareProbe = ProbeKeyExists(SoftwareKeyStorageProviderName, isTpm: false, out var softwareProbeError);
+            if (softwareProbe == ProbeOutcome.KeyExists)
             {
+                if (persisted is not null && persisted.Backend != DeviceKeyStorageBackend.WindowsCngMachine)
+                {
+                    key = null;
+                    status = RecordFailure(
+                        DeviceKeyCapabilityState.UnavailableSecurityCheckFailed,
+                        $"Found Software CNG device identity key, but persisted provider state expects '{persisted.ProviderName}'.");
+                    return false;
+                }
+
                 return TryOpenExistingAndCache(
-                    softwareProvider,
                     SoftwareKeyStorageProviderName,
                     DeviceKeyStorageBackend.WindowsCngMachine,
                     isHardwareBacked: false,
+                    persisted,
                     out key,
                     out status);
             }
 
-            // Step 3: Neither key exists yet. Prefer TPM when available.
-            if (tpmAvailable)
+            // If this install previously provisioned a Software CNG key, fail closed rather than rotating.
+            if (persisted is not null && persisted.Backend == DeviceKeyStorageBackend.WindowsCngMachine)
+            {
+                key = null;
+                var detail = softwareProbe == ProbeOutcome.KeyAbsent
+                    ? "previously provisioned Software CNG key is missing"
+                    : $"Software CNG provider probe failed ({softwareProbeError})";
+                status = RecordFailure(
+                    DeviceKeyCapabilityState.UnavailableKeyStoreError,
+                    $"Previously provisioned Software CNG device identity key cannot be used ({detail}); refusing silent key rotation.");
+                return false;
+            }
+
+            // Step 3: Neither key exists yet and no prior provider was recorded. Prefer TPM when available.
+            if (tpmProbe == ProbeOutcome.KeyAbsent)
             {
                 if (TryCreateAndCache(
-                    tpmProvider,
                     PlatformCryptoProviderName,
                     DeviceKeyStorageBackend.WindowsTpm,
                     isHardwareBacked: true,
-                    allowFallbackOnCreateFailure: true,
+                    allowFallbackOnUnsupportedCreateError: true,
                     out key,
                     out status,
                     out var shouldFailClosed))
@@ -116,15 +237,16 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
                 if (shouldFailClosed)
                     return false;
 
-                _log($"[assist-identity] TPM key creation unavailable ({status.Reason}); attempting Software CNG machine key store.");
+                _log($"[assist-identity] TPM provider reported unsupported during key creation ({status.Reason}); attempting Software CNG machine key store.");
             }
             else
             {
-                _log($"[assist-identity] TPM provider unavailable ({tpmProbeError}); attempting Software CNG machine key store.");
+                _log($"[assist-identity] TPM provider absent or unsupported ({tpmProbeError}); attempting Software CNG machine key store.");
             }
 
-            // Step 4: No usable TPM. Create in Software CNG machine key storage provider.
-            if (!softwareAvailable)
+            // Step 4: TPM is genuinely absent or unsupported and no prior TPM key existed.
+            // Create in Software CNG machine key storage provider.
+            if (softwareProbe != ProbeOutcome.KeyAbsent)
             {
                 key = null;
                 status = RecordFailure(
@@ -134,11 +256,10 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
             }
 
             return TryCreateAndCache(
-                softwareProvider,
                 SoftwareKeyStorageProviderName,
                 DeviceKeyStorageBackend.WindowsCngMachine,
                 isHardwareBacked: false,
-                allowFallbackOnCreateFailure: false,
+                allowFallbackOnUnsupportedCreateError: false,
                 out key,
                 out status,
                 out _);
@@ -169,40 +290,37 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         }
     }
 
-    private bool TryCheckKeyExists(CngProvider provider, out bool exists, out string? error)
+    private ProbeOutcome ProbeKeyExists(string providerName, bool isTpm, out string? error)
     {
-        exists = false;
         error = null;
         try
         {
-            exists = CngKey.Exists(_keyName, provider, CngKeyOpenOptions.MachineKey);
-            return true;
+            return _backend.KeyExists(_keyName, providerName)
+                ? ProbeOutcome.KeyExists
+                : ProbeOutcome.KeyAbsent;
         }
-        catch (CryptographicException ex)
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException or UnauthorizedAccessException)
         {
-            error = ex.Message;
-            return false;
-        }
-        catch (PlatformNotSupportedException ex)
-        {
-            error = ex.Message;
-            return false;
+            error = FormatCryptoError(ex);
+            if (isTpm && IsTpmAbsentOrUnsupportedError(ex))
+                return ProbeOutcome.ProviderAbsentOrUnsupported;
+            return ProbeOutcome.Error;
         }
     }
 
     private bool TryOpenExistingAndCache(
-        CngProvider provider,
         string expectedProviderName,
         DeviceKeyStorageBackend backend,
         bool isHardwareBacked,
+        PersistedProviderState? persisted,
         out IDeviceIdentityKey? key,
         out DeviceKeyCapabilityStatus status)
     {
         key = null;
         try
         {
-            using var cngKey = CngKey.Open(_keyName, provider, CngKeyOpenOptions.MachineKey);
-            if (!VerifyKeyCompliance(cngKey, expectedProviderName, out var complianceError))
+            using var handle = _backend.OpenKey(_keyName, expectedProviderName);
+            if (!VerifyKeyCompliance(handle, expectedProviderName, out var complianceError))
             {
                 status = RecordFailure(
                     DeviceKeyCapabilityState.UnavailableSecurityCheckFailed,
@@ -210,7 +328,26 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
                 return false;
             }
 
-            var wrapped = WrapVerifiedKey(cngKey, backend, expectedProviderName, isHardwareBacked);
+            var wrapped = handle.WrapVerified(backend, expectedProviderName, isHardwareBacked);
+            if (persisted is not null &&
+                !string.Equals(wrapped.FingerprintHex, persisted.FingerprintHex, StringComparison.Ordinal))
+            {
+                wrapped.DisposeOwned();
+                status = RecordFailure(
+                    DeviceKeyCapabilityState.UnavailableSecurityCheckFailed,
+                    $"Existing {expectedProviderName} device identity key fingerprint does not match persisted provider state.");
+                return false;
+            }
+
+            if (persisted is null && !TryPersistProviderState(backend, expectedProviderName, wrapped.FingerprintHex, out var persistError))
+            {
+                wrapped.DisposeOwned();
+                status = RecordFailure(
+                    DeviceKeyCapabilityState.UnavailableKeyStoreError,
+                    $"Failed to record chosen device identity key provider: {persistError}");
+                return false;
+            }
+
             _cached = wrapped;
             status = new DeviceKeyCapabilityStatus(
                 DeviceKeyCapabilityState.Available,
@@ -227,60 +364,53 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         {
             status = RecordFailure(
                 DeviceKeyCapabilityState.UnavailableKeyStoreError,
-                $"Failed to open existing {expectedProviderName} device identity key: {ex.Message}");
+                $"Failed to open existing {expectedProviderName} device identity key: {FormatCryptoError(ex)}");
             return false;
         }
     }
 
     private bool TryCreateAndCache(
-        CngProvider provider,
         string expectedProviderName,
         DeviceKeyStorageBackend backend,
         bool isHardwareBacked,
-        bool allowFallbackOnCreateFailure,
+        bool allowFallbackOnUnsupportedCreateError,
         out IDeviceIdentityKey? key,
         out DeviceKeyCapabilityStatus status,
         out bool shouldFailClosed)
     {
         key = null;
-        shouldFailClosed = !allowFallbackOnCreateFailure;
+        shouldFailClosed = true;
 
-        CngKey? created = null;
+        ICngKeyHandle? created = null;
         try
         {
             var sdBytes = BuildSystemOnlySecurityDescriptorBytes();
-            var creationParams = new CngKeyCreationParameters
-            {
-                Provider = provider,
-                KeyCreationOptions = CngKeyCreationOptions.MachineKey,
-                ExportPolicy = CngExportPolicies.None,
-                KeyUsage = CngKeyUsages.Signing,
-            };
-            creationParams.Parameters.Add(new CngProperty(
-                SecurityDescriptorPropertyName,
-                sdBytes,
-                CngPropertyOptions.Persist | DaclSecurityInformation));
-
-            created = CngKey.Create(CngAlgorithm.ECDsaP256, _keyName, creationParams);
+            created = _backend.CreateKey(_keyName, expectedProviderName, sdBytes);
         }
         catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException or UnauthorizedAccessException)
         {
-            status = new DeviceKeyCapabilityStatus(
-                DeviceKeyCapabilityState.UnavailableKeyStoreError,
-                Backend: null,
-                ProviderName: null,
-                IsHardwareBacked: false,
-                IsExportable: false,
-                Reason: $"Failed to create {expectedProviderName} device identity key: {ex.Message}");
-            if (!allowFallbackOnCreateFailure)
+            var canFallback = allowFallbackOnUnsupportedCreateError && IsTpmAbsentOrUnsupportedError(ex);
+            shouldFailClosed = !canFallback;
+            var reason = $"Failed to create {expectedProviderName} device identity key: {FormatCryptoError(ex)}";
+
+            if (shouldFailClosed)
             {
-                _lastStatus = status;
-                _log($"[assist-identity] {status.Reason}");
+                status = RecordFailure(DeviceKeyCapabilityState.UnavailableKeyStoreError, reason);
+            }
+            else
+            {
+                status = new DeviceKeyCapabilityStatus(
+                    DeviceKeyCapabilityState.UnavailableKeyStoreError,
+                    Backend: null,
+                    ProviderName: null,
+                    IsHardwareBacked: false,
+                    IsExportable: false,
+                    Reason: reason);
             }
             return false;
         }
 
-        // Once the key is created, any verification failure fails closed (no silent fallback).
+        // Once the key is created, any verification or state-persistence failure fails closed.
         shouldFailClosed = true;
         using (created)
         {
@@ -288,13 +418,24 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
             {
                 if (!VerifyKeyCompliance(created, expectedProviderName, out var complianceError))
                 {
+                    TryDeleteNonCompliantKey(created, expectedProviderName);
                     status = RecordFailure(
                         DeviceKeyCapabilityState.UnavailableSecurityCheckFailed,
                         $"Newly created {expectedProviderName} device identity key failed security check: {complianceError}");
                     return false;
                 }
 
-                var wrapped = WrapVerifiedKey(created, backend, expectedProviderName, isHardwareBacked);
+                var wrapped = created.WrapVerified(backend, expectedProviderName, isHardwareBacked);
+                if (!TryPersistProviderState(backend, expectedProviderName, wrapped.FingerprintHex, out var persistError))
+                {
+                    wrapped.DisposeOwned();
+                    TryDeleteNonCompliantKey(created, expectedProviderName);
+                    status = RecordFailure(
+                        DeviceKeyCapabilityState.UnavailableKeyStoreError,
+                        $"Failed to record chosen device identity key provider: {persistError}");
+                    return false;
+                }
+
                 _cached = wrapped;
                 status = new DeviceKeyCapabilityStatus(
                     DeviceKeyCapabilityState.Available,
@@ -309,15 +450,144 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
             }
             catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException or UnauthorizedAccessException)
             {
+                TryDeleteNonCompliantKey(created, expectedProviderName);
                 status = RecordFailure(
                     DeviceKeyCapabilityState.UnavailableSecurityCheckFailed,
-                    $"Newly created {expectedProviderName} device identity key failed validation: {ex.Message}");
+                    $"Newly created {expectedProviderName} device identity key failed validation: {FormatCryptoError(ex)}");
                 return false;
             }
         }
     }
 
-    private static WindowsDeviceIdentityKey WrapVerifiedKey(
+    private void TryDeleteNonCompliantKey(ICngKeyHandle handle, string providerName)
+    {
+        try
+        {
+            handle.Delete();
+        }
+        catch (Exception ex)
+        {
+            _log($"[assist-identity] Failed to delete non-compliant {providerName} key '{_keyName}': {ex.Message}");
+        }
+    }
+
+    private bool TryLoadPersistedProviderState(out PersistedProviderState? state, out string? error)
+    {
+        state = null;
+        error = null;
+        if (!File.Exists(_stateFilePath))
+            return true;
+
+        try
+        {
+            var bytes = File.ReadAllBytes(_stateFilePath);
+            using var doc = JsonDocument.Parse(bytes);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = "Provider state JSON root must be an object.";
+                return false;
+            }
+
+            if (!doc.RootElement.TryGetProperty("backend", out var backendEl) || backendEl.ValueKind != JsonValueKind.String ||
+                !doc.RootElement.TryGetProperty("provider_name", out var providerEl) || providerEl.ValueKind != JsonValueKind.String ||
+                !doc.RootElement.TryGetProperty("fingerprint_hex", out var fpEl) || fpEl.ValueKind != JsonValueKind.String)
+            {
+                error = "Provider state JSON is missing required fields.";
+                return false;
+            }
+
+            var backendStr = backendEl.GetString();
+            var providerName = providerEl.GetString()!;
+            var fingerprintHex = fpEl.GetString()!;
+
+            DeviceKeyStorageBackend backend;
+            string expectedProvider;
+            if (string.Equals(backendStr, BackendValueTpm, StringComparison.Ordinal))
+            {
+                backend = DeviceKeyStorageBackend.WindowsTpm;
+                expectedProvider = PlatformCryptoProviderName;
+            }
+            else if (string.Equals(backendStr, BackendValueCngMachine, StringComparison.Ordinal))
+            {
+                backend = DeviceKeyStorageBackend.WindowsCngMachine;
+                expectedProvider = SoftwareKeyStorageProviderName;
+            }
+            else
+            {
+                error = $"Unknown persisted backend '{backendStr}'.";
+                return false;
+            }
+
+            if (!string.Equals(providerName, expectedProvider, StringComparison.Ordinal))
+            {
+                error = $"Persisted provider_name '{providerName}' does not match backend '{backendStr}'.";
+                return false;
+            }
+
+            if (!StrictJsonReader.IsLowercaseHex(fingerprintHex, 64))
+            {
+                error = "Persisted fingerprint_hex must be 64 lowercase hex characters.";
+                return false;
+            }
+
+            state = new PersistedProviderState(backend, providerName, fingerprintHex);
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private bool TryPersistProviderState(
+        DeviceKeyStorageBackend backend,
+        string providerName,
+        string fingerprintHex,
+        out string? error)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_stateFilePath)!;
+            System.IO.Directory.CreateDirectory(dir);
+            NexusDataPaths.CreateRestrictedDirectory(dir, failClosed: true);
+
+            var backendValue = backend switch
+            {
+                DeviceKeyStorageBackend.WindowsTpm => BackendValueTpm,
+                DeviceKeyStorageBackend.WindowsCngMachine => BackendValueCngMachine,
+                _ => throw new ArgumentOutOfRangeException(nameof(backend)),
+            };
+
+            using var ms = new MemoryStream(256);
+            using (var writer = new Utf8JsonWriter(ms))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("backend", backendValue);
+                writer.WriteString("provider_name", providerName);
+                writer.WriteString("fingerprint_hex", fingerprintHex);
+                writer.WriteEndObject();
+            }
+
+            var tmpPath = AtomicJsonFile.TempPathFor(_stateFilePath);
+            NexusDataPaths.CreateRestricted(tmpPath, failClosed: true);
+            AtomicJsonFile.Write(_stateFilePath, ms.ToArray(), keepBackup: false, flushToDisk: true, restrictToOwner: true);
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private static string FormatCryptoError(Exception ex) =>
+        ex is CryptographicException cryptoEx
+            ? $"{cryptoEx.Message} (HRESULT 0x{cryptoEx.HResult:X8})"
+            : ex.Message;
+
+    private static WindowsDeviceIdentityKey WrapVerifiedCngKey(
         CngKey cngKey,
         DeviceKeyStorageBackend backend,
         string providerName,
@@ -338,7 +608,7 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         }
     }
 
-    private static byte[] BuildSystemOnlySecurityDescriptorBytes()
+    internal static byte[] BuildSystemOnlySecurityDescriptorBytes()
     {
         var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         var dacl = new DiscretionaryAcl(isContainer: false, isDS: false, capacity: 1);
@@ -363,73 +633,131 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         return bytes;
     }
 
-    private static bool VerifyKeyCompliance(CngKey cngKey, string expectedProviderName, out string? error)
+    internal static bool VerifyKeyCompliance(ICngKeyHandle handle, string expectedProviderName, out string? error)
     {
-        if (cngKey.Provider is null ||
-            !string.Equals(cngKey.Provider.Provider, expectedProviderName, StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(handle.ProviderName) ||
+            !string.Equals(handle.ProviderName, expectedProviderName, StringComparison.Ordinal))
         {
-            error = $"Unexpected CNG provider '{cngKey.Provider?.Provider ?? "<null>"}' (expected '{expectedProviderName}').";
+            error = $"Unexpected CNG provider '{handle.ProviderName ?? "<null>"}' (expected '{expectedProviderName}').";
             return false;
         }
 
-        if (!cngKey.IsMachineKey)
+        if (!handle.IsMachineKey)
         {
             error = "Device identity key is not a machine-scope CNG key.";
             return false;
         }
 
-        if (cngKey.ExportPolicy != CngExportPolicies.None)
+        if (handle.ExportPolicy != CngExportPolicies.None)
         {
-            error = $"Device identity key export policy is '{cngKey.ExportPolicy}' (must be None).";
+            error = $"Device identity key export policy is '{handle.ExportPolicy}' (must be None).";
             return false;
         }
 
-        if (cngKey.KeyUsage != CngKeyUsages.Signing)
+        if (handle.KeyUsage != CngKeyUsages.Signing)
         {
-            error = $"Device identity key usage is '{cngKey.KeyUsage}' (must be Signing only).";
+            error = $"Device identity key usage is '{handle.KeyUsage}' (must be Signing only).";
             return false;
         }
 
-        byte[]? sdBytes;
-        try
+        // Query OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION together first.
+        // If a KSP does not support the combined flag, fall back to querying Owner and DACL
+        // separately and verify both.
+        if (handle.TryGetSecurityDescriptor(OwnerAndDaclSecurityInformation, out var combinedSdBytes, out _)
+            && combinedSdBytes is { Length: > 0 })
         {
-            if (!cngKey.HasProperty(SecurityDescriptorPropertyName, DaclSecurityInformation))
-            {
-                error = "Device identity key is missing a persisted security descriptor.";
-                return false;
-            }
-
-            var prop = cngKey.GetProperty(SecurityDescriptorPropertyName, DaclSecurityInformation);
-            sdBytes = prop.GetValue();
+            return VerifySystemOnlySecurityDescriptor(combinedSdBytes, out error);
         }
-        catch (CryptographicException ex)
+
+        if (!handle.TryGetSecurityDescriptor(OwnerSecurityInformation, out var ownerSdBytes, out var ownerError)
+            || ownerSdBytes is null || ownerSdBytes.Length == 0)
         {
-            error = $"Unable to read device identity key security descriptor: {ex.Message}";
+            error = ownerError ?? "Unable to read device identity key security descriptor owner.";
             return false;
         }
 
+        if (!VerifySystemOnlyOwner(ownerSdBytes, out error))
+            return false;
+
+        if (!handle.TryGetSecurityDescriptor(DaclSecurityInformation, out var daclSdBytes, out var daclError)
+            || daclSdBytes is null || daclSdBytes.Length == 0)
+        {
+            error = daclError ?? "Unable to read device identity key security descriptor DACL.";
+            return false;
+        }
+
+        return VerifySystemOnlyDacl(daclSdBytes, out error);
+    }
+
+    internal static bool VerifySystemOnlySecurityDescriptor(byte[] sdBytes, out string? error)
+    {
+        if (!TryParseSecurityDescriptor(sdBytes, out var sd, out error) || sd is null)
+            return false;
+
+        if (!VerifyOwner(sd, out error))
+            return false;
+
+        return VerifyDacl(sd, out error);
+    }
+
+    internal static bool VerifySystemOnlyOwner(byte[] sdBytes, out string? error)
+    {
+        if (!TryParseSecurityDescriptor(sdBytes, out var sd, out error) || sd is null)
+            return false;
+
+        return VerifyOwner(sd, out error);
+    }
+
+    internal static bool VerifySystemOnlyDacl(byte[] sdBytes, out string? error)
+    {
+        if (!TryParseSecurityDescriptor(sdBytes, out var sd, out error) || sd is null)
+            return false;
+
+        return VerifyDacl(sd, out error);
+    }
+
+    private static bool TryParseSecurityDescriptor(byte[] sdBytes, out CommonSecurityDescriptor? sd, out string? error)
+    {
+        sd = null;
         if (sdBytes is null || sdBytes.Length == 0)
         {
             error = "Device identity key security descriptor is empty.";
             return false;
         }
 
-        return VerifySystemOnlyDacl(sdBytes, out error);
-    }
-
-    internal static bool VerifySystemOnlyDacl(byte[] sdBytes, out string? error)
-    {
-        CommonSecurityDescriptor sd;
         try
         {
             sd = new CommonSecurityDescriptor(isContainer: false, isDS: false, sdBytes, offset: 0);
+            error = null;
+            return true;
         }
         catch (Exception ex)
         {
             error = $"Invalid security descriptor binary form: {ex.Message}";
             return false;
         }
+    }
 
+    private static bool VerifyOwner(CommonSecurityDescriptor sd, out string? error)
+    {
+        if (sd.Owner is not SecurityIdentifier ownerSid)
+        {
+            error = "Key security descriptor has no owner SID.";
+            return false;
+        }
+
+        if (!ownerSid.IsWellKnown(WellKnownSidType.LocalSystemSid))
+        {
+            error = $"Key security descriptor owner is non-SYSTEM principal '{ownerSid.Value}'.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool VerifyDacl(CommonSecurityDescriptor sd, out string? error)
+    {
         if ((sd.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0)
         {
             error = "Key DACL is not protected against inheritance.";
@@ -486,7 +814,137 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         return status;
     }
 
-    private sealed class WindowsDeviceIdentityKey : IDeviceIdentityKey
+    private enum ProbeOutcome
+    {
+        KeyExists,
+        KeyAbsent,
+        ProviderAbsentOrUnsupported,
+        Error,
+    }
+
+    private sealed record PersistedProviderState(
+        DeviceKeyStorageBackend Backend,
+        string ProviderName,
+        string FingerprintHex);
+
+    internal interface IOwnedDeviceIdentityKey : IDeviceIdentityKey
+    {
+        void DisposeOwned();
+    }
+
+    internal interface ICngKeyHandle : IDisposable
+    {
+        string? ProviderName { get; }
+        bool IsMachineKey { get; }
+        CngExportPolicies ExportPolicy { get; }
+        CngKeyUsages KeyUsage { get; }
+        bool TryGetSecurityDescriptor(CngPropertyOptions options, out byte[]? bytes, out string? error);
+        IOwnedDeviceIdentityKey WrapVerified(DeviceKeyStorageBackend backend, string providerName, bool isHardwareBacked);
+        void Delete();
+    }
+
+    internal interface ICngKeyStoreBackend
+    {
+        bool KeyExists(string keyName, string providerName);
+        ICngKeyHandle OpenKey(string keyName, string providerName);
+        ICngKeyHandle CreateKey(string keyName, string providerName, byte[] securityDescriptorBytes);
+    }
+
+    private sealed class RealCngKeyStoreBackend : ICngKeyStoreBackend
+    {
+        public static readonly RealCngKeyStoreBackend Instance = new();
+
+        public bool KeyExists(string keyName, string providerName) =>
+            CngKey.Exists(keyName, ResolveProvider(providerName), CngKeyOpenOptions.MachineKey);
+
+        public ICngKeyHandle OpenKey(string keyName, string providerName) =>
+            new RealCngKeyHandle(CngKey.Open(keyName, ResolveProvider(providerName), CngKeyOpenOptions.MachineKey));
+
+        public ICngKeyHandle CreateKey(string keyName, string providerName, byte[] securityDescriptorBytes)
+        {
+            var creationParams = new CngKeyCreationParameters
+            {
+                Provider = ResolveProvider(providerName),
+                KeyCreationOptions = CngKeyCreationOptions.MachineKey,
+                ExportPolicy = CngExportPolicies.None,
+                KeyUsage = CngKeyUsages.Signing,
+            };
+            creationParams.Parameters.Add(new CngProperty(
+                SecurityDescriptorPropertyName,
+                securityDescriptorBytes,
+                CngPropertyOptions.Persist | DaclSecurityInformation));
+
+            return new RealCngKeyHandle(CngKey.Create(CngAlgorithm.ECDsaP256, keyName, creationParams));
+        }
+
+        private static CngProvider ResolveProvider(string providerName) =>
+            string.Equals(providerName, SoftwareKeyStorageProviderName, StringComparison.Ordinal)
+                ? CngProvider.MicrosoftSoftwareKeyStorageProvider
+                : new CngProvider(providerName);
+    }
+
+    private sealed class RealCngKeyHandle : ICngKeyHandle
+    {
+        private readonly CngKey _key;
+        private bool _deletedOrDisposed;
+
+        public RealCngKeyHandle(CngKey key) => _key = key;
+
+        public string? ProviderName => _key.Provider?.Provider;
+        public bool IsMachineKey => _key.IsMachineKey;
+        public CngExportPolicies ExportPolicy => _key.ExportPolicy;
+        public CngKeyUsages KeyUsage => _key.KeyUsage;
+
+        public bool TryGetSecurityDescriptor(CngPropertyOptions options, out byte[]? bytes, out string? error)
+        {
+            bytes = null;
+            error = null;
+            try
+            {
+                if (!_key.HasProperty(SecurityDescriptorPropertyName, options))
+                {
+                    error = "Device identity key is missing a persisted security descriptor.";
+                    return false;
+                }
+
+                var prop = _key.GetProperty(SecurityDescriptorPropertyName, options);
+                bytes = prop.GetValue();
+                if (bytes is null || bytes.Length == 0)
+                {
+                    error = "Device identity key security descriptor is empty.";
+                    return false;
+                }
+
+                return true;
+            }
+            catch (CryptographicException ex)
+            {
+                error = $"Unable to read device identity key security descriptor: {ex.Message}";
+                return false;
+            }
+        }
+
+        public IOwnedDeviceIdentityKey WrapVerified(DeviceKeyStorageBackend backend, string providerName, bool isHardwareBacked) =>
+            WrapVerifiedCngKey(_key, backend, providerName, isHardwareBacked);
+
+        public void Delete()
+        {
+            if (_deletedOrDisposed)
+                return;
+            _deletedOrDisposed = true;
+            _key.Delete();
+        }
+
+        public void Dispose()
+        {
+            if (_deletedOrDisposed)
+                return;
+            _deletedOrDisposed = true;
+            _key.Dispose();
+        }
+    }
+
+    private sealed class WindowsDeviceIdentityKey : IOwnedDeviceIdentityKey
     {
         private readonly object _signGate = new();
         private readonly ECDsaCng _ecdsa;
@@ -548,7 +1006,7 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
             }
         }
 
-        internal void DisposeOwned()
+        public void DisposeOwned()
         {
             lock (_signGate)
             {
