@@ -376,8 +376,16 @@ public static class AssistControlMessages
             }
         }
 
+        var hasHttpFields = reqId.HasValue || reqMethod is not null || reqPath is not null || reqBody is not null || reqContentType is not null;
+        var hasControlFields = !string.IsNullOrEmpty(type) || epoch.HasValue || reason is not null || leaseB64 is not null || challengeId is not null || nonce is not null;
+
         if (!string.IsNullOrEmpty(type))
         {
+            if (hasHttpFields)
+            {
+                error = "Sealed REST frame cannot contain both control 't' and HTTP request fields.";
+                return false;
+            }
             message = new SealedRestMessage(
                 ControlType: type,
                 Epoch: epoch,
@@ -392,6 +400,11 @@ public static class AssistControlMessages
 
         if (reqId.HasValue && !string.IsNullOrEmpty(reqMethod) && !string.IsNullOrEmpty(reqPath))
         {
+            if (hasControlFields)
+            {
+                error = "Sealed REST frame cannot mix control fields with HTTP request fields.";
+                return false;
+            }
             message = new SealedRestMessage(
                 ControlType: null,
                 Epoch: null,
@@ -538,7 +551,11 @@ public static class AssistControlMessages
 
         try
         {
-            bytes = Convert.FromBase64String(padded);
+            var decoded = Convert.FromBase64String(padded);
+            // Enforce canonical RFC 4648 Section 5 base64url (reject non-zero unused trailing bits).
+            if (!string.Equals(Base64UrlEncode(decoded), input, StringComparison.Ordinal))
+                return false;
+            bytes = decoded;
             return true;
         }
         catch (FormatException)

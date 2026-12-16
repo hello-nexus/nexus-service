@@ -69,6 +69,8 @@ public sealed class AssistApiException : Exception
 /// </summary>
 public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
 {
+    public const int MaxResponseBytes = 128 * 1024; // 128 KiB hard cap on API JSON responses.
+
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly Uri _baseUri;
@@ -213,12 +215,32 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
             req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
         }
 
-        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
-        var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (resp.Content.Headers.ContentLength is > MaxResponseBytes)
+            throw new AssistApiException(502, $"nexus-api {method} /{relativePath} response exceeded maximum allowed size ({MaxResponseBytes} bytes).");
+
+        var bytes = await ReadBoundedResponseBytesAsync(resp.Content, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw new AssistApiException((int)resp.StatusCode, $"nexus-api {method} /{relativePath} failed with HTTP {(int)resp.StatusCode}.");
 
         return bytes;
+    }
+
+    private static async Task<byte[]> ReadBoundedResponseBytesAsync(HttpContent content, CancellationToken ct)
+    {
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new System.IO.MemoryStream();
+        var buffer = new byte[8192];
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (read == 0)
+                break;
+            if (ms.Length + read > MaxResponseBytes)
+                throw new AssistApiException(502, $"nexus-api response exceeded maximum allowed size ({MaxResponseBytes} bytes).");
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
     }
 
     private static byte[] WriteJson(Action<Utf8JsonWriter> writeProps)

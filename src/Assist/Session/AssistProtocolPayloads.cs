@@ -770,6 +770,11 @@ public static class AssistProtocolPayloadParser
                 error = "host_ticket lifetime must satisfy 0 < exp - iat <= 600.";
                 return false;
             }
+            if (iat.Value > checked(trustedNowUnixSeconds + MaxIssuedAtFutureSkewSeconds))
+            {
+                error = "host_ticket iat is too far in the future.";
+                return false;
+            }
             if (exp.Value <= trustedNowUnixSeconds)
             {
                 error = "host_ticket is expired.";

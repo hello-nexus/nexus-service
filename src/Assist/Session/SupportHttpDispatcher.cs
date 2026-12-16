@@ -64,6 +64,28 @@ public sealed partial class SupportHttpDispatcher
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(principal);
 
+        if (!TryValidateRequestPath(request.Path, out var pathOnly, out var query))
+        {
+            return BuildBoundedRejection(
+                request.Id,
+                StatusCodes.Status400BadRequest,
+                "{\"error\":\"invalid_path\"}",
+                string.Empty,
+                AuditRouteClasses.None);
+        }
+
+        // Chunked diagnostics exports are deferred to a later track (Spec Section 7.1).
+        // Reject before invoking the pipeline or consuming download quota.
+        if (IsDeferredDiagnosticsExportPath(pathOnly))
+        {
+            return BuildBoundedRejection(
+                request.Id,
+                StatusCodes.Status501NotImplemented,
+                "{\"error\":\"chunked_export_not_implemented\"}",
+                pathOnly,
+                AuditRouteClasses.View);
+        }
+
         if (request.Body is not null && Encoding.UTF8.GetByteCount(request.Body) > MaxRequestBodyBytes)
         {
             return BuildBoundedRejection(
@@ -89,7 +111,7 @@ public sealed partial class SupportHttpDispatcher
         try
         {
             await using var scope = _services.CreateAsyncScope();
-            var ctx = BuildContext(request, principal, scope.ServiceProvider, ct);
+            var ctx = BuildContext(request, pathOnly, query, principal, scope.ServiceProvider, ct);
 
             // Capture at most MaxPlaintextFrameBytes + 1 bytes in memory so a huge handler response
             // cannot force unbounded allocation before being rejected as response_too_large.
@@ -147,8 +169,40 @@ public sealed partial class SupportHttpDispatcher
         }
     }
 
+    private static bool TryValidateRequestPath(string? rawPath, out string pathOnly, out string query)
+    {
+        pathOnly = string.Empty;
+        query = string.Empty;
+
+        if (string.IsNullOrEmpty(rawPath))
+            return false;
+
+        for (var i = 0; i < rawPath.Length; i++)
+        {
+            var c = rawPath[i];
+            if (c < 0x20 || c == 0x7F)
+                return false;
+        }
+
+        var q = rawPath.IndexOf('?');
+        (pathOnly, query) = q < 0 ? (rawPath, string.Empty) : (rawPath[..q], rawPath[q..]);
+        if (string.IsNullOrEmpty(pathOnly) || !pathOnly.StartsWith('/') || pathOnly.Contains('\\'))
+            return false;
+
+        return true;
+    }
+
+    private static bool IsDeferredDiagnosticsExportPath(string pathOnly)
+    {
+        var normalized = pathOnly.TrimEnd('/');
+        return string.Equals(normalized, "/diagnostics/support-bundle/download", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, "/diagnostics/report.pdf", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static DefaultHttpContext BuildContext(
         RelayHttpRequest request,
+        string pathOnly,
+        string query,
         SupportSessionPrincipal principal,
         IServiceProvider scopeServices,
         CancellationToken ct)
@@ -161,10 +215,7 @@ public sealed partial class SupportHttpDispatcher
             ? HttpMethods.Get
             : request.Method.ToUpperInvariant();
 
-        var rawPath = request.Path ?? string.Empty;
-        var q = rawPath.IndexOf('?');
-        var (pathOnly, query) = q < 0 ? (rawPath, string.Empty) : (rawPath[..q], rawPath[q..]);
-        req.Path = string.IsNullOrEmpty(pathOnly) ? "/" : pathOnly;
+        req.Path = new PathString(pathOnly);
         if (!string.IsNullOrEmpty(query))
             req.QueryString = new QueryString(query);
         req.Scheme = "https";

@@ -118,16 +118,23 @@ public static class SupportCodeGenerator
             throw new ArgumentException("secretPrsBytes must be 6 ASCII digits.", nameof(secretPrsBytes));
 
         Span<char> chars = stackalloc char[12];
-        for (var i = 0; i < 4; i++)
-            chars[i] = locator4[i];
-        chars[4] = ' ';
-        chars[5] = (char)secretPrsBytes[0];
-        chars[6] = (char)secretPrsBytes[1];
-        chars[7] = (char)secretPrsBytes[2];
-        chars[8] = ' ';
-        chars[9] = (char)secretPrsBytes[3];
-        chars[10] = (char)secretPrsBytes[4];
-        chars[11] = (char)secretPrsBytes[5];
-        return new string(chars);
+        try
+        {
+            for (var i = 0; i < 4; i++)
+                chars[i] = locator4[i];
+            chars[4] = ' ';
+            chars[5] = (char)secretPrsBytes[0];
+            chars[6] = (char)secretPrsBytes[1];
+            chars[7] = (char)secretPrsBytes[2];
+            chars[8] = ' ';
+            chars[9] = (char)secretPrsBytes[3];
+            chars[10] = (char)secretPrsBytes[4];
+            chars[11] = (char)secretPrsBytes[5];
+            return new string(chars);
+        }
+        finally
+        {
+            chars.Clear();
+        }
     }
 }
