@@ -238,4 +238,92 @@ public static class DeviceSignatureContracts
         var message = BuildRelayHostPopMessage(sessionId, rid, relayNonce);
         return deviceKey.SignData(message);
     }
+
+    /// <summary>
+    /// Builds the K_dev-signed offer cancellation preimage (Spec Section 2.2, nexus-api assist-crypto.ts):
+    /// ascii("nexus-assist-offer-cancel-v3")
+    /// || lv16(ascii("DELETE"))
+    /// || lv16(utf8("/assist/offers/" + session_id))
+    /// || lv16(utf8(session_id))
+    /// || device_key_fp (32 bytes)
+    /// || challenge (32 bytes)
+    /// </summary>
+    public static byte[] BuildOfferCancelMessage(
+        string sessionId,
+        ReadOnlySpan<byte> deviceKeyFp,
+        ReadOnlySpan<byte> challenge)
+    {
+        if (!StrictJsonReader.IsCanonicalUuid(sessionId))
+            throw new ArgumentException("sessionId must be a canonical lowercase UUID.", nameof(sessionId));
+        AssistWireEncoding.ValidateLength(deviceKeyFp, FingerprintLength, nameof(deviceKeyFp));
+        AssistWireEncoding.ValidateLength(challenge, ChallengeLength, nameof(challenge));
+
+        var domain = AssistWireEncoding.EncodeAsciiNoNul(AssistDomainSeparators.OfferCancel, nameof(AssistDomainSeparators.OfferCancel));
+        var method = AssistWireEncoding.EncodeAsciiNoNul("DELETE", "method");
+        var path = AssistWireEncoding.EncodeUtf8NoNul($"/assist/offers/{sessionId}", nameof(sessionId));
+        var sessionBytes = AssistWireEncoding.EncodeUtf8NoNul(sessionId, nameof(sessionId));
+
+        var writer = new ArrayBufferWriter<byte>(domain.Length + path.Length + sessionBytes.Length + 80);
+        AssistWireEncoding.WriteRaw(writer, domain);
+        AssistWireEncoding.WriteLv16(writer, method);
+        AssistWireEncoding.WriteLv16(writer, path);
+        AssistWireEncoding.WriteLv16(writer, sessionBytes);
+        AssistWireEncoding.WriteRaw(writer, deviceKeyFp);
+        AssistWireEncoding.WriteRaw(writer, challenge);
+        return writer.WrittenSpan.ToArray();
+    }
+
+    public static byte[] SignOfferCancel(
+        IDeviceIdentityKey deviceKey,
+        string sessionId,
+        ReadOnlySpan<byte> challenge)
+    {
+        ArgumentNullException.ThrowIfNull(deviceKey);
+        var message = BuildOfferCancelMessage(sessionId, deviceKey.Fingerprint.Span, challenge);
+        return deviceKey.SignData(message);
+    }
+
+    /// <summary>
+    /// Builds the K_dev-signed offer burn preimage (Spec Section 2.2, nexus-api assist-crypto.ts):
+    /// ascii("nexus-assist-offer-burn-v3")
+    /// || lv16(ascii("POST"))
+    /// || lv16(utf8("/assist/offers/" + session_id + "/burn"))
+    /// || lv16(utf8(session_id))
+    /// || device_key_fp (32 bytes)
+    /// || challenge (32 bytes)
+    /// </summary>
+    public static byte[] BuildOfferBurnMessage(
+        string sessionId,
+        ReadOnlySpan<byte> deviceKeyFp,
+        ReadOnlySpan<byte> challenge)
+    {
+        if (!StrictJsonReader.IsCanonicalUuid(sessionId))
+            throw new ArgumentException("sessionId must be a canonical lowercase UUID.", nameof(sessionId));
+        AssistWireEncoding.ValidateLength(deviceKeyFp, FingerprintLength, nameof(deviceKeyFp));
+        AssistWireEncoding.ValidateLength(challenge, ChallengeLength, nameof(challenge));
+
+        var domain = AssistWireEncoding.EncodeAsciiNoNul(AssistDomainSeparators.OfferBurn, nameof(AssistDomainSeparators.OfferBurn));
+        var method = AssistWireEncoding.EncodeAsciiNoNul("POST", "method");
+        var path = AssistWireEncoding.EncodeUtf8NoNul($"/assist/offers/{sessionId}/burn", nameof(sessionId));
+        var sessionBytes = AssistWireEncoding.EncodeUtf8NoNul(sessionId, nameof(sessionId));
+
+        var writer = new ArrayBufferWriter<byte>(domain.Length + path.Length + sessionBytes.Length + 80);
+        AssistWireEncoding.WriteRaw(writer, domain);
+        AssistWireEncoding.WriteLv16(writer, method);
+        AssistWireEncoding.WriteLv16(writer, path);
+        AssistWireEncoding.WriteLv16(writer, sessionBytes);
+        AssistWireEncoding.WriteRaw(writer, deviceKeyFp);
+        AssistWireEncoding.WriteRaw(writer, challenge);
+        return writer.WrittenSpan.ToArray();
+    }
+
+    public static byte[] SignOfferBurn(
+        IDeviceIdentityKey deviceKey,
+        string sessionId,
+        ReadOnlySpan<byte> challenge)
+    {
+        ArgumentNullException.ThrowIfNull(deviceKey);
+        var message = BuildOfferBurnMessage(sessionId, deviceKey.Fingerprint.Span, challenge);
+        return deviceKey.SignData(message);
+    }
 }

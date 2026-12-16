@@ -15,8 +15,10 @@ public static class AssistDomainSeparators
     public const string LocalAudit = "nexus-assist-audit-v3";
     public const string PcAttestation = "nexus-assist-pc-attest-v3";
 
-    // Device signing preimage domains (Spec Sections 5.1, 5.3, 6.2, 6.3).
+    // Device signing preimage domains (Spec Sections 2.2, 5.1, 5.3, 6.2, 6.3).
     public const string OfferRegistration = "nexus-assist-offer-v3";
+    public const string OfferCancel = "nexus-assist-offer-cancel-v3";
+    public const string OfferBurn = "nexus-assist-offer-burn-v3";
     public const string SessionActivate = "nexus-assist-session-activate-v3";
     public const string DeviceEnd = "nexus-assist-device-end-v3";
     public const string RelayHostPop = "nexus-assist-relay-host-v3";
