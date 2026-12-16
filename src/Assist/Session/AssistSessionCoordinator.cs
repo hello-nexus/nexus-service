@@ -966,6 +966,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     _activeStartedAtMono = nowMono;
                     _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
                     _authSessionManager.ActivateViewOnly(sessionId!);
+                    // The customer's Allow grants changes too; there is no separate write prompt.
+                    _authSessionManager.GrantWrite(sessionId!);
 
                     EnqueueOutboundLocked(AssistControlMessages.SerializeIdentityDecision(allowed: true));
                     IssueLivenessChallengeLocked(nowMono, isInitialOrPostResume: true);

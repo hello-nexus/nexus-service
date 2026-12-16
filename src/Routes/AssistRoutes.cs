@@ -88,7 +88,22 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("completedExports")] List<AssistExportActivityDto>? CompletedExports = null,
     [property: JsonPropertyName("pendingApproval")] AssistPendingApprovalDto? PendingApproval = null,
     [property: JsonPropertyName("viewingPath")] string? ViewingPath = null,
-    [property: JsonPropertyName("ping")] AssistPingDto? Ping = null);
+    [property: JsonPropertyName("ping")] AssistPingDto? Ping = null,
+    [property: JsonPropertyName("viewingSeq")] long ViewingSeq = 0,
+    [property: JsonPropertyName("viewingOrigin")] string? ViewingOrigin = null);
+
+public sealed record AssistSyncResponse(
+    [property: JsonPropertyName("path")] string? Path,
+    [property: JsonPropertyName("seq")] long Seq,
+    [property: JsonPropertyName("origin")] string Origin,
+    [property: JsonPropertyName("ui")] string? Ui,
+    [property: JsonPropertyName("uiSeq")] long UiSeq);
+
+public sealed record AssistCustomerViewingRequest(
+    [property: JsonPropertyName("path")] string? Path);
+
+public sealed record AssistUiStateRequest(
+    [property: JsonPropertyName("ui")] string? Ui);
 
 public sealed record AssistPingDto(
     [property: JsonPropertyName("seq")] long Seq,
@@ -138,6 +153,9 @@ public sealed record AssistPendingApprovalDto(
 [JsonSerializable(typeof(AssistApprovalDecisionRequest))]
 [JsonSerializable(typeof(AssistPendingApprovalDto))]
 [JsonSerializable(typeof(AssistPingDto))]
+[JsonSerializable(typeof(AssistSyncResponse))]
+[JsonSerializable(typeof(AssistCustomerViewingRequest))]
+[JsonSerializable(typeof(AssistUiStateRequest))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 {
@@ -321,6 +339,8 @@ public static class AssistRoutes
                     ? new AssistPendingApprovalDto(p.Kind, p.ApprovalId, p.BrandName, p.RepDisplayName, p.RepId, p.ExtensionMinutes)
                     : null,
                 ViewingPath: snap.State == AssistProtocolState.ActiveConnected ? viewing.Path : null,
+                ViewingSeq: viewing.Current.Seq,
+                ViewingOrigin: viewing.Current.Origin,
                 Ping: snap.State == AssistProtocolState.ActiveConnected && viewing.RecentPing(TimeSpan.FromSeconds(4)) is { } ping
                     ? new AssistPingDto(ping.Seq, ping.Target, ping.X, ping.Y)
                     : null);
@@ -630,9 +650,60 @@ public static class AssistRoutes
             var path = ctx.Request.Query["path"].ToString();
             if (path.Length is 0 or > 160 || path[0] != '/' || !IsSafeViewingPath(path))
                 return Results.BadRequest();
-            viewing.Set(path);
+            viewing.Set(path, "rep");
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).SupportView();
+
+        // The rep dashboard polls the shared page and the customer's UI state.
+        app.MapGet("/assist/support/sync", (HttpContext ctx, AssistViewingState viewing) =>
+        {
+            if (!SupportSessionContext.IsSupportDispatch(ctx))
+                return Results.NotFound();
+            var (path, seq, origin) = viewing.Current;
+            var (ui, uiSeq) = viewing.Ui;
+            var sinceUi = long.TryParse(ctx.Request.Query["uiSeq"], out var s) ? s : -1;
+            return Results.Json(
+                new AssistSyncResponse(path, seq, origin, uiSeq == sinceUi ? null : ui, uiSeq),
+                AssistRouteJsonContext.Default.AssistSyncResponse);
+        }).SupportView();
+
+        // The customer's Nexus reports the page it has open; the rep's dashboard follows it.
+        app.MapPost("/assist/viewing", async (
+            HttpContext ctx,
+            IBrandDirectoryService directory,
+            AssistSessionCoordinator coordinator,
+            AssistViewingState viewing,
+            CancellationToken ct) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+                return denied;
+            AssistCustomerViewingRequest? body;
+            try { body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistCustomerViewingRequest, ct).ConfigureAwait(false); }
+            catch { body = null; }
+            var path = body?.Path ?? "";
+            if (path.Length is 0 or > 160 || path[0] != '/' || !IsSafeViewingPath(path))
+                return Results.BadRequest();
+            viewing.Set(path, "customer");
+            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+        }).LocalhostOnly().SupportNever();
+
+        // The customer's Nexus publishes its browser-local UI state so the rep's dashboard matches it.
+        app.MapPost("/assist/ui-state", async (
+            HttpContext ctx,
+            IBrandDirectoryService directory,
+            AssistViewingState viewing,
+            CancellationToken ct) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+                return denied;
+            AssistUiStateRequest? body;
+            try { body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistUiStateRequest, ct).ConfigureAwait(false); }
+            catch { body = null; }
+            if (body?.Ui is not { Length: > 0 and <= 65536 } ui)
+                return Results.BadRequest();
+            viewing.SetUi(ui);
+            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+        }).LocalhostOnly().SupportNever();
 
         // The rep points at an element; the customer's Nexus pulses the same element.
         app.MapGet("/assist/support/ping", (HttpContext ctx, AssistViewingState viewing) =>

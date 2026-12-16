@@ -92,12 +92,11 @@ public static class SupportAuthPolicy
                 else
                 {
                     capability = capabilities[0].Capability;
-                    if (capability == SupportCapability.Never
-                        && HttpMethods.IsGet(ctx.Request.Method)
-                        && !IsReadDenied((endpoint as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText))
-                    {
+                    var template = (endpoint as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText;
+                    if (capability == SupportCapability.Never && HttpMethods.IsGet(ctx.Request.Method) && !IsReadDenied(template))
                         capability = SupportCapability.View;
-                    }
+                    else if (capability == SupportCapability.Never && !HttpMethods.IsGet(ctx.Request.Method) && !IsWriteDenied(template))
+                        capability = SupportCapability.Change;
                     if (isDiagnosticsExport)
                         downloadKind = kind;
                 }
@@ -128,6 +127,26 @@ public static class SupportAuthPolicy
         "/sentry", "/openapi", "/assist/", "/telemetry", "/apps-api/data/", "/apps-api/code/",
         "/api/steam/config", "/api/obs/config", "/home-assistant/config", "/{", "/system/{", "/store/{",
     };
+
+    // Writes stay closed for everything reads close, plus updates, migration, service control and tunnels.
+    private static readonly string[] WriteDeniedPrefixes =
+    {
+        "/ai/", "/update", "/migration", "/service", "/secure-tunnel", "/transfer", "/webcam", "/rtc",
+        "/pawnio", "/home-assistant/config", "/start",
+    };
+
+    internal static bool IsWriteDenied(string? template)
+    {
+        if (IsReadDenied(template))
+            return true;
+        var t = template![0] == '/' ? template : "/" + template;
+        foreach (var prefix in WriteDeniedPrefixes)
+        {
+            if (t.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
 
     internal static bool IsReadDenied(string? template)
     {

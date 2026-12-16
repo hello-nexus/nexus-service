@@ -76,14 +76,44 @@ public sealed class InAppApprovalService : INativeApprovalService
     }
 }
 
-/// <summary>The section the rep's dashboard has open, for the customer's status pill and follow.</summary>
+/// <summary>The page both dashboards show; whichever side navigates last wins, and the other follows.</summary>
 public sealed class AssistViewingState
 {
-    private volatile string? _path;
+    private readonly object _lock = new();
+    private string? _path;
+    private string _origin = "";
+    private long _seq;
+    private string? _ui;
+    private long _uiSeq;
 
-    public string? Path => _path;
+    public string? Path { get { lock (_lock) return _path; } }
 
-    public void Set(string? path) => _path = path;
+    public (string? Path, long Seq, string Origin) Current { get { lock (_lock) return (_path, _seq, _origin); } }
+
+    public (string? Ui, long Seq) Ui { get { lock (_lock) return (_ui, _uiSeq); } }
+
+    public void Set(string? path, string origin)
+    {
+        lock (_lock)
+        {
+            if (string.Equals(_path, path, StringComparison.Ordinal))
+                return;
+            _path = path;
+            _origin = origin;
+            _seq++;
+        }
+    }
+
+    public void SetUi(string ui)
+    {
+        lock (_lock)
+        {
+            if (string.Equals(_ui, ui, StringComparison.Ordinal))
+                return;
+            _ui = ui;
+            _uiSeq++;
+        }
+    }
 
     private AssistPing? _ping;
     private long _pingSeq;
