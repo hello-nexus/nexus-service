@@ -4191,38 +4191,31 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_usb_connected_aio_fades_rf_brightness_to_zero_after_delayed_lock_dark_and_steps_up_on_unlock()
+    public void A_usb_connected_aio_drops_rf_brightness_to_zero_immediately_on_lock_resends_zero_and_steps_up_on_unlock()
     {
         var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
-        var panelLockDark = false;
-        hub.UsbAioLockDark = () => panelLockDark;
+        var panelLockSleeping = false;
+        hub.UsbAioLockDark = () => panelLockSleeping;
 
         Assert.True(hub.DriveTick());
         Assert.Equal(30, LastAioBrightness(tx));
 
-        // Lock starts, but the USB panel is still running its own fade down so IsLockDark is false.
+        // Lock starts: USB panel enters IsLockSleeping immediately, so RF brightness drops to 0 on the first tick (no second 1.5 s fade).
         state.Set(true);
-        Assert.True(hub.DriveTick());
-        Assert.Equal(30, LastAioBrightness(tx));
-        clock.AdvanceMs(1000);
-        Assert.True(hub.DriveTick());
-        Assert.Equal(30, LastAioBrightness(tx));
-
-        // USB fade finishes and IsLockDark flips true: RF brightness fades to off.
-        clock.AdvanceMs(500);
-        panelLockDark = true;
-        Assert.True(hub.DriveTick());
-        Assert.Equal(30, LastAioBrightness(tx));
-        clock.AdvanceMs(750);
-        Assert.True(hub.DriveTick());
-        Assert.InRange(LastAioBrightness(tx), 1, 29);
-        clock.AdvanceMs(2000);
+        panelLockSleeping = true;
+        var beforeLockCount = RfFrames(tx, Slv3Protocol.RfAioParams).Count;
         Assert.True(hub.DriveTick());
         Assert.Equal(0, LastAioBrightness(tx));
 
-        // Unlock clears lock-dark: RF brightness steps up through the unlock fade back to the user's level.
+        // Each subsequent tick while locked resends brightness 0.
+        clock.AdvanceMs(1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Equal(beforeLockCount + 2, RfFrames(tx, Slv3Protocol.RfAioParams).Count);
+
+        // Unlock clears lock-sleeping: RF brightness steps up through the unlock fade back to the user's level.
         state.Set(false);
-        panelLockDark = false;
+        panelLockSleeping = false;
         Assert.True(hub.DriveTick());
         Assert.Equal(0, LastAioBrightness(tx));
         clock.AdvanceMs(450);
@@ -4231,6 +4224,63 @@ public partial class Slv3HubTests
         clock.AdvanceMs(2000);
         Assert.True(hub.DriveTick());
         Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_stays_dark_across_transient_usb_detach_while_locked()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        string? usbMac = Convert.ToHexString(FanMac);
+        var panelLockSleeping = false;
+        hub.UsbAioMac = () => usbMac;
+        hub.UsbAioLockDark = () => panelLockSleeping;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        state.Set(true);
+        panelLockSleeping = true;
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Transient USB detach clears _params so UsbAioMac returns null while still locked.
+        usbMac = null;
+        clock.AdvanceMs(1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Unlocking after detach restores the user's brightness.
+        state.Set(false);
+        panelLockSleeping = false;
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task OnSystemSuspending_zeroes_aio_rf_brightness_when_sleep_blackout_is_on_and_skips_when_off()
+    {
+        var (hub, tx, _, _) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var sleepBlackout = false;
+        hub.SleepBlackoutEnabled = () => sleepBlackout;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        // Sleep blackout off: OnSystemSuspending does not send an RfAioParams frame.
+        tx.SentFrames.Clear();
+        await hub.OnSystemSuspending();
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
+
+        // Sleep blackout on: OnSystemSuspending sends RfAioParams with brightness 0 before SaveCfg.
+        sleepBlackout = true;
+        tx.SentFrames.Clear();
+        await hub.OnSystemSuspending();
+        var aioFrames = RfFrames(tx, Slv3Protocol.RfAioParams);
+        Assert.Single(aioFrames);
+        Assert.Equal(0, aioFrames[0][47]);
+        var firstAio = tx.SentFrames.FindIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfAioParams);
+        var firstSave = tx.SentFrames.FindIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
+        Assert.True(firstAio >= 0 && firstSave > firstAio);
     }
 
     [Fact]

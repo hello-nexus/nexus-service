@@ -1422,11 +1422,26 @@ public static class NexusServiceCollectionExtensions
             var streamedStore = sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelStore>();
             var streamedPanels = new Lazy<Nexus.Service.Panel.Streams.StreamedPanelCoordinator?>(
                 () => sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());
+            string? lastUsbAioPanelId = null;
             hub.UsbAioLockDark = () =>
-                usbAio.Value is { } aio
-                && streamedStore is not null
-                && streamedStore.TryGetPanelId(aio.StreamSerial, out var panelId)
-                && streamedPanels.Value?.IsLockDark(panelId) == true;
+            {
+                if (streamedStore is null || streamedPanels.Value is not { } panels)
+                {
+                    return false;
+                }
+                string? panelId = null;
+                if (usbAio.Value is { } aio && streamedStore.TryGetPanelId(aio.StreamSerial, out var currentPanelId))
+                {
+                    panelId = currentPanelId;
+                    Volatile.Write(ref lastUsbAioPanelId, currentPanelId);
+                }
+                else
+                {
+                    panelId = Volatile.Read(ref lastUsbAioPanelId);
+                }
+                return panelId is not null && panels.IsLockSleeping(panelId);
+            };
+            hub.SleepBlackoutEnabled = () => store.Load().Lighting.SleepBlackout;
             var presence = sp.GetService<Nexus.Service.Devices.Detection.HardwarePresence>();
             hub.UsbAioPresent = () => presence?.UsbPresent(
                 Nexus.Service.Peripherals.BulkPanels.HydroShift2Protocol.VendorId,
