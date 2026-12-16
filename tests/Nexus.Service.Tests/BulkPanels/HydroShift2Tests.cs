@@ -449,7 +449,7 @@ public class HydroShift2Tests
         Assert.True(hub.Attach(secondPipe, null));
         Assert.Equal(2, hub.AttachGeneration);
 
-        // Next tick within 250 ms still resends pump/fan and ring to the new pipe.
+        // Next tick still resends pump/fan and ring to the new pipe.
         aio.Tick(10_250);
         Assert.Single(secondPipe.SyncPumpFans);
         Assert.Contains(HydroShift2Protocol.CommandPushRgb, secondPipe.Commands);

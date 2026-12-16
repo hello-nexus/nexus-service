@@ -211,8 +211,9 @@ public class BulkPanelConnectionWorkerTests
             Assert.Single(pipes.Opened);
 
             // An unrelated USB device leaving must not disturb the open pipe.
+            var pollsBefore = usb.Polls;
             BulkPipeLiveness.ObserveUsbRemoval(@"\\?\USB#VID_1234&PID_9999#other#{a5dcbf10-6530-11d2-901f-00c04fb951ed}");
-            await Task.Delay(150);
+            Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
             Assert.Single(pipes.Opened);
             Assert.Equal(1, hub.AttachGeneration);
 
@@ -228,16 +229,59 @@ public class BulkPanelConnectionWorkerTests
         }
     }
 
+    [Fact]
+    public async Task A_composite_MI_interface_pipe_reopens_when_parent_usb_device_removal_fires()
+    {
+        const string compositeInterfacePath = @"\\?\usb#vid_1234&pid_5678&mi_00#7&12345&0&0000#{11111111-2222-3333-4444-555555555555}";
+        const string parentUsbInstanceId = @"USB\VID_1234&PID_5678\COMPOSITE_SN";
+        const string parentRemovalLink = @"\\?\USB#VID_1234&PID_5678#COMPOSITE_SN#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+
+        Assert.Equal(parentUsbInstanceId, BulkPipeLiveness.ExtractUsbDeviceInstanceId(parentRemovalLink));
+        Assert.Equal("", BulkPipeLiveness.ExtractUsbDeviceInstanceId(compositeInterfacePath));
+
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var pipes = new PathTrackedPipeFactory(compositeInterfacePath, parentUsbInstanceId);
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), pipes, hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            Assert.Equal(1, hub.AttachGeneration);
+
+            // CM_Register_Notification fires on GUID_DEVINTERFACE_USB_DEVICE (parent link, no &MI_00);
+            // the composite interface pipe must still detect removal via its parent USB device instance id.
+            BulkPipeLiveness.ObserveUsbRemoval(parentRemovalLink);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected && hub.AttachGeneration == 2));
+            Assert.Equal(1, driver.Disconnects);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
     private sealed class PathTrackedPipeFactory : IBulkUsbPipeFactory
     {
         private readonly string _path;
+        private readonly string _usbDeviceInstanceId;
         public readonly ConcurrentQueue<PathTrackedPipe> Opened = new();
 
-        public PathTrackedPipeFactory(string path) => _path = path;
+        public PathTrackedPipeFactory(string path, string usbDeviceInstanceId = "")
+        {
+            _path = path;
+            _usbDeviceInstanceId = usbDeviceInstanceId;
+        }
 
         public IBulkUsbPipe? Open(int vendorId, int productId, byte writePipeId, byte readPipeId)
         {
-            var pipe = new PathTrackedPipe(_path);
+            var pipe = new PathTrackedPipe(_path, _usbDeviceInstanceId);
             Opened.Enqueue(pipe);
             return pipe;
         }
@@ -247,14 +291,20 @@ public class BulkPanelConnectionWorkerTests
     {
         private readonly string _path;
         private readonly int _openedEpoch;
+        private readonly string _usbDeviceInstanceId;
+        private readonly int _openedUsbEpoch;
 
-        public PathTrackedPipe(string path)
+        public PathTrackedPipe(string path, string usbDeviceInstanceId)
         {
             _path = path;
             _openedEpoch = BulkPipeLiveness.RemovalEpoch(path);
+            _usbDeviceInstanceId = usbDeviceInstanceId;
+            _openedUsbEpoch = BulkPipeLiveness.RemovalEpoch(usbDeviceInstanceId);
         }
 
-        public bool IsGone => BulkPipeLiveness.RemovalEpoch(_path) != _openedEpoch;
+        public bool IsGone =>
+            BulkPipeLiveness.RemovalEpoch(_path) != _openedEpoch
+            || (_usbDeviceInstanceId.Length > 0 && BulkPipeLiveness.RemovalEpoch(_usbDeviceInstanceId) != _openedUsbEpoch);
         public bool Write(ReadOnlySpan<byte> data) => true;
         public bool Write(byte pipeId, ReadOnlySpan<byte> data) => true;
         public int Read(Span<byte> buffer, int timeoutMs) => 0;
@@ -278,9 +328,14 @@ public class BulkPanelConnectionWorkerTests
     private sealed class SwitchableUsb : IUsbEnumerator
     {
         public volatile bool Present;
+        private int _polls;
+        public int Polls => Volatile.Read(ref _polls);
 
-        public List<UsbDeviceEntry> Enumerate() =>
-            Present ? new List<UsbDeviceEntry> { new() { VendorId = FakeDriver.Vid, ProductId = FakeDriver.Pid } } : new();
+        public List<UsbDeviceEntry> Enumerate()
+        {
+            Interlocked.Increment(ref _polls);
+            return Present ? new List<UsbDeviceEntry> { new() { VendorId = FakeDriver.Vid, ProductId = FakeDriver.Pid } } : new();
+        }
     }
 
     private sealed class FakeDriver : IBulkPanelDriver

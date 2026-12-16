@@ -35,6 +35,8 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
     private readonly IntPtr _readEvent;
     private readonly string _devicePath;
     private readonly int _openedRemovalEpoch;
+    private readonly string _usbDeviceInstanceId;
+    private readonly int _openedUsbEpoch;
     private readonly string _instanceId;
     private readonly long _openedArrival;
     private readonly byte _writePipeId;
@@ -68,7 +70,8 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
             {
                 return false;
             }
-            if (BulkPipeLiveness.RemovalEpoch(_devicePath) != _openedRemovalEpoch)
+            if (BulkPipeLiveness.RemovalEpoch(_devicePath) != _openedRemovalEpoch
+                || (_usbDeviceInstanceId.Length > 0 && BulkPipeLiveness.RemovalEpoch(_usbDeviceInstanceId) != _openedUsbEpoch))
             {
                 _gone = true;
                 return true;
@@ -92,6 +95,8 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
         ProductId = productId;
         _devicePath = devicePath;
         _openedRemovalEpoch = BulkPipeLiveness.RemovalEpoch(devicePath);
+        _usbDeviceInstanceId = CfgMgr32.GetUsbDeviceInstanceId(devicePath);
+        _openedUsbEpoch = BulkPipeLiveness.RemovalEpoch(_usbDeviceInstanceId);
         _instanceId = CfgMgr32.GetInterfaceInstanceId(devicePath);
         _openedArrival = _instanceId.Length > 0 && CfgMgr32.TryGetLastArrival(_instanceId, out var arrived) ? arrived : 0;
         _writePipeId = writePipeId;
@@ -236,12 +241,9 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
             {
                 Volatile.Write(ref _lastWriteError, startError == (int)Slv3WinUsbInterop.ERROR_IO_PENDING ? 0 : startError);
             }
-            if (!ok && startError != (int)Slv3WinUsbInterop.ERROR_IO_PENDING)
+            if (!ok && startError != (int)Slv3WinUsbInterop.ERROR_IO_PENDING && BulkPipeLiveness.IsDeviceGoneError(startError))
             {
-                if (BulkPipeLiveness.IsDeviceGoneError(startError))
-                {
-                    _gone = true;
-                }
+                _gone = true;
             }
             if (!ok && startError == (int)Slv3WinUsbInterop.ERROR_IO_PENDING)
             {

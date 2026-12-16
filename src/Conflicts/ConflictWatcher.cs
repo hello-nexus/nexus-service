@@ -88,8 +88,11 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     /// </summary>
     private volatile byte[]? _cachedEnvelope;
 
-    /// <summary>Every catalog app running at the last scan, before the pillar filter.</summary>
+    /// <summary>Every catalog window app (or setting/installer) running at the last scan, before the pillar filter. Excludes background-service-only matches.</summary>
     private volatile IReadOnlyList<DetectedConflict> _all = Array.Empty<DetectedConflict>();
+
+    /// <summary>Background-service-only matches (no window app running), gated to driven handlers in <see cref="Filtered"/>.</summary>
+    private volatile IReadOnlyList<DetectedConflict> _serviceOnly = Array.Empty<DetectedConflict>();
 
     /// <summary>Set of conflict ids currently detected. Used to detect changes.</summary>
     private string[] _lastDetectedIds = Array.Empty<string>();
@@ -173,13 +176,16 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         }
     }
 
-    /// <summary>Unfiltered, like <see cref="IsAppRunning"/>.</summary>
+    /// <summary>Unfiltered running ids (including background-service-only matches) so launch tracking distinguishes a reveal from a fresh start.</summary>
     public IReadOnlyCollection<string> RunningIds
     {
         get
         {
             EnsureFresh();
-            return _all.Select(c => c.Id).ToArray();
+            var all = _all;
+            var svc = _serviceOnly;
+            if (svc.Count == 0) return all.Select(c => c.Id).ToArray();
+            return all.Concat(svc).Select(c => c.Id).ToArray();
         }
     }
 
@@ -230,22 +236,25 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
             var lighting = _gates.Lighting;
             var cooling = _gates.Cooling;
             var all = _all;
+            var serviceOnly = _serviceOnly;
             // Lazily snapshotted so USB enumeration only runs when a running app actually checks handler state.
             Dictionary<string, bool>? handlers = null;
             bool DisplayInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("d:" + h, out var inUse) && inUse;
             bool HandlerInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("h:" + h, out var inUse) && inUse;
             bool HandlerPresent(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("p:" + h, out var present) && present;
-            var kept = new List<DetectedConflict>(all.Count);
+            var kept = new List<DetectedConflict>(all.Count + serviceOnly.Count);
             foreach (var d in all)
             {
-                if (FindById(d.Id) is not { } def)
+                if (FindById(d.Id) is { } def
+                    && ConflictAppCatalog.Competes(def, lighting, cooling, DisplayInUse, HandlerInUse, HandlerPresent))
                 {
-                    continue;
+                    kept.Add(d);
                 }
-                var competes = d.ServiceProcessOnly
-                    ? ConflictAppCatalog.CompetesForServiceProcess(def, HandlerInUse)
-                    : ConflictAppCatalog.Competes(def, lighting, cooling, DisplayInUse, HandlerInUse, HandlerPresent);
-                if (competes)
+            }
+            foreach (var d in serviceOnly)
+            {
+                if (FindById(d.Id) is { } def
+                    && ConflictAppCatalog.CompetesForServiceProcess(def, HandlerInUse))
                 {
                     kept.Add(d);
                 }
@@ -380,8 +389,9 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
 
     private void ScanAndPublish()
     {
-        var detected = DetectRunningConflicts();
+        var (detected, serviceOnly) = DetectRunningConflicts();
         _all = detected;
+        _serviceOnly = serviceOnly;
         var visible = Filtered();
 
         var ids = ChangeKey(visible);
@@ -467,12 +477,13 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         });
     }
 
-    private List<DetectedConflict> DetectRunningConflicts()
+    private (List<DetectedConflict> Apps, List<DetectedConflict> ServiceOnly) DetectRunningConflicts()
     {
         var byName = _processIndex?.Invoke() ?? BuildProcessNameIndex();
 
         var bundledOpenRgbPath = _openRgb?.ExePath;
         var result = new List<DetectedConflict>();
+        var serviceOnly = new List<DetectedConflict>();
 
         foreach (var def in ConflictAppCatalog.All)
         {
@@ -521,10 +532,19 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
             Consider(def.ServiceProcessNames, 1);
             Consider(def.BackOffOnlyProcessNames, 2);
             if (best is not null)
-                result.Add(best);
+            {
+                if (best.ServiceProcessOnly)
+                {
+                    serviceOnly.Add(best);
+                }
+                else
+                {
+                    result.Add(best);
+                }
+            }
         }
         AddDynamicLighting(result);
-        return result;
+        return (result, serviceOnly);
     }
 
     /// <summary>

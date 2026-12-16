@@ -239,7 +239,7 @@ public sealed class HydroShift2Aio : BackgroundService
         var generation = _hub.AttachGeneration;
         if (generation != _attachGeneration)
         {
-            // A fast detach+reattach can complete between 250 ms ticks; reset state as if disconnected
+            // A fast detach+reattach can complete between ticks; reset state as if disconnected
             // so the new device instance gets fresh params, overlay wipe, pump/fan, and ring writes.
             if (_attachGeneration != 0)
             {

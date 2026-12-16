@@ -1,10 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Nexus.Service.Conflicts;
 using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Peripherals.BulkPanels;
+using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Sockets;
 using Xunit;
 
@@ -154,10 +159,179 @@ public class LConnectServiceDetectionTests
         var conflict = Assert.Single(watcher.GetConflicts());
         Assert.Equal("lian-li-l-connect", conflict.Id);
         Assert.Equal(serviceProcess, conflict.ProcessName);
+        Assert.True(conflict.ServiceProcessOnly);
         Assert.True(conflict.DeviceOverlapKnown);
 
         shutdown.EndRunningApps(sweep: true);
         Assert.Equal(new[] { "lian-li-l-connect" }, killed);
+    }
+
+    [Theory]
+    [InlineData("L-Connect-Service")]
+    [InlineData("L-Connect-Service-Watcher")]
+    public void LConnectBackgroundService_WithDefaultWhitelist_DoesNotPauseChosenOnLianLiHandlers(string serviceProcess)
+    {
+        // Default whitelist state: lian-li-l-connect is in ConflictAutoKillExclusions.
+        var store = OnboardedStore(lconnectWhitelisted: true);
+        store.Update(s => s.Devices.NexusControlEnabled.Add("lianli-hydroshift2"));
+        var gate = new DeviceControlGate(store);
+        var (watcher, _, _) = BuildRig(
+            store,
+            () => Running((serviceProcess, 401)),
+            handlerInUse: h => h == "lianli-hydroshift2");
+
+        Assert.False(watcher.IsAppRunning("lian-li-l-connect"));
+        Assert.Empty(watcher.GetAllRunning());
+
+        var pause = new VendorAppControlPause(gate, watcher, store);
+        pause.Refresh();
+
+        Assert.True(gate.IsEnabled("lianli-hydroshift2"));
+        Assert.Null(gate.PausedByApp("lianli-hydroshift2"));
+    }
+
+    [Fact]
+    public void LConnectWindowApp_WithDefaultWhitelist_StillPausesChosenOnLianLiHandlers()
+    {
+        var store = OnboardedStore(lconnectWhitelisted: true);
+        store.Update(s => s.Devices.NexusControlEnabled.Add("lianli-hydroshift2"));
+        var gate = new DeviceControlGate(store);
+        var (watcher, _, _) = BuildRig(
+            store,
+            () => Running(("L-Connect 3", 402)),
+            handlerInUse: h => h == "lianli-hydroshift2");
+
+        Assert.True(watcher.IsAppRunning("lian-li-l-connect"));
+
+        var pause = new VendorAppControlPause(gate, watcher, store);
+        pause.Refresh();
+
+        Assert.False(gate.IsEnabled("lianli-hydroshift2"));
+        Assert.Equal("lian-li-l-connect", gate.PausedByApp("lianli-hydroshift2"));
+    }
+
+    [Fact]
+    public async Task DesktopModeExit_FiresWhileOnlyLConnectBackgroundServiceRuns()
+    {
+        var store = OnboardedStore(lconnectWhitelisted: true);
+        var (watcher, _, _) = BuildRig(
+            store,
+            () => Running(("L-Connect-Service", 403)),
+            handlerInUse: h => h == "lianli-hydroshift2-curve");
+        // Seed detection so DetectionReady is true.
+        _ = watcher.GetConflicts();
+
+        var row = DesktopModeTable.Curved;
+        var usb = new DesktopModeUsb(new List<UsbDeviceEntry>
+        {
+            new() { VendorId = row.DesktopVendorId, ProductId = row.DesktopProductId },
+            new() { VendorId = row.CompanionVendorId, ProductId = row.CompanionProductId },
+        });
+        var hid = new DesktopModeHid(row);
+        long now = 0;
+        var exit = new DesktopModeExit(
+            hid,
+            new HardwarePresence(usb),
+            () => watcher.DetectionReady ? watcher.IsAppRunning("lian-li-l-connect") : null,
+            handler => handler == HydroShift2CurveLcdDriver.Id,
+            now: () => now,
+            delay: (ms, _) => { now += ms; return Task.CompletedTask; });
+
+        await exit.PollAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit.Attempts);
+        Assert.Equal(1, hid.Writes);
+    }
+
+    [Fact]
+    public void ConflictExitRecovery_IgnoresLConnectBackgroundServiceStopAndRestart()
+    {
+        var store = OnboardedStore(lconnectWhitelisted: false);
+        var procs = Running(("L-Connect-Service", 404));
+        var (watcher, _, _) = BuildRig(
+            store,
+            () => procs,
+            handlerInUse: h => h == "lianli-hydroshift2");
+        var recoveries = 0;
+        var recovery = new ConflictExitRecovery(watcher, () => true, () => recoveries++);
+
+        // Service running -> stopped -> debounce elapses: must never restart OpenRGB.
+        recovery.Tick(1_000);
+        procs = Running();
+        watcher.PillarsChanged();
+        recovery.Tick(2_000);
+        recovery.Tick(10_000);
+        Assert.Equal(0, recoveries);
+
+        // Window app running -> closed -> debounce elapses: still restarts OpenRGB.
+        procs = Running(("L-Connect 3", 405));
+        watcher.PillarsChanged();
+        recovery.Tick(20_000);
+        procs = Running();
+        watcher.PillarsChanged();
+        recovery.Tick(21_000);
+        recovery.Tick(27_000);
+        Assert.Equal(1, recoveries);
+    }
+
+    private sealed class DesktopModeUsb : IUsbEnumerator
+    {
+        private readonly List<UsbDeviceEntry> _entries;
+        public DesktopModeUsb(List<UsbDeviceEntry> entries) => _entries = entries;
+        public List<UsbDeviceEntry> Enumerate() => _entries;
+    }
+
+    private sealed class DesktopModeHid : IHidEnumerator
+    {
+        private readonly DesktopModeRow _row;
+        public int Writes;
+
+        public DesktopModeHid(DesktopModeRow row) => _row = row;
+
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) =>
+            vendorId == _row.DesktopVendorId && productId == _row.DesktopProductId
+                ? new[]
+                {
+                    new HidDeviceInfo
+                    {
+                        VendorId = vendorId,
+                        ProductId = productId,
+                        Path = @"\\?\hid#vid_1a86&pid_ad23&mi_01#7&1&0&0000#{4d1e55b2}",
+                        UsagePage = (ushort)_row.UsagePage,
+                        OutputReportByteLength = _row.ReportLength,
+                        InputReportByteLength = _row.ReportLength,
+                    },
+                }
+                : Array.Empty<HidDeviceInfo>();
+
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Array.Empty<HidDeviceInfo>();
+        public IHidDevice? Open(string path, bool forInput = false) => new StubHidDevice(this, _row.ReportLength);
+    }
+
+    private sealed class StubHidDevice : IHidDevice
+    {
+        private readonly DesktopModeHid _owner;
+        public StubHidDevice(DesktopModeHid owner, int reportLength)
+        {
+            _owner = owner;
+            OutputReportByteLength = reportLength;
+            InputReportByteLength = reportLength;
+        }
+        public string Path => @"\\?\hid#vid_1a86&pid_ad23&mi_01#7&1&0&0000#{4d1e55b2}";
+        public int VendorId => DesktopModeTable.Curved.DesktopVendorId;
+        public int ProductId => DesktopModeTable.Curved.DesktopProductId;
+        public string? Serial => null;
+        public int UsagePage => DesktopModeTable.Curved.UsagePage;
+        public int Usage => 0;
+        public int OutputReportByteLength { get; }
+        public int InputReportByteLength { get; }
+        public bool Write(ReadOnlySpan<byte> report) { _owner.Writes++; return true; }
+        public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public bool SetFeature(ReadOnlySpan<byte> report) => true;
+        public bool GetFeature(Span<byte> buffer) => false;
+        public bool GetInputReport(Span<byte> buffer) => false;
+        public bool SetOutputReport(ReadOnlySpan<byte> report) => true;
+        public void Dispose() { }
     }
 
     [Fact]
