@@ -641,6 +641,16 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 _authSessionManager.TransitionToOfferOpen(offerResp.SessionId);
                 _deadlineTask = RunDeadlineWatcherAsync(sessionCt);
                 _ = RunRestReceiveLoopAsync(_restConn, _resumptionGeneration, sessionCt);
+
+                // Clear in-flight start state atomically with OfferOpen commit so CancelOfferAsync
+                // never sees both _startingOffer == true and _state == OfferOpen.
+                _startingOffer = false;
+                _startingOfferAppId = null;
+                _startingOfferAborted = false;
+                _startingOfferAbortReason = null;
+                _startingOfferOwnerUserId = null;
+                _startingOfferOwnerSessionId = null;
+                _startingOfferCts = null;
             }
 
             _uiSink.OnOfferCodeShown(codeData);
@@ -1468,6 +1478,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         await EvaluateDirectoryPolicyInternalAsync(fromDeadlineWatcher).ConfigureAwait(false);
 
         string? termReason = null;
+        string? expiredExtApprovalId = null;
         bool burnOffer = false;
         bool freezeForLiveness = false;
         long missedLivenessDeadline = 0;
@@ -1543,10 +1554,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
                         if (!string.IsNullOrEmpty(_pendingExtensionApprovalId) && nowMono >= _extensionPromptDeadlineMono)
                         {
-                            var expiredExtApprovalId = _pendingExtensionApprovalId;
+                            expiredExtApprovalId = _pendingExtensionApprovalId;
                             _pendingExtensionApprovalId = null;
                             _extensionPromptDeadlineMono = 0;
-                            _nativeApproval.CancelPrompt(expiredExtApprovalId, "extension_prompt_timeout");
                         }
                     }
                     break;
@@ -1574,6 +1584,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     }
                     break;
             }
+        }
+
+        if (!string.IsNullOrEmpty(expiredExtApprovalId))
+        {
+            _nativeApproval.CancelPrompt(expiredExtApprovalId, "extension_prompt_timeout");
         }
 
         if (burnOffer)
@@ -2568,15 +2583,6 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                                     _pendingExtensionInFlight = false;
                                     AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={newLease.MaxSessionExpUnixSeconds}");
                                 }
-                                else if (_extensionState == ExtensionState.PendingCommit
-                                    && !_pendingExtensionInFlight
-                                    && newLease.IssuedAtUnixSeconds > _pendingExtensionIatUnix
-                                    && newLease.MaxSessionExpUnixSeconds == _pendingExtensionOldMaxExpUnix)
-                                {
-                                    // A newer lease minted strictly after the failed /extend attempt still
-                                    // carries the old max_session_exp, proving the extension was not committed.
-                                    ClearPendingExtensionLocked();
-                                }
                                 _activeLease = newLease;
                                 _leaseDeadlineMono = val.LeaseDeadlineMonoSeconds;
                                 AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"seq={newLease.Sequence}");
@@ -3186,13 +3192,6 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                         _pendingExtensionIatUnix = 0;
                         _pendingExtensionInFlight = false;
                         AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={staged.Lease.MaxSessionExpUnixSeconds};via=resumption");
-                    }
-                    else if (_extensionState == ExtensionState.PendingCommit
-                        && !_pendingExtensionInFlight
-                        && staged.Lease.IssuedAtUnixSeconds > _pendingExtensionIatUnix
-                        && staged.Lease.MaxSessionExpUnixSeconds == _pendingExtensionOldMaxExpUnix)
-                    {
-                        ClearPendingExtensionLocked();
                     }
                     _activeLease = staged.Lease;
                     _leaseDeadlineMono = staged.LeaseValidation.LeaseDeadlineMonoSeconds;

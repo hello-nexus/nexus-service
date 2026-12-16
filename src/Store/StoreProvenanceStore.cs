@@ -74,6 +74,9 @@ public sealed class StoreProvenanceStore
 
     public event Action<string, string>? CapabilityRevokedOrRemoved;
 
+    internal int CapabilityRevokedOrRemovedSubscriberCountForTest
+        => CapabilityRevokedOrRemoved?.GetInvocationList().Length ?? 0;
+
     public StoreProvenanceStore(string? protectedDataRoot = null, Action<string>? log = null)
     {
         _log = log ?? (msg => ServiceLog.Warn(msg));
@@ -173,11 +176,14 @@ public sealed class StoreProvenanceStore
                 {
                     SaveLocked();
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Fail closed for assist if provenance cannot be persisted.
+                    // Fail closed for assist if provenance cannot be persisted, and still fire
+                    // revocation if the app was previously approved.
                     _records.Remove(appId);
-                    throw;
+                    if (hadPreviousApproval)
+                        revoked = true;
+                    saveError = ex;
                 }
             }
         }
@@ -191,6 +197,7 @@ public sealed class StoreProvenanceStore
     public bool SetSupportAssistApproved(string appId, bool approved)
     {
         bool notifyRevoked = false;
+        Exception? saveError = null;
         lock (_gate)
         {
             if (!_records.TryGetValue(appId, out var existing))
@@ -201,12 +208,28 @@ public sealed class StoreProvenanceStore
 
             var wasApproved = existing.SupportAssistApproved;
             existing.SupportAssistApproved = approved;
-            SaveLocked();
             notifyRevoked = wasApproved && !approved;
+            try
+            {
+                SaveLocked();
+            }
+            catch (Exception ex)
+            {
+                if (approved)
+                {
+                    // Fail closed: do not leave an unpersisted approval in memory.
+                    existing.SupportAssistApproved = wasApproved;
+                    throw;
+                }
+                // Keep in-memory revocation (fail closed) and still fire event below before rethrowing.
+                saveError = ex;
+            }
         }
 
         if (notifyRevoked)
             CapabilityRevokedOrRemoved?.Invoke(appId, "capability_revoked");
+        if (saveError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(saveError).Throw();
         return true;
     }
 
