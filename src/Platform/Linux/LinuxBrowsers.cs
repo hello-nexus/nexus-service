@@ -258,16 +258,16 @@ internal static class LinuxBrowsers
                     psi.ArgumentList.Add(a);
                 if (Nexus.Service.Platform.ShellLauncher.Default.Start(psi) is not null)
                 {
-                    Console.Error.WriteLine($"[browser] opened {url} via {l.Path}{(l.AppMode ? " (app mode)" : "")}");
+                    Console.Error.WriteLine($"[browser] opened {ServiceLog.Redactable("url", url)} via {ServiceLog.Redactable("app", l.Path)}{(l.AppMode ? " (app mode)" : "")}");
                     return true;
                 }
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[browser] {l.Path} failed: {ex.Message}");
+                Console.Error.WriteLine($"[browser] {ServiceLog.Redactable("app", l.Path)} failed: {ServiceLog.RedactableException(ex)}");
             }
         }
-        Console.Error.WriteLine($"[browser] no browser launcher found for {url}");
+        Console.Error.WriteLine($"[browser] no browser launcher found for {ServiceLog.Redactable("url", url)}");
         return false;
     }
 }

@@ -468,7 +468,8 @@ public sealed class AssistSessionEndToEndTests
             int brandMaxDurationMin = 120,
             IAppEligibilityChecker? eligibilityOverride = null,
             INativeApprovalService? nativeApprovalOverride = null,
-            ISupportHostUiSink? uiSinkOverride = null)
+            ISupportHostUiSink? uiSinkOverride = null,
+            Action<WebApplication>? mapExtraRoutes = null)
         {
             var tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-e2e-" + Guid.NewGuid().ToString("N"));
             System.IO.Directory.CreateDirectory(tempRoot);
@@ -514,6 +515,7 @@ public sealed class AssistSessionEndToEndTests
             app.MapPost("/e2e/change", () => Results.Ok()).SupportChange();
             app.MapGet("/e2e/never", () => Results.Ok()).SupportNever();
             app.MapGet("/e2e/oversize", () => Results.Text(new string('A', SupportHttpDispatcher.MaxPlaintextFrameBytes + 512), "text/plain")).SupportView();
+            mapExtraRoutes?.Invoke(app);
 
             await app.StartAsync();
             var primeCtx = new DefaultHttpContext { RequestServices = app.Services };
@@ -913,12 +915,17 @@ public sealed class AssistSessionEndToEndTests
         public Task SendLivenessResponseAsync(uint epoch, string challengeId, string nonce) =>
             SendSealedAsync(AssistControlMessages.SerializeLivenessResponse(epoch, challengeId, nonce));
 
-        public async Task<JsonDocument> ReadNextSealedJsonAsync()
+        public async Task<byte[]> ReadNextSealedBytesAsync()
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var incoming = await RestConn!.ReceiveAsync(cts.Token);
             Assert.Equal(RelayFrameKind.Binary, incoming.Kind);
-            var pt = RestAead!.Open(incoming.Payload);
+            return RestAead!.Open(incoming.Payload);
+        }
+
+        public async Task<JsonDocument> ReadNextSealedJsonAsync()
+        {
+            var pt = await ReadNextSealedBytesAsync();
             return JsonDocument.Parse(pt);
         }
 

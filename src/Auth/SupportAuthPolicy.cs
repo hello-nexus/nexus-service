@@ -13,6 +13,7 @@ public enum SupportAuthDecision
     DenyCapabilityNever,
     DenyWriteGrantRequired,
     DenyDownloadCapExceeded,
+    DenyExportInProgress,
 }
 
 /// <summary>
@@ -110,10 +111,11 @@ public static class SupportAuthPolicy
         }
 
         uint? requiredEpoch = principal.GrantEpoch > 0 ? principal.GrantEpoch : null;
-        return sessionState.TryAuthorize(principal.SessionId, capability, downloadKind, requiredEpoch);
+        var effectiveDownloadKind = SupportSessionContext.IsChunkedExportManaged(ctx) ? null : downloadKind;
+        return sessionState.TryAuthorize(principal.SessionId, capability, effectiveDownloadKind, requiredEpoch);
     }
 
-    private static string NormalizePath(string? raw)
+    internal static string NormalizePath(string? raw)
     {
         if (string.IsNullOrEmpty(raw))
             return string.Empty;

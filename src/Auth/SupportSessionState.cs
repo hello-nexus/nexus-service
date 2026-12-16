@@ -68,6 +68,24 @@ public interface ISupportSessionState
     /// (session active, write grant still held, and grant epoch unchanged).
     /// </summary>
     bool IsWriteGrantStillValid(string sessionId, uint grantEpoch);
+
+    /// <summary>
+    /// Reserves the one-export-at-a-time slot for a chunked diagnostics export after checking
+    /// active session state and per-session quota (2 bundles + 2 reports). Does not increment
+    /// the quota counter until <see cref="TryCommitExportStart"/> succeeds.
+    /// </summary>
+    bool TryBeginExport(string sessionId, SupportDownloadKind kind, out SupportAuthDecision denialReason);
+
+    /// <summary>
+    /// Atomically consumes one quota unit for the active chunked export right before emitting
+    /// <c>export_start</c> (R4: count on export_start).
+    /// </summary>
+    bool TryCommitExportStart(string sessionId, SupportDownloadKind kind);
+
+    /// <summary>
+    /// Releases the one-export-at-a-time slot when a chunked export finishes, fails, or aborts.
+    /// </summary>
+    void EndExport(string sessionId);
 }
 
 /// <summary>
@@ -94,6 +112,16 @@ public sealed class InactiveSupportSessionState : ISupportSessionState
         => new(SupportAuthDecision.DenySessionInactive, 0, CancellationToken.None);
 
     public bool IsWriteGrantStillValid(string sessionId, uint grantEpoch) => false;
+
+    public bool TryBeginExport(string sessionId, SupportDownloadKind kind, out SupportAuthDecision denialReason)
+    {
+        denialReason = SupportAuthDecision.DenySessionInactive;
+        return false;
+    }
+
+    public bool TryCommitExportStart(string sessionId, SupportDownloadKind kind) => false;
+
+    public void EndExport(string sessionId) { }
 }
 
 /// <summary>
@@ -111,6 +139,7 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
     private uint _activeGrantEpoch;
     private int _bundlesUsed;
     private int _reportsUsed;
+    private SupportDownloadKind? _activeExportKind;
     private CancellationTokenSource? _sessionCts;
     private CancellationTokenSource? _writeGrantCts;
     private bool _disposed;
@@ -197,6 +226,91 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
         }
     }
 
+    public bool TryBeginExport(string sessionId, SupportDownloadKind kind, out SupportAuthDecision denialReason)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            denialReason = SupportAuthDecision.DenySessionInactive;
+            return false;
+        }
+
+        lock (_lock)
+        {
+            if (_disposed
+                || _state is not (SupportSessionState.ActiveViewOnly or SupportSessionState.ActiveWriteGranted)
+                || !string.Equals(_activeSessionId, sessionId, StringComparison.Ordinal))
+            {
+                denialReason = SupportAuthDecision.DenySessionInactive;
+                return false;
+            }
+
+            if (_activeExportKind.HasValue)
+            {
+                denialReason = SupportAuthDecision.DenyExportInProgress;
+                return false;
+            }
+
+            if (kind == SupportDownloadKind.SupportBundle
+                ? _bundlesUsed >= ISupportSessionState.MaxBundlesPerSession
+                : _reportsUsed >= ISupportSessionState.MaxReportsPerSession)
+            {
+                denialReason = SupportAuthDecision.DenyDownloadCapExceeded;
+                return false;
+            }
+
+            _activeExportKind = kind;
+            denialReason = SupportAuthDecision.Allow;
+            return true;
+        }
+    }
+
+    public bool TryCommitExportStart(string sessionId, SupportDownloadKind kind)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return false;
+
+        lock (_lock)
+        {
+            if (_disposed
+                || _state is not (SupportSessionState.ActiveViewOnly or SupportSessionState.ActiveWriteGranted)
+                || !string.Equals(_activeSessionId, sessionId, StringComparison.Ordinal)
+                || _activeExportKind != kind)
+            {
+                return false;
+            }
+
+            if (kind == SupportDownloadKind.SupportBundle)
+            {
+                if (_bundlesUsed >= ISupportSessionState.MaxBundlesPerSession)
+                    return false;
+                _bundlesUsed++;
+            }
+            else
+            {
+                if (_reportsUsed >= ISupportSessionState.MaxReportsPerSession)
+                    return false;
+                _reportsUsed++;
+            }
+
+            return true;
+        }
+    }
+
+    public void EndExport(string sessionId)
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+                return;
+            if (_activeExportKind is null)
+                return;
+            if (string.IsNullOrEmpty(sessionId) || string.Equals(_activeSessionId, sessionId, StringComparison.Ordinal))
+            {
+                _activeExportKind = null;
+            }
+        }
+    }
+
     public void TransitionToOfferOpen(string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -211,6 +325,7 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
             _activeGrantEpoch = 0;
             _bundlesUsed = 0;
             _reportsUsed = 0;
+            _activeExportKind = null;
         }
         CancelAndDispose(oldWrite);
         CancelAndDispose(oldSession);
@@ -230,6 +345,7 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
             _activeGrantEpoch = 0;
             _bundlesUsed = 0;
             _reportsUsed = 0;
+            _activeExportKind = null;
         }
         CancelAndDispose(oldWrite);
         CancelAndDispose(oldSession);
@@ -251,6 +367,7 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
             _nextGrantEpoch = 0;
             _bundlesUsed = 0;
             _reportsUsed = 0;
+            _activeExportKind = null;
         }
         CancelAndDispose(oldWrite);
         CancelAndDispose(oldSession);
@@ -321,6 +438,7 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
             _state = SupportSessionState.Ended;
             _activeSessionId = null;
             _activeGrantEpoch = 0;
+            _activeExportKind = null;
         }
         CancelAndDispose(oldWrite);
         CancelAndDispose(oldSession);
@@ -341,6 +459,7 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
             _activeGrantEpoch = 0;
             _bundlesUsed = 0;
             _reportsUsed = 0;
+            _activeExportKind = null;
         }
         CancelAndDispose(oldWrite);
         CancelAndDispose(oldSession);
@@ -359,6 +478,7 @@ public sealed class SupportSessionManager : ISupportSessionState, IDisposable
             _state = SupportSessionState.Off;
             _activeSessionId = null;
             _activeGrantEpoch = 0;
+            _activeExportKind = null;
         }
         CancelAndDispose(oldWrite);
         CancelAndDispose(oldSession);
@@ -397,8 +517,19 @@ public static class SupportSessionContext
     public const string PrincipalItem = "Nexus.SupportSessionPrincipal";
     public const string DispatchMarkerItem = "Nexus.SupportSessionDispatch";
     public const string GrantEpochItem = "Nexus.SupportGrantEpoch";
+    private const string ChunkedExportManagedItem = "Nexus.SupportChunkedExportManaged";
 
     internal static readonly object TrustedDispatchMarker = new();
+
+    internal static void MarkChunkedExportManaged(HttpContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ctx.Items[ChunkedExportManagedItem] = TrustedDispatchMarker;
+    }
+
+    internal static bool IsChunkedExportManaged(HttpContext ctx)
+        => ctx.Items.TryGetValue(ChunkedExportManagedItem, out var marker)
+            && ReferenceEquals(marker, TrustedDispatchMarker);
 
     public static void AttachPrincipal(HttpContext ctx, SupportSessionPrincipal principal)
     {

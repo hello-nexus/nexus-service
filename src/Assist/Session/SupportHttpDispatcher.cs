@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -21,6 +22,40 @@ public sealed record SupportDispatchOutcome(
     string RouteTemplate,
     string RouteClass);
 
+public sealed record SupportExportStartedInfo(
+    string ExportId,
+    string Kind,
+    long TotalBytes,
+    uint TotalChunks,
+    string Sha256Digest,
+    string RouteTemplate);
+
+public enum SupportExportOutcomeStatus
+{
+    Completed = 0,
+    RejectedBeforeStart = 1,
+    AbortedMidStream = 2,
+}
+
+public enum SupportExportStartAuditResult
+{
+    Allowed = 0,
+    StateChanged = 1,
+    AuditFlushFailed = 2,
+}
+
+public sealed record SupportExportDispatchOutcome(
+    SupportExportOutcomeStatus Status,
+    SupportDispatchOutcome? ErrorResponse,
+    string? ExportId,
+    string? Kind,
+    long TotalBytes,
+    uint TotalChunks,
+    string? Sha256Digest,
+    string RouteTemplate,
+    string RouteClass,
+    string? AbortReason = null);
+
 /// <summary>
 /// Dedicated in-process REST dispatcher for Nexus Assist support sessions (Spec Sections 0.2, 7.1, PLAN 5.4).
 /// - Attaches the mutually exclusive SupportSessionPrincipal via SupportSessionContext.AttachPrincipal
@@ -37,6 +72,11 @@ public sealed partial class SupportHttpDispatcher
     public const int MaxConcurrentViewRequests = 32;
     public const int MaxPlaintextFrameBytes = SupportAeadChannel.MaxFramePlaintextBytes; // 262,116
     public const int MaxRequestBodyBytes = MaxPlaintextFrameBytes;
+    public const int MaxExportChunkRawBytes = 184_320; // 180 KiB raw -> 245,760 standard base64 chars
+    public const int MaxSupportBundleBytes = 64 * 1024 * 1024; // 64 MiB
+    public const int MaxDiagnosticsReportBytes = 16 * 1024 * 1024; // 16 MiB
+    public const string ExportKindSupportBundle = "support_bundle";
+    public const string ExportKindDiagnosticsReport = "diagnostics_report";
 
     private const string ContentTypeJson = "application/json";
 
@@ -74,14 +114,12 @@ public sealed partial class SupportHttpDispatcher
                 AuditRouteClasses.None);
         }
 
-        // Chunked diagnostics exports are deferred to a later track (Spec Section 7.1).
-        // Reject before invoking the pipeline or consuming download quota.
-        if (IsDeferredDiagnosticsExportPath(pathOnly))
+        if (TryGetChunkedExportKind(request.Method, pathOnly, out _, out _))
         {
             return BuildBoundedRejection(
                 request.Id,
-                StatusCodes.Status501NotImplemented,
-                "{\"error\":\"chunked_export_not_implemented\"}",
+                StatusCodes.Status400BadRequest,
+                "{\"error\":\"chunked_export_required\"}",
                 pathOnly,
                 AuditRouteClasses.View);
         }
@@ -192,11 +230,360 @@ public sealed partial class SupportHttpDispatcher
         return true;
     }
 
-    private static bool IsDeferredDiagnosticsExportPath(string pathOnly)
+    /// <summary>
+    /// Returns true strictly for the two chunked diagnostics export routes (GET /diagnostics/support-bundle/download
+    /// and GET /diagnostics/report.pdf). No other route may ever use export_start/export_chunk (Spec Section 7.1).
+    /// </summary>
+    public static bool TryGetChunkedExportKind(
+        string? method,
+        string? rawPath,
+        out SupportDownloadKind kind,
+        out string kindString)
     {
-        var normalized = pathOnly.TrimEnd('/');
-        return string.Equals(normalized, "/diagnostics/support-bundle/download", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(normalized, "/diagnostics/report.pdf", StringComparison.OrdinalIgnoreCase);
+        kind = default;
+        kindString = string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(method)
+            && !string.Equals(method, HttpMethods.Get, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!TryValidateRequestPath(rawPath, out var pathOnly, out _))
+            return false;
+
+        var normalized = SupportAuthPolicy.NormalizePath(pathOnly);
+        if (string.Equals(normalized, SupportAuthPolicy.SupportBundlePath, StringComparison.OrdinalIgnoreCase))
+        {
+            kind = SupportDownloadKind.SupportBundle;
+            kindString = ExportKindSupportBundle;
+            return true;
+        }
+        if (string.Equals(normalized, SupportAuthPolicy.DiagnosticsReportPath, StringComparison.OrdinalIgnoreCase))
+        {
+            kind = SupportDownloadKind.DiagnosticsReport;
+            kindString = ExportKindDiagnosticsReport;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Executes a bounded chunked diagnostics export (Spec Section 7.1, PLAN R4):
+    /// - Enforces one export at a time and per-session quota (2 bundles + 2 reports), counting on export_start.
+    /// - Builds the redacted export once via the real ASP.NET Core pipeline (capped at 64 MiB bundle / 16 MiB report
+    ///   and lease.max_bytes).
+    /// - Emits export_start then sequential export_chunk frames (&lt;= 184,320 raw bytes, standard base64,
+    ///   each serialized UTF-8 envelope &lt;= 262,116 bytes) via <paramref name="sendFrameAsync"/>.
+    /// - Releases the one-at-a-time slot in finally on every completion, failure, or abort path.
+    /// </summary>
+    public Task<SupportExportDispatchOutcome> DispatchChunkedExportAsync(
+        RelayHttpRequest request,
+        SupportSessionPrincipal principal,
+        long leaseMaxBytes,
+        Func<byte[], CancellationToken, Task<bool>> sendFrameAsync,
+        Func<SupportExportStartedInfo, CancellationToken, Task<SupportExportStartAuditResult>>? onExportStartAsync = null,
+        CancellationToken ct = default)
+        => DispatchChunkedExportCoreAsync(
+            request,
+            principal,
+            leaseMaxBytes,
+            sendFrameAsync,
+            onExportStartAsync,
+            MaxExportChunkRawBytes,
+            MaxPlaintextFrameBytes,
+            ct);
+
+    internal async Task<SupportExportDispatchOutcome> DispatchChunkedExportCoreAsync(
+        RelayHttpRequest request,
+        SupportSessionPrincipal principal,
+        long leaseMaxBytes,
+        Func<byte[], CancellationToken, Task<bool>> sendFrameAsync,
+        Func<SupportExportStartedInfo, CancellationToken, Task<SupportExportStartAuditResult>>? onExportStartAsync,
+        int chunkRawByteLimit,
+        int envelopeByteLimit,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(sendFrameAsync);
+
+        if (!TryValidateRequestPath(request.Path, out var pathOnly, out var query)
+            || !TryGetChunkedExportKind(request.Method, pathOnly, out var kind, out var kindString))
+        {
+            var err = BuildBoundedRejection(
+                request.Id,
+                StatusCodes.Status400BadRequest,
+                "{\"error\":\"invalid_export_path\"}",
+                string.Empty,
+                AuditRouteClasses.None);
+            return new SupportExportDispatchOutcome(
+                SupportExportOutcomeStatus.RejectedBeforeStart, err, null, null, 0, 0, null, string.Empty, AuditRouteClasses.None);
+        }
+
+        if (request.Body is not null && Encoding.UTF8.GetByteCount(request.Body) > MaxRequestBodyBytes)
+        {
+            var err = BuildBoundedRejection(
+                request.Id,
+                StatusCodes.Status413PayloadTooLarge,
+                "{\"error\":\"request_too_large\"}",
+                pathOnly,
+                AuditRouteClasses.View);
+            return new SupportExportDispatchOutcome(
+                SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, pathOnly, AuditRouteClasses.View);
+        }
+
+        var pipeline = _pipeline;
+        if (pipeline is null)
+        {
+            var err = BuildBoundedRejection(
+                request.Id,
+                StatusCodes.Status503ServiceUnavailable,
+                "{\"error\":\"support_dispatch_not_ready\"}",
+                pathOnly,
+                AuditRouteClasses.View);
+            return new SupportExportDispatchOutcome(
+                SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, pathOnly, AuditRouteClasses.View);
+        }
+
+        long kindCap = kind == SupportDownloadKind.SupportBundle ? MaxSupportBundleBytes : MaxDiagnosticsReportBytes;
+        long effectiveCapLong = leaseMaxBytes > 0 ? Math.Min(kindCap, leaseMaxBytes) : 0;
+        if (effectiveCapLong <= 0)
+        {
+            var err = BuildBoundedRejection(
+                request.Id,
+                StatusCodes.Status413PayloadTooLarge,
+                "{\"error\":\"export_too_large\"}",
+                pathOnly,
+                AuditRouteClasses.View);
+            return new SupportExportDispatchOutcome(
+                SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, pathOnly, AuditRouteClasses.View);
+        }
+        int effectiveCap = (int)effectiveCapLong;
+
+        var sessionState = _services.GetService<ISupportSessionState>() ?? InactiveSupportSessionState.Instance;
+        if (!sessionState.TryBeginExport(principal.SessionId, kind, out var denial))
+        {
+            var (status, body) = denial switch
+            {
+                SupportAuthDecision.DenyExportInProgress =>
+                    (StatusCodes.Status409Conflict, "{\"error\":\"export_already_in_progress\"}"),
+                SupportAuthDecision.DenyDownloadCapExceeded =>
+                    (StatusCodes.Status429TooManyRequests, "{\"error\":\"download_cap_exceeded\"}"),
+                SupportAuthDecision.DenySessionInactive =>
+                    (StatusCodes.Status403Forbidden, "{\"error\":\"session_inactive\"}"),
+                _ =>
+                    (StatusCodes.Status403Forbidden, "{\"error\":\"support_forbidden\"}"),
+            };
+            var err = BuildBoundedRejection(request.Id, status, body, pathOnly, AuditRouteClasses.View);
+            return new SupportExportDispatchOutcome(
+                SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, pathOnly, AuditRouteClasses.View);
+        }
+
+        try
+        {
+            using var responseBody = new BoundedMemoryStream(effectiveCap);
+            ArraySegment<byte> rawSegment;
+            string routeTemplate;
+            string routeClass;
+
+            await _viewConcurrencyGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await using var scope = _services.CreateAsyncScope();
+                var ctx = BuildContext(request, pathOnly, query, principal, scope.ServiceProvider, ct);
+                SupportSessionContext.MarkChunkedExportManaged(ctx);
+
+                ctx.Response.Body = responseBody;
+
+                try
+                {
+                    await pipeline(ctx).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.AbortedMidStream, null, null, kindString, 0, 0, null, pathOnly, AuditRouteClasses.View, "cancelled");
+                }
+                catch (Exception)
+                {
+                    var err = BuildBoundedRejection(
+                        request.Id,
+                        StatusCodes.Status500InternalServerError,
+                        "{\"error\":\"dispatch_error\"}",
+                        ExtractRouteTemplate(ctx, request.Path),
+                        ExtractRouteClass(ctx));
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, err.RouteTemplate, err.RouteClass);
+                }
+
+                routeTemplate = ExtractRouteTemplate(ctx, request.Path);
+                routeClass = ExtractRouteClass(ctx);
+
+                if (ctx.Response.StatusCode < 200 || ctx.Response.StatusCode >= 300)
+                {
+                    if (responseBody.Overflowed)
+                    {
+                        var err = BuildBoundedRejection(
+                            request.Id,
+                            ctx.Response.StatusCode >= 400 ? ctx.Response.StatusCode : StatusCodes.Status502BadGateway,
+                            "{\"error\":\"export_failed\"}",
+                            routeTemplate,
+                            routeClass);
+                        return new SupportExportDispatchOutcome(
+                            SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, routeTemplate, routeClass);
+                    }
+
+                    var errResp = BuildResponse(request.Id, ctx, responseBody.ToArray());
+                    var errSerialized = AssistControlMessages.SerializeRelayHttpResponse(errResp);
+                    if (errSerialized.Length > MaxPlaintextFrameBytes)
+                    {
+                        var err = BuildBoundedRejection(
+                            request.Id,
+                            ctx.Response.StatusCode >= 400 ? ctx.Response.StatusCode : StatusCodes.Status502BadGateway,
+                            "{\"error\":\"export_failed\"}",
+                            routeTemplate,
+                            routeClass);
+                        return new SupportExportDispatchOutcome(
+                            SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, routeTemplate, routeClass);
+                    }
+
+                    var errOutcome = new SupportDispatchOutcome(errResp, errSerialized, routeTemplate, routeClass);
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.RejectedBeforeStart, errOutcome, null, kindString, 0, 0, null, routeTemplate, routeClass);
+                }
+
+                if (responseBody.Overflowed)
+                {
+                    var err = BuildBoundedRejection(
+                        request.Id,
+                        StatusCodes.Status413PayloadTooLarge,
+                        "{\"error\":\"export_too_large\"}",
+                        routeTemplate,
+                        routeClass);
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, routeTemplate, routeClass);
+                }
+
+                rawSegment = responseBody.GetWrittenSegment();
+            }
+            finally
+            {
+                _viewConcurrencyGate.Release();
+            }
+
+            if (rawSegment.Count == 0)
+            {
+                var err = BuildBoundedRejection(
+                    request.Id,
+                    StatusCodes.Status502BadGateway,
+                    "{\"error\":\"empty_export\"}",
+                    routeTemplate,
+                    routeClass);
+                return new SupportExportDispatchOutcome(
+                    SupportExportOutcomeStatus.RejectedBeforeStart, err, null, kindString, 0, 0, null, routeTemplate, routeClass);
+            }
+
+            if (chunkRawByteLimit <= 0)
+                throw new ArgumentOutOfRangeException(nameof(chunkRawByteLimit));
+            if (envelopeByteLimit <= 0)
+                throw new ArgumentOutOfRangeException(nameof(envelopeByteLimit));
+
+            var exportId = Guid.NewGuid().ToString("D");
+            var sha256Digest = Convert.ToHexStringLower(SHA256.HashData(rawSegment.AsSpan()));
+            long totalBytes = rawSegment.Count;
+            uint totalChunks = (uint)((rawSegment.Count + chunkRawByteLimit - 1) / chunkRawByteLimit);
+
+            var startFrame = AssistControlMessages.SerializeExportStart(
+                exportId, kindString, totalBytes, totalChunks, sha256Digest);
+            if (startFrame.Length > envelopeByteLimit)
+            {
+                var err = BuildBoundedRejection(
+                    request.Id,
+                    StatusCodes.Status413PayloadTooLarge,
+                    "{\"error\":\"response_too_large\"}",
+                    routeTemplate,
+                    routeClass);
+                return new SupportExportDispatchOutcome(
+                    SupportExportOutcomeStatus.RejectedBeforeStart, err, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass);
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                return new SupportExportDispatchOutcome(
+                    SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "cancelled");
+            }
+
+            // Spec Section 7.5: flush checkpointed download-start audit entry BEFORE emitting export_start.
+            if (onExportStartAsync is not null)
+            {
+                var startResult = await onExportStartAsync(
+                    new SupportExportStartedInfo(exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate),
+                    ct).ConfigureAwait(false);
+                if (startResult != SupportExportStartAuditResult.Allowed)
+                {
+                    var abortReason = startResult == SupportExportStartAuditResult.AuditFlushFailed
+                        ? "audit_flush_failed"
+                        : "state_changed";
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, abortReason);
+                }
+            }
+
+            // R4: count quota consumption atomically on export_start.
+            if (!sessionState.TryCommitExportStart(principal.SessionId, kind))
+            {
+                var err = BuildBoundedRejection(
+                    request.Id,
+                    StatusCodes.Status429TooManyRequests,
+                    "{\"error\":\"download_cap_exceeded\"}",
+                    routeTemplate,
+                    routeClass);
+                return new SupportExportDispatchOutcome(
+                    SupportExportOutcomeStatus.RejectedBeforeStart, err, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass);
+            }
+
+            var startSent = await sendFrameAsync(startFrame, ct).ConfigureAwait(false);
+            if (!startSent)
+            {
+                return new SupportExportDispatchOutcome(
+                    SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "gate_rejected_start");
+            }
+
+            for (uint seq = 0; seq < totalChunks; seq++)
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "cancelled");
+                }
+
+                int offset = (int)(seq * chunkRawByteLimit);
+                int len = Math.Min(chunkRawByteLimit, rawSegment.Count - offset);
+                string base64Data = Convert.ToBase64String(rawSegment.AsSpan(offset, len));
+                byte[] chunkFrame = AssistControlMessages.SerializeExportChunk(exportId, seq, (uint)len, base64Data);
+
+                if (chunkFrame.Length > envelopeByteLimit)
+                {
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "chunk_envelope_too_large");
+                }
+
+                var chunkSent = await sendFrameAsync(chunkFrame, ct).ConfigureAwait(false);
+                if (!chunkSent)
+                {
+                    return new SupportExportDispatchOutcome(
+                        SupportExportOutcomeStatus.AbortedMidStream, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass, "gate_rejected_chunk");
+                }
+            }
+
+            return new SupportExportDispatchOutcome(
+                SupportExportOutcomeStatus.Completed, null, exportId, kindString, totalBytes, totalChunks, sha256Digest, routeTemplate, routeClass);
+        }
+        finally
+        {
+            sessionState.EndExport(principal.SessionId);
+        }
     }
 
     private static DefaultHttpContext BuildContext(
@@ -369,6 +756,9 @@ public sealed partial class SupportHttpDispatcher
 
         public byte[] ToArray() => _inner.ToArray();
 
+        public ArraySegment<byte> GetWrittenSegment() =>
+            _inner.TryGetBuffer(out var seg) ? seg : new ArraySegment<byte>(_inner.ToArray());
+
         public override bool CanRead => false;
         public override bool CanSeek => false;
         public override bool CanWrite => true;
@@ -391,6 +781,8 @@ public sealed partial class SupportHttpDispatcher
             if (_inner.Length + count > _maxBytes)
             {
                 Overflowed = true;
+                _inner.SetLength(0);
+                _inner.Capacity = 0;
                 return;
             }
             _inner.Write(buffer, offset, count);
@@ -403,6 +795,8 @@ public sealed partial class SupportHttpDispatcher
             if (_inner.Length + buffer.Length > _maxBytes)
             {
                 Overflowed = true;
+                _inner.SetLength(0);
+                _inner.Capacity = 0;
                 return;
             }
             _inner.Write(buffer);
