@@ -122,7 +122,10 @@ public sealed class DeviceSettingsToolsTests : IDisposable
 
         Assert.Equal(ExternalSetSchema, tool.InputSchemaJson);
         Assert.Contains("Value is a number, true/false, or one of the listed options.", tool.Description);
-        Assert.Equal(ExternalSetSchema, Nexus.Service.Wingman.WingmanToolScope.SchemaFor(new StubExternalTool()));
+        // A tool without a Wingman shape advertises its own schema; this one advertises a different one.
+        var list = NewList(new FakeAdapter());
+        Assert.Equal(list.InputSchemaJson, Nexus.Service.Wingman.WingmanToolScope.SchemaFor(list));
+        Assert.NotEqual(ExternalSetSchema, Nexus.Service.Wingman.WingmanToolScope.SchemaFor(tool));
 
         using var schema = JsonDocument.Parse(Nexus.Service.Wingman.WingmanToolScope.SchemaFor(tool));
         var props = schema.RootElement.GetProperty("properties");
@@ -131,17 +134,6 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         Assert.Equal("string", props.GetProperty("option").GetProperty("type").GetString());
         Assert.False(props.TryGetProperty("value", out _));
         Assert.Equal(new[] { "device", "field" }, schema.RootElement.GetProperty("required").EnumerateArray().Select(r => r.GetString()).ToArray());
-    }
-
-    private sealed class StubExternalTool : IMcpTool
-    {
-        public string Name => "stub";
-        public string Title => "stub";
-        public string Description => "stub";
-        public McpCapability Capability => McpCapability.Lighting;
-        public bool ReadOnly => true;
-        public string InputSchemaJson => ExternalSetSchema;
-        public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct) => Task.FromResult(McpToolExecutionResult.Ok("{}"));
     }
 
     [Fact]
@@ -208,6 +200,49 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         Assert.True(result.IsError);
         Assert.Contains(message, result.Text);
         Assert.Empty(adapter.Applied);
+    }
+
+    [Theory]
+    [InlineData("brightness", "{\"value\":25}", false, "25")]
+    [InlineData("sleep", "{\"value\":true}", false, "true")]
+    [InlineData("mode", "{\"value\":\"Wave\"}", false, "Wave")]
+    [InlineData("brightness", "{\"value\":true}", true, "brightness is a number setting")]
+    [InlineData("sleep", "{\"value\":1}", true, "sleep is an on/off setting")]
+    [InlineData("brightness", "{\"value\":\"25\"}", true, "brightness is a number setting")]
+    [InlineData("mode", "{\"value\":5}", true, "mode is a choice setting")]
+    [InlineData("brightness", "{\"value\":null}", true, "brightness is a number setting")]
+    [InlineData("brightness", "{\"value\":[25]}", true, "brightness is a number setting")]
+    public async Task A_stored_action_with_the_legacy_value_is_translated_by_its_json_kind_on_rerun_only(string field, string json, bool refused, string expected)
+    {
+        var adapter = new FakeAdapter();
+        var tool = NewSet(adapter);
+        var stored = Merge(field, json);
+
+        var rerun = await tool.ExecuteForWingmanAsync(Nexus.Service.Wingman.WingmanService.TranslateLegacyArgs("set_device_setting", stored), CancellationToken.None);
+        var live = await tool.ExecuteForWingmanAsync(stored, CancellationToken.None);
+
+        Assert.True(live.IsError);
+        Assert.Equal(refused, rerun.IsError);
+        if (refused)
+        {
+            Assert.Contains(expected, rerun.Text);
+            Assert.Empty(adapter.Applied);
+        }
+        else
+        {
+            Assert.Equal(("dev-1", field, expected), Assert.Single(adapter.Applied));
+        }
+    }
+
+    [Fact]
+    public void Only_set_device_setting_args_that_hold_a_value_and_no_typed_field_are_translated()
+    {
+        var other = Args(new { percent = 40, value = 1 });
+        Assert.Equal(other.GetRawText(), Nexus.Service.Wingman.WingmanService.TranslateLegacyArgs("set_brightness", other)!.Value.GetRawText());
+        var typed = Merge("brightness", "{\"number\":25,\"value\":30}");
+        Assert.Equal(typed.GetRawText(), Nexus.Service.Wingman.WingmanService.TranslateLegacyArgs("set_device_setting", typed)!.Value.GetRawText());
+        Assert.Null(Nexus.Service.Wingman.WingmanService.TranslateLegacyArgs("set_device_setting", null));
+        Assert.DoesNotContain("set_nexus_setting", Nexus.Service.Wingman.WingmanService.RerunnableTools);
     }
 
     [Fact]

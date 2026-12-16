@@ -147,6 +147,45 @@ public sealed class WingmanService
         "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile",
     };
 
+    /// <summary>
+    /// An action stored before set_device_setting took typed fields holds {device, field, value}. On re-run only, the value moves
+    /// to the field its own JSON kind names (boolean to on, number to number, string to option); the tool then checks that kind
+    /// against the device field's type and refuses a mismatch as it would any call. Any other kind stays as stored and is refused.
+    /// </summary>
+    internal static JsonElement? TranslateLegacyArgs(string tool, JsonElement? args)
+    {
+        if (tool != "set_device_setting" || args is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("value", out var value)
+            || obj.TryGetProperty("on", out _) || obj.TryGetProperty("number", out _) || obj.TryGetProperty("option", out _))
+        {
+            return args;
+        }
+        var field = value.ValueKind switch
+        {
+            JsonValueKind.True or JsonValueKind.False => "on",
+            JsonValueKind.Number => "number",
+            JsonValueKind.String => "option",
+            _ => null,
+        };
+        if (field is null)
+        {
+            return args;
+        }
+        using var stream = new System.IO.MemoryStream();
+        using (var w = new Utf8JsonWriter(stream))
+        {
+            w.WriteStartObject();
+            foreach (var prop in obj.EnumerateObject().Where(p => p.Name != "value"))
+            {
+                prop.WriteTo(w);
+            }
+            w.WritePropertyName(field);
+            value.WriteTo(w);
+            w.WriteEndObject();
+        }
+        using var doc = JsonDocument.Parse(stream.ToArray());
+        return doc.RootElement.Clone();
+    }
+
     /// <summary>Re-runs a stored action with its stored args through the MCP registry (consent and audit
     /// apply). Holds the one-job lock, so an ask in flight refuses it and it refuses an ask: two writers
     /// on the same device would race. Not recorded in the stream.</summary>
@@ -179,7 +218,7 @@ public sealed class WingmanService
             }
             try
             {
-                var result = await _tools.CallAsync(tool, action.Args, ct, wingman: true).ConfigureAwait(false);
+                var result = await _tools.CallAsync(tool, TranslateLegacyArgs(action.Tool, action.Args), ct, wingman: true).ConfigureAwait(false);
                 return new(WingmanRunKind.Done, !result.IsError, OllamaWingmanProvider.Summarize(result.Text));
             }
             catch (McpToolExecutionException ex)

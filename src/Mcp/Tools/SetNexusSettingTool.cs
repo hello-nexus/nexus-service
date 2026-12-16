@@ -20,7 +20,6 @@ namespace Nexus.Service.Mcp.Tools;
 public sealed class SetNexusSettingTool : IWingmanOnlyTool
 {
     private const int MaxTextChars = 128;
-    private const int MaxKeyEchoChars = 48;
 
     private readonly IServiceProvider _services;
     private readonly IConfigStore _store;
@@ -68,7 +67,7 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
         var key = McpArgs.StringArg(args, "key");
         if (string.IsNullOrEmpty(key) || !NexusSettingsCatalog.TryGet(key, out var entry))
         {
-            var shown = AppActionHelpers.DisplayName(key ?? "", MaxKeyEchoChars);
+            var shown = AppActionHelpers.DisplayName(key ?? "", McpArgs.NameEchoChars);
             return Fail($"'{shown}' is not a setting Wingman can change. Call list_nexus_settings for the keys.");
         }
 

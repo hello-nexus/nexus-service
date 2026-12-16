@@ -559,6 +559,29 @@ public sealed class NexusActionToolTests : IDisposable
         Assert.Empty(_stubCalls);
     }
 
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"action\":\"dance\"}")]
+    [InlineData("{\"id\":5,\"action\":\"dance\"}")]
+    public async Task Home_assistant_without_an_id_is_refused_before_the_handler_and_never_lists_unlock_or_open(string json)
+    {
+        Record("homeAssistant.setEntity");
+        var args = new Dictionary<string, JsonElement>();
+        foreach (var p in JsonDocument.Parse(json).RootElement.EnumerateObject())
+        {
+            args[p.Name] = p.Value.Clone();
+        }
+
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", args, approve: true);
+
+        Assert.Null(prompt);
+        Assert.True(result.IsError);
+        Assert.Contains("missing id", result.Text);
+        Assert.DoesNotContain("unlock", result.Text);
+        Assert.DoesNotContain("open", result.Text);
+        Assert.Empty(_stubCalls);
+    }
+
     [Fact]
     public async Task Home_assistant_a_bad_action_lists_only_what_wingman_allows()
     {

@@ -297,6 +297,9 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         return null;
     }
 
+    /// <summary>The Home Assistant action verbs Wingman may send: the handler's own, minus the two it always refuses.</summary>
+    private static readonly string[] WingmanHaVerbs = HomeAssistantActions.Commands.Where(c => c is not ("open" or "unlock")).ToArray();
+
     private enum HomeAssistantDecision { Run, Confirm, Refuse }
 
     private const string UnlockRefusal = "Unlocking and opening are not available here; the user does that in Home Assistant or Nexus.";
@@ -316,15 +319,21 @@ public sealed class NexusActionTool : IWingmanOnlyTool
             refusal = UnlockRefusal;
             return HomeAssistantDecision.Refuse;
         }
+        // Refused here, before the handler, so its own messages (which list the verbs Wingman never runs) are never shown.
         if (!args.TryGetValue("id", out var idEl) || idEl.ValueKind != JsonValueKind.String || idEl.GetString()?.Trim() is not { Length: > 0 } id)
         {
-            return HomeAssistantDecision.Run;
+            refusal = "homeAssistant.setEntity: missing id.";
+            return HomeAssistantDecision.Refuse;
+        }
+        if (args.TryGetValue("action", out var given) && (action is null || !WingmanHaVerbs.Contains(action)))
+        {
+            refusal = $"homeAssistant.setEntity: action must be one of {string.Join(", ", WingmanHaVerbs)}, not {McpArgs.Describe(given)}.";
+            return HomeAssistantDecision.Refuse;
         }
         // The handler's own argument checks run first, so a wrong kind or range is refused here and never shown as a prompt.
         if (!HomeAssistantActions.TryBuild(args, out _, out var invalid))
         {
-            // Unlock and open are refused for Wingman, so its list leaves them out.
-            refusal = $"homeAssistant.setEntity: {(invalid.StartsWith("action must be", StringComparison.Ordinal) ? "action must be one of run, close, stop, lock" : invalid)}.";
+            refusal = $"homeAssistant.setEntity: {invalid}.";
             return HomeAssistantDecision.Refuse;
         }
         var snapshot = _services.GetRequiredService<HomeAssistantHub>().GetEntitiesResponse();

@@ -31,6 +31,9 @@ internal static class McpArgs
 
     private const int EchoChars = 24;
 
+    /// <summary>Longest key, device or field name a refusal echoes back.</summary>
+    internal const int NameEchoChars = 48;
+
     /// <summary>Names a received JSON value for a refusal the model can correct itself from, such as the text "false".</summary>
     public static string Describe(JsonElement el)
     {

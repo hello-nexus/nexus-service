@@ -93,7 +93,7 @@ public sealed class SetDeviceSettingTool : IMcpTool, Nexus.Service.Wingman.IWing
         {
             var settable = DeviceSettingsConsent.Filter(new[] { device }, consent).FirstOrDefault()?.Fields.Select(f => f.Name) ?? Enumerable.Empty<string>();
             return McpToolExecutionResult.Error(
-                $"'{device.Name}' has no setting '{(wingman ? AppActionHelpers.DisplayName(field, 48) : field)}'. Settable: {string.Join(", ", settable)}.");
+                $"'{device.Name}' has no setting '{(wingman ? AppActionHelpers.DisplayName(field, McpArgs.NameEchoChars) : field)}'. Settable: {string.Join(", ", settable)}.");
         }
 
         if (wingman && WingmanField(spec, args, out raw) is { } wrongField)
