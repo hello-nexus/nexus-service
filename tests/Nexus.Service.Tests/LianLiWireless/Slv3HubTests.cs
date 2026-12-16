@@ -4271,7 +4271,8 @@ public partial class Slv3HubTests
         await hub.OnSystemSuspending();
         Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
 
-        // Sleep blackout on: OnSystemSuspending sends RfAioParams with brightness 0 before SaveCfg.
+        // Sleep blackout on: OnSystemSuspending sends RfAioParams with brightness 0 AFTER the last SaveCfg
+        // and latches the suspend flag so subsequent ticks stay at 0 until OnSystemResumed.
         sleepBlackout = true;
         tx.SentFrames.Clear();
         await hub.OnSystemSuspending();
@@ -4279,8 +4280,17 @@ public partial class Slv3HubTests
         Assert.Single(aioFrames);
         Assert.Equal(0, aioFrames[0][47]);
         var firstAio = tx.SentFrames.FindIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfAioParams);
-        var firstSave = tx.SentFrames.FindIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
-        Assert.True(firstAio >= 0 && firstSave > firstAio);
+        var lastSave = tx.SentFrames.FindLastIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
+        Assert.True(lastSave >= 0 && firstAio > lastSave);
+
+        // Next drive tick while still suspended keeps brightness at 0 even when unlocked.
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Resume clears the suspend flag and restores the user's brightness.
+        hub.OnSystemResumed();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
     }
 
     [Fact]
