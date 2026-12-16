@@ -467,7 +467,8 @@ public sealed class AssistSessionEndToEndTests
             Func<IDeviceIdentityKeyProvider, string, ILocalAuditChainStore>? auditStoreFactory = null,
             int brandMaxDurationMin = 120,
             IAppEligibilityChecker? eligibilityOverride = null,
-            INativeApprovalService? nativeApprovalOverride = null)
+            INativeApprovalService? nativeApprovalOverride = null,
+            ISupportHostUiSink? uiSinkOverride = null)
         {
             var tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-e2e-" + Guid.NewGuid().ToString("N"));
             System.IO.Directory.CreateDirectory(tempRoot);
@@ -543,7 +544,7 @@ public sealed class AssistSessionEndToEndTests
                 authMgr,
                 new AssistCoordinatorOptions("2.4.0", ValidWebCommit, "test-build-cred", ReconnectBackoffBaseMs: 15),
                 multiplexHub: liveHub,
-                uiSink: uiSink,
+                uiSink: uiSinkOverride ?? uiSink,
                 nativeApproval: nativeApprovalOverride ?? nativeApproval,
                 environmentMonitor: envMonitor,
                 appEligibility: eligibility,
@@ -576,7 +577,7 @@ public sealed class AssistSessionEndToEndTests
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await WaitUntilAsync(() => Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && NativeApproval.LastPrompt is not null);
             var ok = await Coordinator.SubmitIdentityDecisionAsync(NativeApproval.LastPrompt!.ApprovalId, allowed: true);
             Assert.True(ok);
             var idDec = await console.ReadNextSealedJsonAsync();

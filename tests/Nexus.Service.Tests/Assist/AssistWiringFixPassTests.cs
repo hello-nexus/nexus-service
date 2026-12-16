@@ -131,15 +131,13 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var tempRoot = CreateTempDir();
         try
         {
+            // 1. Install while provRoot is WRITABLE so _records actually contains the app.
             var userRoot = Path.Combine(tempRoot, "user-apps");
             var bundledRoot = Path.Combine(tempRoot, "bundled-apps");
             var provRoot = Path.Combine(tempRoot, "prov-root");
             Directory.CreateDirectory(userRoot);
             Directory.CreateDirectory(bundledRoot);
             Directory.CreateDirectory(provRoot);
-
-            // Make provRoot/assist a regular FILE so Directory.CreateDirectory(provRoot/assist) fails with IOException!
-            File.WriteAllText(Path.Combine(provRoot, "assist"), "blocker-file");
 
             using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var spki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
@@ -171,37 +169,68 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             }));
 
             var storeInstaller = new StoreInstaller(http, registry, () => userRoot, spki, telemetry: null, provenance: provenance);
+            var appInstaller = new AppInstaller(registry, new OemInfo(), telemetry: null, userRootOverride: () => userRoot, provenance: provenance);
 
-            // 1. Install succeeds despite unwritable provenance; assist fails closed (no provenance record).
-            var installRes = await storeInstaller.InstallAsync(
+            // Seed provenance while writable so _records has com.ibuypower.control.
+            var seedRes = await storeInstaller.InstallAsync(
                 new StoreInstallRequest { AppId = "com.ibuypower.control", Version = "1.0.0", Sha256 = v1Sha, Signature = v1Sig },
                 CancellationToken.None);
-            Assert.True(installRes.Ok, installRes.Reason);
-            Assert.True(registry.TryGet("com.ibuypower.control", out var installedV1));
-            Assert.Equal("1.0.0", installedV1.Manifest.Version);
-            Assert.False(provenance.TryGet("com.ibuypower.control", out _));
+            Assert.True(seedRes.Ok, seedRes.Reason);
+            Assert.True(provenance.TryGet("com.ibuypower.control", out _));
 
-            // 2. Update succeeds despite unwritable provenance.
+            // Now replace provRoot/assist with a regular FILE so every subsequent SaveLocked() throws IOException!
+            Directory.Delete(Path.Combine(provRoot, "assist"), recursive: true);
+            File.WriteAllText(Path.Combine(provRoot, "assist"), "blocker-file");
+
+            // 2. Update succeeds despite unwritable provenance; assist fails closed (record removed).
             var updateRes = await storeInstaller.UpdateAsync(
                 new StoreInstallRequest { AppId = "com.ibuypower.control", Version = "1.1.0", Sha256 = v2Sha, Signature = v2Sig },
                 CancellationToken.None);
             Assert.True(updateRes.Ok, updateRes.Reason);
             Assert.True(registry.TryGet("com.ibuypower.control", out var installedV2));
             Assert.Equal("1.1.0", installedV2.Manifest.Version);
+            Assert.False(provenance.TryGet("com.ibuypower.control", out _));
 
-            // 3. Uninstall via AppInstaller succeeds despite unwritable provenance (even if a record existed in memory).
-            var appInstaller = new AppInstaller(registry, new OemInfo(), telemetry: null, userRootOverride: () => userRoot, provenance: provenance);
-            var uninstallRes = appInstaller.Uninstall("com.ibuypower.control");
+            // 3. Uninstall via AppInstaller with a POPULATED provenance store whose SaveLocked() throws!
+            var provRootUninstall = Path.Combine(tempRoot, "prov-uninstall");
+            Directory.CreateDirectory(provRootUninstall);
+            var provUninstall = new StoreProvenanceStore(provRootUninstall);
+            provUninstall.RecordMarketplaceInstall("com.ibuypower.control", "1.1.0", v2Sha, v2Sig, new string('d', 64), declaredSupportAssist: true);
+            Assert.True(provUninstall.TryGet("com.ibuypower.control", out _));
+            Directory.Delete(Path.Combine(provRootUninstall, "assist"), recursive: true);
+            File.WriteAllText(Path.Combine(provRootUninstall, "assist"), "blocker-file");
+
+            var appInstallerUninstall = new AppInstaller(registry, new OemInfo(), telemetry: null, userRootOverride: () => userRoot, provenance: provUninstall);
+            var uninstallRes = appInstallerUninstall.Uninstall("com.ibuypower.control");
             Assert.False(uninstallRes.Installed);
             Assert.Null(uninstallRes.Error);
             Assert.False(Directory.Exists(Path.Combine(userRoot, "com.ibuypower.control")));
+            Assert.False(provUninstall.TryGet("com.ibuypower.control", out _));
 
-            // 4. Side-load via AppInstaller.Install succeeds despite unwritable provenance.
+            // 4. Side-load via AppInstaller.Install with a POPULATED provenance store whose SaveLocked() throws!
+            var provRootSideload = Path.Combine(tempRoot, "prov-sideload");
+            Directory.CreateDirectory(provRootSideload);
+            var provSideload = new StoreProvenanceStore(provRootSideload);
+            provSideload.RecordMarketplaceInstall("com.ibuypower.control", "1.1.0", v2Sha, v2Sig, new string('e', 64), declaredSupportAssist: true);
+            Assert.True(provSideload.TryGet("com.ibuypower.control", out _));
+            Directory.Delete(Path.Combine(provRootSideload, "assist"), recursive: true);
+            File.WriteAllText(Path.Combine(provRootSideload, "assist"), "blocker-file");
+
             WriteTestApp(bundledRoot, "com.ibuypower.control", "2.0.0", supportAssist: true);
             registry.Refresh();
-            var sideloadRes = appInstaller.Install("com.ibuypower.control");
+            var appInstallerSideload = new AppInstaller(registry, new OemInfo(), telemetry: null, userRootOverride: () => userRoot, provenance: provSideload);
+            var sideloadRes = appInstallerSideload.Install("com.ibuypower.control");
             Assert.True(sideloadRes.Installed, sideloadRes.Error);
             Assert.Null(sideloadRes.Error);
+            Assert.False(provSideload.TryGet("com.ibuypower.control", out _));
+
+            // 5. Fresh install into an unwritable provenance store also succeeds and fails closed for assist.
+            var freshInstaller = new StoreInstaller(http, registry, () => userRoot, spki, telemetry: null, provenance: provenance);
+            var freshInstallRes = await freshInstaller.InstallAsync(
+                new StoreInstallRequest { AppId = "com.ibuypower.control", Version = "1.0.0", Sha256 = v1Sha, Signature = v1Sig },
+                CancellationToken.None);
+            Assert.True(freshInstallRes.Ok, freshInstallRes.Reason);
+            Assert.False(provenance.TryGet("com.ibuypower.control", out _));
         }
         finally
         {
@@ -392,7 +421,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
         var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
 
         var enteredActivate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseActivate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -719,7 +748,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = envFailClosed.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => envFailClosed.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await WaitUntilAsync(() => envFailClosed.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && failClosedExtApproval.LastPrompt is not null);
 
             var idApproval = failClosedExtApproval.LastPrompt!.ApprovalId;
             Assert.True(await envFailClosed.Coordinator.SubmitIdentityDecisionAsync(idApproval, allowed: true));
@@ -797,7 +826,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
 
             await env.Coordinator.CancelOfferAsync();
 
@@ -844,12 +873,13 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 explicitUserInstallApproval: true);
 
             var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+            Assert.Equal(0, provenance.CapabilityRevokedOrRemovedSubscriberCountForTest);
             env.Coordinator.AttachProvenanceStore(provenance);
+            Assert.Equal(1, provenance.CapabilityRevokedOrRemovedSubscriberCountForTest);
             await env.DisposeAsync();
 
-            // Revoking after DisposeAsync must not throw or invoke the disposed coordinator.
-            var ex = Record.Exception(() => provenance.SetSupportAssistApproved("com.ibuypower.control", approved: false));
-            Assert.Null(ex);
+            // DisposeAsync MUST actually remove the coordinator's subscription from StoreProvenanceStore.
+            Assert.Equal(0, provenance.CapabilityRevokedOrRemovedSubscriberCountForTest);
         }
         finally
         {
@@ -1116,6 +1146,180 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     // =========================================================================
+    // Review 2 Fix Pass Tests: M1, M2, M3, L1
+    // =========================================================================
+
+    [Fact]
+    public async Task Review2_M1_Extension_prompt_timeout_calls_CancelPrompt_outside_gate()
+    {
+        var probeApproval = new GateDeadlockProbeNativeApprovalService();
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(nativeApprovalOverride: probeApproval);
+        probeApproval.Coordinator = env.Coordinator;
+
+        var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+        Assert.True(offerRes.Succeeded, offerRes.FailureReason);
+        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
+        var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(prs);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && probeApproval.LastIdentityPrompt is not null);
+
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(probeApproval.LastIdentityPrompt!.ApprovalId, allowed: true));
+        _ = await console.ReadNextSealedJsonAsync(); // identity_decision
+        var liveness = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+        // Respond to liveness so advancing clock for extension prompt timeout does not trip liveness first.
+        await console.SendSealedAsync(AssistControlMessages.SerializeLivenessResponse(
+            liveness.RootElement.GetProperty("epoch").GetUInt32(),
+            liveness.RootElement.GetProperty("challenge_id").GetString()!,
+            liveness.RootElement.GetProperty("nonce").GetString()!));
+
+        var reqRes = env.Coordinator.RequestSessionExtensionApproval();
+        Assert.True(reqRes.Succeeded && reqRes.Pending);
+        var extApprovalId = probeApproval.LastExtensionPrompt!.ApprovalId;
+
+        // Advance past the 60s extension prompt timeout (while staying below 180s lease / 600s idle)
+        // and drive CheckDeadlinesOnceAsync directly so CancelPrompt runs synchronously in this test.
+        env.Clock.AdvanceSeconds(65);
+        await env.Coordinator.CheckDeadlinesOnceAsync();
+
+        Assert.True(probeApproval.CancelPromptCalled);
+        Assert.Equal(extApprovalId, probeApproval.LastCancelledApprovalId);
+        Assert.Equal("extension_prompt_timeout", probeApproval.LastCancelledReason);
+        Assert.True(probeApproval.GateWasUnlockedDuringCancelPrompt, "CancelPrompt MUST NOT be invoked while holding _gate.");
+
+        // Late submission of the timed-out approval_id is refused.
+        var lateRes = await env.Coordinator.SubmitExtensionDecisionAsync(extApprovalId, allowed: true);
+        Assert.False(lateRes.Succeeded);
+    }
+
+    [Fact]
+    public async Task Review2_M2_CancelOfferAsync_in_StartOfferAsync_commit_window_still_cancels_offer()
+    {
+        var cancelHookSink = new CancelDuringOfferShownUiSink();
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(uiSinkOverride: cancelHookSink);
+        cancelHookSink.OnCodeShown = () => env.Coordinator.CancelOfferAsync();
+
+        // StartOfferAsync commits OfferOpen under _gate, releases _gate, invokes OnOfferCodeShown
+        // (which runs CancelOfferAsync BEFORE StartOfferAsync's finally block runs!), and returns.
+        var startRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+        Assert.True(startRes.Succeeded, startRes.FailureReason);
+        Assert.NotNull(cancelHookSink.CancelTask);
+        await cancelHookSink.CancelTask!.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // The cancellation MUST NOT be silently dropped: offer is Ended, PRS wiped, API cancel sent.
+        Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+        Assert.False(env.Coordinator.IsPrsPresentInMemory);
+        Assert.True(env.Api.CancelOfferCalled);
+    }
+
+    [Fact]
+    public async Task Review2_M3_Old_max_lease_minted_during_in_flight_extend_never_clears_PENDING_COMMIT()
+    {
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        var (offerRes, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+        var extendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseExtend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        long oldMax = 0;
+        long expectedNewMax = 0;
+
+        env.Api.OnExtendSessionAsync = async (_, envelopeBytes, _) =>
+        {
+            var payload = AssistSessionEndToEndTests.FakeAssistApiClient.ExtractSignedEnvelopePayload(envelopeBytes);
+            using var doc = JsonDocument.Parse(payload);
+            oldMax = doc.RootElement.GetProperty("old_max_session_exp").GetInt64();
+            expectedNewMax = doc.RootElement.GetProperty("new_max_session_exp").GetInt64();
+            extendEntered.TrySetResult();
+            await releaseExtend.Task;
+            // Step 3: nexus-api committed max_session_exp = new, but HTTP response was lost.
+            throw new TaskCanceledException("Simulated HTTP response loss after server commit.");
+        };
+
+        // Step 1 (t = 100): Start /extend (_pendingExtensionIatUnix = estNow ~ 102, _pendingExtensionInFlight = true).
+        var extendTask = env.Coordinator.ExtendSessionByCustomerAsync();
+        await extendEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Step 2 (t = 103): While /extend is still in flight, console renews and nexus-api mints
+        // lease(seq = 2, iat = +3s > _pendingExtensionIatUnix, max_session_exp = old).
+        env.Clock.AdvanceSeconds(3);
+        var delayedOldMaxLease = env.Api.MintLease(
+            offerRes.Code!.SessionId,
+            console.ConsoleKeyFpHex,
+            seq: 2,
+            iat: env.Clock.UtcNowUnixSeconds,
+            maxSessionExpOverride: oldMax);
+
+        // Step 3 (t = 105): /extend times out -> _pendingExtensionInFlight = false, PENDING_COMMIT stays staged.
+        env.Clock.AdvanceSeconds(2);
+        releaseExtend.TrySetResult();
+        var extendRes = await extendTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(extendRes.Succeeded);
+        Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
+
+        // Step 4 (t = 106): Delayed old-max lease(seq = 2) arrives. MUST NOT clear PENDING_COMMIT!
+        env.Clock.AdvanceSeconds(1);
+        await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(delayedOldMaxLease));
+
+        // Step 5 (t = 107): Subsequent lease(seq = 3, max_session_exp = new) arrives -> MUST confirm PENDING_COMMIT!
+        env.Clock.AdvanceSeconds(1);
+        var confirmingNewMaxLease = env.Api.MintLease(
+            offerRes.Code.SessionId,
+            console.ConsoleKeyFpHex,
+            seq: 3,
+            iat: env.Clock.UtcNowUnixSeconds,
+            maxSessionExpOverride: expectedNewMax);
+        await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(confirmingNewMaxLease));
+
+        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().Extended);
+        Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+    }
+
+    [Fact]
+    public void Review2_L1_StoreProvenanceStore_fires_CapabilityRevokedOrRemoved_when_SaveLocked_throws()
+    {
+        var tempRoot = CreateTempDir();
+        try
+        {
+            const string appId = "com.ibuypower.control";
+
+            // Case 1: RecordMarketplaceInstall (declaredSupportAssist: true) on an approved app when SaveLocked throws.
+            var root1 = Path.Combine(tempRoot, "case1");
+            Directory.CreateDirectory(root1);
+            var store1 = new StoreProvenanceStore(root1);
+            store1.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: true, explicitUserInstallApproval: true);
+            Directory.Delete(Path.Combine(root1, "assist"), recursive: true);
+            File.WriteAllText(Path.Combine(root1, "assist"), "blocker-file");
+
+            string? revokedReason1 = null;
+            store1.CapabilityRevokedOrRemoved += (id, reason) => { if (id == appId) revokedReason1 = reason; };
+            Assert.ThrowsAny<IOException>(() =>
+                store1.RecordMarketplaceInstall(appId, "1.1.0", new string('c', 64), "sig2", new string('d', 64), declaredSupportAssist: true));
+            Assert.Equal("capability_revoked", revokedReason1);
+            Assert.False(store1.TryGet(appId, out _));
+
+            // Case 2: SetSupportAssistApproved(appId, approved: false) on an approved app when SaveLocked throws.
+            var root2 = Path.Combine(tempRoot, "case2");
+            Directory.CreateDirectory(root2);
+            var store2 = new StoreProvenanceStore(root2);
+            store2.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: true, explicitUserInstallApproval: true);
+            Directory.Delete(Path.Combine(root2, "assist"), recursive: true);
+            File.WriteAllText(Path.Combine(root2, "assist"), "blocker-file");
+
+            string? revokedReason2 = null;
+            store2.CapabilityRevokedOrRemoved += (id, reason) => { if (id == appId) revokedReason2 = reason; };
+            Assert.ThrowsAny<IOException>(() => store2.SetSupportAssistApproved(appId, approved: false));
+            Assert.Equal("capability_revoked", revokedReason2);
+            Assert.True(store2.TryGet(appId, out var rec2));
+            Assert.False(rec2!.SupportAssistApproved);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    // =========================================================================
     // Untested Rule 8: DEV_TOOLS harness routes
     // =========================================================================
 
@@ -1131,7 +1335,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
         var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && devApproval.PendingPrompt is not null);
 
         using var factory = _factory.WithWebHostBuilder(b =>
         {
@@ -1390,5 +1594,55 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastPrompt = request;
         public void CancelPrompt(string approvalId, string reason) { }
         public bool ShowExtensionPrompt(NativeExtensionPromptRequest request) => false;
+    }
+
+    private sealed class GateDeadlockProbeNativeApprovalService : INativeApprovalService
+    {
+        public AssistSessionCoordinator? Coordinator { get; set; }
+        public NativeIdentityPromptRequest? LastIdentityPrompt { get; private set; }
+        public NativeExtensionPromptRequest? LastExtensionPrompt { get; private set; }
+        public bool CancelPromptCalled { get; private set; }
+        public string? LastCancelledApprovalId { get; private set; }
+        public string? LastCancelledReason { get; private set; }
+        public bool GateWasUnlockedDuringCancelPrompt { get; private set; }
+
+        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastIdentityPrompt = request;
+
+        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
+        {
+            LastExtensionPrompt = request;
+            return true;
+        }
+
+        public void CancelPrompt(string approvalId, string reason)
+        {
+            CancelPromptCalled = true;
+            LastCancelledApprovalId = approvalId;
+            LastCancelledReason = reason;
+            if (Coordinator is not null)
+            {
+                // Acquiring _gate from another thread MUST succeed without deadlocking.
+                GateWasUnlockedDuringCancelPrompt = Task.Run(() => Coordinator.GetHostStatusSnapshot()).Wait(TimeSpan.FromSeconds(2));
+            }
+        }
+    }
+
+    private sealed class CancelDuringOfferShownUiSink : ISupportHostUiSink
+    {
+        public Func<Task>? OnCodeShown { get; set; }
+        public Task? CancelTask { get; private set; }
+
+        public void OnOfferCodeShown(SupportCodeDisplayData code)
+        {
+            if (OnCodeShown is not null)
+            {
+                // Synchronously invoke CancelOfferAsync right in the commit window before StartOfferAsync's finally runs.
+                CancelTask = OnCodeShown();
+            }
+        }
+
+        public void OnOfferBurned(string sessionId, string message) { }
+        public void OnSessionStateChanged(AssistProtocolState state, string? sessionId) { }
+        public void OnSessionEnded(string? sessionId, string reason) { }
     }
 }
