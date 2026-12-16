@@ -20,6 +20,8 @@ using Nexus.Service.Assist.Identity;
 using Nexus.Service.Assist.Session;
 using Nexus.Service.Auth;
 using Nexus.Service.Models.Panel;
+using Nexus.Service.Models.Profiles;
+using Nexus.Service.Sockets;
 using Xunit;
 
 namespace Nexus.Service.Tests.Assist;
@@ -33,7 +35,7 @@ public sealed class AssistSessionEndToEndTests
     [Fact]
     public async Task EndToEnd_HappyPath_HandshakeViewOnlyAuthLeaseRenewalAndAuditChain()
     {
-        await using var env = await TestHarness.CreateAsync();
+        await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
 
         var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
         Assert.True(offerRes.Succeeded, offerRes.FailureReason);
@@ -70,10 +72,21 @@ public sealed class AssistSessionEndToEndTests
             liveness.RootElement.GetProperty("challenge_id").GetString()!,
             liveness.RootElement.GetProperty("nonce").GetString()!);
 
-        // View route succeeds
+        // View route succeeds and triggers real SupportResponseRedactor (strips ForAccountId)
         var viewResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 1, Method = "GET", Path = "/e2e/view" });
         Assert.Equal(200, viewResp.Status);
         Assert.Contains("\"ok\":true", viewResp.Body);
+        Assert.DoesNotContain("acct-secret-e2e", viewResp.Body);
+
+        // rid_live + MultiplexHub + SupportTopicAllowlist: allowed topic ("cpu") delivered, disallowed ("monitoring") blocked
+        await console.AttachLiveAsync();
+        await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\",\"monitoring\"]}");
+        await Task.Delay(60);
+        await env.LiveHub!.BroadcastTopicAsync("monitoring", Encoding.UTF8.GetBytes("{\"topic\":\"monitoring\",\"secret\":1}"));
+        await env.LiveHub.BroadcastTopicAsync("cpu", Encoding.UTF8.GetBytes("{\"topic\":\"cpu\",\"temp\":42}"));
+        var liveMsg = await console.ReadNextLiveSealedTextAsync();
+        Assert.Contains("\"topic\":\"cpu\"", liveMsg);
+        Assert.DoesNotContain("monitoring", liveMsg);
 
         // Change route denied with 403 WriteGrantRequired in this track
         var changeResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 2, Method = "POST", Path = "/e2e/change" });
@@ -115,6 +128,15 @@ public sealed class AssistSessionEndToEndTests
             requireFinalCheckpoint: true,
             requireTerminalEvent: true);
         Assert.True(verify.IsValid, verify.Error);
+
+        // Explicitly assert every expected lifecycle EventType is present in the audit chain (weak test #5 fix).
+        var eventTypes = new HashSet<string>(receipt.Entries.Select(e => e.EventType), StringComparer.Ordinal);
+        Assert.Contains(AuditEventTypes.OfferCreated, eventTypes);
+        Assert.Contains(AuditEventTypes.HandshakeComplete, eventTypes);
+        Assert.Contains(AuditEventTypes.IdentityDecision, eventTypes);
+        Assert.Contains(AuditEventTypes.RouteRequest, eventTypes);
+        Assert.Contains(AuditEventTypes.LeaseUpdate, eventTypes);
+        Assert.Contains(AuditEventTypes.SessionEnd, eventTypes);
     }
 
     [Fact]
@@ -150,19 +172,27 @@ public sealed class AssistSessionEndToEndTests
         Assert.Equal(serverCPace3a, serverCPace3b);
         Assert.Equal(3, env.Coordinator.CPaceAttempts);
 
-        // Modified ClientInit with same in-flight cNonce3 -> HandshakeAbort(0x03) without replacing Party
-        var modifiedInit = (byte[])clientInit3.Clone();
-        modifiedInit[^1] ^= 0xFF;
-        await console.SendRawHandshakeAsync(modifiedInit);
+        // Modified ClientInit with SAME in-flight cNonce3 AND valid init_sig -> HandshakeAbort(0x03) without replacing Party (weak test #1 fix).
+        var validModifiedInit = console.BuildSignedClientInitWithSameNonce(cNonce3, env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds, extraSalt: 7));
+        await console.SendRawHandshakeAsync(validModifiedInit);
         var modResp = await console.ReceiveRawHandshakeAsync();
         Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(modResp, out var modAbort));
-        Assert.Equal(HandshakeAbortCode.CredentialOrLeaseInvalid, modAbort);
+        Assert.Equal(HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed, modAbort);
+        Assert.Equal(3, env.Coordinator.CPaceAttempts);
+        Assert.Equal(AssistProtocolState.OfferOpen, env.Coordinator.State);
+
+        // Unauthenticated HandshakeAbort injected by relay MUST NOT destroy in-flight Party or burn offer (H3).
+        await console.SendRawHandshakeAsync(AssistHandshakeWire.EncodeHandshakeAbort(HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed));
+        await console.SendRawHandshakeAsync(clientInit3);
+        var serverCPace3c = await console.ReceiveRawHandshakeAsync();
+        Assert.Equal(serverCPace3a, serverCPace3c);
+        Assert.Equal(AssistProtocolState.OfferOpen, env.Coordinator.State);
 
         // Complete 3rd attempt with wrong digits -> burned!
         var abort3 = await console.FinishFailingCPaceAttemptAsync(wrongPrs, cNonce3, clientInit3, serverCPace3a);
         Assert.Equal(HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed, abort3);
 
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.Api.BurnOfferCalled);
         Assert.False(env.Coordinator.IsPrsPresentInMemory);
         Assert.True(env.Api.BurnOfferCalled);
         Assert.Equal(AssistSessionCoordinator.OfferBurnedUiMessage, env.UiSink.BurnMessage);
@@ -171,8 +201,9 @@ public sealed class AssistSessionEndToEndTests
     [Fact]
     public async Task EndToEnd_ReplayAndCounterSkip_FreezeAndResumeCleanly()
     {
-        await using var env = await TestHarness.CreateAsync();
+        await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
         var (offerRes, console) = await env.StartActiveSessionAsync();
+        await console.AttachLiveAsync();
 
         // Capture a valid sealed frame (counter 0 -> liveness_response)
         var liveness = await console.ReadNextSealedJsonAsync();
@@ -182,11 +213,13 @@ public sealed class AssistSessionEndToEndTests
             liveness.RootElement.GetProperty("nonce").GetString()!);
         var frame0 = console.RestAead!.Seal(livePayload);
 
-        // Send frame0 once (accepted), then replay frame0 (counter mismatch -> fail-closed freeze!)
+        // Send frame0 once (accepted), then replay frame0 (counter mismatch -> fail-closed freeze on BOTH legs!)
         await console.RestConn!.SendBinaryAsync(frame0, CancellationToken.None);
         await console.RestConn.SendBinaryAsync(frame0, CancellationToken.None);
 
         await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        // Verify rid_live was also frozen/closed on rid_rest AEAD error (weak test #4 fix).
+        await WaitUntilAsync(() => !env.Relay.IsLiveHostOpen(env.Api.LastRidLive!));
 
         // Bad MAC_R1 must return HandshakeAbort(0x07) WITHOUT wiping epoch 0 resumption secrets
         await console.ReconnectRestAsync(env.Relay);
@@ -212,6 +245,8 @@ public sealed class AssistSessionEndToEndTests
         await console.RestConn!.SendBinaryAsync(nextFrame, CancellationToken.None);
 
         await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        // Assert skipped frame's HTTP request (Id = 77) was NOT executed (weak test #4 fix).
+        Assert.Equal(0, env.ViewRouteCallCount);
 
         // Resume to epoch 2 and verify View REST works on epoch 2
         await console.ReconnectRestAsync(env.Relay);
@@ -221,6 +256,7 @@ public sealed class AssistSessionEndToEndTests
 
         var viewResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 88, Method = "GET", Path = "/e2e/view" });
         Assert.Equal(200, viewResp.Status);
+        Assert.Equal(1, env.ViewRouteCallCount);
     }
 
     [Fact]
@@ -333,14 +369,14 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
-    private static string ExtractPrsFromDisplayCode(string displayCode)
+    internal static string ExtractPrsFromDisplayCode(string displayCode)
     {
         var parts = displayCode.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(3, parts.Length);
         return parts[1] + parts[2];
     }
 
-    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 4000)
+    internal static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 4000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!predicate())
@@ -355,25 +391,29 @@ public sealed class AssistSessionEndToEndTests
     // In-process Test Harness (Fake Clock, Fake API, Fake Relay, Real C# Console)
     // -------------------------------------------------------------------------
 
-    private sealed class TestHarness : IAsyncDisposable
+    internal sealed class TestHarness : IAsyncDisposable
     {
         private readonly string _tempRoot;
         private readonly WebApplication _app;
         private readonly ECDsa _dirKey;
         private readonly ECDsa _apiKey;
         private readonly ECDsa _devEcdsa;
+        private int _viewRouteCalls;
 
         public FakeAssistClock Clock { get; }
         public BrandDirectoryService DirectoryService { get; }
         public TestDeviceKey DeviceKey { get; }
-        public LocalAuditChainStore AuditStore { get; }
+        public ILocalAuditChainStore AuditStore { get; }
         public FakeAssistApiClient Api { get; }
         public InMemorySupportRelay Relay { get; }
+        public MultiplexHub? LiveHub { get; }
         public FakeUiSink UiSink { get; }
         public FakeNativeApprovalService NativeApproval { get; }
         public FakeEnvironmentMonitor EnvironmentMonitor { get; }
         public SupportSessionManager AuthSessionManager { get; }
         public AssistSessionCoordinator Coordinator { get; }
+        public int ViewRouteCallCount => Volatile.Read(ref _viewRouteCalls);
+        public string TempRoot => _tempRoot;
 
         private TestHarness(
             string tempRoot,
@@ -384,9 +424,10 @@ public sealed class AssistSessionEndToEndTests
             FakeAssistClock clock,
             BrandDirectoryService directoryService,
             TestDeviceKey deviceKey,
-            LocalAuditChainStore auditStore,
+            ILocalAuditChainStore auditStore,
             FakeAssistApiClient api,
             InMemorySupportRelay relay,
+            MultiplexHub? liveHub,
             FakeUiSink uiSink,
             FakeNativeApprovalService nativeApproval,
             FakeEnvironmentMonitor envMonitor,
@@ -404,6 +445,7 @@ public sealed class AssistSessionEndToEndTests
             AuditStore = auditStore;
             Api = api;
             Relay = relay;
+            LiveHub = liveHub;
             UiSink = uiSink;
             NativeApproval = nativeApproval;
             EnvironmentMonitor = envMonitor;
@@ -411,7 +453,9 @@ public sealed class AssistSessionEndToEndTests
             Coordinator = coordinator;
         }
 
-        public static async Task<TestHarness> CreateAsync()
+        public static async Task<TestHarness> CreateAsync(
+            bool enableLiveHub = false,
+            Func<IDeviceIdentityKeyProvider, string, ILocalAuditChainStore>? auditStoreFactory = null)
         {
             var tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-e2e-" + Guid.NewGuid().ToString("N"));
             System.IO.Directory.CreateDirectory(tempRoot);
@@ -446,7 +490,14 @@ public sealed class AssistSessionEndToEndTests
             app.UseRouting();
             app.UseNexusPathAuth();
 
-            app.MapGet("/e2e/view", () => Results.Text("{\"ok\":true}", "application/json")).SupportView();
+            TestHarness? harnessRef = null;
+            app.MapGet("/e2e/view", (HttpContext ctx) =>
+            {
+                if (harnessRef is not null)
+                    Interlocked.Increment(ref harnessRef._viewRouteCalls);
+                var redacted = SupportResponseRedactor.Redact(ctx, new ListProfilesResponse { ForAccountId = "acct-secret-e2e" });
+                return Results.Text($"{{\"ok\":true,\"acct\":\"{redacted.ForAccountId ?? ""}\"}}", "application/json");
+            }).SupportView();
             app.MapPost("/e2e/change", () => Results.Ok()).SupportChange();
             app.MapGet("/e2e/never", () => Results.Ok()).SupportNever();
             app.MapGet("/e2e/oversize", () => Results.Text(new string('A', SupportHttpDispatcher.MaxPlaintextFrameBytes + 512), "text/plain")).SupportView();
@@ -460,9 +511,10 @@ public sealed class AssistSessionEndToEndTests
             await ((IApplicationBuilder)app).Build()(primeCtx);
 
             var smbios = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70-Test"));
-            var auditStore = new LocalAuditChainStore(keyProvider, protectedDataRoot: tempRoot);
+            var auditStore = auditStoreFactory?.Invoke(keyProvider, tempRoot) ?? new LocalAuditChainStore(keyProvider, protectedDataRoot: tempRoot);
             var api = new FakeAssistApiClient(apiKey, "api-1", devKey, clock);
             var relay = new InMemorySupportRelay(dirService, clock);
+            var liveHub = enableLiveHub ? new MultiplexHub() : null;
             var uiSink = new FakeUiSink();
             var nativeApproval = new FakeNativeApprovalService();
             var envMonitor = new FakeEnvironmentMonitor();
@@ -477,21 +529,30 @@ public sealed class AssistSessionEndToEndTests
                 relay,
                 dispatcher,
                 authMgr,
-                new AssistCoordinatorOptions("2.4.0", ValidWebCommit, "test-build-cred"),
-                multiplexHub: null,
+                new AssistCoordinatorOptions("2.4.0", ValidWebCommit, "test-build-cred", ReconnectBackoffBaseMs: 15),
+                multiplexHub: liveHub,
                 uiSink: uiSink,
                 nativeApproval: nativeApproval,
                 environmentMonitor: envMonitor,
                 appEligibility: eligibility,
                 clock: clock);
 
-            return new TestHarness(
+            harnessRef = new TestHarness(
                 tempRoot, app, dirKey, apiKey, devEcdsa, clock, dirService, devKey,
-                auditStore, api, relay, uiSink, nativeApproval, envMonitor, authMgr, coordinator);
+                auditStore, api, relay, liveHub, uiSink, nativeApproval, envMonitor, authMgr, coordinator);
+            return harnessRef;
         }
 
         public void ApplyKillSwitchDirectory() =>
             ApplyDirectory(DirectoryService, _dirKey, _apiKey, version: 2, globalKillSwitch: true, Clock.UtcNowUnixSeconds);
+
+        public void ApplyDirectoryUpdate(
+            ulong version,
+            bool globalKillSwitch = false,
+            string brandStatus = "active",
+            string[]? revokedApiKids = null,
+            long? expiresAtOffset = null) =>
+            ApplyDirectory(DirectoryService, _dirKey, _apiKey, version, globalKillSwitch, Clock.UtcNowUnixSeconds, brandStatus, revokedApiKids, expiresAtOffset);
 
         public TestAssistConsole CreateConsole(string sessionId, string locator4) =>
             new(sessionId, locator4, Api, Relay, DeviceKey, Clock);
@@ -511,13 +572,26 @@ public sealed class AssistSessionEndToEndTests
             return (offerRes, console);
         }
 
-        private static void ApplyDirectory(BrandDirectoryService svc, ECDsa dirKey, ECDsa apiKey, ulong version, bool globalKillSwitch, long now)
+        private static void ApplyDirectory(
+            BrandDirectoryService svc,
+            ECDsa dirKey,
+            ECDsa apiKey,
+            ulong version,
+            bool globalKillSwitch,
+            long now,
+            string brandStatus = "active",
+            string[]? revokedApiKids = null,
+            long? expiresAtOffset = null)
         {
+            var revokedJson = revokedApiKids is { Length: > 0 }
+                ? "[" + string.Join(",", revokedApiKids.Select(k => $"\"{k}\"")) + "]"
+                : "[]";
+            var exp = now + (expiresAtOffset ?? 86400);
             var json = $$"""
             {
               "version": {{version}},
               "issued_at": {{now - 60}},
-              "expires_at": {{now + 86400}},
+              "expires_at": {{exp}},
               "global_kill_switch": {{(globalKillSwitch ? "true" : "false")}},
               "relay_allowlist": ["{{ValidRelayUrl}}"],
               "api_keys": [
@@ -529,7 +603,7 @@ public sealed class AssistSessionEndToEndTests
                   "purposes": ["rep_cred", "lease", "host_ticket", "revoke"]
                 }
               ],
-              "revoked_api_kids": [],
+              "revoked_api_kids": {{revokedJson}},
               "console_bundles": {
                 "min_security_version": 1,
                 "allowed_bundles": [
@@ -545,7 +619,7 @@ public sealed class AssistSessionEndToEndTests
                 {
                   "brand_id": "ibuypower",
                   "brand_name": "iBUYPOWER",
-                  "status": "active",
+                  "status": "{{brandStatus}}",
                   "entry_point_app_ids": ["com.ibuypower.control"],
                   "pc_proof": { "min_level": 1, "smbios_manufacturers": ["iBUYPOWER"], "attestation_pubkeys": [] },
                   "session_policy": { "default_duration_min": 60, "max_duration_min": 120, "allowed_change_groups": ["lighting"] }
@@ -579,7 +653,7 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
-    private sealed class TestAssistConsole
+    internal sealed class TestAssistConsole
     {
         private readonly string _sessionId;
         private readonly string _locator4;
@@ -593,7 +667,13 @@ public sealed class AssistSessionEndToEndTests
 
         public string ConsoleKeyFpHex { get; }
         public InMemoryRelayPeerConnection? RestConn { get; private set; }
+        public InMemoryRelayPeerConnection? LiveConn { get; private set; }
         public SupportAeadChannel? RestAead { get; private set; }
+        public SupportAeadChannel? LiveAead { get; private set; }
+        public AssistEpochKeys? EpochKeys => _epochKeys;
+        public byte[]? TranscriptHash => _tHash;
+        public byte[]? LatestLeaseEnv => _latestLeaseEnv;
+        public byte[] ConsoleSpki => _consoleSpki;
         private AssistEpochKeys? _epochKeys;
         private byte[]? _tHash;
         private byte[]? _latestLeaseEnv;
@@ -728,19 +808,54 @@ public sealed class AssistSessionEndToEndTests
             await RestConn!.SendBinaryAsync(r1, CancellationToken.None);
         }
 
-        public async Task CompleteResumptionAsync(uint epoch)
+        public byte[] BuildSignedClientInitWithSameNonce(byte[] cNonce, byte[] leaseEnv, byte[]? repCredEnv = null, byte[]? spkiOverride = null)
         {
+            var cred = repCredEnv ?? _api.LastRepCredEnv ?? _api.MintRepCredential(_sessionId, ConsoleKeyFpHex, _clock.UtcNowUnixSeconds);
+            var initSigInput = AssistTranscript.BuildClientInitSigInput(cNonce, SHA256.HashData(cred), SHA256.HashData(leaseEnv));
+            var initSig = _consoleKey.SignData(initSigInput, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            return AssistHandshakeWire.EncodeClientInit(cNonce, cred, leaseEnv, spkiOverride ?? _consoleSpki, initSig);
+        }
+
+        public byte[] SignConsoleData(ReadOnlySpan<byte> data) =>
+            _consoleKey.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+
+        public async Task AttachLiveAsync()
+        {
+            LiveConn = await _relay.ConnectClientLiveAsync(_api.LastRidLive!);
+            await WaitUntilAsync(() => _relay.IsLiveHostOpen(_api.LastRidLive!));
+            LiveAead?.Dispose();
+            LiveAead = _epochKeys!.CreateChannel(_sessionId, SupportLeg.Live, SupportDirection.ClientToHost);
+        }
+
+        public async Task SendLiveSealedTextAsync(string text)
+        {
+            var frame = LiveAead!.Seal(Encoding.UTF8.GetBytes(text));
+            await LiveConn!.SendBinaryAsync(frame, CancellationToken.None);
+        }
+
+        public async Task<string> ReadNextLiveSealedTextAsync()
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var incoming = await LiveConn!.ReceiveAsync(cts.Token);
+            Assert.Equal(RelayFrameKind.Binary, incoming.Kind);
+            var pt = LiveAead!.Open(incoming.Payload);
+            return Encoding.UTF8.GetString(pt);
+        }
+
+        public async Task CompleteResumptionAsync(uint epoch, byte[]? customLeaseEnv = null)
+        {
+            var leaseEnv = customLeaseEnv ?? _latestLeaseEnv!;
             var cNonce = RandomNumberGenerator.GetBytes(16);
             var eC = RandomNumberGenerator.GetBytes(32);
             var pubC = X25519.DerivePublicKey(eC);
-            var macR1 = _epochKeys!.ComputeResumptionInitMac(_sessionId, epoch, cNonce, pubC, _latestLeaseEnv!);
-            var r1 = AssistHandshakeWire.EncodeResumptionInit(_sessionId, epoch, cNonce, pubC, _latestLeaseEnv!, macR1);
+            var macR1 = _epochKeys!.ComputeResumptionInitMac(_sessionId, epoch, cNonce, pubC, leaseEnv);
+            var r1 = AssistHandshakeWire.EncodeResumptionInit(_sessionId, epoch, cNonce, pubC, leaseEnv, macR1);
             await RestConn!.SendBinaryAsync(r1, CancellationToken.None);
 
             var r2Bytes = await ReceiveRawHandshakeAsync();
             Assert.True(AssistHandshakeWire.TryDecodeResumptionResponse(r2Bytes, out var r2, out _));
 
-            var rHash = AssistTranscript.ComputeResumptionHash(_sessionId, epoch, _tHash!, cNonce, r2!.ServerNonce, pubC, r2.ServerEphemeralPub, _latestLeaseEnv!);
+            var rHash = AssistTranscript.ComputeResumptionHash(_sessionId, epoch, _tHash!, cNonce, r2!.ServerNonce, pubC, r2.ServerEphemeralPub, leaseEnv);
             var nextKeys = _epochKeys.DeriveNextResumptionKeysWithX25519(epoch, eC, r2.ServerEphemeralPub, rHash);
             Assert.True(nextKeys.VerifyResumeKcA(rHash, r2.KcAN));
 
@@ -748,6 +863,7 @@ public sealed class AssistSessionEndToEndTests
             nextKeys.ClearKeyConfirmationKeys();
             _epochKeys.Dispose();
             _epochKeys = nextKeys;
+            _latestLeaseEnv = leaseEnv;
 
             await RestConn.SendBinaryAsync(AssistHandshakeWire.EncodeResumptionFinish(kcBN), CancellationToken.None);
 
@@ -765,7 +881,8 @@ public sealed class AssistSessionEndToEndTests
 
         public async Task<byte[]> ReceiveRawHandshakeAsync()
         {
-            var incoming = await RestConn!.ReceiveAsync(CancellationToken.None);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var incoming = await RestConn!.ReceiveAsync(cts.Token);
             Assert.Equal(RelayFrameKind.Binary, incoming.Kind);
             return incoming.Payload;
         }
@@ -781,7 +898,8 @@ public sealed class AssistSessionEndToEndTests
 
         public async Task<JsonDocument> ReadNextSealedJsonAsync()
         {
-            var incoming = await RestConn!.ReceiveAsync(CancellationToken.None);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var incoming = await RestConn!.ReceiveAsync(cts.Token);
             Assert.Equal(RelayFrameKind.Binary, incoming.Kind);
             var pt = RestAead!.Open(incoming.Payload);
             return JsonDocument.Parse(pt);
@@ -803,7 +921,7 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
-    private sealed class FakeAssistClock : IAssistClock
+    internal sealed class FakeAssistClock : IAssistClock
     {
         private long _monoSec;
         private long _utcSec;
@@ -828,7 +946,7 @@ public sealed class AssistSessionEndToEndTests
         public Task DelayAsync(TimeSpan delay, CancellationToken ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct);
     }
 
-    private sealed class FakeAssistApiClient : IAssistApiClient
+    internal sealed class FakeAssistApiClient : IAssistApiClient
     {
         private readonly ECDsa _apiKey;
         private readonly string _apiKid;
@@ -839,6 +957,12 @@ public sealed class AssistSessionEndToEndTests
         public string? LastRidLive { get; private set; }
         public byte[]? LastRepCredEnv { get; private set; }
         public string? OverrideRelayUrl { get; set; }
+        public int SimulatedOfferRttSeconds { get; set; }
+        public int? OverrideHostTicketTtlSeconds { get; set; }
+        public bool CorruptHostTicketSignature { get; set; }
+        public bool MismatchHostTicketSessionId { get; set; }
+        public bool FailActivate { get; set; }
+        public Func<Task>? OnCreateOfferAsync { get; set; }
         public bool ActivateCalled { get; private set; }
         public bool CancelOfferCalled { get; private set; }
         public bool BurnOfferCalled { get; private set; }
@@ -855,33 +979,44 @@ public sealed class AssistSessionEndToEndTests
         public Task<AssistChallengeResponse> RequestOfferChallengeAsync(string brandId, string deviceKeyFp, CancellationToken ct) =>
             Task.FromResult(new AssistChallengeResponse(RandomNumberGenerator.GetBytes(32), _clock.UtcNowUnixSeconds + 60));
 
-        public Task<AssistCreateOfferResponse> CreateOfferAsync(AssistCreateOfferRequest req, CancellationToken ct)
+        public async Task<AssistCreateOfferResponse> CreateOfferAsync(AssistCreateOfferRequest req, CancellationToken ct)
         {
             var msg = DeviceSignatureContracts.BuildOfferRegistrationMessage(
                 req.Challenge, req.BrandId, req.AppId, req.SmbiosManufacturer, req.SmbiosModel,
                 req.ServiceVersion, req.WebCommit, _deviceKey.Fingerprint.Span);
             Assert.True(_deviceKey.VerifyData(msg, req.OfferSignature));
 
+            if (OnCreateOfferAsync is not null)
+                await OnCreateOfferAsync();
+
+            var now = _clock.UtcNowUnixSeconds;
+            if (SimulatedOfferRttSeconds > 0)
+                _clock.AdvanceSeconds(SimulatedOfferRttSeconds);
+
             var sessionId = Guid.NewGuid().ToString("D");
             LastRidRest = AssistControlMessages.Base64UrlEncode(RandomNumberGenerator.GetBytes(16));
             LastRidLive = AssistControlMessages.Base64UrlEncode(RandomNumberGenerator.GetBytes(16));
-            var now = _clock.UtcNowUnixSeconds;
+            var ticketSessionId = MismatchHostTicketSessionId ? Guid.NewGuid().ToString("D") : sessionId;
+            var ticketTtl = OverrideHostTicketTtlSeconds ?? 600;
 
             var ticketJson = $$"""
             {
               "v": 3,
-              "session_id": "{{sessionId}}",
+              "session_id": "{{ticketSessionId}}",
               "brand_id": "{{req.BrandId}}",
               "device_key_fp": "{{req.DeviceKeyFp}}",
               "rid_rest": "{{LastRidRest}}",
               "rid_live": "{{LastRidLive}}",
               "iat": {{now}},
-              "exp": {{now + 600}}
+              "exp": {{now + ticketTtl}}
             }
             """;
             var ticketEnv = Sign(AssistDomainSeparators.HostTicket, ticketJson);
-            return Task.FromResult(new AssistCreateOfferResponse(
-                sessionId, "4829", LastRidRest, LastRidLive, OverrideRelayUrl ?? ValidRelayUrl, ticketEnv, now));
+            if (CorruptHostTicketSignature)
+                ticketEnv[^1] ^= 0xFF;
+
+            return new AssistCreateOfferResponse(
+                sessionId, "4829", LastRidRest, LastRidLive, OverrideRelayUrl ?? ValidRelayUrl, ticketEnv, now);
         }
 
         public Task<AssistChallengeResponse> RequestOfferCancelChallengeAsync(string sessionId, CancellationToken ct) =>
@@ -911,6 +1046,8 @@ public sealed class AssistSessionEndToEndTests
 
         public Task<AssistActivateResponse> ActivateSessionAsync(string sessionId, byte[] activateChallenge, byte[] activateSig, CancellationToken ct)
         {
+            if (FailActivate)
+                throw new AssistApiException(503, "Simulated nexus-api outage.");
             var msg = DeviceSignatureContracts.BuildSessionActivateMessage(sessionId, _deviceKey.Fingerprint.Span, activateChallenge);
             Assert.True(_deviceKey.VerifyData(msg, activateSig));
             ActivateCalled = true;
@@ -928,33 +1065,46 @@ public sealed class AssistSessionEndToEndTests
             return Task.CompletedTask;
         }
 
-        public byte[] MintRepCredential(string sessionId, string consoleKeyFpHex, long now)
+        public byte[] MintRepCredential(
+            string sessionId,
+            string consoleKeyFpHex,
+            long now,
+            string? brandId = null,
+            string? webCommit = null,
+            long? expOffset = null)
         {
             var json = $$"""
             {
               "v": 3,
               "session_id": "{{sessionId}}",
-              "brand_id": "ibuypower",
+              "brand_id": "{{brandId ?? "ibuypower"}}",
               "brand_name": "iBUYPOWER",
               "rep_id": "rep-100",
               "rep_display_name": "Jane D.",
               "device_key_fp": "{{_deviceKey.FingerprintHex}}",
               "console_key_fp": "{{consoleKeyFpHex}}",
-              "web_commit": "{{ValidWebCommit}}",
+              "web_commit": "{{webCommit ?? ValidWebCommit}}",
               "auth_method": "webauthn_passkey",
               "auth_time": {{now - 5}},
               "iat": {{now}},
-              "exp": {{now + 180}}
+              "exp": {{now + (expOffset ?? 180)}}
             }
             """;
             LastRepCredEnv = Sign(AssistDomainSeparators.RepCredential, json);
             return LastRepCredEnv;
         }
 
-        public byte[] MintLease(string sessionId, string consoleKeyFpHex, ulong seq, long iat)
+        public byte[] MintLease(
+            string sessionId,
+            string consoleKeyFpHex,
+            ulong seq,
+            long iat,
+            long? expOverride = null,
+            byte? extraSalt = null)
         {
             var maxSessionExp = BaseUnixNow + 3600;
-            var exp = Math.Min(iat + 180, maxSessionExp);
+            var exp = expOverride ?? Math.Min(iat + 180, maxSessionExp);
+            var saltField = extraSalt.HasValue ? $",\"salt\":{extraSalt.Value}" : string.Empty;
             var json = $$"""
             {
               "v": 3,
@@ -969,7 +1119,7 @@ public sealed class AssistSessionEndToEndTests
               "iat": {{iat}},
               "exp": {{exp}},
               "max_bytes": 536870912,
-              "max_session_exp": {{maxSessionExp}}
+              "max_session_exp": {{maxSessionExp}}{{saltField}}
             }
             """;
             return Sign(AssistDomainSeparators.Lease, json);
@@ -989,13 +1139,24 @@ public sealed class AssistSessionEndToEndTests
                 sigInput => _apiKey.SignData(sigInput.Span, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
     }
 
-    private sealed class InMemorySupportRelay : ISupportRelayTransport
+    internal sealed class InMemorySupportRelay : ISupportRelayTransport
     {
         private readonly Lock _lock = new();
         private readonly IBrandDirectoryService _dir;
         private readonly FakeAssistClock _clock;
         private readonly Dictionary<string, (InMemoryRelayPeerConnection? Host, InMemoryRelayPeerConnection? Client)> _rooms = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _sessionToRestRid = new(StringComparer.Ordinal);
+        private int _failNextHostConnects;
+        private int _hostConnectAttempts;
+
+        public int FailNextHostConnects
+        {
+            get => Volatile.Read(ref _failNextHostConnects);
+            set => Volatile.Write(ref _failNextHostConnects, value);
+        }
+
+        public int HostConnectAttempts => Volatile.Read(ref _hostConnectAttempts);
+        public Func<Task>? OnHostRestSendAsync { get; set; }
 
         public InMemorySupportRelay(IBrandDirectoryService dir, FakeAssistClock clock)
         {
@@ -1005,10 +1166,15 @@ public sealed class AssistSessionEndToEndTests
 
         public Task<ISupportRelayConnection> ConnectHostAsync(string relayUrl, SupportRelayHostAuth auth, CancellationToken ct)
         {
-            if (!_dir.IsAllowedRelayUrl(relayUrl, _clock.UtcNowUnixSeconds))
+            if (Interlocked.Decrement(ref _failNextHostConnects) >= 0)
+                throw new InvalidOperationException("Simulated transient relay restart failure.");
+            Interlocked.CompareExchange(ref _failNextHostConnects, 0, -1);
+
+            var trustedNow = auth.TrustedNowUnixSeconds ?? _clock.UtcNowUnixSeconds;
+            if (!_dir.IsAllowedRelayUrl(relayUrl, trustedNow))
                 throw new InvalidOperationException("Relay URL not allowlisted.");
 
-            var hostConn = new InMemoryRelayPeerConnection(auth.Rid, auth.Leg);
+            var hostConn = new InMemoryRelayPeerConnection(auth.Rid, auth.Leg, auth.Leg == SupportLeg.Rest ? () => OnHostRestSendAsync : null);
             lock (_lock)
             {
                 if (auth.Leg == SupportLeg.Rest)
@@ -1020,13 +1186,20 @@ public sealed class AssistSessionEndToEndTests
                 if (existing.Client is not null)
                     InMemoryRelayPeerConnection.Pair(hostConn, existing.Client);
             }
+            Interlocked.Increment(ref _hostConnectAttempts);
 
             return Task.FromResult<ISupportRelayConnection>(hostConn);
         }
 
-        public Task<InMemoryRelayPeerConnection> ConnectClientAsync(string rid)
+        public Task<InMemoryRelayPeerConnection> ConnectClientAsync(string rid) =>
+            ConnectClientLegAsync(rid, SupportLeg.Rest);
+
+        public Task<InMemoryRelayPeerConnection> ConnectClientLiveAsync(string ridLive) =>
+            ConnectClientLegAsync(ridLive, SupportLeg.Live);
+
+        private Task<InMemoryRelayPeerConnection> ConnectClientLegAsync(string rid, SupportLeg leg)
         {
-            var clientConn = new InMemoryRelayPeerConnection(rid, SupportLeg.Rest);
+            var clientConn = new InMemoryRelayPeerConnection(rid, leg);
             lock (_lock)
             {
                 _rooms.TryGetValue(rid, out var existing);
@@ -1037,6 +1210,34 @@ public sealed class AssistSessionEndToEndTests
             }
 
             return Task.FromResult(clientConn);
+        }
+
+        public bool IsLiveHostOpen(string ridLive)
+        {
+            lock (_lock)
+            {
+                return _rooms.TryGetValue(ridLive, out var pair) && pair.Host is { IsOpen: true };
+            }
+        }
+
+        public bool IsRestHostOpen(string ridRest)
+        {
+            lock (_lock)
+            {
+                return _rooms.TryGetValue(ridRest, out var pair) && pair.Host is { IsOpen: true };
+            }
+        }
+
+        public async Task CloseRestHostFromRelayAsync(string ridRest)
+        {
+            InMemoryRelayPeerConnection? host = null;
+            lock (_lock)
+            {
+                if (_rooms.TryGetValue(ridRest, out var pair))
+                    host = pair.Host;
+            }
+            if (host is not null)
+                await host.CloseAsync(1011, "relay_dropped");
         }
 
         public async Task PushRevocationToHostAsync(string sessionId, byte[] revocationNoticeEnvelope)
@@ -1055,9 +1256,10 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
-    private sealed class InMemoryRelayPeerConnection : ISupportRelayConnection
+    internal sealed class InMemoryRelayPeerConnection : ISupportRelayConnection
     {
         private readonly Channel<RelayIncomingFrame> _inbox = Channel.CreateUnbounded<RelayIncomingFrame>();
+        private readonly Func<Func<Task>?>? _onSendHookProvider;
         private volatile InMemoryRelayPeerConnection? _peer;
         private int _closed;
 
@@ -1065,10 +1267,11 @@ public sealed class AssistSessionEndToEndTests
         public SupportLeg Leg { get; }
         public bool IsOpen => Volatile.Read(ref _closed) == 0;
 
-        public InMemoryRelayPeerConnection(string rid, SupportLeg leg)
+        public InMemoryRelayPeerConnection(string rid, SupportLeg leg, Func<Func<Task>?>? onSendHookProvider = null)
         {
             Rid = rid;
             Leg = leg;
+            _onSendHookProvider = onSendHookProvider;
         }
 
         public static void Pair(InMemoryRelayPeerConnection a, InMemoryRelayPeerConnection b)
@@ -1080,14 +1283,16 @@ public sealed class AssistSessionEndToEndTests
         public ValueTask InjectTextFromRelayAsync(byte[] utf8Json) =>
             _inbox.Writer.WriteAsync(new RelayIncomingFrame(RelayFrameKind.Text, utf8Json));
 
-        public Task SendBinaryAsync(ReadOnlyMemory<byte> frame, CancellationToken ct)
+        public async Task SendBinaryAsync(ReadOnlyMemory<byte> frame, CancellationToken ct)
         {
+            var hook = _onSendHookProvider?.Invoke();
+            if (hook is not null)
+                await hook().ConfigureAwait(false);
             if (!IsOpen)
                 throw new InvalidOperationException("Connection closed.");
             var peer = _peer;
             if (peer is not null && peer.IsOpen)
                 peer._inbox.Writer.TryWrite(new RelayIncomingFrame(RelayFrameKind.Binary, frame.ToArray()));
-            return Task.CompletedTask;
         }
 
         public async Task<RelayIncomingFrame> ReceiveAsync(CancellationToken ct)
@@ -1116,29 +1321,30 @@ public sealed class AssistSessionEndToEndTests
         public async ValueTask DisposeAsync() => await CloseAsync();
     }
 
-    private sealed class FakeUiSink : ISupportHostUiSink
+    internal sealed class FakeUiSink : ISupportHostUiSink
     {
         public string? BurnMessage { get; private set; }
+        public string? LastEndedReason { get; private set; }
         public void OnOfferCodeShown(SupportCodeDisplayData code) { }
         public void OnOfferBurned(string sessionId, string message) => BurnMessage = message;
         public void OnSessionStateChanged(AssistProtocolState state, string? sessionId) { }
-        public void OnSessionEnded(string? sessionId, string reason) { }
+        public void OnSessionEnded(string? sessionId, string reason) => LastEndedReason = reason;
     }
 
-    private sealed class FakeNativeApprovalService : INativeApprovalService
+    internal sealed class FakeNativeApprovalService : INativeApprovalService
     {
         public NativeIdentityPromptRequest? LastPrompt { get; private set; }
         public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastPrompt = request;
         public void CancelPrompt(string approvalId, string reason) { }
     }
 
-    private sealed class FakeEnvironmentMonitor : ISessionEnvironmentMonitor
+    internal sealed class FakeEnvironmentMonitor : ISessionEnvironmentMonitor
     {
         public event Action<SessionEnvironmentEvent, string?>? EnvironmentTriggered;
         public void Trigger(SessionEnvironmentEvent ev) => EnvironmentTriggered?.Invoke(ev, null);
     }
 
-    private sealed class AlwaysEligibleChecker : IAppEligibilityChecker
+    internal sealed class AlwaysEligibleChecker : IAppEligibilityChecker
     {
         public bool IsAppEligible(string appId, out string? failureReason)
         {
@@ -1147,7 +1353,7 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
-    private sealed class StaticDeviceKeyProvider : IDeviceIdentityKeyProvider
+    internal sealed class StaticDeviceKeyProvider : IDeviceIdentityKeyProvider
     {
         private readonly IDeviceIdentityKey _key;
         public StaticDeviceKeyProvider(IDeviceIdentityKey key) => _key = key;
@@ -1163,7 +1369,7 @@ public sealed class AssistSessionEndToEndTests
         public void Dispose() { }
     }
 
-    private sealed class TestDeviceKey : IDeviceIdentityKey
+    internal sealed class TestDeviceKey : IDeviceIdentityKey
     {
         private readonly ECDsa _ecdsa;
         private readonly byte[] _spki;
