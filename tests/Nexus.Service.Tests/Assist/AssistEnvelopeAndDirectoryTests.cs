@@ -511,4 +511,273 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
             Assert.False(svc.VerifyApiEnvelope(signedByBootstrap, AssistDomainSeparators.Lease, AssistKeyPurposes.Lease, BaseNow).IsValid);
         }
     }
+
+    [Fact]
+    public void StrictJsonReader_RejectsUnpairedSurrogatesAndValidatesExactSafeIntegerBoundaries()
+    {
+        // M1: Unpaired UTF-16 surrogate escapes in property names and string values must return false without throwing.
+        Assert.False(StrictJsonReader.ValidateStructure(Encoding.UTF8.GetBytes("{\"\\uD800\":1}"), out _));
+        Assert.False(StrictJsonReader.ValidateStructure(Encoding.UTF8.GetBytes("{\"\\uDC00\":1}"), out _));
+        Assert.False(StrictJsonReader.ValidateStructure(Encoding.UTF8.GetBytes("{\"k\":\"\\uD800\"}"), out _));
+        Assert.False(StrictJsonReader.ValidateStructure(Encoding.UTF8.GetBytes("{\"k\":\"\\uDFFF\"}"), out _));
+        Assert.True(StrictJsonReader.ValidateStructure(Encoding.UTF8.GetBytes("{\"k\":\"\\uD83D\\uDE00\"}"), out _));
+
+        // Exact safe int64 boundaries: -(2^53 - 1) and +(2^53 - 1).
+        foreach (var (raw, expected) in new[]
+        {
+            ("9007199254740991", StrictJsonReader.MaxSafeInteger),
+            ("-9007199254740991", StrictJsonReader.MinSafeInteger),
+            ("0", 0L),
+        })
+        {
+            var r = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(raw), StrictJsonReader.StrictOptions);
+            Assert.True(r.Read());
+            Assert.True(StrictJsonReader.TryReadSafeInt64(ref r, out var parsed));
+            Assert.Equal(expected, parsed);
+        }
+
+        // TryReadSafeUInt64 rejects negatives and accepts 0 and 2^53 - 1.
+        {
+            var rNeg = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes("-1"), StrictJsonReader.StrictOptions);
+            Assert.True(rNeg.Read());
+            Assert.False(StrictJsonReader.TryReadSafeUInt64(ref rNeg, out _));
+
+            var rMax = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes("9007199254740991"), StrictJsonReader.StrictOptions);
+            Assert.True(rMax.Read());
+            Assert.True(StrictJsonReader.TryReadSafeUInt64(ref rMax, out var uMax));
+            Assert.Equal(StrictJsonReader.MaxSafeUInt64, uMax);
+        }
+
+        // TryReadSafeInt32 rejects int32 overflow/underflow and accepts int.MinValue / int.MaxValue.
+        foreach (var bad32 in new[] { "2147483648", "-2147483649" })
+        {
+            var r = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(bad32), StrictJsonReader.StrictOptions);
+            Assert.True(r.Read());
+            Assert.False(StrictJsonReader.TryReadSafeInt32(ref r, out _));
+        }
+
+        foreach (var (good32, expected32) in new[] { ("2147483647", int.MaxValue), ("-2147483648", int.MinValue) })
+        {
+            var r = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(good32), StrictJsonReader.StrictOptions);
+            Assert.True(r.Read());
+            Assert.True(StrictJsonReader.TryReadSafeInt32(ref r, out var parsed32));
+            Assert.Equal(expected32, parsed32);
+        }
+    }
+
+    [Fact]
+    public void SignedEnvelope_CreateValidation_SpkiValidation_AndIndependentPythonWireVector()
+    {
+        var (key, entry) = CreateKey("api-p256-2026-01", [AssistKeyPurposes.Lease]);
+        using (key)
+        {
+            var payload = Encoding.UTF8.GetBytes("{\"v\":3,\"seq\":1}");
+
+            // Input validation on SignedEnvelope.Create.
+            Assert.Throws<ArgumentException>(() => SignedEnvelope.Create("", entry.Kid, payload, key));
+            Assert.Throws<ArgumentException>(() => SignedEnvelope.Create(AssistDomainSeparators.Lease, "", payload, key));
+            Assert.Throws<ArgumentException>(() => SignedEnvelope.Create(AssistDomainSeparators.Lease, new string('a', 65), payload, key));
+            Assert.Throws<ArgumentException>(() => SignedEnvelope.Create(AssistDomainSeparators.Lease, "bad\u0080kid", payload, key));
+            Assert.Throws<ArgumentOutOfRangeException>(() => SignedEnvelope.Create(AssistDomainSeparators.Lease, entry.Kid, Array.Empty<byte>(), key));
+            Assert.Throws<ArgumentOutOfRangeException>(() => SignedEnvelope.Create(AssistDomainSeparators.Lease, entry.Kid, new byte[SignedEnvelope.MaxPayloadLength + 1], key));
+            Assert.Throws<CryptographicException>(() => SignedEnvelope.Create(AssistDomainSeparators.Lease, entry.Kid, payload, _ => new byte[63]));
+
+            // Independent cross-language Python vector for SignedEnvelope wire framing and signature input.
+            byte[]? capturedSigInput = null;
+            var fixedSig = new byte[64];
+            for (var i = 0; i < fixedSig.Length; i++) fixedSig[i] = (byte)(i + 1);
+            var env = SignedEnvelope.Create(
+                AssistDomainSeparators.Lease,
+                "api-p256-2026-01",
+                payload,
+                sigInput =>
+                {
+                    capturedSigInput = sigInput.ToArray();
+                    return fixedSig;
+                });
+
+            Assert.NotNull(capturedSigInput);
+            Assert.Equal(55, capturedSigInput!.Length);
+            Assert.Equal(
+                "6e657875732d6173736973742d6c656173652d7633106170692d703235362d323032362d3031000f7b2276223a332c22736571223a317d",
+                Convert.ToHexStringLower(capturedSigInput));
+            Assert.Equal(
+                "3b5e41504e4ec8f5117f03ac1690589e6737686c9febaa7bda0b96d12d8870ea",
+                Convert.ToHexStringLower(SHA256.HashData(capturedSigInput)));
+            Assert.Equal(
+                "106170692d703235362d323032362d3031000f7b2276223a332c22736571223a317d",
+                Convert.ToHexStringLower(env.AsSpan(0, env.Length - 64)));
+            Assert.Equal(fixedSig, env.AsSpan(env.Length - 64).ToArray());
+        }
+
+        // PinnedKeyEntry.IsValidCanonicalP256Spki rejects P-384 and non-canonical / compressed P-256 SPKI.
+        using (var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384))
+        {
+            Assert.False(PinnedKeyEntry.IsValidCanonicalP256Spki(p384.ExportSubjectPublicKeyInfo()));
+        }
+
+        var validSpki = entry.SpkiDer.ToArray();
+        Assert.True(PinnedKeyEntry.IsValidCanonicalP256Spki(validSpki));
+
+        // Compressed point indicator (0x02 instead of 0x04) at byte 26 rejected.
+        var compressed = (byte[])validSpki.Clone();
+        compressed[26] = 0x02;
+        Assert.False(PinnedKeyEntry.IsValidCanonicalP256Spki(compressed));
+
+        // Non-minimal DER prefix (mutated length byte) rejected.
+        var nonMinimal = (byte[])validSpki.Clone();
+        nonMinimal[1] = 0x58;
+        Assert.False(PinnedKeyEntry.IsValidCanonicalP256Spki(nonMinimal));
+    }
+
+    [Fact]
+    public void RelayEndpoint_RejectsIntegerHexAndOctalIpv4Literals()
+    {
+        foreach (var badUrl in new[]
+        {
+            "wss://2130706433/ws/support",
+            "wss://2130706433:443/ws/support",
+            "wss://0x7f000001/ws/support",
+            "wss://0177.0.0.1/ws/support",
+        })
+        {
+            Assert.False(RelayEndpoint.TryParseStrictWss(badUrl, out _), $"Expected rejection for '{badUrl}'");
+        }
+    }
+
+    [Fact]
+    public void BrandDirectory_CoversMissingFieldsDuplicatesKeyExpiryBoundariesAndPersistFailure()
+    {
+        var (dirKey, dirEntry) = CreateKey("dir-root-2026-01", [AssistKeyPurposes.BrandDirectory], BaseNow - 100, BaseNow + 100);
+        var (apiKey, apiEntry) = CreateKey("api-p256-2026-01", [AssistKeyPurposes.Lease], BaseNow - 60, BaseNow + 3600);
+        using (dirKey)
+        using (apiKey)
+        {
+            var validJson = BuildDirectoryPayloadJson(1, BaseNow - 60, BaseNow + 3600, false, apiEntry.Kid, apiEntry.SpkiDer.ToArray());
+            var dirKeySet = new PinnedKeySet([dirEntry]);
+            var svc = new BrandDirectoryService(dirKeySet, pinnedMinVersion: 1, protectedDataRoot: _tempRoot);
+
+            // Missing each required top-level field rejected as InvalidSchema.
+            foreach (var fieldToRename in new[]
+            {
+                "\"version\":",
+                "\"issued_at\":",
+                "\"expires_at\":",
+                "\"global_kill_switch\":",
+                "\"relay_allowlist\":",
+                "\"api_keys\":",
+                "\"revoked_api_kids\":",
+                "\"console_bundles\":",
+                "\"brands\":",
+            })
+            {
+                var mutated = validJson.Replace(fieldToRename, "\"_omitted_field\":", StringComparison.Ordinal);
+                Assert.NotEqual(validJson, mutated);
+                var env = SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(mutated), dirKey);
+                Assert.Equal(BrandDirectoryFailure.InvalidSchema, svc.ApplySignedDirectory(env, BaseNow).Failure);
+            }
+
+            // Duplicate kid in api_keys[] rejected.
+            var dupApiKeyJson = validJson.Replace(
+                "\"purposes\": [\"rep_cred\", \"lease\", \"host_ticket\", \"revoke\"]\n    }",
+                "\"purposes\": [\"lease\"]\n    },\n    {\n      \"kid\": \"" + apiEntry.Kid + "\",\n      \"spki_der\": \"" + Convert.ToBase64String(apiEntry.SpkiDer.Span) + "\",\n      \"not_before\": " + (BaseNow - 60) + ",\n      \"not_after\": " + (BaseNow + 3600) + ",\n      \"purposes\": [\"lease\"]\n    }",
+                StringComparison.Ordinal);
+            Assert.NotEqual(validJson, dupApiKeyJson);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(dupApiKeyJson), dirKey), BaseNow).Failure);
+
+            // Invalid spki_der (bad base64 and wrong curve P-384) in api_keys[] rejected.
+            var badB64Json = validJson.Replace(Convert.ToBase64String(apiEntry.SpkiDer.Span), "!!!not-base64!!!", StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(badB64Json), dirKey), BaseNow).Failure);
+
+            using (var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384))
+            {
+                var p384Json = validJson.Replace(Convert.ToBase64String(apiEntry.SpkiDer.Span), Convert.ToBase64String(p384.ExportSubjectPublicKeyInfo()), StringComparison.Ordinal);
+                Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                    svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(p384Json), dirKey), BaseNow).Failure);
+            }
+
+            // Invalid revoked_web_commits, invalid brand.status, pc_proof.min_level < 1.
+            var badRevokedCommit = validJson.Replace("\"revoked_web_commits\": []", "\"revoked_web_commits\": [\"not-40-hex\"]", StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(badRevokedCommit), dirKey), BaseNow).Failure);
+
+            var badBrandStatus = validJson.Replace("\"status\": \"active\"", "\"status\": \"retired\"", StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(badBrandStatus), dirKey), BaseNow).Failure);
+
+            var badMinLevel = validJson.Replace("\"min_level\": 1", "\"min_level\": 0", StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(badMinLevel), dirKey), BaseNow).Failure);
+
+            // L2: invalid revoked_api_kids entry and duplicate web_commit in allowed_bundles rejected.
+            var badRevokedKid = validJson.Replace("\"revoked_api_kids\": []", $"\"revoked_api_kids\": [\"{new string('x', 65)}\"]", StringComparison.Ordinal);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(badRevokedKid), dirKey), BaseNow).Failure);
+
+            var dupBundleJson = validJson.Replace(
+                "\"bundle_integrity_digest\": \"sha384-testdigest\"\n      }",
+                "\"bundle_integrity_digest\": \"sha384-testdigest\"\n      },\n      {\n        \"web_commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"security_version\": 2,\n        \"bundle_integrity_digest\": \"sha384-testdigest2\"\n      }",
+                StringComparison.Ordinal);
+            Assert.NotEqual(validJson, dupBundleJson);
+            Assert.Equal(BrandDirectoryFailure.InvalidSchema,
+                svc.ApplySignedDirectory(SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(dupBundleJson), dirKey), BaseNow).Failure);
+
+            // L2: BrandDirectoryService constructor validates bootstrapApiKeys.
+            Assert.Throws<ArgumentException>(() => new BrandDirectoryService(dirKeySet, 1, [apiEntry, apiEntry], _tempRoot));
+            Assert.Throws<ArgumentException>(() => new BrandDirectoryService(dirKeySet, 1, [dirEntry], _tempRoot));
+            Assert.Throws<ArgumentException>(() => new BrandDirectoryService(dirKeySet, 1, [null!], _tempRoot));
+
+            // K_dir key expiry (not_before / not_after) and revoked K_dir key reject directory update.
+            var validEnv = SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(validJson), dirKey);
+            Assert.Equal(BrandDirectoryFailure.InvalidEnvelope, svc.ApplySignedDirectory(validEnv, dirEntry.NotBeforeUnixSeconds - 1).Failure);
+            Assert.Equal(BrandDirectoryFailure.InvalidEnvelope, svc.ApplySignedDirectory(validEnv, dirEntry.NotAfterUnixSeconds + 1).Failure);
+
+            var revokedDirSvc = new BrandDirectoryService(new PinnedKeySet([dirEntry], [dirEntry.Kid]), 1, protectedDataRoot: _tempRoot);
+            Assert.Equal(BrandDirectoryFailure.InvalidEnvelope, revokedDirSvc.ApplySignedDirectory(validEnv, BaseNow).Failure);
+
+            // Exact boundary acceptance: issued_at == trusted_now + 30 and expires_at - issued_at == 2_592_000.
+            var boundaryIssued = BaseNow + BrandDirectory.IssuedAtFutureSkewSeconds;
+            var boundaryExpires = boundaryIssued + BrandDirectory.MaxLifetimeSeconds;
+            var boundaryJson = BuildDirectoryPayloadJson(1, boundaryIssued, boundaryExpires, false, apiEntry.Kid, apiEntry.SpkiDer.ToArray());
+            var boundaryEnv = SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(boundaryJson), dirKey);
+            Assert.True(svc.ApplySignedDirectory(boundaryEnv, BaseNow).IsValid);
+
+            // End-to-end api_keys not_before / not_after expiry and purpose mismatch via VerifyApiEnvelope.
+            var shortApiPayload = BuildDirectoryPayloadJson(2, BaseNow - 60, BaseNow + 3600, false, apiEntry.Kid, apiEntry.SpkiDer.ToArray())
+                .Replace($"\"not_before\": {BaseNow - 120}", $"\"not_before\": {BaseNow + 10}", StringComparison.Ordinal)
+                .Replace($"\"not_after\": {BaseNow + 3660}", $"\"not_after\": {BaseNow + 20}", StringComparison.Ordinal)
+                .Replace("\"rep_cred\", \"lease\", \"host_ticket\", \"revoke\"", "\"lease\"", StringComparison.Ordinal);
+            Assert.True(svc.ApplySignedDirectory(
+                SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, Encoding.UTF8.GetBytes(shortApiPayload), dirKey), BaseNow).IsValid);
+
+            var leaseEnv = SignedEnvelope.Create(AssistDomainSeparators.Lease, apiEntry.Kid, Encoding.UTF8.GetBytes("{\"v\":3}"), apiKey);
+            Assert.Equal(EnvelopeVerificationFailure.KeyOutsideValidityWindow,
+                svc.VerifyApiEnvelope(leaseEnv, AssistDomainSeparators.Lease, AssistKeyPurposes.Lease, BaseNow).Failure);
+            Assert.True(svc.VerifyApiEnvelope(leaseEnv, AssistDomainSeparators.Lease, AssistKeyPurposes.Lease, BaseNow + 15).IsValid);
+            Assert.Equal(EnvelopeVerificationFailure.KeyOutsideValidityWindow,
+                svc.VerifyApiEnvelope(leaseEnv, AssistDomainSeparators.Lease, AssistKeyPurposes.Lease, BaseNow + 25).Failure);
+            Assert.Equal(EnvelopeVerificationFailure.PurposeMismatch,
+                svc.VerifyApiEnvelope(leaseEnv, AssistDomainSeparators.Lease, AssistKeyPurposes.RepCred, BaseNow + 15).Failure);
+
+            // TryPersistState failure leaves in-memory _current and _persistedVersion unchanged.
+            var stateTmpPath = Path.Combine(_tempRoot, "assist", "brand-directory-state.json.tmp");
+            System.IO.Directory.CreateDirectory(stateTmpPath); // blocks writing the temp file
+            try
+            {
+                var v3Payload = Encoding.UTF8.GetBytes(BuildDirectoryPayloadJson(3, BaseNow - 60, BaseNow + 3600, false, apiEntry.Kid, apiEntry.SpkiDer.ToArray()));
+                var v3Env = SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, v3Payload, dirKey);
+                Assert.Equal(BrandDirectoryFailure.PersistenceFailed, svc.ApplySignedDirectory(v3Env, BaseNow).Failure);
+                Assert.Equal(2UL, svc.HighWaterVersion);
+                Assert.True(svc.TryGetActiveDirectory(BaseNow, out var stillV2, out _));
+                Assert.Equal(2UL, stillV2!.Version);
+            }
+            finally
+            {
+                if (System.IO.Directory.Exists(stateTmpPath))
+                    System.IO.Directory.Delete(stateTmpPath, recursive: true);
+            }
+        }
+    }
 }

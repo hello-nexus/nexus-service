@@ -317,8 +317,18 @@ public sealed class AssistLocalAuditChainTests : IDisposable
             AuditChainVerifier.VerifyChain(receipt.Entries, badSigCps, deviceKey.PublicKeySpkiDer.Span).Failure);
 
         using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        // Matching kid (deviceKey.FingerprintHex) signed by a different key must fail ECDSA VerifyP1363, not kid lookup.
+        var forgedCpPayload = AuditChainVerifier.SerializeCheckpointPayload(
+            deviceKey.FingerprintHex, localSessionId, cloudSessionId, 4, receipt.Entries[4].EntryHashHex,
+            AuditEventTypes.SessionEnd, 500, 1_790_000_000_500);
+        var forgedCpEnv = SignedEnvelope.Create(
+            AssistDomainSeparators.LocalAudit, deviceKey.FingerprintHex, forgedCpPayload, otherKey);
+        Assert.Equal(EnvelopeVerificationFailure.InvalidSignature,
+            SignedEnvelope.VerifyWithSpki(forgedCpEnv, AssistDomainSeparators.LocalAudit, deviceKey.PublicKeySpkiDer.Span, deviceKey.FingerprintHex).Failure);
+        var forgedCps = new List<AuditSignedCheckpoint>(receipt.Checkpoints);
+        forgedCps[^1] = forgedCps[^1] with { EnvelopeBytes = forgedCpEnv };
         Assert.Equal(AuditVerificationFailure.InvalidCheckpointSignature,
-            AuditChainVerifier.VerifyChain(receipt.Entries, receipt.Checkpoints, otherKey.ExportSubjectPublicKeyInfo()).Failure);
+            AuditChainVerifier.VerifyChain(receipt.Entries, forgedCps, deviceKey.PublicKeySpkiDer.Span).Failure);
     }
 
     [Fact]
@@ -484,5 +494,244 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         var blockedStore = new LocalAuditChainStore(keyStore, blockedRoot);
         Assert.ThrowsAny<IOException>(() =>
             blockedStore.StartSession(sid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100)));
+    }
+
+    [Fact]
+    public void AuditChainVerifier_RejectsWrongJsonTokenTypesAndNestedObjectKeyHoistingWithoutCrashing()
+    {
+        using var keyStore = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
+        var auditStore = new LocalAuditChainStore(keyStore, _tempRoot);
+        var deviceKey = keyStore.GetOrCreateKey();
+
+        var localSid = "a1a1a1a1-2222-3333-4444-555555555555";
+        var cloudSid = "b2b2b2b2-2222-3333-4444-555555555555";
+        var tHash = SHA256.HashData("transcript-h1"u8);
+
+        auditStore.StartSession(localSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.HandshakeComplete, 200, 1_790_000_000_200, cloudSid, tHash));
+        var receipt = auditStore.FinalizeSession(localSid, 300, 1_790_000_000_300, cloudSid, tHash, "customer_end");
+        var validJson = Encoding.UTF8.GetString(AuditChainVerifier.SerializeReceiptJson(receipt));
+
+        // 1. Wrong token types (array, object, number, bool, null) on top-level receipt string fields.
+        foreach (var badToken in new[] { "[1]", "{\"nested\":\"v\"}", "123", "true", "null" })
+        {
+            var mutatedLocalSid = validJson.Replace($"\"local_session_id\": \"{localSid}\"", $"\"local_session_id\": {badToken}", StringComparison.Ordinal);
+            Assert.NotEqual(validJson, mutatedLocalSid);
+            var res = AuditChainVerifier.VerifyReceiptJson(Encoding.UTF8.GetBytes(mutatedLocalSid), deviceKey.PublicKeySpkiDer.Span);
+            Assert.False(res.IsValid);
+            Assert.Equal(AuditVerificationFailure.InvalidJson, res.Failure);
+
+            var mutatedFp = validJson.Replace($"\"device_key_fp\": \"{deviceKey.FingerprintHex}\"", $"\"device_key_fp\": {badToken}", StringComparison.Ordinal);
+            var resFp = AuditChainVerifier.VerifyReceiptJson(Encoding.UTF8.GetBytes(mutatedFp), deviceKey.PublicKeySpkiDer.Span);
+            Assert.False(resFp.IsValid);
+            Assert.Equal(AuditVerificationFailure.InvalidJson, resFp.Failure);
+        }
+
+        // 2. Wrong token types inside entries[] and checkpoints[] (array and nested-object key hoisting).
+        var arrayInEntry = validJson.Replace("\"event_type\": \"offer_created\"", "\"event_type\": [1]", StringComparison.Ordinal);
+        Assert.Equal(AuditVerificationFailure.InvalidJson,
+            AuditChainVerifier.VerifyReceiptJson(Encoding.UTF8.GetBytes(arrayInEntry), deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        var hoistedInEntry = validJson.Replace(
+            "\"redacted_summary\": \"customer_end\"",
+            "\"redacted_summary\": {\"redacted_summary\": \"customer_end\"}",
+            StringComparison.Ordinal);
+        Assert.Equal(AuditVerificationFailure.InvalidJson,
+            AuditChainVerifier.VerifyReceiptJson(Encoding.UTF8.GetBytes(hoistedInEntry), deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        var envKeyIdx = validJson.IndexOf("\"envelope_b64\": \"", StringComparison.Ordinal);
+        Assert.True(envKeyIdx > 0);
+        var envValEnd = validJson.IndexOf('"', envKeyIdx + "\"envelope_b64\": \"".Length);
+        var arrayInCheckpoint = validJson[..envKeyIdx] + "\"envelope_b64\": [1]" + validJson[(envValEnd + 1)..];
+        Assert.NotEqual(validJson, arrayInCheckpoint);
+        Assert.Equal(AuditVerificationFailure.InvalidJson,
+            AuditChainVerifier.VerifyReceiptJson(Encoding.UTF8.GetBytes(arrayInCheckpoint), deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // 3. Wrong token types (array and nested object) inside a validly signed checkpoint payload.
+        foreach (var badCpPayload in new[]
+        {
+            $"{{\"v\":3,\"device_key_fp\":[1],\"local_session_id\":\"{localSid}\",\"session_id\":\"{cloudSid}\",\"event_seq\":2,\"chain_head\":\"{receipt.Entries[2].EntryHashHex}\",\"event_type\":\"session_end\",\"timestamp_mono_ms\":300,\"timestamp_utc_ms\":1790000000300}}",
+            $"{{\"v\":3,\"device_key_fp\":{{\"device_key_fp\":\"{deviceKey.FingerprintHex}\"}},\"local_session_id\":\"{localSid}\",\"session_id\":\"{cloudSid}\",\"event_seq\":2,\"chain_head\":\"{receipt.Entries[2].EntryHashHex}\",\"event_type\":\"session_end\",\"timestamp_mono_ms\":300,\"timestamp_utc_ms\":1790000000300}}",
+        })
+        {
+            var signedBadCp = SignedEnvelope.Create(
+                AssistDomainSeparators.LocalAudit,
+                deviceKey.FingerprintHex,
+                Encoding.UTF8.GetBytes(badCpPayload),
+                sigInput => deviceKey.SignData(sigInput.Span));
+            var badCps = new List<AuditSignedCheckpoint>
+            {
+                receipt.Checkpoints[0] with { EnvelopeBytes = signedBadCp },
+            };
+            var cpRes = AuditChainVerifier.VerifyChain(receipt.Entries, badCps, deviceKey.PublicKeySpkiDer.Span);
+            Assert.False(cpRes.IsValid);
+            Assert.Equal(AuditVerificationFailure.InvalidCheckpointPayload, cpRes.Failure);
+        }
+
+        // 4. Recovery does NOT crash on wrong-type receipt JSON; marks it compromised and still recovers other clean sessions.
+        var badSid = "c3c3c3c3-2222-3333-4444-555555555555";
+        var cleanSid = "d4d4d4d4-2222-3333-4444-555555555555";
+        auditStore.StartSession(cleanSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        var badFilePath = Path.Combine(auditStore.AuditDirectoryPath, badSid + ".json");
+        File.WriteAllText(badFilePath, validJson.Replace($"\"local_session_id\": \"{localSid}\"", "\"local_session_id\": [1]", StringComparison.Ordinal));
+
+        var recovered = auditStore.RecoverUnclosedSessions(500, 1_790_000_005_000);
+        Assert.Contains(cleanSid, recovered);
+        Assert.True(auditStore.IsChainIntegrityCompromised);
+        Assert.Contains(badFilePath, auditStore.CompromisedSessionFiles);
+    }
+
+    [Fact]
+    public void AuditChainVerifier_EnforcesCanonicalSessionId_PreHandshakeNullTHash_AndSchemaAndCheckpointInvariants()
+    {
+        using var keyStore = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
+        var auditStore = new LocalAuditChainStore(keyStore, _tempRoot);
+        var deviceKey = keyStore.GetOrCreateKey();
+
+        var localSid = "e5e5e5e5-2222-3333-4444-555555555555";
+        var cloudSid1 = "11111111-aaaa-bbbb-cccc-111111111111";
+        var cloudSid2 = "22222222-aaaa-bbbb-cccc-222222222222";
+        var tHash1 = SHA256.HashData("transcript-m2-1"u8);
+        var tHash2 = SHA256.HashData("transcript-m2-2"u8);
+
+        auditStore.StartSession(localSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.HandshakeComplete, 200, 1_790_000_000_200, cloudSid1, tHash1));
+        auditStore.Append(localSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 300, 1_790_000_000_300, RedactedSummary: "allowed"));
+        var receipt = auditStore.FinalizeSession(localSid, 400, 1_790_000_000_400, cloudSid1, tHash1, "customer_end");
+
+        // M2: Non-UUID session_id rejected with InvalidSchema.
+        var nonUuidSidEntries = new List<AuditEntry>(receipt.Entries);
+        nonUuidSidEntries[1] = nonUuidSidEntries[1] with { SessionId = "NOT-A-CANONICAL-UUID" };
+        Assert.Equal(AuditVerificationFailure.InvalidSchema,
+            AuditChainVerifier.VerifyChain(nonUuidSidEntries, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // M2: Non-null t_hash before handshake_complete rejected with TranscriptHashMismatch.
+        var preHandshakeTHashEntries = new List<AuditEntry>(receipt.Entries);
+        preHandshakeTHashEntries[0] = preHandshakeTHashEntries[0] with { TranscriptHash = tHash1 };
+        Assert.Equal(AuditVerificationFailure.TranscriptHashMismatch,
+            AuditChainVerifier.VerifyChain(preHandshakeTHashEntries, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // SessionIdMismatch: changed session_id and cleared session_id.
+        var changedSidEntries = new List<AuditEntry>(receipt.Entries);
+        changedSidEntries[2] = changedSidEntries[2] with { SessionId = cloudSid2 };
+        Assert.Equal(AuditVerificationFailure.SessionIdMismatch,
+            AuditChainVerifier.VerifyChain(changedSidEntries, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        var clearedSidEntries = new List<AuditEntry>(receipt.Entries);
+        clearedSidEntries[2] = clearedSidEntries[2] with { SessionId = string.Empty };
+        Assert.Equal(AuditVerificationFailure.SessionIdMismatch,
+            AuditChainVerifier.VerifyChain(clearedSidEntries, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // Changed t_hash after handshake_complete rejected.
+        var changedTHashEntries = new List<AuditEntry>(receipt.Entries);
+        changedTHashEntries[2] = changedTHashEntries[2] with { TranscriptHash = tHash2 };
+        Assert.Equal(AuditVerificationFailure.TranscriptHashMismatch,
+            AuditChainVerifier.VerifyChain(changedTHashEntries, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // Duplicate checkpoints and out-of-order checkpoints rejected.
+        var dupCps = new List<AuditSignedCheckpoint> { receipt.Checkpoints[0], receipt.Checkpoints[0], receipt.Checkpoints[1] };
+        Assert.Equal(AuditVerificationFailure.CheckpointMismatch,
+            AuditChainVerifier.VerifyChain(receipt.Entries, dupCps, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        var reversedCps = new List<AuditSignedCheckpoint> { receipt.Checkpoints[1], receipt.Checkpoints[0] };
+        Assert.Equal(AuditVerificationFailure.CheckpointMismatch,
+            AuditChainVerifier.VerifyChain(receipt.Entries, reversedCps, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // Out-of-range checkpoint event_seq rejected.
+        var oorPayload = AuditChainVerifier.SerializeCheckpointPayload(
+            deviceKey.FingerprintHex, localSid, cloudSid1, 99, receipt.Entries[^1].EntryHashHex,
+            AuditEventTypes.SessionEnd, 400, 1_790_000_000_400);
+        var oorEnv = SignedEnvelope.Create(AssistDomainSeparators.LocalAudit, deviceKey.FingerprintHex, oorPayload, sig => deviceKey.SignData(sig.Span));
+        var oorCps = new List<AuditSignedCheckpoint>(receipt.Checkpoints)
+        {
+            new AuditSignedCheckpoint(99, AuditEventTypes.SessionEnd, receipt.Entries[^1].EntryHashHex, oorEnv),
+        };
+        Assert.Equal(AuditVerificationFailure.CheckpointMismatch,
+            AuditChainVerifier.VerifyChain(receipt.Entries, oorCps, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // Terminal event before final entry rejected.
+        var earlyTerminal = new List<AuditEntry>(receipt.Entries);
+        earlyTerminal[2] = earlyTerminal[2] with { EventType = AuditEventTypes.SessionEnd };
+        Assert.Equal(AuditVerificationFailure.InvalidSchema,
+            AuditChainVerifier.VerifyChain(earlyTerminal, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // L3: Spec 7.5 empty/zero field invariants on non-route and non-Change entries.
+        var badRouteTemplate = new List<AuditEntry>(receipt.Entries);
+        badRouteTemplate[2] = badRouteTemplate[2] with { RouteTemplate = "/unexpected" };
+        Assert.Equal(AuditVerificationFailure.InvalidSchema,
+            AuditChainVerifier.VerifyChain(badRouteTemplate, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        var badResultCode = new List<AuditEntry>(receipt.Entries);
+        badResultCode[2] = badResultCode[2] with { ResultCode = 200 };
+        Assert.Equal(AuditVerificationFailure.InvalidSchema,
+            AuditChainVerifier.VerifyChain(badResultCode, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        var badChangeSeq = new List<AuditEntry>(receipt.Entries);
+        badChangeSeq[2] = badChangeSeq[2] with { ChangeSeq = 1 };
+        Assert.Equal(AuditVerificationFailure.InvalidSchema,
+            AuditChainVerifier.VerifyChain(badChangeSeq, receipt.Checkpoints, deviceKey.PublicKeySpkiDer.Span).Failure);
+
+        // TryParseReceiptJson rejects final_checkpoint != checkpoints[^1] and device_key_fp != SHA-256(spki).
+        var validJson = Encoding.UTF8.GetString(AuditChainVerifier.SerializeReceiptJson(receipt));
+        var finalIdx = validJson.IndexOf("\"final_checkpoint\"", StringComparison.Ordinal);
+        var mismatchedFinalJson = validJson[..finalIdx] + validJson[finalIdx..].Replace("\"event_seq\": 3", "\"event_seq\": 2", StringComparison.Ordinal);
+        Assert.NotEqual(validJson, mismatchedFinalJson);
+        Assert.False(AuditChainVerifier.TryParseReceiptJson(Encoding.UTF8.GetBytes(mismatchedFinalJson), out _, out _));
+
+        var badFpJson = validJson.Replace($"\"device_key_fp\": \"{deviceKey.FingerprintHex}\"", $"\"device_key_fp\": \"{new string('0', 64)}\"", StringComparison.Ordinal);
+        Assert.False(AuditChainVerifier.TryParseReceiptJson(Encoding.UTF8.GetBytes(badFpJson), out _, out _));
+    }
+
+    [Fact]
+    public void LocalAuditChainStore_CoversClosedTamperRecovery_MonoClamp_AppendRejections_AndExportVerification()
+    {
+        var keyRoot1 = Path.Combine(_tempRoot, "key-a");
+        var keyRoot2 = Path.Combine(_tempRoot, "key-b");
+        using var keyStore1 = new ProtectedFileDeviceIdentityKeyStore(keyRoot1);
+        using var keyStore2 = new ProtectedFileDeviceIdentityKeyStore(keyRoot2);
+
+        var store = new LocalAuditChainStore(keyStore1, _tempRoot);
+        var deviceKey = keyStore1.GetOrCreateKey();
+
+        // 1. Append rejects regressed TimestampMonoMs.
+        var sid1 = "f1f1f1f1-2222-3333-4444-555555555555";
+        store.StartSession(sid1, new AuditEntryInput(AuditEventTypes.OfferCreated, 500, 1_790_000_000_500));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            store.Append(sid1, new AuditEntryInput(AuditEventTypes.IdentityDecision, 499, 1_790_000_000_600)));
+
+        // 2. RecoverUnclosedSessions clamps timestampMonoMs on reboot (when recovery mono < last entry mono).
+        var recovered = store.RecoverUnclosedSessions(timestampMonoMs: 100, timestampUtcMs: 1_790_000_001_000);
+        Assert.Single(recovered);
+        var loaded1 = store.LoadSession(sid1)!;
+        Assert.Equal(500UL, loaded1.Entries[^1].TimestampMonoMs);
+        Assert.True(AuditChainVerifier.VerifyChain(
+            loaded1.Entries, loaded1.Checkpoints, deviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
+
+        // 3. Append rejects device key mismatch and marks store compromised.
+        var sid2 = "f2f2f2f2-2222-3333-4444-555555555555";
+        store.StartSession(sid2, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        var wrongKeyStore = new LocalAuditChainStore(keyStore2, _tempRoot);
+        Assert.Throws<InvalidOperationException>(() =>
+            wrongKeyStore.Append(sid2, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200)));
+        Assert.True(wrongKeyStore.IsChainIntegrityCompromised);
+
+        // 4. L3: ExportReceiptJson fails closed and marks compromised on tampered disk receipt.
+        var sid3 = "f3f3f3f3-2222-3333-4444-555555555555";
+        store.StartSession(sid3, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        store.FinalizeSession(sid3, 200, 1_790_000_000_200, string.Empty, null, "customer_end");
+        var closedPath = Path.Combine(store.AuditDirectoryPath, sid3 + ".json");
+        File.WriteAllText(closedPath, File.ReadAllText(closedPath).Replace("customer_end", "tampered_end", StringComparison.Ordinal));
+
+        var exportStore = new LocalAuditChainStore(keyStore1, _tempRoot);
+        Assert.Throws<InvalidOperationException>(() => exportStore.ExportReceiptJson(sid3));
+        Assert.True(exportStore.IsChainIntegrityCompromised);
+        Assert.Contains(closedPath, exportStore.CompromisedSessionFiles);
+
+        // 5. RecoverUnclosedSessions detects tampering in an already-closed receipt.
+        var recoveryStore = new LocalAuditChainStore(keyStore1, _tempRoot);
+        _ = recoveryStore.RecoverUnclosedSessions(300, 1_790_000_000_300);
+        Assert.True(recoveryStore.IsChainIntegrityCompromised);
+        Assert.Contains(closedPath, recoveryStore.CompromisedSessionFiles);
     }
 }

@@ -16,6 +16,9 @@ namespace Nexus.Service.Tests.Assist;
 public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
 {
     private const int GenericAllAccessMask = unchecked((int)0x10000000);
+    private const CngPropertyOptions OwnerSecurityInformation = (CngPropertyOptions)0x00000001;
+    private const CngPropertyOptions DaclSecurityInformation = (CngPropertyOptions)0x00000004;
+    private const CngPropertyOptions OwnerAndDaclSecurityInformation = OwnerSecurityInformation | DaclSecurityInformation;
     private const int HResultNtePerm = unchecked((int)0x80090010);
     private const int HResultNteExists = unchecked((int)0x8009000F);
     private const int HResultNteFail = unchecked((int)0x80090020);
@@ -348,6 +351,165 @@ public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
         Assert.False(WindowsDeviceIdentityKeyStore.VerifySystemOnlySecurityDescriptor([0x01, 0x02], out _));
     }
 
+    [Fact]
+    public void VerifyKeyCompliance_FallsBackToSeparateOwnerAndDaclQueriesWhenCombinedUnavailable()
+    {
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var validSd = WindowsDeviceIdentityKeyStore.BuildSystemOnlySecurityDescriptorBytes();
+        var badOwnerSd = BuildSecurityDescriptor(adminsSid, daclProtected: true, systemSid);
+        var badDaclSd = BuildSecurityDescriptor(systemSid, daclProtected: true, systemSid, adminsSid);
+
+        using var splitValid = FakeCngKeyHandle.CreateWithSecurityDescriptorResolver(
+            WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName,
+            options => options switch
+            {
+                OwnerAndDaclSecurityInformation => (false, null, "combined unsupported"),
+                OwnerSecurityInformation => (true, validSd, null),
+                DaclSecurityInformation => (true, validSd, null),
+                _ => (false, null, "unexpected"),
+            });
+        Assert.True(WindowsDeviceIdentityKeyStore.VerifyKeyCompliance(
+            splitValid, WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName, out _));
+
+        using var splitBadOwner = FakeCngKeyHandle.CreateWithSecurityDescriptorResolver(
+            WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName,
+            options => options switch
+            {
+                OwnerAndDaclSecurityInformation => (false, null, "combined unsupported"),
+                OwnerSecurityInformation => (true, badOwnerSd, null),
+                DaclSecurityInformation => (true, validSd, null),
+                _ => (false, null, "unexpected"),
+            });
+        Assert.False(WindowsDeviceIdentityKeyStore.VerifyKeyCompliance(
+            splitBadOwner, WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName, out _));
+
+        using var splitBadDacl = FakeCngKeyHandle.CreateWithSecurityDescriptorResolver(
+            WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName,
+            options => options switch
+            {
+                OwnerAndDaclSecurityInformation => (false, null, "combined unsupported"),
+                OwnerSecurityInformation => (true, validSd, null),
+                DaclSecurityInformation => (true, badDaclSd, null),
+                _ => (false, null, "unexpected"),
+            });
+        Assert.False(WindowsDeviceIdentityKeyStore.VerifyKeyCompliance(
+            splitBadDacl, WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName, out _));
+    }
+
+    [Fact]
+    public void FailsClosedOnProviderStateMismatch_MissingSoftwareKey_AndDuplicateJsonKeys()
+    {
+        // 1. Persisted backend is Software CNG, but a TPM key appears -> fail closed.
+        var root1 = Path.Combine(_tempRoot, "mismatch-cng-to-tpm");
+        Directory.CreateDirectory(root1);
+        var backend1 = new FakeCngKeyStoreBackend
+        {
+            TpmProbeException = new CryptographicException(WindowsDeviceIdentityKeyStore.HResultTbsTpmNotFound),
+        };
+        using (var initCng = new WindowsDeviceIdentityKeyStore(backend1, protectedDataRoot: root1))
+        {
+            Assert.True(initCng.TryGetOrCreateKey(out _, out var cngStatus));
+            Assert.Equal(DeviceKeyStorageBackend.WindowsCngMachine, cngStatus.Backend);
+        }
+
+        backend1.TpmProbeException = null;
+        backend1.SeedValidKey(WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName);
+        using (var mismatchStore = new WindowsDeviceIdentityKeyStore(backend1, protectedDataRoot: root1))
+        {
+            Assert.False(mismatchStore.TryGetOrCreateKey(out var key, out var status));
+            Assert.Null(key);
+            Assert.Equal(DeviceKeyCapabilityState.UnavailableSecurityCheckFailed, status.State);
+        }
+
+        // 2. Persisted backend is Software CNG, but the Software CNG key is missing -> refuse silent rotation.
+        backend1.RemoveStoredKey(WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName);
+        backend1.RemoveStoredKey(WindowsDeviceIdentityKeyStore.SoftwareKeyStorageProviderName);
+        backend1.TpmProbeException = new CryptographicException(WindowsDeviceIdentityKeyStore.HResultTbsTpmNotFound);
+        using (var missingCngStore = new WindowsDeviceIdentityKeyStore(backend1, protectedDataRoot: root1))
+        {
+            Assert.False(missingCngStore.TryGetOrCreateKey(out var key, out var status));
+            Assert.Null(key);
+            Assert.Equal(DeviceKeyCapabilityState.UnavailableKeyStoreError, status.State);
+        }
+
+        // 3. L1: Duplicate JSON keys in device-identity-provider.json must fail closed.
+        var dupJson = "{\"backend\":\"windows_tpm\",\"backend\":\"windows_cng_machine\",\"provider_name\":\"Microsoft Software Key Storage Provider\",\"fingerprint_hex\":\"" + new string('a', 64) + "\"}";
+        File.WriteAllText(Path.Combine(root1, "assist", WindowsDeviceIdentityKeyStore.ProviderStateFileName), dupJson);
+        using (var dupStore = new WindowsDeviceIdentityKeyStore(backend1, protectedDataRoot: root1))
+        {
+            Assert.False(dupStore.TryGetOrCreateKey(out var key, out var status));
+            Assert.Null(key);
+            Assert.Equal(DeviceKeyCapabilityState.UnavailableSecurityCheckFailed, status.State);
+        }
+    }
+
+    [Fact]
+    public void CoversPlatformNotSupportedFallback_SoftwareProbeFailure_PersistFailureOrphanDelete_AndDispose()
+    {
+        // 1. PlatformNotSupportedException during TPM probe falls back to Software CNG.
+        var root1 = Path.Combine(_tempRoot, "pnse-probe");
+        var pnseProbeBackend = new FakeCngKeyStoreBackend
+        {
+            TpmProbeException = new PlatformNotSupportedException("TPM not supported"),
+        };
+        using (var store = new WindowsDeviceIdentityKeyStore(pnseProbeBackend, protectedDataRoot: root1))
+        {
+            Assert.True(store.TryGetOrCreateKey(out var key, out var status));
+            Assert.NotNull(key);
+            Assert.Equal(DeviceKeyStorageBackend.WindowsCngMachine, status.Backend);
+        }
+
+        // 2. PlatformNotSupportedException during TPM create falls back to Software CNG.
+        var root2 = Path.Combine(_tempRoot, "pnse-create");
+        var pnseCreateBackend = new FakeCngKeyStoreBackend
+        {
+            TpmCreateException = new PlatformNotSupportedException("TPM P-256 create not supported"),
+        };
+        using (var store = new WindowsDeviceIdentityKeyStore(pnseCreateBackend, protectedDataRoot: root2))
+        {
+            Assert.True(store.TryGetOrCreateKey(out var key, out var status));
+            Assert.NotNull(key);
+            Assert.Equal(DeviceKeyStorageBackend.WindowsCngMachine, status.Backend);
+        }
+
+        // 3. SoftwareProbeException fails closed when TPM is absent.
+        var root3 = Path.Combine(_tempRoot, "sw-probe-fail");
+        var swFailBackend = new FakeCngKeyStoreBackend
+        {
+            TpmProbeException = new CryptographicException(WindowsDeviceIdentityKeyStore.HResultTbsTpmNotFound),
+            SoftwareProbeException = new CryptographicException(HResultNteFail),
+        };
+        using (var store = new WindowsDeviceIdentityKeyStore(swFailBackend, protectedDataRoot: root3))
+        {
+            Assert.False(store.TryGetOrCreateKey(out var key, out var status));
+            Assert.Null(key);
+            Assert.Equal(DeviceKeyCapabilityState.UnavailableKeyStoreError, status.State);
+        }
+
+        // 4. TryPersistProviderState failure during TryCreateAndCache deletes newly created orphan key.
+        var root4 = Path.Combine(_tempRoot, "persist-fail");
+        Directory.CreateDirectory(root4);
+        File.WriteAllText(Path.Combine(root4, "assist"), "blocks-directory-creation");
+        var orphanBackend = new FakeCngKeyStoreBackend();
+        using (var store = new WindowsDeviceIdentityKeyStore(orphanBackend, protectedDataRoot: root4))
+        {
+            Assert.False(store.TryGetOrCreateKey(out var key, out var status));
+            Assert.Null(key);
+            Assert.Equal(DeviceKeyCapabilityState.UnavailableKeyStoreError, status.State);
+            Assert.Equal(1, orphanBackend.DeleteCount);
+        }
+
+        // 5. Dispose() causes subsequent GetOrCreateKey() and SignData() to throw ObjectDisposedException.
+        var root5 = Path.Combine(_tempRoot, "dispose-test");
+        var disposeBackend = new FakeCngKeyStoreBackend();
+        var disposeStore = new WindowsDeviceIdentityKeyStore(disposeBackend, protectedDataRoot: root5);
+        var liveKey = disposeStore.GetOrCreateKey();
+        disposeStore.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => disposeStore.GetOrCreateKey());
+        Assert.Throws<ObjectDisposedException>(() => liveKey.SignData("after-dispose"u8));
+    }
+
     private static byte[] BuildSecurityDescriptor(
         SecurityIdentifier? owner,
         bool daclProtected,
@@ -453,6 +615,22 @@ public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
             _keys[id] = existing with { Pkcs8PrivateKey = ecdsa.ExportPkcs8PrivateKey() };
         }
 
+        public void SeedValidKey(string providerName, string keyName = WindowsDeviceIdentityKeyStore.DefaultKeyName)
+        {
+            using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var id = KeyId(keyName, providerName);
+            _keys[id] = new StoredKeySpec(
+                providerName,
+                IsMachineKey: true,
+                CngExportPolicies.None,
+                CngKeyUsages.Signing,
+                WindowsDeviceIdentityKeyStore.BuildSystemOnlySecurityDescriptorBytes(),
+                ecdsa.ExportPkcs8PrivateKey());
+        }
+
+        public void RemoveStoredKey(string providerName, string keyName = WindowsDeviceIdentityKeyStore.DefaultKeyName) =>
+            _keys.Remove(KeyId(keyName, providerName));
+
         private void DeleteStored(string id)
         {
             DeleteCount++;
@@ -466,11 +644,16 @@ public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
     {
         private readonly StoredKeySpec _spec;
         private readonly Action? _onDelete;
+        private readonly Func<CngPropertyOptions, (bool Ok, byte[]? Bytes, string? Error)>? _sdResolver;
 
-        public FakeCngKeyHandle(StoredKeySpec spec, Action? onDelete)
+        public FakeCngKeyHandle(
+            StoredKeySpec spec,
+            Action? onDelete,
+            Func<CngPropertyOptions, (bool Ok, byte[]? Bytes, string? Error)>? sdResolver = null)
         {
             _spec = spec;
             _onDelete = onDelete;
+            _sdResolver = sdResolver;
         }
 
         public static FakeCngKeyHandle Create(
@@ -486,6 +669,17 @@ public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
                 onDelete: null);
         }
 
+        public static FakeCngKeyHandle CreateWithSecurityDescriptorResolver(
+            string providerName,
+            Func<CngPropertyOptions, (bool Ok, byte[]? Bytes, string? Error)> sdResolver)
+        {
+            using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            return new FakeCngKeyHandle(
+                new StoredKeySpec(providerName, true, CngExportPolicies.None, CngKeyUsages.Signing, Array.Empty<byte>(), ecdsa.ExportPkcs8PrivateKey()),
+                onDelete: null,
+                sdResolver);
+        }
+
         public string? ProviderName => _spec.ProviderName;
         public bool IsMachineKey => _spec.IsMachineKey;
         public CngExportPolicies ExportPolicy => _spec.ExportPolicy;
@@ -493,6 +687,14 @@ public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
 
         public bool TryGetSecurityDescriptor(CngPropertyOptions options, out byte[]? bytes, out string? error)
         {
+            if (_sdResolver is not null)
+            {
+                var res = _sdResolver(options);
+                bytes = res.Bytes;
+                error = res.Error;
+                return res.Ok;
+            }
+
             bytes = _spec.SecurityDescriptorBytes;
             error = null;
             return bytes is { Length: > 0 };

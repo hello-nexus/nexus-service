@@ -5,6 +5,7 @@ using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
+using Nexus.Service.Persistence;
 using Nexus.Service.Sensors;
 using Xunit;
 
@@ -95,7 +96,9 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
 
         // 1. Garbage / invalid PKCS#8 bytes.
         File.WriteAllBytes(keyPath, [0x30, 0x01, 0x02, 0x03]);
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
+            NexusDataPaths.CreateRestricted(keyPath, failClosed: true);
+        else
             File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         using (var storeBad = new ProtectedFileDeviceIdentityKeyStore(_tempRoot))
         {
@@ -112,7 +115,9 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
             pkcs8.CopyTo(withTrailing, 0);
             withTrailing[^1] = 0xAA;
             File.WriteAllBytes(keyPath, withTrailing);
-            if (!OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows())
+                NexusDataPaths.CreateRestricted(keyPath, failClosed: true);
+            else
                 File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
         using (var storeTrailing = new ProtectedFileDeviceIdentityKeyStore(_tempRoot))
@@ -124,7 +129,9 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         using (var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384))
         {
             File.WriteAllBytes(keyPath, p384.ExportPkcs8PrivateKey());
-            if (!OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows())
+                NexusDataPaths.CreateRestricted(keyPath, failClosed: true);
+            else
                 File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
         using (var storeP384 = new ProtectedFileDeviceIdentityKeyStore(_tempRoot))
@@ -149,10 +156,15 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
     }
 
     [Fact]
-    public void DeviceIdentityKeyProviderFactory_FailsClosedOnNonWindowsNonDevTools()
+    public void DeviceIdentityKeyProviderFactory_ReturnsExpectedProviderForBuildFlavorAndFailsClosed()
     {
-#if !WINDOWS && !DEV_TOOLS
         using var provider = DeviceIdentityKeyProviderFactory.CreateDefault();
+#if WINDOWS
+        Assert.IsType<WindowsDeviceIdentityKeyStore>(provider);
+#elif DEV_TOOLS
+        Assert.IsType<ProtectedFileDeviceIdentityKeyStore>(provider);
+#else
+        Assert.IsType<DeviceIdentityKeyProviderFactory.UnavailableDeviceIdentityKeyProvider>(provider);
         var status = provider.GetCapabilityStatus();
         Assert.False(status.IsAvailable);
         Assert.Equal(DeviceKeyCapabilityState.UnavailableUnsupportedPlatform, status.State);
@@ -160,6 +172,36 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         Assert.Null(key);
         Assert.Throws<PlatformNotSupportedException>(() => provider.GetOrCreateKey());
 #endif
+
+        // Directly verify UnavailableDeviceIdentityKeyProvider fails closed on every build flavor.
+        using var unavailable = new DeviceIdentityKeyProviderFactory.UnavailableDeviceIdentityKeyProvider("unsupported platform");
+        var unavailStatus = unavailable.GetCapabilityStatus();
+        Assert.False(unavailStatus.IsAvailable);
+        Assert.Equal(DeviceKeyCapabilityState.UnavailableUnsupportedPlatform, unavailStatus.State);
+        Assert.False(unavailable.TryGetOrCreateKey(out var unavailKey, out _));
+        Assert.Null(unavailKey);
+        Assert.Throws<PlatformNotSupportedException>(() => unavailable.GetOrCreateKey());
+    }
+
+    [Fact]
+    public void ProtectedFileDeviceIdentityKeyStore_DisposeBlocksGetOrCreateAndSignData()
+    {
+        var store = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
+        var key = store.GetOrCreateKey();
+        store.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => store.GetOrCreateKey());
+        Assert.Throws<ObjectDisposedException>(() => key.SignData("after-dispose"u8));
+    }
+
+    [Fact]
+    public void NexusDataPaths_FailClosedWindowsAclGuardThrowsWhenNotPrivileged()
+    {
+        Assert.True(NexusDataPaths.CanApplyWindowsAclOrThrow("C:\\ProgramData\\Nexus\\assist", failClosed: true, isLocalSystemOrElevated: true));
+        Assert.True(NexusDataPaths.CanApplyWindowsAclOrThrow("C:\\ProgramData\\Nexus\\assist", failClosed: false, isLocalSystemOrElevated: true));
+        Assert.False(NexusDataPaths.CanApplyWindowsAclOrThrow("C:\\ProgramData\\Nexus\\settings.json", failClosed: false, isLocalSystemOrElevated: false));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            NexusDataPaths.CanApplyWindowsAclOrThrow("C:\\ProgramData\\Nexus\\assist", failClosed: true, isLocalSystemOrElevated: false));
     }
 
     [Fact]
@@ -249,7 +291,14 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         // Invalid lengths rejected.
         Assert.Throws<ArgumentException>(() => DeviceSignatureContracts.BuildSessionActivateMessage(validSid, new byte[31], validChallenge));
         Assert.Throws<ArgumentException>(() => DeviceSignatureContracts.BuildSessionActivateMessage(validSid, validFp, new byte[16]));
+        Assert.Throws<ArgumentException>(() => DeviceSignatureContracts.BuildDeviceEndMessage(validSid, new byte[31], "customer_end", validChallenge));
+        Assert.Throws<ArgumentException>(() => DeviceSignatureContracts.BuildDeviceEndMessage(validSid, validFp, "customer_end", new byte[16]));
         Assert.Throws<ArgumentException>(() => DeviceSignatureContracts.BuildRelayHostPopMessage(validSid, "rid-1", new byte[15]));
+
+        // BuildOfferRegistrationMessage handles null and empty smbiosManufacturer / smbiosModel identically.
+        var emptySmbiosMsg = DeviceSignatureContracts.BuildOfferRegistrationMessage(validChallenge, "brand", "app", "", "", "1.0", validCommit, validFp);
+        var nullSmbiosMsg = DeviceSignatureContracts.BuildOfferRegistrationMessage(validChallenge, "brand", "app", null!, null!, "1.0", validCommit, validFp);
+        Assert.Equal(emptySmbiosMsg, nullSmbiosMsg);
 
         // Empty / NUL / invalid webCommit rejected.
         Assert.Throws<ArgumentException>(() => DeviceSignatureContracts.BuildRelayHostPopMessage(validSid, "", validNonce));
@@ -304,10 +353,21 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         var higherProofBrand = activeBrand with { PcProof = new BrandPcProofPolicy(3, ["iBUYPOWER"], Array.Empty<string>()) };
         Assert.False(matchingChecker.Check(higherProofBrand).IsMatched);
 
-        // OemInfo constructor works and reports self-reported.
-        var oemChecker = new SmbiosProofChecker(new OemInfo());
-        var oemResult = oemChecker.Check(activeBrand);
-        Assert.True(oemResult.IsSelfReported);
-        Assert.Equal(SmbiosProofChecker.SelfReportedDisclosure, oemResult.DisclosureLabel);
+        // OemInfo constructor uses the supplied OemInfo manufacturer and model (not hardcoded).
+        var oemMatchChecker = new SmbiosProofChecker(new OemInfo("  iBUYPOWER  ", "Y70 Touch"));
+        var oemMatchResult = oemMatchChecker.Check(activeBrand);
+        Assert.True(oemMatchResult.IsMatched);
+        Assert.Equal(1, oemMatchResult.ProofLevel);
+        Assert.True(oemMatchResult.IsSelfReported);
+        Assert.Equal(SmbiosProofChecker.SelfReportedDisclosure, oemMatchResult.DisclosureLabel);
+        Assert.Equal("iBUYPOWER", oemMatchResult.ReportedManufacturer);
+        Assert.Equal("Y70 Touch", oemMatchResult.ReportedModel);
+
+        var oemMismatchChecker = new SmbiosProofChecker(new OemInfo("OtherOEM", "ModelX"));
+        var oemMismatchResult = oemMismatchChecker.Check(activeBrand);
+        Assert.False(oemMismatchResult.IsMatched);
+        Assert.Equal(0, oemMismatchResult.ProofLevel);
+        Assert.Equal("OtherOEM", oemMismatchResult.ReportedManufacturer);
+        Assert.Equal("ModelX", oemMismatchResult.ReportedModel);
     }
 }
