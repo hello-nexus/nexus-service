@@ -149,7 +149,11 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
 #if DEV_TOOLS
         Assert.NotEmpty(devTypes);
+#if MACOS
         Assert.Equal(3, devRoutes.Count);
+#else
+        Assert.Empty(devRoutes);
+#endif
 #else
         Assert.Empty(devTypes);
         Assert.Empty(devRoutes);

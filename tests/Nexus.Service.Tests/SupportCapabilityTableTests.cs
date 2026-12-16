@@ -117,10 +117,12 @@ public sealed class SupportCapabilityTableTests : IClassFixture<NexusAppFactory>
         ("POST", "/apps-api/telemetry/{appId}"),
         ("POST", "/apps-api/page-closed/{appId}"),
         ("GET", "/apps-api/telemetry/recent"),
-        // AssistRoutes (src/Routes/AssistRoutes.cs #if DEV_TOOLS)
+#if MACOS
+        // AssistRoutes (src/Routes/AssistRoutes.cs #if MACOS && DEV_TOOLS)
         ("GET", "/assist/dev/pending-approval"),
         ("POST", "/assist/dev/identity-decision"),
         ("POST", "/assist/dev/extension-decision"),
+#endif
         // DevSimRoutes (src/Routes/DevSimRoutes.cs #if DEV_TOOLS)
         ("GET", "/dev/sim/events"),
         ("POST", "/dev/sim/events/{id}"),

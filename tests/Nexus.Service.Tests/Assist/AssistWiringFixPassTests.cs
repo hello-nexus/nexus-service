@@ -2325,7 +2325,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     // Untested Rule 8: DEV_TOOLS harness routes
     // =========================================================================
 
-#if DEV_TOOLS
+#if MACOS && DEV_TOOLS
     [Fact]
     public async Task UntestedRule8_Dev_harness_routes_expose_pending_approval_and_submit_identity_and_extension_decisions()
     {
