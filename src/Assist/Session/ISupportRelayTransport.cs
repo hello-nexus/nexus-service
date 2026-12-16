@@ -36,6 +36,7 @@ public interface ISupportRelayConnection : IAsyncDisposable
     Task SendBinaryAsync(ReadOnlyMemory<byte> frame, CancellationToken ct);
     Task<RelayIncomingFrame> ReceiveAsync(CancellationToken ct);
     Task CloseAsync(int closeStatus = 1000, string reason = "closed", CancellationToken ct = default);
+    void Abort();
 }
 
 public sealed record SupportRelayHostAuth(
@@ -175,14 +176,17 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
 
     private sealed class WebSocketSupportRelayConnection : ISupportRelayConnection
     {
+        private static readonly TimeSpan DefaultCloseTimeout = TimeSpan.FromMilliseconds(250);
+
         private readonly ClientWebSocket _ws;
         private readonly System.Net.Http.HttpMessageInvoker _invoker;
         private readonly SemaphoreSlim _sendLock = new(1, 1);
         private int _disposed;
+        private int _aborted;
 
         public string Rid { get; }
         public SupportLeg Leg { get; }
-        public bool IsOpen => Volatile.Read(ref _disposed) == 0 && _ws.State == WebSocketState.Open;
+        public bool IsOpen => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _aborted) == 0 && _ws.State == WebSocketState.Open;
 
         public WebSocketSupportRelayConnection(
             ClientWebSocket ws,
@@ -247,7 +251,8 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
                 messageType ??= res.MessageType;
                 if (ms.Length + res.Count > SupportAeadChannel.MaxFrameBytes)
                 {
-                    await CloseAsync(1009, "frame too large", CancellationToken.None).ConfigureAwait(false);
+                    using var closeCts = new CancellationTokenSource(DefaultCloseTimeout);
+                    await CloseAsync(1009, "frame too large", closeCts.Token).ConfigureAwait(false);
                     throw new InvalidOperationException("Inbound relay frame exceeded MAX_FRAME_BYTES (256 KiB).");
                 }
 
@@ -262,11 +267,13 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
 
         public async Task CloseAsync(int closeStatus = 1000, string reason = "closed", CancellationToken ct = default)
         {
+            using var fallbackCts = ct.CanBeCanceled ? null : new CancellationTokenSource(DefaultCloseTimeout);
+            var effectiveCt = fallbackCts?.Token ?? ct;
             try
             {
                 if (_ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 {
-                    await _ws.CloseOutputAsync((WebSocketCloseStatus)closeStatus, reason, ct).ConfigureAwait(false);
+                    await _ws.CloseOutputAsync((WebSocketCloseStatus)closeStatus, reason, effectiveCt).ConfigureAwait(false);
                 }
             }
             catch
@@ -275,12 +282,34 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
             }
         }
 
+        public void Abort()
+        {
+            Interlocked.Exchange(ref _aborted, 1);
+            try
+            {
+                _ws.Abort();
+            }
+            catch
+            {
+                // Best-effort abort.
+            }
+        }
+
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
 
-            await CloseAsync(1000, "disposed", CancellationToken.None).ConfigureAwait(false);
+            if (Volatile.Read(ref _aborted) == 0)
+            {
+                using var closeCts = new CancellationTokenSource(DefaultCloseTimeout);
+                await CloseAsync(1000, "disposed", closeCts.Token).ConfigureAwait(false);
+                if (_ws.State is WebSocketState.Open or WebSocketState.CloseReceived or WebSocketState.CloseSent)
+                {
+                    Abort();
+                }
+            }
+
             _ws.Dispose();
             _invoker.Dispose();
             // Do not dispose _sendLock here: an in-flight SendAsync may still release it in its finally block.

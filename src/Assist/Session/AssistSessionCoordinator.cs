@@ -112,6 +112,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private readonly ISessionEnvironmentMonitor _environmentMonitor;
     private readonly IAppEligibilityChecker _appEligibility;
     private readonly IAssistClock _clock;
+    private static readonly TimeSpan TeardownDrainTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan PostAbortDrainTimeout = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan TerminalSessionEndSendTimeout = TimeSpan.FromMilliseconds(300);
+    private static readonly AsyncLocal<bool> s_inDeadlineWatcher = new();
+
     private readonly AssistCoordinatorOptions _options;
 
     private readonly HashSet<string> _revokedSessionIds = new(StringComparer.Ordinal);
@@ -767,6 +772,32 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         }
     }
 
+    internal void SetRestSendCountersForTest(ulong sendCounter, ulong bytesSent)
+    {
+        lock (_gate)
+        {
+            _restAead?.SetSendCountersForTest(sendCounter, bytesSent);
+        }
+    }
+
+    internal bool HasLiveAeadForTest
+    {
+        get
+        {
+            lock (_gate)
+                return _liveAead is not null;
+        }
+    }
+
+    internal bool HasEpochKeysForTest
+    {
+        get
+        {
+            lock (_gate)
+                return _currentEpochKeys is not null;
+        }
+    }
+
     /// <summary>
     /// Triggers a single deterministic deadline/liveness check (also invoked periodically by the deadline watcher).
     /// Exposed internally for deterministic testing with a fake clock.
@@ -919,6 +950,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
     private async Task RunDeadlineWatcherAsync(CancellationToken ct)
     {
+        s_inDeadlineWatcher.Value = true;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -930,6 +962,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         catch (OperationCanceledException)
         {
             // Normal shutdown.
+        }
+        finally
+        {
+            s_inDeadlineWatcher.Value = false;
         }
     }
 
@@ -1356,7 +1392,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             }
             else if (closeRelay)
             {
-                await conn.CloseAsync(1000, "offer_closed", CancellationToken.None).ConfigureAwait(false);
+                using var closeCts = new CancellationTokenSource(TeardownDrainTimeout);
+                await conn.CloseAsync(1000, "offer_closed", closeCts.Token).ConfigureAwait(false);
             }
         }
     }
@@ -1453,102 +1490,107 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                             AssistEpochKeys? epoch0Keys = null;
                             try
                             {
-                                isk = attempt.Party.Finish(msg.Yb, msg.AdB);
-                                epoch0Keys = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
-                            }
-                            catch (CryptographicException)
-                            {
-                                epoch0Keys?.Dispose();
-                                FailInFlightAttemptLocked("low_order_share", out shouldBurn);
-                                abortToSend = HandshakeAbortCode.InvalidPeerShareOrCryptoAbort;
-                            }
-                            finally
-                            {
-                                if (isk is not null)
-                                    CryptographicOperations.ZeroMemory(isk);
-                            }
-
-                            if (abortToSend is null && epoch0Keys is not null)
-                            {
-                                if (!epoch0Keys.VerifyKcB(tHash, msg.KcB))
+                                try
                                 {
-                                    epoch0Keys.Dispose();
-                                    FailInFlightAttemptLocked("kc_b_mismatch", out shouldBurn);
-                                    abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
+                                    isk = attempt.Party.Finish(msg.Yb, msg.AdB);
+                                    epoch0Keys = AssistKeySchedule.DeriveInitialKeys(isk, tHash);
                                 }
-                                else
+                                catch (CryptographicException)
                                 {
-                                    // Step 7 (Spec Section 3.5): Re-verify offer TTL, rep_cred.exp, lease deadline, and directory.
-                                    var estNow = _clockAnchor!.EstimateServerNow(nowMono);
-                                    var stillValid = nowMono < _offerDeadlineMono &&
-                                                     attempt.RepCredential.ExpiresAtUnixSeconds > estNow &&
-                                                     nowMono < attempt.LeaseValidation.LeaseDeadlineMonoSeconds &&
-                                                     nowMono < attempt.LeaseValidation.LocalMaxSessionMonoSeconds &&
-                                                     _directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) &&
-                                                     activeBrand is not null &&
-                                                     string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal) &&
-                                                     !_revokedSessionIds.Contains(_sessionId!);
+                                    FailInFlightAttemptLocked("low_order_share", out shouldBurn);
+                                    abortToSend = HandshakeAbortCode.InvalidPeerShareOrCryptoAbort;
+                                }
+                                finally
+                                {
+                                    if (isk is not null)
+                                        CryptographicOperations.ZeroMemory(isk);
+                                }
 
-                                    if (!stillValid)
+                                if (abortToSend is null && epoch0Keys is not null)
+                                {
+                                    if (!epoch0Keys.VerifyKcB(tHash, msg.KcB))
                                     {
-                                        epoch0Keys.Dispose();
-                                        // Offer/lease/directory expired at KC_B: terminate cleanly rather than burning or leaving open (H5).
-                                        abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
-                                        terminateReason = nowMono >= _offerDeadlineMono
-                                            ? "offer_expired"
-                                            : _revokedSessionIds.Contains(_sessionId!)
-                                                ? "revoked"
-                                                : (nowMono >= attempt.LeaseValidation.LeaseDeadlineMonoSeconds ||
-                                                   nowMono >= attempt.LeaseValidation.LocalMaxSessionMonoSeconds)
-                                                    ? "lease_expired"
-                                                    : "directory_invalid";
+                                        FailInFlightAttemptLocked("kc_b_mismatch", out shouldBurn);
+                                        abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
                                     }
                                     else
                                     {
-                                        // Consume offer and immediately zeroize PRS!
-                                        _offerConsumed = true;
-                                        WipePrsLocked();
-                                        _completedClientNonces.Add(Convert.ToHexStringLower(attempt.ClientNonce));
-                                        attempt.Dispose();
-                                        _inFlightAttempt = null;
+                                        // Step 7 (Spec Section 3.5): Re-verify offer TTL, rep_cred.exp, lease deadline, and directory.
+                                        var estNow = _clockAnchor!.EstimateServerNow(nowMono);
+                                        var stillValid = nowMono < _offerDeadlineMono &&
+                                                         attempt.RepCredential.ExpiresAtUnixSeconds > estNow &&
+                                                         nowMono < attempt.LeaseValidation.LeaseDeadlineMonoSeconds &&
+                                                         nowMono < attempt.LeaseValidation.LocalMaxSessionMonoSeconds &&
+                                                         _directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) &&
+                                                         activeBrand is not null &&
+                                                         string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal) &&
+                                                         !_revokedSessionIds.Contains(_sessionId!);
 
-                                        var kcA = epoch0Keys.ComputeKcA(tHash);
-                                        epoch0Keys.ClearKeyConfirmationKeys();
-
-                                        var devSig = deviceKey.SignData(AssistTranscript.BuildDeviceSigInput(tHash));
-                                        serverFinishToSend = AssistHandshakeWire.EncodeServerFinish(kcA, devSig);
-
-                                        _repCredential = attempt.RepCredential;
-                                        _consoleKeySpkiDer = attempt.ConsoleKeySpkiDer;
-                                        _transcriptHash = tHash;
-                                        _activeLease = attempt.InitialLease;
-                                        _leaseDeadlineMono = attempt.LeaseValidation.LeaseDeadlineMonoSeconds;
-                                        _localMaxSessionMono = attempt.LeaseValidation.LocalMaxSessionMonoSeconds;
-                                        _initialMaxSessionExpUnix = attempt.LeaseValidation.InitialMaxSessionExpUnixSeconds;
-                                        _sessionStartExpBaseUnix = attempt.LeaseValidation.SessionStartExpBaseUnixSeconds;
-                                        _currentEpoch = 0;
-                                        _currentEpochKeys = epoch0Keys;
-                                        _restAead = epoch0Keys.CreateChannel(_sessionId!, SupportLeg.Rest, SupportDirection.HostToClient);
-                                        _restPhase = RestWirePhase.AwaitingClientFinishAck;
-                                        _clientReadyDeadlineMono = checked(nowMono + ClientReadyTimeoutSeconds);
-
-                                        _epochIoCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetimeCts!.Token);
-                                        _outboundQueue = Channel.CreateUnbounded<OutboundRestRecord>(new UnboundedChannelOptions
+                                        if (!stillValid)
                                         {
-                                            SingleReader = true,
-                                            SingleWriter = false,
-                                        });
-                                        epochCt = _epochIoCts.Token;
-                                        outboundQueue = _outboundQueue;
-                                        restAead = _restAead;
-                                        writerGen = _resumptionGeneration;
-                                        startWriter = true;
+                                            // Offer/lease/directory expired at KC_B: terminate cleanly rather than burning or leaving open (H5).
+                                            abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
+                                            terminateReason = nowMono >= _offerDeadlineMono
+                                                ? "offer_expired"
+                                                : _revokedSessionIds.Contains(_sessionId!)
+                                                    ? "revoked"
+                                                    : (nowMono >= attempt.LeaseValidation.LeaseDeadlineMonoSeconds ||
+                                                       nowMono >= attempt.LeaseValidation.LocalMaxSessionMonoSeconds)
+                                                        ? "lease_expired"
+                                                        : "directory_invalid";
+                                        }
+                                        else
+                                        {
+                                            // Consume offer and immediately zeroize PRS!
+                                            _offerConsumed = true;
+                                            WipePrsLocked();
+                                            _completedClientNonces.Add(Convert.ToHexStringLower(attempt.ClientNonce));
+                                            attempt.Dispose();
+                                            _inFlightAttempt = null;
 
-                                        AppendAuditBestEffortLocked(
-                                            AuditEventTypes.HandshakeComplete,
-                                            $"rep={attempt.RepCredential.RepId};epoch=0");
+                                            var kcA = epoch0Keys.ComputeKcA(tHash);
+                                            epoch0Keys.ClearKeyConfirmationKeys();
+
+                                            var devSig = deviceKey.SignData(AssistTranscript.BuildDeviceSigInput(tHash));
+                                            serverFinishToSend = AssistHandshakeWire.EncodeServerFinish(kcA, devSig);
+
+                                            _repCredential = attempt.RepCredential;
+                                            _consoleKeySpkiDer = attempt.ConsoleKeySpkiDer;
+                                            _transcriptHash = tHash;
+                                            _activeLease = attempt.InitialLease;
+                                            _leaseDeadlineMono = attempt.LeaseValidation.LeaseDeadlineMonoSeconds;
+                                            _localMaxSessionMono = attempt.LeaseValidation.LocalMaxSessionMonoSeconds;
+                                            _initialMaxSessionExpUnix = attempt.LeaseValidation.InitialMaxSessionExpUnixSeconds;
+                                            _sessionStartExpBaseUnix = attempt.LeaseValidation.SessionStartExpBaseUnixSeconds;
+                                            _currentEpoch = 0;
+                                            _currentEpochKeys = epoch0Keys;
+                                            epoch0Keys = null; // Ownership transferred to _currentEpochKeys (L1).
+                                            _restAead = _currentEpochKeys.CreateChannel(_sessionId!, SupportLeg.Rest, SupportDirection.HostToClient);
+                                            _restPhase = RestWirePhase.AwaitingClientFinishAck;
+                                            _clientReadyDeadlineMono = checked(nowMono + ClientReadyTimeoutSeconds);
+
+                                            _epochIoCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetimeCts!.Token);
+                                            _outboundQueue = Channel.CreateUnbounded<OutboundRestRecord>(new UnboundedChannelOptions
+                                            {
+                                                SingleReader = true,
+                                                SingleWriter = false,
+                                            });
+                                            epochCt = _epochIoCts.Token;
+                                            outboundQueue = _outboundQueue;
+                                            restAead = _restAead;
+                                            writerGen = _resumptionGeneration;
+                                            startWriter = true;
+
+                                            AppendAuditBestEffortLocked(
+                                                AuditEventTypes.HandshakeComplete,
+                                                $"rep={attempt.RepCredential.RepId};epoch=0");
+                                        }
                                     }
                                 }
+                            }
+                            finally
+                            {
+                                epoch0Keys?.Dispose();
                             }
                         }
                     }
@@ -1998,19 +2040,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             shouldReconnect = nowMono < ComputeCombinedResumptionDeadlineLocked() && _currentEpoch < MaxReconnectEpochs;
         }
 
-        // Cancel epoch IO and wait for serialized senders to drain BEFORE disposing AEAD keys (C1).
+        // Cancel epoch IO and wait for serialized senders to drain within a fixed bound BEFORE disposing AEAD keys (C1, H1).
         if (oldEpochCts is not null)
         {
             try { oldEpochCts.Cancel(); } catch { }
         }
-        if (oldWriterTask is not null)
-        {
-            try { await Task.WhenAny(oldWriterTask, Task.Delay(1000)).ConfigureAwait(false); } catch { }
-        }
-        if (oldAdapter is not null)
-        {
-            try { await oldAdapter.CloseAndDrainAsync().ConfigureAwait(false); } catch { }
-        }
+        await DrainRestWriterBoundedAsync(oldWriterTask, oldRest).ConfigureAwait(false);
+        await DrainLiveAdapterBoundedAsync(oldAdapter, oldLive).ConfigureAwait(false);
 
         oldRestAead?.Dispose();
         oldLiveAead?.Dispose();
@@ -2270,26 +2306,35 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                                 pubS,
                                 msg.LeaseEnvelope);
 
-                            var stagedKeys = _currentEpochKeys.DeriveNextResumptionKeysWithX25519(
-                                msg.Epoch,
-                                eS,
-                                msg.ClientEphemeralPub,
-                                rHash);
-
-                            var kcAN = stagedKeys.ComputeResumeKcA(rHash);
-                            _uncommittedR1Retries++;
-                            _consecutiveImmediateDisconnects = 0;
-                            _stagedResumption = new StagedResumption
+                            AssistEpochKeys? stagedKeys = null;
+                            try
                             {
-                                TargetEpoch = msg.Epoch,
-                                Generation = generation,
-                                ResumptionHash = rHash,
-                                Lease = lease,
-                                LeaseValidation = leaseVal,
-                                StagedKeys = stagedKeys,
-                                StageDeadlineMono = Math.Min(checked(nowMono + ResumptionStageTimeoutSeconds), ComputeCombinedResumptionDeadlineLocked()),
-                            };
-                            r2ToSend = AssistHandshakeWire.EncodeResumptionResponse(sNonce, pubS, kcAN);
+                                stagedKeys = _currentEpochKeys.DeriveNextResumptionKeysWithX25519(
+                                    msg.Epoch,
+                                    eS,
+                                    msg.ClientEphemeralPub,
+                                    rHash);
+
+                                var kcAN = stagedKeys.ComputeResumeKcA(rHash);
+                                r2ToSend = AssistHandshakeWire.EncodeResumptionResponse(sNonce, pubS, kcAN);
+                                _uncommittedR1Retries++;
+                                _consecutiveImmediateDisconnects = 0;
+                                _stagedResumption = new StagedResumption
+                                {
+                                    TargetEpoch = msg.Epoch,
+                                    Generation = generation,
+                                    ResumptionHash = rHash,
+                                    Lease = lease,
+                                    LeaseValidation = leaseVal,
+                                    StagedKeys = stagedKeys,
+                                    StageDeadlineMono = Math.Min(checked(nowMono + ResumptionStageTimeoutSeconds), ComputeCombinedResumptionDeadlineLocked()),
+                                };
+                                stagedKeys = null; // Ownership transferred to _stagedResumption (L1).
+                            }
+                            finally
+                            {
+                                stagedKeys?.Dispose();
+                            }
                         }
                         catch (CryptographicException)
                         {
@@ -2499,11 +2544,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             {
                 if (record.IsTerminalEnd)
                 {
-                    // Best-effort terminal session_end serialized on the sole writer (C1).
+                    // Best-effort terminal session_end serialized on the sole writer, bounded and cancellable (C1, M1).
                     if (aead.CanSeal(record.PlaintextUtf8.Length))
                     {
                         var endFrame = aead.Seal(record.PlaintextUtf8);
-                        await conn.SendBinaryAsync(endFrame, CancellationToken.None).ConfigureAwait(false);
+                        using var endSendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        endSendCts.CancelAfter(TerminalSessionEndSendTimeout);
+                        await conn.SendBinaryAsync(endFrame, endSendCts.Token).ConfigureAwait(false);
                     }
                     return;
                 }
@@ -2651,7 +2698,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 liveAead,
                 reason => _ = Task.Run(() => FreezeForResumptionAsync(reason)),
                 validateActiveGate: () => ValidateActiveLiveGate(generation),
-                onTerminate: termReason => _ = Task.Run(() => TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: false)));
+                onTerminate: termReason => _ = Task.Run(() => TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: false)),
+                epochCt: epochCt);
 
             bool attached = false;
             lock (_gate)
@@ -2668,7 +2716,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
             if (!attached)
             {
-                await adapter.CloseAndDrainAsync().ConfigureAwait(false);
+                await DrainLiveAdapterBoundedAsync(adapter, liveConn).ConfigureAwait(false);
                 liveAead?.Dispose();
                 await liveConn.DisposeAsync().ConfigureAwait(false);
                 return;
@@ -2919,10 +2967,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 _nativeApproval.CancelPrompt(pendingApprovalId, reason);
             }
 
-            // Wait for sole outbound writer to drain queued frames including terminal session_end BEFORE cancelling epochCts (C1).
-            if (drainWriterForEnd && writerTask is not null)
+            // Wait for sole outbound writer to drain queued frames including terminal session_end BEFORE cancelling epochCts (C1, M1).
+            if (drainWriterForEnd && writerTask is not null && !writerTask.IsCompleted)
             {
-                try { await Task.WhenAny(writerTask, Task.Delay(1000)).ConfigureAwait(false); } catch { }
+                using var endDrainCts = new CancellationTokenSource(TerminalSessionEndSendTimeout + TimeSpan.FromMilliseconds(100));
+                try { await writerTask.WaitAsync(endDrainCts.Token).ConfigureAwait(false); } catch { }
             }
 
             if (epochCts is not null)
@@ -2934,15 +2983,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 try { lifetimeCts.Cancel(); } catch { }
             }
 
-            // Ensure writer and live adapter have completely stopped using AEAD channels before disposing keys (C1).
-            if (writerTask is not null)
-            {
-                try { await Task.WhenAny(writerTask, Task.Delay(1000)).ConfigureAwait(false); } catch { }
-            }
-            if (liveAdapter is not null)
-            {
-                try { await liveAdapter.CloseAndDrainAsync().ConfigureAwait(false); } catch { }
-            }
+            // Ensure writer and live adapter have stopped or been aborted within a fixed bound before disposing keys (C1, H1, M1).
+            await DrainRestWriterBoundedAsync(writerTask, restConn).ConfigureAwait(false);
+            await DrainLiveAdapterBoundedAsync(liveAdapter, liveConn).ConfigureAwait(false);
 
             restAeadToDispose?.Dispose();
             liveAeadToDispose?.Dispose();
@@ -2954,10 +2997,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             if (restConn is not null)
                 await restConn.DisposeAsync().ConfigureAwait(false);
 
-            // Await deadline watcher exit so no background loop outlives StopAsync/DisposeAsync (L1).
-            if (deadlineTask is not null)
+            // Await deadline watcher exit only when not executing inside RunDeadlineWatcherAsync itself (M1).
+            if (deadlineTask is not null && !s_inDeadlineWatcher.Value && !deadlineTask.IsCompleted)
             {
-                try { await Task.WhenAny(deadlineTask, Task.Delay(1000)).ConfigureAwait(false); } catch { }
+                using var deadlineWaitCts = new CancellationTokenSource(TeardownDrainTimeout);
+                try { await deadlineTask.WaitAsync(deadlineWaitCts.Token).ConfigureAwait(false); } catch { }
             }
 
             // Finalize local audit chain with K_dev-signed terminal session_end checkpoint.
@@ -3171,6 +3215,58 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         _pendingLivenessNonce = null;
         _livenessDeadlineMono = 0;
         _nextLivenessProbeMono = 0;
+    }
+
+    private static async Task DrainRestWriterBoundedAsync(Task? writerTask, ISupportRelayConnection? restConn)
+    {
+        if (writerTask is null || writerTask.IsCompleted)
+            return;
+
+        using var drainCts = new CancellationTokenSource(TeardownDrainTimeout);
+        try
+        {
+            await writerTask.WaitAsync(drainCts.Token).ConfigureAwait(false);
+            return;
+        }
+        catch
+        {
+            // Writer did not finish within bound; abort the underlying connection to unblock any stalled write.
+        }
+
+        restConn?.Abort();
+        if (!writerTask.IsCompleted)
+        {
+            using var postAbortCts = new CancellationTokenSource(PostAbortDrainTimeout);
+            try { await writerTask.WaitAsync(postAbortCts.Token).ConfigureAwait(false); } catch { }
+        }
+    }
+
+    private static async Task DrainLiveAdapterBoundedAsync(SupportLiveWebSocketAdapter? liveAdapter, ISupportRelayConnection? liveConn)
+    {
+        if (liveAdapter is null)
+            return;
+
+        bool drained = false;
+        using (var drainCts = new CancellationTokenSource(TeardownDrainTimeout))
+        {
+            try
+            {
+                await liveAdapter.CloseAndDrainAsync(drainCts.Token).ConfigureAwait(false);
+                drained = true;
+            }
+            catch
+            {
+                // Bound elapsed while rid_live was stalled.
+            }
+        }
+
+        if (!drained)
+        {
+            // Abort the live connection (do not gracefully close) when the drain bound passes (H1).
+            liveConn?.Abort();
+            using var postAbortCts = new CancellationTokenSource(PostAbortDrainTimeout);
+            try { await liveAdapter.CloseAndDrainAsync(postAbortCts.Token).ConfigureAwait(false); } catch { }
+        }
     }
 
     private static async Task SendHandshakeAbortBestEffortAsync(ISupportRelayConnection conn, HandshakeAbortCode code)

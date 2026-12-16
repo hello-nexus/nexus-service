@@ -76,6 +76,16 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
     private readonly Uri _baseUri;
 
     public HttpAssistApiClient(string baseUrl, HttpClient? httpClient = null)
+        : this(baseUrl, httpClient, configureDefaultHandler: null)
+    {
+    }
+
+    internal HttpAssistApiClient(string baseUrl, Action<SocketsHttpHandler>? configureDefaultHandler)
+        : this(baseUrl, httpClient: null, configureDefaultHandler)
+    {
+    }
+
+    private HttpAssistApiClient(string baseUrl, HttpClient? httpClient, Action<SocketsHttpHandler>? configureDefaultHandler)
     {
         if (string.IsNullOrWhiteSpace(baseUrl) ||
             !Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var uri) ||
@@ -97,6 +107,7 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
                 AllowAutoRedirect = false,
                 ConnectTimeout = TimeSpan.FromSeconds(10),
             };
+            configureDefaultHandler?.Invoke(handler);
             _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
             _ownsHttp = true;
         }

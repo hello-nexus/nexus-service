@@ -20,6 +20,7 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
     private readonly Action<string> _onTransportError;
     private readonly Func<(bool Allowed, string? TerminateReason)>? _validateActiveGate;
     private readonly Action<string>? _onTerminate;
+    private readonly CancellationTokenSource _closeCts;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly Channel<byte[]> _inbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
     {
@@ -41,13 +42,17 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
         SupportAeadChannel aead,
         Action<string> onTransportError,
         Func<(bool Allowed, string? TerminateReason)>? validateActiveGate = null,
-        Action<string>? onTerminate = null)
+        Action<string>? onTerminate = null,
+        CancellationToken epochCt = default)
     {
         _relayConn = relayConn ?? throw new ArgumentNullException(nameof(relayConn));
         _aead = aead ?? throw new ArgumentNullException(nameof(aead));
         _onTransportError = onTransportError ?? throw new ArgumentNullException(nameof(onTransportError));
         _validateActiveGate = validateActiveGate;
         _onTerminate = onTerminate;
+        _closeCts = epochCt.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(epochCt)
+            : new CancellationTokenSource();
     }
 
     public override WebSocketCloseStatus? CloseStatus => _closeStatus;
@@ -75,20 +80,20 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
     }
 
     /// <summary>
-    /// Marks the adapter closed and waits for any in-flight SendAsync (Seal + SendBinaryAsync)
-    /// to complete so the caller can safely dispose the underlying SupportAeadChannel.
+    /// Marks the adapter closed, cancels any in-flight SendBinaryAsync, and waits for an in-flight
+    /// SendAsync (Seal + SendBinaryAsync) to complete within <paramref name="cancellationToken"/>.
     /// </summary>
-    public async Task CloseAndDrainAsync()
+    public async Task CloseAndDrainAsync(CancellationToken cancellationToken = default)
     {
         Interlocked.Exchange(ref _disposed, 1);
         _inbox.Writer.TryComplete();
         _state = WebSocketState.Closed;
+        try { _closeCts.Cancel(); } catch { }
 
-        await _sendLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            _fragmentBuffer?.Dispose();
-            _fragmentBuffer = null;
+            ClearFragmentBufferLocked();
         }
         finally
         {
@@ -105,7 +110,12 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
         if (Volatile.Read(ref _disposed) != 0 || _state != WebSocketState.Open)
             throw new WebSocketException(WebSocketError.InvalidState, "Support live socket is not open.");
 
-        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var linkedCts = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closeCts.Token)
+            : null;
+        var effectiveCt = linkedCts?.Token ?? _closeCts.Token;
+
+        await _sendLock.WaitAsync(effectiveCt).ConfigureAwait(false);
         try
         {
             if (Volatile.Read(ref _disposed) != 0 || _state != WebSocketState.Open)
@@ -163,7 +173,7 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
             }
 
             var sealedFrame = _aead.Seal(payloadSpan);
-            await _relayConn.SendBinaryAsync(sealedFrame, cancellationToken).ConfigureAwait(false);
+            await _relayConn.SendBinaryAsync(sealedFrame, effectiveCt).ConfigureAwait(false);
         }
         catch (WebSocketException)
         {
@@ -234,6 +244,7 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
     {
         CompleteInbound(WebSocketCloseStatus.EndpointUnavailable, "aborted");
         _state = WebSocketState.Aborted;
+        try { _closeCts.Cancel(); } catch { }
     }
 
     public override void Dispose()
@@ -242,5 +253,6 @@ public sealed class SupportLiveWebSocketAdapter : WebSocket
             return;
         _inbox.Writer.TryComplete();
         _state = WebSocketState.Closed;
+        try { _closeCts.Cancel(); } catch { }
     }
 }

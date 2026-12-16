@@ -82,6 +82,24 @@ public sealed class SupportAeadChannel : IDisposable
         get { lock (_recvLock) return _bytesReceived; }
     }
 
+    internal void SetSendCountersForTest(ulong sendCounter, ulong bytesSent)
+    {
+        lock (_sendLock)
+        {
+            _sendCounter = sendCounter;
+            _bytesSent = bytesSent;
+        }
+    }
+
+    internal void SetRecvCountersForTest(ulong expectedRecvCounter, ulong bytesReceived)
+    {
+        lock (_recvLock)
+        {
+            _expectedRecvCounter = expectedRecvCounter;
+            _bytesReceived = bytesReceived;
+        }
+    }
+
     /// <summary>
     /// True when the channel has reached the per-key headroom threshold and must trigger rekey.
     /// </summary>
