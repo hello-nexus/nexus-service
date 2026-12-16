@@ -210,6 +210,23 @@ public class BulkPanelConnectionWorkerTests
     }
 
     [Fact]
+    public void BulkPipeLiveness_RepeatedlyBumpedKey_SurvivesEviction()
+    {
+        const string hot = @"\\?\usb#vid_1cbe&pid_a088#hot-key#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+        BulkPipeLiveness.ObserveUsbRemoval(hot);
+        for (int i = 0; i <= BulkPipeLiveness.MaxTrackedKeys * 2; i++)
+        {
+            BulkPipeLiveness.ObserveUsbRemoval($@"\\?\usb#vid_1234&pid_0002#hot-fill-{i}#{{a5dcbf10-6530-11d2-901f-00c04fb951ed}}");
+            if (i % 8 == 0)
+            {
+                BulkPipeLiveness.ObserveUsbRemoval(hot);
+            }
+        }
+        BulkPipeLiveness.ObserveUsbRemoval(hot);
+        Assert.NotEqual(0, BulkPipeLiveness.RemovalEpoch(hot));
+    }
+
+    [Fact]
     public void BulkPipeLiveness_EvictedKeyReAdded_GetsDistinctMonotonicEpoch()
     {
         const string target = @"\\?\usb#vid_1cbe&pid_a088#evict-target#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";

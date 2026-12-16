@@ -18,7 +18,6 @@ internal static class BulkPipeLiveness
 
     private static readonly object EpochLock = new();
     private static readonly Dictionary<string, int> RemovalEpochs = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Queue<string> EpochOrder = new();
     private static int _nextEpoch;
 
     /// <summary>
@@ -50,17 +49,22 @@ internal static class BulkPipeLiveness
         {
             epoch = ++_nextEpoch;
         }
-        if (RemovalEpochs.ContainsKey(key))
+        if (!RemovalEpochs.ContainsKey(key) && RemovalEpochs.Count >= MaxTrackedKeys)
         {
-            RemovalEpochs[key] = epoch;
-            return;
-        }
-        while (RemovalEpochs.Count >= MaxTrackedKeys && EpochOrder.Count > 0)
-        {
-            RemovalEpochs.Remove(EpochOrder.Dequeue());
+            // Epochs only increase, so the minimum is the least recently removed key.
+            var oldest = "";
+            var oldestEpoch = int.MaxValue;
+            foreach (var (k, e) in RemovalEpochs)
+            {
+                if (e < oldestEpoch)
+                {
+                    oldest = k;
+                    oldestEpoch = e;
+                }
+            }
+            RemovalEpochs.Remove(oldest);
         }
         RemovalEpochs[key] = epoch;
-        EpochOrder.Enqueue(key);
     }
 
     /// <summary>
@@ -95,7 +99,7 @@ internal static class BulkPipeLiveness
         return $"{enumerator}\\{hwId}\\{instance}";
     }
 
-    /// <summary>Current removal count for a symbolic link or USB device instance id; comparing against the count at open detects any intervening removal.</summary>
+    /// <summary>Last-removal sequence stamp from a global counter for a symbolic link or USB device instance id (0 = none observed); a change since open means a removal happened.</summary>
     public static int RemovalEpoch(string key)
     {
         if (string.IsNullOrEmpty(key))
