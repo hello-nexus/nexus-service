@@ -202,7 +202,8 @@ public sealed class WingmanService
         {
             return new(WingmanRunKind.NotFound);
         }
-        if (!RerunnableTools.Contains(action.Tool))
+        // A call that failed or was declined is not replayed: its args were never accepted.
+        if (!action.Ok || !RerunnableTools.Contains(action.Tool))
         {
             return new(WingmanRunKind.NotAllowed);
         }

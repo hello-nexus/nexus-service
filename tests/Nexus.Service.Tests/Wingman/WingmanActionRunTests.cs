@@ -37,13 +37,13 @@ public sealed class WingmanActionRunTests : IDisposable
         return (service, tool, store);
     }
 
-    private static string Seed(WingmanService service, string tool, string argsJson)
+    private static string Seed(WingmanService service, string tool, string argsJson, bool ok = true)
     {
         using var doc = JsonDocument.Parse(argsJson);
         var exchange = new WingmanExchange
         {
             Id = Guid.NewGuid().ToString("N"),
-            Actions = { new WingmanAction { Tool = tool, Args = doc.RootElement.Clone(), Ok = true } },
+            Actions = { new WingmanAction { Tool = tool, Args = doc.RootElement.Clone(), Ok = ok } },
         };
         service.Stream.Append(exchange);
         return exchange.Id;
@@ -86,6 +86,18 @@ public sealed class WingmanActionRunTests : IDisposable
     {
         var (service, tool, _) = Build(toolName);
         var id = Seed(service, toolName, "{}");
+
+        var outcome = await service.RunActionAsync(id, 0, CancellationToken.None);
+
+        Assert.Equal(WingmanRunKind.NotAllowed, outcome.Kind);
+        Assert.Empty(tool.SeenArgs);
+    }
+
+    [Fact]
+    public async Task A_stored_action_that_did_not_succeed_is_not_allowed_and_never_runs()
+    {
+        var (service, tool, _) = Build("set_brightness");
+        var id = Seed(service, "set_brightness", "{\"percent\":40}", ok: false);
 
         var outcome = await service.RunActionAsync(id, 0, CancellationToken.None);
 

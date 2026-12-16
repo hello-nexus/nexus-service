@@ -18,7 +18,8 @@ namespace Nexus.Service.Widgets.AppActions;
 /// </summary>
 public static class HomeAssistantActions
 {
-    internal static readonly HashSet<string> Commands = new(StringComparer.Ordinal) { "run", "open", "close", "stop", "lock", "unlock" };
+    /// <summary>The action verbs, in the order messages list them.</summary>
+    internal static readonly IReadOnlyList<string> Commands = new[] { "run", "open", "close", "stop", "lock", "unlock" };
 
     public static void RegisterAll(AppActionRegistry registry)
     {
