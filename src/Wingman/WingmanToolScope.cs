@@ -20,6 +20,7 @@ public static class WingmanToolScope
         // Writes
         "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_app_lighting_preset",
         "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "set_thermal_guard", "nexus_action",
+        "list_nexus_settings", "set_nexus_setting",
         // Widget authoring: advertised only while the active provider supports authoring
         "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget", "render_widget",
     };
@@ -42,7 +43,7 @@ public static class WingmanToolScope
             "HealthPercent is life remaining.",
         ["get_gpu_health"] = "Per-GPU driver, temperature, power, throttle reasons and TDR (driver reset) count over 30 days. NVIDIA only; An empty result means unsupported.",
         ["get_conflicts"] = "Third-party RGB, fan or peripheral apps running that compete with Nexus. Check when lighting or fan changes do not take effect.",
-        ["get_update_status"] = "Nexus and device firmware versions and whether updates are available.",
+        ["get_update_status"] = "Nexus and device firmware versions and whether updates are available. check:true asks the update server again first; it never installs.",
         ["get_incidents"] = "Crash, BSOD, WHEA and GPU TDR incidents over a window in days, repeats collapsed with counts.",
         ["get_temperature_history"] = "Temperature history per component over a window in hours or one 'date': average, peak and dominant foreground app per bucket.",
         ["get_history_summary"] = "Per sensor over a window: min, max (true peak) with maxAt (slot start), average, latest. Window: minutes or from/to (ISO, offset-less = PC local time, or unix). Call first for sensor ids.",
@@ -54,14 +55,14 @@ public static class WingmanToolScope
         ["get_screen_time"] = "Per-app focus time: 'date' (a day), 'date'+'hour', 'from'+'to' (per-day totals), or 'app'+'from'+'to' (one app's days). trackingEnabled false: tracking is off.",
         ["get_scan_findings"] = "Last PC scan: what each installed app, service, task and startup item is, category, gaming impact, safe to remove, memory and CPU cost, flagged first. 'query' finds one app by name.",
         ["get_process_info"] = "File, version, signature and path detail for a process by exact name. Call get_top_apps first for the name.",
-        ["set_thermal_guard"] = "Thermal guard on/off (enabled), CPU limit in C (limitC) or back to automatic (autoLimit). Turning it off needs the user to confirm in the Nexus window. State: get_cooling_state.",
+        ["set_thermal_guard"] = "Thermal guard on/off (enabled), CPU limit in C (limitC) or automatic (autoLimit); endFullSpeed ends full-speed cooling after a trip, acknowledgeTrip dismisses it. Off needs the user to confirm in the Nexus window. State: get_cooling_state.",
         ["end_process"] = "Ends every instance of an app by exact process name (like End task). You can close apps. To free RAM or CPU: get_top_apps, say which to close, then call this; the user approves each call and can decline. Use get_process_info if unsure what an app is.",
         ["apply_cooling_preset"] = "Applies a preset (off, silent, balanced, turbo, max) to every unpinned fan channel. Pinned fans and fans on their own curve are left alone.",
         ["set_global_fan_speed"] = "Scales every curve-driven fan by a percentage (100 normal, 50 half, 0 stopped). Manually set fans are unaffected.",
         ["set_fan_curve"] = "Creates or updates a temperature-to-speed curve and attaches it to fan channels (ids from get_cooling_state). Reusing a 'name' updates that curve.",
         ["calibrate_fans"] = "Starts a background pass that learns each fan's RPM range, for every fan or one channel. Errors if one is running; read get_cooling_state after.",
         ["set_static_color"] = "Fills every synced RGB device with one flat color (e.g. red, #ff8800). For a named animated look use apply_lighting_scenario; for app- or game-specific lighting use create_app_lighting_preset.",
-        ["set_brightness"] = "Sets the master brightness cap for every synced RGB device, in percent. For one device (keyboard, mouse, monitor) use set_device_setting.",
+        ["set_brightness"] = "Sets the master brightness cap for every synced RGB device, in percent, and whether master scales device brightness (masterScalesDevices). For one device (keyboard, mouse, monitor) use set_device_setting.",
         ["list_device_settings"] = "Settings Nexus itself can change on each connected device (keyboard brightness and effect, per-device brightness, monitor brightness): id, field, range or options, current value. Call before set_device_setting. Not held in a vendor app.",
         ["set_device_setting"] = "Sets one device setting by device id and field from list_device_settings, e.g. keyboard brightness 20. Value is a number, true/false or a listed option.",
         ["get_app_palette"] = "Dominant colors of a game's or app's icon (game: gameKey, or process: name from get_top_apps) plus 2 to 3 gradient looks. Use for lighting tied to an app or game; offer the looks as choices, then create_app_lighting_preset.",
@@ -76,7 +77,9 @@ public static class WingmanToolScope
         ["render_widget"] = "Renders a widget at each of its sizes with the real panel renderer and returns one PNG per size plus runtime errors. Call after every create_widget or update_widget and fix what looks wrong.",
         ["delete_widget"] = "Deletes a Wingman widget and removes it from every dashboard. Only on the user's request.",
         ["place_widget"] = "Adds an existing Wingman widget to the user's desktop dashboard at its first free spot, at one of its sizes.",
-        ["nexus_action"] = "Runs one Nexus host action: per-device lighting color and effect, lighting and cooling presets, per-fan speed, audio, media, focus mode, panel and Stream Deck pages. List actions return the ids the write actions take.",
+        ["nexus_action"] = "Runs one Nexus host action: per-device lighting color and effect, lighting sync mode, presets, per-fan speed, audio, media, focus, panel and Stream Deck pages, OBS, Home Assistant, a notification. List actions return the ids write actions take.",
+        ["list_nexus_settings"] = "Settings Wingman can change, with current value, type and range: sound, lighting switches, tracking, app preferences, health notifications, performance overlay, fan names. 'group' narrows it. Call before set_nexus_setting.",
+        ["set_nexus_setting"] = "Changes one setting by key from list_nexus_settings. value: true/false, a whole number in range, or a listed option; target: fan channel id for cooling.fanName. Unlisted keys and out-of-range values are refused.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",
     };
 
