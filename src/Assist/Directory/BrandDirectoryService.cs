@@ -1,0 +1,406 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Nexus.Service.Assist.Envelope;
+using Nexus.Service.Persistence;
+
+namespace Nexus.Service.Assist.Directory;
+
+public interface IBrandDirectoryService
+{
+    ulong PinnedMinVersion { get; }
+    ulong HighWaterVersion { get; }
+
+    BrandDirectoryUpdateResult ApplySignedDirectory(ReadOnlySpan<byte> envelopeBytes, long trustedNowUnixSeconds);
+
+    bool TryGetActiveDirectory(long trustedNowUnixSeconds, out BrandDirectory? directory, out BrandDirectoryFailure failure);
+
+    bool TryGetActiveApiKeySet(long trustedNowUnixSeconds, out PinnedKeySet? apiKeys, out BrandDirectoryFailure failure);
+
+    EnvelopeVerificationResult VerifyApiEnvelope(
+        ReadOnlySpan<byte> envelopeBytes,
+        string expectedDomainSeparator,
+        string requiredPurpose,
+        long trustedNowUnixSeconds);
+
+    bool TryFindActiveBrandForApp(string appId, long trustedNowUnixSeconds, out BrandEntry? brand, out BrandDirectoryFailure failure);
+
+    bool IsAllowedRelayUrl(string? relayUrl, long trustedNowUnixSeconds);
+}
+
+/// <summary>
+/// Manages verification, anti-rollback persistence, freshness/expiry enforcement, and K_api delegation
+/// for the offline-signed Nexus Assist brand directory (Spec Section 6.1).
+/// Fails closed whenever the directory is absent, expired, invalid, rolled back, or kill-switched.
+/// </summary>
+public sealed class BrandDirectoryService : IBrandDirectoryService
+{
+    private readonly object _gate = new();
+    private readonly PinnedKeySet _directoryRootKeys;
+    private readonly IReadOnlyList<PinnedKeyEntry> _bootstrapApiKeys;
+    private readonly string _stateFilePath;
+
+    private ulong _persistedVersion;
+    private byte[]? _persistedPayloadSha256;
+    private BrandDirectory? _current;
+
+    public ulong PinnedMinVersion { get; }
+
+    public ulong HighWaterVersion
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return Math.Max(PinnedMinVersion, _persistedVersion);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Creates a production-default BrandDirectoryService rooted under the protected Nexus data root.
+    /// Defaults to an empty K_dir keyset (fail closed) until offline root keys are provisioned.
+    /// </summary>
+    public BrandDirectoryService(
+        PinnedKeySet? directoryRootKeys = null,
+        ulong pinnedMinVersion = 1,
+        IReadOnlyList<PinnedKeyEntry>? bootstrapApiKeys = null,
+        string? protectedDataRoot = null)
+    {
+        if (pinnedMinVersion == 0)
+            throw new ArgumentOutOfRangeException(nameof(pinnedMinVersion), "pinnedMinVersion must be >= 1.");
+
+        _directoryRootKeys = directoryRootKeys ?? PinnedKeySet.Empty;
+        PinnedMinVersion = pinnedMinVersion;
+        _bootstrapApiKeys = bootstrapApiKeys ?? Array.Empty<PinnedKeyEntry>();
+
+        var root = string.IsNullOrWhiteSpace(protectedDataRoot)
+            ? NexusDataPaths.NexusRoot()
+            : Path.GetFullPath(protectedDataRoot);
+        var assistDir = Path.Combine(root, "assist");
+        _stateFilePath = Path.Combine(assistDir, "brand-directory-state.json");
+
+        LoadPersistedState();
+    }
+
+    public BrandDirectoryUpdateResult ApplySignedDirectory(ReadOnlySpan<byte> envelopeBytes, long trustedNowUnixSeconds)
+    {
+        // Step 1: Verify exact wire bounds, kid lookup in pinned K_dir keyset, and ECDSA signature
+        // BEFORE parsing payload JSON (Spec Section 3.3 Rule 1 & 2).
+        var envResult = SignedEnvelope.Verify(
+            envelopeBytes,
+            AssistDomainSeparators.BrandDirectory,
+            AssistKeyPurposes.BrandDirectory,
+            _directoryRootKeys,
+            trustedNowUnixSeconds);
+
+        if (!envResult.IsValid || envResult.Envelope is not { } verified)
+        {
+            return BrandDirectoryUpdateResult.Fail(
+                BrandDirectoryFailure.InvalidEnvelope,
+                envResult.Error ?? "Brand directory envelope verification failed.");
+        }
+
+        // Step 2: Strict JSON parsing and schema validation (Spec Section 3.3 Rule 3 and Section 6.1).
+        if (!BrandDirectoryParser.TryParse(
+            verified.Payload.Span,
+            verified.PayloadSha256,
+            verified.Kid,
+            out var parsed,
+            out var parseFailure,
+            out var parseError) || parsed is null)
+        {
+            return BrandDirectoryUpdateResult.Fail(parseFailure, parseError ?? "Brand directory schema invalid.");
+        }
+
+        // Step 3: Freshness and expiry rules (Spec Section 6.1).
+        long maxIssuedAt;
+        try
+        {
+            maxIssuedAt = checked(trustedNowUnixSeconds + BrandDirectory.IssuedAtFutureSkewSeconds);
+        }
+        catch (OverflowException)
+        {
+            return BrandDirectoryUpdateResult.Fail(BrandDirectoryFailure.NotYetValid, "Trusted clock overflow.");
+        }
+
+        if (parsed.IssuedAtUnixSeconds > maxIssuedAt)
+        {
+            return BrandDirectoryUpdateResult.Fail(
+                BrandDirectoryFailure.NotYetValid,
+                $"Directory issued_at ({parsed.IssuedAtUnixSeconds}) exceeds trusted_now + {BrandDirectory.IssuedAtFutureSkewSeconds}.");
+        }
+
+        if (parsed.ExpiresAtUnixSeconds <= trustedNowUnixSeconds)
+        {
+            return BrandDirectoryUpdateResult.Fail(
+                BrandDirectoryFailure.Expired,
+                $"Directory expired at {parsed.ExpiresAtUnixSeconds} (trusted_now = {trustedNowUnixSeconds}).");
+        }
+
+        // Step 4: Monotonic floor, anti-rollback, same-version digest check, and atomic persistence.
+        lock (_gate)
+        {
+            if (parsed.Version < PinnedMinVersion)
+            {
+                return BrandDirectoryUpdateResult.Fail(
+                    BrandDirectoryFailure.VersionBelowFloor,
+                    $"Directory version {parsed.Version} is below pinned_min_version {PinnedMinVersion}.");
+            }
+
+            if (parsed.Version < _persistedVersion)
+            {
+                return BrandDirectoryUpdateResult.Fail(
+                    BrandDirectoryFailure.VersionRollback,
+                    $"Directory version {parsed.Version} is below persisted version {_persistedVersion}.");
+            }
+
+            if (parsed.Version == _persistedVersion &&
+                _persistedPayloadSha256 is not null &&
+                !CryptographicOperations.FixedTimeEquals(_persistedPayloadSha256, parsed.PayloadSha256))
+            {
+                return BrandDirectoryUpdateResult.Fail(
+                    BrandDirectoryFailure.SameVersionDigestConflict,
+                    $"Directory version {parsed.Version} has a conflicting payload digest.");
+            }
+
+            if (!TryPersistState(parsed.Version, parsed.PayloadSha256, envelopeBytes, out var persistError))
+            {
+                return BrandDirectoryUpdateResult.Fail(
+                    BrandDirectoryFailure.PersistenceFailed,
+                    persistError ?? "Failed to persist brand directory state.");
+            }
+
+            _persistedVersion = parsed.Version;
+            _persistedPayloadSha256 = parsed.PayloadSha256;
+            _current = parsed;
+            return BrandDirectoryUpdateResult.Ok(parsed);
+        }
+    }
+
+    public bool TryGetActiveDirectory(
+        long trustedNowUnixSeconds,
+        out BrandDirectory? directory,
+        out BrandDirectoryFailure failure)
+    {
+        lock (_gate)
+        {
+            if (_current is null)
+            {
+                directory = null;
+                failure = BrandDirectoryFailure.MissingDirectory;
+                return false;
+            }
+
+            if (_current.Version < Math.Max(PinnedMinVersion, _persistedVersion))
+            {
+                directory = null;
+                failure = BrandDirectoryFailure.VersionRollback;
+                return false;
+            }
+
+            if (_current.IssuedAtUnixSeconds > trustedNowUnixSeconds + BrandDirectory.IssuedAtFutureSkewSeconds)
+            {
+                directory = null;
+                failure = BrandDirectoryFailure.NotYetValid;
+                return false;
+            }
+
+            if (_current.ExpiresAtUnixSeconds <= trustedNowUnixSeconds)
+            {
+                directory = null;
+                failure = BrandDirectoryFailure.Expired;
+                return false;
+            }
+
+            if (_current.GlobalKillSwitch)
+            {
+                directory = null;
+                failure = BrandDirectoryFailure.GlobalKillSwitchActive;
+                return false;
+            }
+
+            directory = _current;
+            failure = BrandDirectoryFailure.None;
+            return true;
+        }
+    }
+
+    public bool TryGetActiveApiKeySet(
+        long trustedNowUnixSeconds,
+        out PinnedKeySet? apiKeys,
+        out BrandDirectoryFailure failure)
+    {
+        if (!TryGetActiveDirectory(trustedNowUnixSeconds, out var dir, out failure) || dir is null)
+        {
+            apiKeys = null;
+            return false;
+        }
+
+        // Merge directory-delegated api_keys with bootstrap pins (directory entries take precedence
+        // if a kid appears in both; revoked_api_kids overrides both).
+        var merged = new Dictionary<string, PinnedKeyEntry>(StringComparer.Ordinal);
+        for (var i = 0; i < _bootstrapApiKeys.Count; i++)
+        {
+            merged[_bootstrapApiKeys[i].Kid] = _bootstrapApiKeys[i];
+        }
+
+        for (var i = 0; i < dir.ApiKeys.Count; i++)
+        {
+            merged[dir.ApiKeys[i].Kid] = dir.ApiKeys[i];
+        }
+
+        apiKeys = new PinnedKeySet(merged.Values, dir.RevokedApiKids);
+        failure = BrandDirectoryFailure.None;
+        return true;
+    }
+
+    public EnvelopeVerificationResult VerifyApiEnvelope(
+        ReadOnlySpan<byte> envelopeBytes,
+        string expectedDomainSeparator,
+        string requiredPurpose,
+        long trustedNowUnixSeconds)
+    {
+        if (!TryGetActiveApiKeySet(trustedNowUnixSeconds, out var apiKeys, out var dirFailure) || apiKeys is null)
+        {
+            return EnvelopeVerificationResult.Fail(
+                EnvelopeVerificationFailure.UnknownKid,
+                $"Cannot verify API envelope: brand directory unavailable ({dirFailure}).");
+        }
+
+        return SignedEnvelope.Verify(
+            envelopeBytes,
+            expectedDomainSeparator,
+            requiredPurpose,
+            apiKeys,
+            trustedNowUnixSeconds);
+    }
+
+    public bool TryFindActiveBrandForApp(
+        string appId,
+        long trustedNowUnixSeconds,
+        out BrandEntry? brand,
+        out BrandDirectoryFailure failure)
+    {
+        brand = null;
+        if (!TryGetActiveDirectory(trustedNowUnixSeconds, out var dir, out failure) || dir is null)
+            return false;
+
+        var candidate = dir.FindBrandByEntryPointAppId(appId);
+        if (candidate is null)
+        {
+            failure = BrandDirectoryFailure.BrandNotFound;
+            return false;
+        }
+
+        if (candidate.Status != BrandStatus.Active)
+        {
+            failure = BrandDirectoryFailure.BrandSuspended;
+            return false;
+        }
+
+        brand = candidate;
+        failure = BrandDirectoryFailure.None;
+        return true;
+    }
+
+    public bool IsAllowedRelayUrl(string? relayUrl, long trustedNowUnixSeconds)
+    {
+        if (!TryGetActiveDirectory(trustedNowUnixSeconds, out var dir, out _) || dir is null)
+            return false;
+
+        return dir.IsAllowedRelayUrl(relayUrl);
+    }
+
+    private void LoadPersistedState()
+    {
+        if (!File.Exists(_stateFilePath))
+            return;
+
+        try
+        {
+            var bytes = File.ReadAllBytes(_stateFilePath);
+            if (!StrictJsonReader.ValidateStructure(bytes, out _))
+                return;
+
+            var reader = new Utf8JsonReader(bytes, StrictJsonReader.StrictOptions);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                return;
+
+            ulong? version = null;
+            string? digestHex = null;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                    break;
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    return;
+
+                var prop = reader.GetString()!;
+                if (!reader.Read())
+                    return;
+
+                switch (prop)
+                {
+                    case "version":
+                        if (StrictJsonReader.TryReadSafeUInt64(ref reader, out var v))
+                            version = v;
+                        break;
+                    case "payload_sha256":
+                        if (reader.TokenType == JsonTokenType.String)
+                            digestHex = reader.GetString();
+                        break;
+                    default:
+                        reader.Skip();
+                        break;
+                }
+            }
+
+            if (version is > 0 && StrictJsonReader.IsLowercaseHex(digestHex, 64))
+            {
+                _persistedVersion = version.Value;
+                _persistedPayloadSha256 = Convert.FromHexString(digestHex!);
+            }
+        }
+        catch
+        {
+            // Fail closed on corrupt persisted state: keep _current = null and require fresh valid directory.
+        }
+    }
+
+    private bool TryPersistState(ulong version, byte[] payloadSha256, ReadOnlySpan<byte> envelopeBytes, out string? error)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_stateFilePath)!;
+            System.IO.Directory.CreateDirectory(dir);
+            NexusDataPaths.CreateRestrictedDirectory(dir);
+
+            using var ms = new MemoryStream(256 + envelopeBytes.Length * 2);
+            using (var writer = new Utf8JsonWriter(ms))
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", version);
+                writer.WriteString("payload_sha256", Convert.ToHexStringLower(payloadSha256));
+                writer.WriteString("envelope_b64", Convert.ToBase64String(envelopeBytes));
+                writer.WriteEndObject();
+            }
+
+            var tmpPath = AtomicJsonFile.TempPathFor(_stateFilePath);
+            NexusDataPaths.CreateRestricted(tmpPath);
+            AtomicJsonFile.Write(_stateFilePath, ms.ToArray(), keepBackup: false, flushToDisk: true);
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Failed to persist brand directory state: {ex.Message}";
+            return false;
+        }
+    }
+}
