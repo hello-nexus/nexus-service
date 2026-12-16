@@ -55,6 +55,7 @@ public sealed class SupportBundleRedactionTests
     {
         "NexusSettings.GlacialLcdPictureHashes",
         "TelemetrySettings.FleetSpecsHash",
+        "TelemetrySettings.FleetOpenRgbHash",
         "CloudAccountRecord.EmailVerified",
         "CloudProfileSyncRecord.LastSyncedHash",
         "CloudProfileSyncRecord.LastPushedSetupHash",
@@ -123,6 +124,7 @@ public sealed class SupportBundleRedactionTests
                 CollectAnonymousData = true,
                 InstallId = "SENTINEL_INSTALL_ID",
                 FleetSpecsHash = "specs-hash-ok",
+                FleetOpenRgbHash = "openrgb-hash-ok",
             },
             AiIntegration = new AiIntegrationSettings
             {
@@ -232,6 +234,7 @@ public sealed class SupportBundleRedactionTests
         Assert.Equal("iPhone", redacted.Auth.PanelPhoneSessions[0].DeviceType);
         Assert.Equal("profile-default", redacted.ProfileAssignments[0].ProfileId);
         Assert.Equal("specs-hash-ok", redacted.Telemetry.FleetSpecsHash);
+        Assert.Equal("openrgb-hash-ok", redacted.Telemetry.FleetOpenRgbHash);
         Assert.Equal(9420, redacted.AiIntegration.Port);
         Assert.Equal("127.0.0.1", redacted.Obs.Host);
         Assert.Equal(4455, redacted.Obs.Port);
