@@ -410,10 +410,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             }
 
             Assert.Equal((true, false), await StatusAsync());
+            Assert.False(devChecker.IsLocallyEligible("com.ibuypower.control", out _));
 
             using (var okResp = await client.PostAsync("/assist/apps/com.ibuypower.control/approve", null))
                 Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
             Assert.Equal((true, true), await StatusAsync());
+            Assert.True(devChecker.IsLocallyEligible("com.ibuypower.control", out _));
             Assert.False(provenance.TryGet("com.ibuypower.control", out _));
 
             using (var otherResp = await client.PostAsync("/assist/apps/com.example.sideload/approve", null))
@@ -422,6 +424,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             using (var revokeResp = await client.DeleteAsync("/assist/apps/com.ibuypower.control/approve"))
                 Assert.Equal(HttpStatusCode.OK, revokeResp.StatusCode);
             Assert.Equal((true, false), await StatusAsync());
+            Assert.False(devChecker.IsLocallyEligible("com.ibuypower.control", out _));
         }
         finally
         {

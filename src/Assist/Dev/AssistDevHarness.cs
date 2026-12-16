@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading;
 using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
@@ -211,19 +212,21 @@ public sealed class DevAppEligibilityChecker : IAppEligibilityChecker
         _devEligibleAppId = string.IsNullOrWhiteSpace(devEligibleAppId) ? null : devEligibleAppId.Trim();
     }
 
-    private volatile bool _devAppApproved;
+    private int _devAppApproved;
+
+    private bool DevAppApproved => Volatile.Read(ref _devAppApproved) == 1;
 
     public bool IsDevApp(string appId) =>
         _devEligibleAppId is not null && string.Equals(appId, _devEligibleAppId, StringComparison.Ordinal);
 
-    /// <summary>In-memory approval for the dev app, which has no Marketplace provenance record to hold it.</summary>
-    public void SetDevAppApproved(bool approved) => _devAppApproved = approved;
+    /// <summary>In-memory approval for the dev app, which has no Marketplace provenance record to hold it. Returns the previous value.</summary>
+    public bool SetDevAppApproved(bool approved) => Interlocked.Exchange(ref _devAppApproved, approved ? 1 : 0) == 1;
 
     public AppEligibilityStatus GetAppEligibilityStatus(string appId, ISmbiosProofChecker smbiosProofChecker)
     {
         var status = _inner.GetAppEligibilityStatus(appId, smbiosProofChecker);
         return IsDevApp(appId)
-            ? status with { MarketplaceVerified = true, Approved = status.DeclaresSupportAssist && _devAppApproved }
+            ? status with { MarketplaceVerified = true, Approved = status.DeclaresSupportAssist && DevAppApproved }
             : status;
     }
 
@@ -232,11 +235,10 @@ public sealed class DevAppEligibilityChecker : IAppEligibilityChecker
 
     public bool IsLocallyEligible(string appId, out string? failureReason)
     {
-        if (!string.IsNullOrEmpty(_devEligibleAppId)
-            && string.Equals(appId, _devEligibleAppId, StringComparison.Ordinal))
+        if (IsDevApp(appId))
         {
-            failureReason = null;
-            return true;
+            failureReason = DevAppApproved ? null : $"App '{appId}' support.assist capability has not been approved by the user.";
+            return failureReason is null;
         }
 
         return _inner.IsLocallyEligible(appId, out failureReason);
@@ -244,9 +246,10 @@ public sealed class DevAppEligibilityChecker : IAppEligibilityChecker
 
     public bool IsAppEligible(string appId, out string? failureReason)
     {
-        if (!string.IsNullOrEmpty(_devEligibleAppId)
-            && string.Equals(appId, _devEligibleAppId, StringComparison.Ordinal))
+        if (IsDevApp(appId))
         {
+            if (!IsLocallyEligible(appId, out failureReason))
+                return false;
             if (!_directoryService.TryFindActiveBrandForApp(appId, _clock.UtcNowUnixSeconds, out var brand, out var dirFailure)
                 || brand is null)
             {

@@ -497,6 +497,13 @@ public static class AssistRoutes
                         AssistRouteJsonContext.Default.AssistActionResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
+                if (!devChecker.GetAppEligibilityStatus(appId, ctx.RequestServices.GetRequiredService<ISmbiosProofChecker>()).DeclaresSupportAssist)
+                {
+                    return Results.Json(
+                        new AssistActionResponse(Ok: false, Error: $"Dev app '{appId}' is not installed or does not declare support.assist."),
+                        AssistRouteJsonContext.Default.AssistActionResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
                 devChecker.SetDevAppApproved(true);
                 return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
             }
@@ -546,8 +553,12 @@ public static class AssistRoutes
 
 #if DEV_TOOLS
             if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
-                && devChecker.IsDevApp(appId))
-                devChecker.SetDevAppApproved(false);
+                && devChecker.IsDevApp(appId)
+                && devChecker.SetDevAppApproved(false))
+            {
+                // Mirrors the provenance CapabilityRevokedOrRemoved event, which the dev app never raises.
+                ctx.RequestServices.GetRequiredService<AssistSessionCoordinator>().NotifyAppCapabilityRevokedOrRemoved(appId, removed: false);
+            }
 #endif
             _ = provenance.SetSupportAssistApproved(appId, approved: false);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
