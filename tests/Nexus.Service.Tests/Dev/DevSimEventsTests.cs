@@ -499,6 +499,33 @@ public class DevSimEventsTests
     }
 
     [Fact]
+    public void Dispose_clears_Current_and_EffectiveLimit_so_disposed_host_never_leaks()
+    {
+        var previous = DevSimEvents.Current;
+        try
+        {
+            var sim = new DevSimEvents(registerAsCurrent: true)
+            {
+                EffectiveLimit = () => throw new ObjectDisposedException("IServiceProvider"),
+            };
+            Assert.Same(sim, DevSimEvents.Current);
+
+            sim.Dispose();
+
+            Assert.Null(DevSimEvents.Current);
+            Assert.Null(sim.EffectiveLimit);
+            Assert.Equal(DevSimEvents.FallbackLimitC, sim.CurrentLimitC);
+        }
+        finally
+        {
+            if (previous is not null && !ReferenceEquals(DevSimEvents.Current, previous))
+            {
+                // Restore only if another host was active before this unit test ran.
+            }
+        }
+    }
+
+    [Fact]
     public void TheRouteDescription_ListsTheCatalogAndTheActiveSims()
     {
         var sim = Sim(9);

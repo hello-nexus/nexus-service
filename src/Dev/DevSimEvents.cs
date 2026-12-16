@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Nexus.Service.Conflicts;
 using Nexus.Service.Cooling;
 using Nexus.Service.Diagnostics;
@@ -21,7 +22,7 @@ public sealed record DevSimCatalogEntry(string Id, string Category, string Label
 /// read paths. It never writes a fan or a curve, never mutates settings, and holds its state in memory
 /// only (cleared on restart).
 /// </summary>
-public sealed class DevSimEvents
+public sealed class DevSimEvents : IDisposable
 {
     public const string GuardLimitTrip = "guard.limitTrip";
     public const string GuardCoolingLossTrip = "guard.coolingLossTrip";
@@ -76,7 +77,8 @@ public sealed class DevSimEvents
     private static readonly HashSet<string> Ids = Catalog.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
 
     // The singleton instance the read-path overlays consult; null in tests that build their own.
-    public static DevSimEvents? Current { get; private set; }
+    private static DevSimEvents? _current;
+    public static DevSimEvents? Current => Volatile.Read(ref _current);
 
     /// <summary>Supplies the real effective CPU limit (null when the guard reports none), so every simulated trip uses it.</summary>
     public Func<double?>? EffectiveLimit { get; set; }
@@ -95,8 +97,14 @@ public sealed class DevSimEvents
         _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         if (registerAsCurrent)
         {
-            Current = this;
+            Volatile.Write(ref _current, this);
         }
+    }
+
+    public void Dispose()
+    {
+        EffectiveLimit = null;
+        Interlocked.CompareExchange(ref _current, null, this);
     }
 
     public static bool IsKnown(string id) => Ids.Contains(id);
