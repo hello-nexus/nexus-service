@@ -2468,7 +2468,7 @@ public sealed class RgbBridge : IDisposable
 
             if (_msiMysticLight is not null)
             {
-                await _msiMysticLight.OnBridgeDevicesUpdatedAsync(devices).ConfigureAwait(false);
+                await _msiMysticLight.OnBridgeDevicesUpdatedAsync(devices, connectionGen).ConfigureAwait(false);
             }
 
             // Apply direct mode to any device we haven't seen yet. A fully
@@ -2500,6 +2500,10 @@ public sealed class RgbBridge : IDisposable
 
                 try
                 {
+                    if (_msiMysticLight is not null && Nexus.Service.Lighting.MsiMysticLightLightingModes.IsMsi761Device(dev))
+                    {
+                        _msiMysticLight.NoteDirectModeWritten();
+                    }
                     await _controller.SetDirectModeAsync(dev).ConfigureAwait(false);
                     lock (_lock)
                     {

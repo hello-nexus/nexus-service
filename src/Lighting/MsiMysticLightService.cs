@@ -18,7 +18,8 @@ namespace Nexus.Service.Lighting;
 /// Owns built-in hardware effect control for MSI 761-byte Mystic Light motherboards
 /// (0DB0:0076, HID usage 0xFF00:0x01, OpenRGB detector "MSI Mystic Light X870").
 /// Applies changes immediately via OpenRGB UpdateMode (RAM, byte 289 = 0x00) and
-/// debounces one SaveMode (flash, byte 289 = 0x01) after the last change settles.
+/// debounces one SaveMode (flash, byte 289 = 0x01) after the last change settles,
+/// flushing any pending save within the budget on graceful exit.
 /// </summary>
 public sealed class MsiMysticLightService : IDisposable
 {
@@ -40,6 +41,8 @@ public sealed class MsiMysticLightService : IDisposable
     private string? _saveInFlightSig;
     private bool _pendingApply;
     private bool _pendingFlashSave;
+    private bool _hasWrittenModeToBoard;
+    private (int ConnectionGen, int Address, string Signature)? _failedReconcileKey;
     private bool? _desiredControlState;
     private bool _controlWorkerRunning;
     private bool _disposed;
@@ -74,6 +77,34 @@ public sealed class MsiMysticLightService : IDisposable
 
         _gate?.Changed += OnControlGateChanged;
         _bridge?.AttachMsiMysticLight(this);
+    }
+
+    /// <summary>
+    /// Marks that Nexus has written Direct mode to the MSI 761 board since startup,
+    /// preventing any subsequent mode readback from being captured as a pre-Nexus baseline.
+    /// </summary>
+    internal void NoteDirectModeWritten()
+    {
+        lock (_lock)
+        {
+            _hasWrittenModeToBoard = true;
+        }
+    }
+
+    private void MarkModeWritten()
+    {
+        lock (_lock)
+        {
+            _hasWrittenModeToBoard = true;
+        }
+    }
+
+    private bool HasWrittenModeToBoard()
+    {
+        lock (_lock)
+        {
+            return _hasWrittenModeToBoard;
+        }
     }
 
     private IReadOnlyList<RgbDevice> GetLiveDevices() =>
@@ -260,6 +291,10 @@ public sealed class MsiMysticLightService : IDisposable
                 }
             });
 
+            lock (_lock)
+            {
+                _failedReconcileKey = null;
+            }
             var currentSettings = _store.Load();
             if (!wasNexusControl && currentSettings.Devices.MsiMysticLightLighting.Effect is not null)
             {
@@ -349,6 +384,10 @@ public sealed class MsiMysticLightService : IDisposable
         try
         {
             CancelPendingFlashSave();
+            lock (_lock)
+            {
+                _failedReconcileKey = null;
+            }
             var live = FindLiveBoard();
 
             if (enabled)
@@ -456,15 +495,21 @@ public sealed class MsiMysticLightService : IDisposable
                     _pendingFlashSave = false;
                 }
                 var before = _store.Load();
-                if (before.Devices.MsiMysticLightLighting.HardwareModeActive
-                    || !OpenRgbGamepadDefaults.IsAllowed(before, OpenRgbGamepadDefaults.Msi761Detector)
-                    || (live is not null && AnyBoardCardUncontrolled(live, before)))
+                if (before.Devices.MsiMysticLightLighting.HardwareModeActive)
                 {
                     _store.Update(s =>
                     {
                         s.Devices.MsiMysticLightLighting.HardwareModeActive = false;
                         OpenRgbGamepadDefaults.AllowDetector(s, OpenRgbGamepadDefaults.Msi761Detector);
                         ClearBoardUncontrolledAndExclusions(s, live);
+                    });
+                }
+                else if (!OpenRgbGamepadDefaults.IsAllowed(before, OpenRgbGamepadDefaults.Msi761Detector))
+                {
+                    _store.Update(s =>
+                    {
+                        OpenRgbGamepadDefaults.AllowDetector(s, OpenRgbGamepadDefaults.Msi761Detector);
+                        RemoveMsi761DetectorExclusions(s);
                     });
                 }
                 return;
@@ -543,10 +588,11 @@ public sealed class MsiMysticLightService : IDisposable
 
     /// <summary>
     /// Invoked by RgbBridge after a device-list refresh. Captures the board's first non-Direct
-    /// pre-Nexus baseline, keeps the board's cards uncontrolled while in hardware mode, and
-    /// flushes any pending or unsaved built-in effect. Never writes on a settled reconnect.
+    /// pre-Nexus baseline (only before Nexus has written any mode to the board), keeps the board's
+    /// cards uncontrolled while in hardware mode, and flushes any pending or unsaved built-in effect.
+    /// Never writes on a settled reconnect.
     /// </summary>
-    public async Task OnBridgeDevicesUpdatedAsync(IReadOnlyList<RgbDevice> devices, CancellationToken ct = default)
+    public async Task OnBridgeDevicesUpdatedAsync(IReadOnlyList<RgbDevice> devices, int connectionGen = 0, CancellationToken ct = default)
     {
         await _opLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -556,7 +602,7 @@ public sealed class MsiMysticLightService : IDisposable
                 return;
 
             var settings = _store.Load();
-            if (settings.Devices.MsiMysticLightLighting.PreNexusBaseline is null)
+            if (settings.Devices.MsiMysticLightLighting.PreNexusBaseline is null && !HasWrittenModeToBoard())
             {
                 var baseline = MsiMysticLightLightingModes.TryCapturePreNexusBaseline(live);
                 if (baseline is not null)
@@ -580,6 +626,7 @@ public sealed class MsiMysticLightService : IDisposable
             bool apply;
             bool flashSave;
             bool savePendingOrInFlight;
+            bool reconcileAlreadyFailed;
             lock (_lock)
             {
                 apply = _pendingApply;
@@ -588,6 +635,9 @@ public sealed class MsiMysticLightService : IDisposable
                 _pendingFlashSave = false;
                 savePendingOrInFlight = _savePending
                     || (sig is not null && string.Equals(_saveInFlightSig, sig, StringComparison.Ordinal));
+                reconcileAlreadyFailed = sig is not null
+                    && _failedReconcileKey.HasValue
+                    && _failedReconcileKey.Value == (connectionGen, live.Address, sig);
             }
 
             var needsReconcile = sig is not null
@@ -600,12 +650,23 @@ public sealed class MsiMysticLightService : IDisposable
                 {
                     await ApplyLiveModeAndScheduleSaveAsync(live, ls, scheduleFlashSave: flashSave || needsReconcile, ct).ConfigureAwait(false);
                 }
-                else if (sig is not null)
+                else if (sig is not null && !reconcileAlreadyFailed)
                 {
                     var patched = MsiMysticLightLightingModes.BuildPatchedMode(live, ls);
-                    if (patched is not null && await _controller.UpdateModeAsync(live.Address, patched, ct).ConfigureAwait(false))
+                    if (patched is not null)
                     {
-                        await CommitFlashSaveLockedAsync(live, ls, sig, ct).ConfigureAwait(false);
+                        MarkModeWritten();
+                        var updated = await _controller.UpdateModeAsync(live.Address, patched, ct).ConfigureAwait(false);
+                        var saved = updated && await CommitFlashSaveLockedAsync(live, ls, sig, ct).ConfigureAwait(false);
+                        if (saved)
+                        {
+                            lock (_lock) { _failedReconcileKey = null; }
+                        }
+                        else
+                        {
+                            lock (_lock) { _failedReconcileKey = (connectionGen, live.Address, sig); }
+                            ServiceLog.Warn($"[msi-mystic-light] connect-time reconcile failed for effect '{ls.Effect}' (conn={connectionGen}, addr={live.Address}); will retry on next connection");
+                        }
                     }
                 }
             }
@@ -625,6 +686,7 @@ public sealed class MsiMysticLightService : IDisposable
         if (patched is null)
             return;
 
+        MarkModeWritten();
         var ok = await _controller.UpdateModeAsync(device.Address, patched, ct).ConfigureAwait(false);
         if (!ok)
         {
@@ -642,6 +704,7 @@ public sealed class MsiMysticLightService : IDisposable
         if (patched is null)
             return;
 
+        MarkModeWritten();
         var ok = await _controller.UpdateModeAsync(device.Address, patched, ct).ConfigureAwait(false);
         if (!ok)
         {
@@ -767,6 +830,7 @@ public sealed class MsiMysticLightService : IDisposable
 
         lock (_lock)
         {
+            _hasWrittenModeToBoard = true;
             _saveInFlightSig = sig;
         }
         try
@@ -858,16 +922,6 @@ public sealed class MsiMysticLightService : IDisposable
             ids.Add(device.StableId);
         }
         return ids;
-    }
-
-    private static bool AnyBoardCardUncontrolled(RgbDevice device, NexusSettings settings)
-    {
-        foreach (var id in CollectCardIds(device, settings))
-        {
-            if (settings.Devices.UncontrolledLightingDevices.Contains(id))
-                return true;
-        }
-        return false;
     }
 
     private static bool CardBelongsToDevice(string cardId, RgbDevice device, NexusSettings settings)

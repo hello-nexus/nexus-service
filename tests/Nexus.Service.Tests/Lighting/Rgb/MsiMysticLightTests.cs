@@ -202,6 +202,7 @@ public class MsiMysticLightTests
         public List<(int Address, RgbMode Mode)> Saves { get; } = new();
         public List<RgbDevice> DirectModeCalls { get; } = new();
         public List<string> CallLog { get; } = new();
+        public Func<int, RgbMode, CancellationToken, Task<bool>>? OnUpdateMode { get; set; }
         public Func<int, RgbMode, CancellationToken, Task<bool>>? OnSaveMode { get; set; }
 
         public event Action? DeviceListChanged { add { } remove { } }
@@ -230,11 +231,18 @@ public class MsiMysticLightTests
             lock (CallLog) { CallLog.Add($"direct:{device.Address}"); }
             return Task.CompletedTask;
         }
-        public Task<bool> UpdateModeAsync(int address, RgbMode mode, CancellationToken ct = default)
+        public async Task<bool> UpdateModeAsync(int address, RgbMode mode, CancellationToken ct = default)
         {
+            if (OnUpdateMode is not null)
+            {
+                var ok = await OnUpdateMode(address, mode, ct).ConfigureAwait(false);
+                lock (Updates) { Updates.Add((address, mode)); }
+                lock (CallLog) { CallLog.Add($"update:{mode.Name}"); }
+                return ok;
+            }
             lock (Updates) { Updates.Add((address, mode)); }
             lock (CallLog) { CallLog.Add($"update:{mode.Name}"); }
-            return Task.FromResult(true);
+            return true;
         }
         public async Task<bool> SaveModeAsync(int address, RgbMode mode, CancellationToken ct = default)
         {
@@ -671,12 +679,177 @@ public class MsiMysticLightTests
     }
 
     [Fact]
-    public async Task ControlGate_rapid_off_then_on_is_serialized_and_latest_state_wins()
+    public async Task Lighting_page_re_enabling_one_card_during_nexus_control_preserves_other_uncontrolled_cards()
     {
         var settings = new NexusSettings();
         settings.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
         var store = new FakeConfigStore(settings);
         var controller = new RecordingRgbController();
+        var board = MakeMsi761Device(address: 6);
+        var detectorMap = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector };
+
+        using var service = new MsiMysticLightService(store, controller)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = detectorMap,
+        };
+
+        var cardIds = MsiMysticLightService.CollectCardIds(board, settings);
+        Assert.True(cardIds.Count >= 3);
+
+        // User is in normal Nexus Control (HardwareModeActive = false) and turned off cards 0 and 1.
+        settings.Devices.UncontrolledLightingDevices.Add(cardIds[0]);
+        settings.Devices.UncontrolledLightingDevices.Add(cardIds[1]);
+
+        // Re-enabling card 0 must not wipe the user's choice to keep card 1 uncontrolled.
+        await service.OnLightingCardControlledChangedAsync(cardIds[0], controlled: true);
+        Assert.False(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
+        Assert.Contains(cardIds[1], settings.Devices.UncontrolledLightingDevices);
+    }
+
+    [Fact]
+    public async Task Baseline_capture_skips_unexposed_mode_minus_one_and_direct_at_upgrade()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+        var store = new FakeConfigStore(settings);
+        var controller = new RecordingRgbController();
+        var unexposedBoard = MakeMsi761Device(address: 2, activeMode: -1);
+        var directBoard = MakeMsi761Device(address: 2, activeMode: 0);
+        var detectorMap = new Dictionary<string, string> { [unexposedBoard.Name] = OpenRgbGamepadDefaults.Msi761Detector };
+
+        using var service = new MsiMysticLightService(store, controller)
+        {
+            DevicesProvider = () => new[] { directBoard },
+            DetectorMapOverride = detectorMap,
+        };
+
+        await service.OnBridgeDevicesUpdatedAsync(new[] { unexposedBoard });
+        Assert.Null(settings.Devices.MsiMysticLightLighting.PreNexusBaseline);
+
+        await service.OnBridgeDevicesUpdatedAsync(new[] { directBoard });
+        Assert.Null(settings.Devices.MsiMysticLightLighting.PreNexusBaseline);
+
+        // With no baseline captured and no user effect, leaving Direct falls back to Wave.
+        await service.SetNexusControlAsync(false);
+        Assert.Single(controller.Updates);
+        Assert.Equal("Wave", controller.Updates[0].Mode.Name);
+    }
+
+    [Fact]
+    public async Task Baseline_capture_skips_after_service_writes_update_mode_or_direct_mode()
+    {
+        var detectorMap = new Dictionary<string, string> { ["MSI PRO B850-VC EVO WIFI6E (MS-7E56)"] = OpenRgbGamepadDefaults.Msi761Detector };
+
+        // Case A: service already wrote UpdateMode via ApplyUpdateAsync.
+        {
+            var settings = new NexusSettings();
+            var store = new FakeConfigStore(settings);
+            var controller = new RecordingRgbController();
+            var steadyBoard = MakeMsi761Device(address: 3, activeMode: 3, activeBrightness: 2, steadyColors: new[] { new RgbColor(0xAA, 0xBB, 0xCC) });
+            var clock = new FakeDelayController();
+
+            using var service = new MsiMysticLightService(store, controller, delayAsync: clock.DelayAsync)
+            {
+                DevicesProvider = () => new[] { steadyBoard },
+                DetectorMapOverride = detectorMap,
+            };
+
+            await service.ApplyUpdateAsync(new MsiMysticLightLightingRequest { Effect = "flame", Colors = new[] { "#FF0000", "#FF6400" } });
+            await service.OnBridgeDevicesUpdatedAsync(new[] { steadyBoard });
+            Assert.Null(settings.Devices.MsiMysticLightLighting.PreNexusBaseline);
+        }
+
+        // Case B: RgbBridge already wrote SetDirectMode to the board before a non-Direct mode is seen.
+        {
+            var settings = new NexusSettings();
+            settings.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+            var store = new FakeConfigStore(settings);
+            var controller = new RecordingRgbController();
+            var steadyBoard = MakeMsi761Device(address: 3, activeMode: 3, activeBrightness: 4);
+
+            using var service = new MsiMysticLightService(store, controller)
+            {
+                DevicesProvider = () => new[] { steadyBoard },
+                DetectorMapOverride = detectorMap,
+            };
+
+            service.NoteDirectModeWritten();
+            await service.OnBridgeDevicesUpdatedAsync(new[] { steadyBoard });
+            Assert.Null(settings.Devices.MsiMysticLightLighting.PreNexusBaseline);
+        }
+    }
+
+    [Fact]
+    public async Task Connect_time_reconcile_retries_only_once_per_connection_or_controller_address()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.MsiMysticLightLighting.Effect = "lightning";
+        settings.Devices.MsiMysticLightLighting.Colors = new List<string> { "#00FFAA" };
+        settings.Devices.MsiMysticLightLighting.HardwareModeActive = true;
+        settings.Devices.MsiMysticLightLighting.LastSavedSignature = "steady|0|5|0|0|#FF0000";
+
+        var store = new FakeConfigStore(settings);
+        var controller = new RecordingRgbController
+        {
+            OnSaveMode = (_, _, _) => Task.FromResult(false),
+        };
+        var boardAddr5 = MakeMsi761Device(address: 5);
+        var boardAddr8 = MakeMsi761Device(address: 8);
+        var detectorMap = new Dictionary<string, string> { [boardAddr5.Name] = OpenRgbGamepadDefaults.Msi761Detector };
+
+        using var service = new MsiMysticLightService(store, controller)
+        {
+            DevicesProvider = () => new[] { boardAddr5 },
+            DetectorMapOverride = detectorMap,
+        };
+
+        // First refresh on connectionGen=1 attempts reconcile once and fails.
+        await service.OnBridgeDevicesUpdatedAsync(new[] { boardAddr5 }, connectionGen: 1);
+        Assert.Single(controller.Updates);
+        Assert.Single(controller.Saves);
+
+        // Subsequent refreshes on the same connectionGen + address must NOT retry.
+        await service.OnBridgeDevicesUpdatedAsync(new[] { boardAddr5 }, connectionGen: 1);
+        await service.OnBridgeDevicesUpdatedAsync(new[] { boardAddr5 }, connectionGen: 1);
+        Assert.Single(controller.Updates);
+        Assert.Single(controller.Saves);
+
+        // Daemon restart (connectionGen=2) retries once.
+        await service.OnBridgeDevicesUpdatedAsync(new[] { boardAddr5 }, connectionGen: 2);
+        await service.OnBridgeDevicesUpdatedAsync(new[] { boardAddr5 }, connectionGen: 2);
+        Assert.Equal(2, controller.Updates.Count);
+        Assert.Equal(2, controller.Saves.Count);
+
+        // New controller address on the same connection retries once.
+        await service.OnBridgeDevicesUpdatedAsync(new[] { boardAddr8 }, connectionGen: 2);
+        await service.OnBridgeDevicesUpdatedAsync(new[] { boardAddr8 }, connectionGen: 2);
+        Assert.Equal(3, controller.Updates.Count);
+        Assert.Equal(3, controller.Saves.Count);
+    }
+
+    [Fact]
+    public async Task ControlGate_rapid_off_then_on_is_serialized_and_latest_state_wins()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+        var store = new FakeConfigStore(settings);
+        var events = new List<string>();
+        var firstOffEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstOff = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var onApplied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var controller = new RecordingRgbController
+        {
+            OnUpdateMode = async (_, _, _) =>
+            {
+                lock (events) { events.Add("off-update-start"); }
+                firstOffEntered.TrySetResult(true);
+                await releaseFirstOff.Task.ConfigureAwait(false);
+                lock (events) { events.Add("off-update-end"); }
+                return true;
+            },
+        };
         var board = MakeMsi761Device(address: 3);
         var gate = new DeviceControlGate(store);
         var detectorMap = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector };
@@ -687,15 +860,32 @@ public class MsiMysticLightTests
             DetectorMapOverride = detectorMap,
         };
 
-        gate.SetEnabled(MsiMysticLightHandler.HandlerId, false);
-        gate.SetEnabled(MsiMysticLightHandler.HandlerId, true);
-
-        // Wait for the serialized queue to settle.
-        var deadline = DateTime.UtcNow.AddSeconds(2);
-        while (!service.IsNexusControlActive() && DateTime.UtcNow < deadline)
+        store.OnChanged += () =>
         {
-            await Task.Delay(5);
-        }
+            if (firstOffEntered.Task.IsCompleted
+                && !settings.Devices.MsiMysticLightLighting.HardwareModeActive
+                && settings.Devices.UncontrolledLightingDevices.Count == 0)
+            {
+                lock (events) { events.Add("on-store-applied"); }
+                onApplied.TrySetResult(true);
+            }
+        };
+
+        // Trigger OFF first and hold its UpdateModeAsync write in flight.
+        gate.SetEnabled(MsiMysticLightHandler.HandlerId, false);
+        Assert.True(await firstOffEntered.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        // Trigger ON while OFF is still in flight; ON must not start until OFF finishes.
+        gate.SetEnabled(MsiMysticLightHandler.HandlerId, true);
+        await Task.Delay(25);
+        Assert.False(onApplied.Task.IsCompleted);
+        Assert.False(service.IsNexusControlActive());
+
+        // Release OFF and verify strict serialization order and final ON state.
+        releaseFirstOff.TrySetResult(true);
+        Assert.True(await onApplied.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(new[] { "off-update-start", "off-update-end", "on-store-applied" }, events);
         Assert.True(service.IsNexusControlActive());
         Assert.False(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
     }
