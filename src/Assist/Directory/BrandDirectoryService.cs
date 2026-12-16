@@ -90,7 +90,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
 
         _directoryRootKeys = directoryRootKeys ?? PinnedKeySet.Empty;
         PinnedMinVersion = pinnedMinVersion;
-        _bootstrapApiKeys = bootstrapApiKeys ?? Array.Empty<PinnedKeyEntry>();
+        _bootstrapApiKeys = ValidateBootstrapApiKeys(bootstrapApiKeys);
         _log = log ?? (msg => Console.Error.WriteLine(msg));
 
         var root = string.IsNullOrWhiteSpace(protectedDataRoot)
@@ -355,6 +355,36 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
             return false;
 
         return dir.IsAllowedRelayUrl(relayUrl);
+    }
+
+    private static IReadOnlyList<PinnedKeyEntry> ValidateBootstrapApiKeys(IReadOnlyList<PinnedKeyEntry>? bootstrapApiKeys)
+    {
+        if (bootstrapApiKeys is null || bootstrapApiKeys.Count == 0)
+            return Array.Empty<PinnedKeyEntry>();
+
+        var seenKids = new HashSet<string>(StringComparer.Ordinal);
+        var copy = new PinnedKeyEntry[bootstrapApiKeys.Count];
+        for (var i = 0; i < bootstrapApiKeys.Count; i++)
+        {
+            var entry = bootstrapApiKeys[i]
+                ?? throw new ArgumentException("bootstrapApiKeys must not contain null entries.", nameof(bootstrapApiKeys));
+            if (!seenKids.Add(entry.Kid))
+                throw new ArgumentException($"Duplicate bootstrap API key kid '{entry.Kid}'.", nameof(bootstrapApiKeys));
+
+            foreach (var purpose in entry.Purposes)
+            {
+                if (!AssistKeyPurposes.IsValidApiKeyPurpose(purpose))
+                {
+                    throw new ArgumentException(
+                        $"Unsupported bootstrap API key purpose '{purpose}' for kid '{entry.Kid}'.",
+                        nameof(bootstrapApiKeys));
+                }
+            }
+
+            copy[i] = entry;
+        }
+
+        return copy;
     }
 
     private void LoadPersistedState()

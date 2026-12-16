@@ -77,8 +77,11 @@ internal static class NexusDataPaths
         {
             if (failClosed && Platform.WindowsDirectorySecurity.IsReparsePoint(path))
                 throw new IOException($"Refusing to restrict reparse point file: {path}");
-            if (!Platform.WindowsDirectorySecurity.IsLocalSystem()
-                && !Platform.ProcessElevation.GetCurrent().IsElevated)
+            if (!CanApplyWindowsAclOrThrow(
+                path,
+                failClosed,
+                Platform.WindowsDirectorySecurity.IsLocalSystem()
+                    || Platform.ProcessElevation.GetCurrent().IsElevated))
             {
                 return;
             }
@@ -125,8 +128,11 @@ internal static class NexusDataPaths
         {
             if (failClosed && Platform.WindowsDirectorySecurity.IsReparsePoint(path))
                 throw new IOException($"Refusing to restrict reparse point directory: {path}");
-            if (!Platform.WindowsDirectorySecurity.IsLocalSystem()
-                && !Platform.ProcessElevation.GetCurrent().IsElevated)
+            if (!CanApplyWindowsAclOrThrow(
+                path,
+                failClosed,
+                Platform.WindowsDirectorySecurity.IsLocalSystem()
+                    || Platform.ProcessElevation.GetCurrent().IsElevated))
             {
                 return;
             }
@@ -156,6 +162,20 @@ internal static class NexusDataPaths
             if (failClosed)
                 throw;
         }
+    }
+
+    internal static bool CanApplyWindowsAclOrThrow(string path, bool failClosed, bool isLocalSystemOrElevated)
+    {
+        if (isLocalSystemOrElevated)
+            return true;
+
+        if (failClosed)
+        {
+            throw new UnauthorizedAccessException(
+                $"Refusing to skip restricted Windows ACL on '{path}' without LocalSystem or elevated privileges.");
+        }
+
+        return false;
     }
 
     /// <summary>Shared database directory every history store's files live

@@ -388,8 +388,37 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         lock (_gate)
         {
             var path = SessionFilePath(localSessionId);
-            if (!TryLoadReceiptUnlocked(path, out var receipt, out _) || receipt is null)
+            if (!File.Exists(path))
                 throw new FileNotFoundException($"Audit session '{localSessionId}' not found.");
+
+            if (!TryLoadReceiptUnlocked(path, out var receipt, out var parseError) || receipt is null)
+            {
+                RecordCompromisedFile(path, $"Audit session '{localSessionId}' failed JSON parsing during export: {parseError}");
+                throw new InvalidOperationException($"Audit session '{localSessionId}' is corrupt and cannot be exported: {parseError}");
+            }
+
+            var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+            if (!CryptographicOperations.FixedTimeEquals(receipt.DeviceKeySpkiDer, deviceKey.PublicKeySpkiDer.Span))
+            {
+                RecordCompromisedFile(path, $"Audit session '{localSessionId}' device key SPKI does not match active device identity key during export.");
+                throw new InvalidOperationException($"Audit session '{localSessionId}' device key mismatch; refusing to export.");
+            }
+
+            var verify = AuditChainVerifier.VerifyChain(
+                receipt.Entries,
+                receipt.Checkpoints,
+                deviceKey.PublicKeySpkiDer.Span,
+                requireFinalCheckpoint: receipt.IsClosed,
+                requireTerminalEvent: receipt.IsClosed);
+            if (!verify.IsValid)
+            {
+                RecordCompromisedFile(
+                    path,
+                    $"Audit session '{localSessionId}' failed integrity verification during export: {verify.Failure} ({verify.Error}).");
+                throw new InvalidOperationException(
+                    $"Audit session '{localSessionId}' integrity check failed ({verify.Failure}); refusing to export.");
+            }
+
             return AuditChainVerifier.SerializeReceiptJson(receipt);
         }
     }

@@ -95,6 +95,12 @@ public static class StrictJsonReader
                             return false;
                         }
                         break;
+
+                    case JsonTokenType.String:
+                        // Force string unescaping so unpaired UTF-16 surrogate escapes (\uD800..\uDFFF)
+                        // are rejected up front rather than throwing in downstream parsers.
+                        _ = reader.GetString();
+                        break;
                 }
             }
 
@@ -113,7 +119,7 @@ public static class StrictJsonReader
             error = null;
             return true;
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             error = $"Invalid JSON: {ex.Message}";
             return false;

@@ -132,6 +132,15 @@ internal static class BrandDirectoryParser
                             failure = BrandDirectoryFailure.InvalidSchema;
                             return false;
                         }
+                        for (var i = 0; i < revokedApiKids.Count; i++)
+                        {
+                            if (!PinnedKeyEntry.IsValidKid(revokedApiKids[i]))
+                            {
+                                failure = BrandDirectoryFailure.InvalidSchema;
+                                error = $"Invalid revoked_api_kids entry '{revokedApiKids[i]}'.";
+                                return false;
+                            }
+                        }
                         break;
 
                     case "console_bundles":
@@ -449,6 +458,8 @@ internal static class BrandDirectoryParser
             return false;
         }
 
+        var seenCommits = new HashSet<string>(StringComparer.Ordinal);
+
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndArray)
@@ -519,6 +530,12 @@ internal static class BrandDirectoryParser
                 string.IsNullOrWhiteSpace(integrityDigest))
             {
                 error = "Invalid allowed_bundles entry.";
+                return false;
+            }
+
+            if (!seenCommits.Add(webCommit!))
+            {
+                error = $"Duplicate web_commit '{webCommit}' in allowed_bundles.";
                 return false;
             }
 

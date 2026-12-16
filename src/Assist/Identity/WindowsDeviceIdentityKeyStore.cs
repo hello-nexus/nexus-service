@@ -481,6 +481,11 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         try
         {
             var bytes = File.ReadAllBytes(_stateFilePath);
+            if (!StrictJsonReader.ValidateStructure(bytes, out var jsonError))
+            {
+                error = $"Invalid provider state JSON: {jsonError}";
+                return false;
+            }
             using var doc = JsonDocument.Parse(bytes);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {

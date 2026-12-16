@@ -184,7 +184,14 @@ internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyPr
     private static void VerifyOwnerOnlyFile(string filePath)
     {
         if (OperatingSystem.IsWindows())
+        {
+            if (!Platform.WindowsDirectorySecurity.IsProtectedPrivate(filePath))
+            {
+                throw new UnauthorizedAccessException(
+                    $"Device identity key file '{filePath}' does not have a protected SYSTEM/Administrators-only Windows ACL; refusing to load potentially exposed key.");
+            }
             return;
+        }
 
         const UnixFileMode forbiddenMask =
             UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |

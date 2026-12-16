@@ -86,6 +86,14 @@ public static class AuditChainVerifier
 
             if (!string.IsNullOrEmpty(entry.SessionId))
             {
+                if (!StrictJsonReader.IsCanonicalUuid(entry.SessionId))
+                {
+                    return AuditVerificationResult.Fail(
+                        AuditVerificationFailure.InvalidSchema,
+                        $"Entry {entry.EventSeq} session_id must be empty or a canonical lowercase UUID.",
+                        entry.EventSeq);
+                }
+
                 if (establishedSessionId is null)
                 {
                     establishedSessionId = entry.SessionId;
@@ -109,7 +117,17 @@ public static class AuditChainVerifier
             if (string.Equals(entry.EventType, AuditEventTypes.HandshakeComplete, StringComparison.Ordinal))
                 handshakeCompleted = true;
 
-            if (handshakeCompleted)
+            if (!handshakeCompleted)
+            {
+                if (entry.TranscriptHash is not null)
+                {
+                    return AuditVerificationResult.Fail(
+                        AuditVerificationFailure.TranscriptHashMismatch,
+                        $"Entry {entry.EventSeq} must not include t_hash before handshake_complete.",
+                        entry.EventSeq);
+                }
+            }
+            else
             {
                 if (entry.TranscriptHash is null || entry.TranscriptHash.Length != AuditEntry.HashLength)
                 {
@@ -118,6 +136,27 @@ public static class AuditChainVerifier
                         $"Entry {entry.EventSeq} is missing required 32-byte t_hash after handshake_complete.",
                         entry.EventSeq);
                 }
+            }
+
+            var isRouteRequest = string.Equals(entry.EventType, AuditEventTypes.RouteRequest, StringComparison.Ordinal);
+            var isChangeRoute = isRouteRequest && string.Equals(entry.RouteClass, AuditRouteClasses.Change, StringComparison.Ordinal);
+            if (!isRouteRequest &&
+                (!string.IsNullOrEmpty(entry.RouteTemplate) ||
+                 !string.IsNullOrEmpty(entry.RouteClass) ||
+                 entry.ResultCode != 0))
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.InvalidSchema,
+                    $"Entry {entry.EventSeq} ('{entry.EventType}') must have empty route_template/route_class and result_code == 0.",
+                    entry.EventSeq);
+            }
+
+            if (!isChangeRoute && entry.ChangeSeq != 0)
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.InvalidSchema,
+                    $"Entry {entry.EventSeq} must have change_seq == 0 when not a Change route_request.",
+                    entry.EventSeq);
             }
 
             if (entry.TranscriptHash is not null)
@@ -435,6 +474,12 @@ public static class AuditChainVerifier
                 if (reader.TokenType == JsonTokenType.EndObject)
                     break;
 
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    error = "Expected property name in receipt JSON.";
+                    return false;
+                }
+
                 var prop = reader.GetString()!;
                 if (!reader.Read())
                 {
@@ -453,16 +498,36 @@ public static class AuditChainVerifier
                         version = v;
                         break;
                     case "local_session_id":
-                        localSessionId = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "local_session_id must be a string.";
+                            return false;
+                        }
+                        localSessionId = reader.GetString();
                         break;
                     case "session_id":
-                        sessionId = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "session_id must be a string.";
+                            return false;
+                        }
+                        sessionId = reader.GetString();
                         break;
                     case "device_key_fp":
-                        deviceKeyFp = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "device_key_fp must be a string.";
+                            return false;
+                        }
+                        deviceKeyFp = reader.GetString();
                         break;
                     case "device_key_spki_der":
-                        spkiB64 = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "device_key_spki_der must be a string.";
+                            return false;
+                        }
+                        spkiB64 = reader.GetString();
                         break;
                     case "closed":
                         if (reader.TokenType is not (JsonTokenType.True or JsonTokenType.False))
@@ -516,6 +581,7 @@ public static class AuditChainVerifier
             if (version != 3 ||
                 !StrictJsonReader.IsCanonicalUuid(localSessionId) ||
                 sessionId is null ||
+                (!string.IsNullOrEmpty(sessionId) && !StrictJsonReader.IsCanonicalUuid(sessionId)) ||
                 !StrictJsonReader.IsLowercaseHex(deviceKeyFp, 64) ||
                 !PinnedKeyEntry.TryDecodeSpkiBase64(spkiB64, out var spkiDer) ||
                 closed is null ||
@@ -719,6 +785,12 @@ public static class AuditChainVerifier
                 if (reader.TokenType == JsonTokenType.EndObject)
                     break;
 
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    error = "Expected property name in checkpoint payload.";
+                    return false;
+                }
+
                 var prop = reader.GetString()!;
                 if (!reader.Read())
                 {
@@ -737,13 +809,28 @@ public static class AuditChainVerifier
                         v = parsedV;
                         break;
                     case "device_key_fp":
-                        deviceKeyFp = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "Checkpoint device_key_fp must be a string.";
+                            return false;
+                        }
+                        deviceKeyFp = reader.GetString();
                         break;
                     case "local_session_id":
-                        localSessionId = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "Checkpoint local_session_id must be a string.";
+                            return false;
+                        }
+                        localSessionId = reader.GetString();
                         break;
                     case "session_id":
-                        sessionId = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "Checkpoint session_id must be a string.";
+                            return false;
+                        }
+                        sessionId = reader.GetString();
                         break;
                     case "event_seq":
                         if (!StrictJsonReader.TryReadSafeUInt64(ref reader, out var seq))
@@ -754,10 +841,20 @@ public static class AuditChainVerifier
                         eventSeq = seq;
                         break;
                     case "chain_head":
-                        chainHead = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "Checkpoint chain_head must be a string.";
+                            return false;
+                        }
+                        chainHead = reader.GetString();
                         break;
                     case "event_type":
-                        eventType = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "Checkpoint event_type must be a string.";
+                            return false;
+                        }
+                        eventType = reader.GetString();
                         break;
                     case "timestamp_mono_ms":
                         if (!StrictJsonReader.TryReadSafeUInt64(ref reader, out var mono))
@@ -783,8 +880,9 @@ public static class AuditChainVerifier
 
             if (v != 3 ||
                 !StrictJsonReader.IsLowercaseHex(deviceKeyFp, 64) ||
-                string.IsNullOrEmpty(localSessionId) ||
+                !StrictJsonReader.IsCanonicalUuid(localSessionId) ||
                 sessionId is null ||
+                (!string.IsNullOrEmpty(sessionId) && !StrictJsonReader.IsCanonicalUuid(sessionId)) ||
                 eventSeq is null ||
                 !StrictJsonReader.IsLowercaseHex(chainHead, 64) ||
                 !AuditEventTypes.IsValid(eventType) ||
@@ -797,7 +895,7 @@ public static class AuditChainVerifier
 
             payload = new CheckpointPayload(
                 deviceKeyFp!,
-                localSessionId,
+                localSessionId!,
                 sessionId,
                 eventSeq.Value,
                 chainHead!,
@@ -859,6 +957,12 @@ public static class AuditChainVerifier
                 if (reader.TokenType == JsonTokenType.EndObject)
                     break;
 
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    error = "Expected property name in audit entry.";
+                    return false;
+                }
+
                 var prop = reader.GetString()!;
                 if (!reader.Read())
                 {
@@ -877,10 +981,20 @@ public static class AuditChainVerifier
                         eventSeq = seq;
                         break;
                     case "local_session_id":
-                        localSessionId = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.local_session_id must be a string.";
+                            return false;
+                        }
+                        localSessionId = reader.GetString();
                         break;
                     case "session_id":
-                        sessionId = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.session_id must be a string.";
+                            return false;
+                        }
+                        sessionId = reader.GetString();
                         break;
                     case "t_hash":
                         tHashSeen = true;
@@ -915,13 +1029,28 @@ public static class AuditChainVerifier
                         tsUtc = utc;
                         break;
                     case "event_type":
-                        eventType = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.event_type must be a string.";
+                            return false;
+                        }
+                        eventType = reader.GetString();
                         break;
                     case "route_template":
-                        routeTemplate = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.route_template must be a string.";
+                            return false;
+                        }
+                        routeTemplate = reader.GetString();
                         break;
                     case "route_class":
-                        routeClass = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.route_class must be a string.";
+                            return false;
+                        }
+                        routeClass = reader.GetString();
                         break;
                     case "grant_epoch":
                         if (!StrictJsonReader.TryReadSafeUInt64(ref reader, out var ge) || ge > uint.MaxValue)
@@ -948,13 +1077,28 @@ public static class AuditChainVerifier
                         resultCode = (ushort)rc;
                         break;
                     case "redacted_summary":
-                        redactedSummary = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.redacted_summary must be a string.";
+                            return false;
+                        }
+                        redactedSummary = reader.GetString();
                         break;
                     case "prev_hash":
-                        prevHashHex = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.prev_hash must be a string.";
+                            return false;
+                        }
+                        prevHashHex = reader.GetString();
                         break;
                     case "entry_hash":
-                        entryHashHex = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            error = "entry.entry_hash must be a string.";
+                            return false;
+                        }
+                        entryHashHex = reader.GetString();
                         break;
                     default:
                         reader.Skip();
@@ -1061,6 +1205,12 @@ public static class AuditChainVerifier
             if (reader.TokenType == JsonTokenType.EndObject)
                 break;
 
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                error = "Expected property name in checkpoint entry.";
+                return false;
+            }
+
             var prop = reader.GetString()!;
             if (!reader.Read())
             {
@@ -1079,13 +1229,28 @@ public static class AuditChainVerifier
                     eventSeq = seq;
                     break;
                 case "event_type":
-                    eventType = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    if (reader.TokenType != JsonTokenType.String)
+                    {
+                        error = "checkpoint.event_type must be a string.";
+                        return false;
+                    }
+                    eventType = reader.GetString();
                     break;
                 case "chain_head":
-                    chainHeadHex = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    if (reader.TokenType != JsonTokenType.String)
+                    {
+                        error = "checkpoint.chain_head must be a string.";
+                        return false;
+                    }
+                    chainHeadHex = reader.GetString();
                     break;
                 case "envelope_b64":
-                    envelopeB64 = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    if (reader.TokenType != JsonTokenType.String)
+                    {
+                        error = "checkpoint.envelope_b64 must be a string.";
+                        return false;
+                    }
+                    envelopeB64 = reader.GetString();
                     break;
                 default:
                     reader.Skip();
