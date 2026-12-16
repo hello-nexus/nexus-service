@@ -138,14 +138,18 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Radio MAC hex of the HydroShift II on the USB link, or null; read once per tick, outside the hub lock.</summary>
     public Func<string?>? UsbAioMac { get; set; }
     private volatile string? _usbAioMac;
+    private volatile string? _lastUsbAioMac;
 
     /// <summary>A HydroShift II is enumerated on USB, opened or not; read once per tick, outside the hub lock.</summary>
     public Func<bool>? UsbAioPresent { get; set; }
     private volatile bool _usbAioPresent;
 
-    /// <summary>True while the USB HydroShift II's streamed panel is lock-dark; read once per tick, outside the hub lock.</summary>
+    /// <summary>True while the USB HydroShift II's streamed panel is lock-sleeping; read once per tick, outside the hub lock.</summary>
     public Func<bool>? UsbAioLockDark { get; set; }
     private volatile bool _usbAioLockDark;
+
+    /// <summary>Whether sleep blackout is enabled; read on suspend outside the hub lock.</summary>
+    public Func<bool>? SleepBlackoutEnabled { get; set; }
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -1485,9 +1489,19 @@ public sealed partial class Slv3Hub : IDisposable
     /// </summary>
     public bool DriveTick()
     {
-        _usbAioMac = ReadUsbAioMac();
+        var usbAioMac = ReadUsbAioMac();
+        _usbAioMac = usbAioMac;
         _usbAioPresent = ReadUsbAioPresent();
-        _usbAioLockDark = ReadUsbAioLockDark();
+        var usbAioLockDark = ReadUsbAioLockDark();
+        _usbAioLockDark = usbAioLockDark;
+        if (usbAioMac is not null)
+        {
+            _lastUsbAioMac = usbAioMac;
+        }
+        else if (!usbAioLockDark)
+        {
+            _lastUsbAioMac = null;
+        }
         RefreshLockSetting();
         var aio = _anyAioControlled || _anyAioBound;
         var aioSensors = aio ? ReadAioSensors() : default;
@@ -2519,7 +2533,7 @@ public sealed partial class Slv3Hub : IDisposable
                 : _lockSleep is not null && _lockSleep.IsSleeping(key, () => shown.SleepWhenLocked);
             // One screen can carry two schedule keys (this one and its streamed panel's); the panel's applies while it owns the glass.
             var level = !panelOwnsGlass && scaled is not null && scaled.TryGetValue(key, out var capped) ? (byte)capped : shown.Brightness;
-            shown = shown with { Brightness = AioLockBrightness(key, level, sleeping) };
+            shown = shown with { Brightness = AioLockBrightness(key, level, sleeping, instantDrop: panelOwnsGlass) };
             var block = Slv3Protocol.BuildAioParamBlock(
                 sensors, Slv3Protocol.HydroShiftPumpTimer(rpm, record.DevType),
                 shown,
@@ -2562,9 +2576,17 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly Dictionary<string, bool> _aioLockSlept = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LcdFade> _aioFades = new(StringComparer.Ordinal);
 
-    private byte AioLockBrightness(string key, byte user, bool sleeping)
+    private byte AioLockBrightness(string key, byte user, bool sleeping, bool instantDrop = false)
     {
         var now = _nowMs();
+        if (instantDrop && sleeping)
+        {
+            // USB panel runs its own visual fade on the glass; drop RF fallback brightness to 0 at once
+            // and keep sending 0 each tick while locked so a lost packet or fast suspend never leaves it lit.
+            _aioLockSlept[key] = true;
+            _aioFades.Remove(key);
+            return 0;
+        }
         if (!_aioLockSlept.TryGetValue(key, out var was))
         {
             // First sight of this screen (it came up mid-lock): go straight to the state, no ramp.
@@ -2599,8 +2621,15 @@ public sealed partial class Slv3Hub : IDisposable
         return sleeping ? (byte)0 : user;
     }
 
-    private bool UsbPanelOwnsGlass(string key, bool nexusWidgets) =>
-        nexusWidgets && string.Equals(_usbAioMac, key, StringComparison.OrdinalIgnoreCase);
+    private bool UsbPanelOwnsGlass(string key, bool nexusWidgets)
+    {
+        if (!nexusWidgets)
+        {
+            return false;
+        }
+        var mac = _usbAioMac ?? (_usbAioLockDark ? _lastUsbAioMac : null);
+        return string.Equals(mac, key, StringComparison.OrdinalIgnoreCase);
+    }
 
     private void RefreshLockSetting()
     {
@@ -5098,6 +5127,7 @@ public sealed partial class Slv3Hub : IDisposable
             List<string>? skippedAlreadyBlack = null;
             try
             {
+                TrySuspendZeroAioBrightness();
                 var suspendBlackout = SuspendBlackout;
                 var wantBlackout = suspendBlackout is not null && (ShouldSuspendBlackout is null || ShouldSuspendBlackout());
                 var blackWindowEnd = inlineDeadline - TimeSpan.FromMilliseconds(SuspendSaveCfgAllowanceMs);
@@ -5162,6 +5192,66 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     private enum SuspendSend { Sent, Skipped, Failed, Down }
+
+    private void TrySuspendZeroAioBrightness()
+    {
+        bool blackoutOn;
+        try
+        {
+            blackoutOn = SleepBlackoutEnabled?.Invoke() == true;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] suspend sleep blackout check failed: {ex.Message}");
+            return;
+        }
+        if (!blackoutOn || !(_anyAioControlled || _anyAioBound))
+        {
+            return;
+        }
+        var aioSensors = ReadAioSensors();
+        var aioScreens = ReadAioScreens();
+        if (!Monitor.TryEnter(_lock, SuspendLockWaitMs))
+        {
+            ServiceLog.Warn("[lianli-wireless] suspend AIO brightness zero skipped, hub busy");
+            return;
+        }
+        try
+        {
+            if (_disposed || !IsConnected || _tx is not { IsOpen: true })
+            {
+                return;
+            }
+            foreach (var record in _lastFanRecords)
+            {
+                if (!record.IsHydroShift || !IsBoundToUsLocked(record))
+                {
+                    continue;
+                }
+                var key = Convert.ToHexString(record.Mac);
+                Slv3AioScreen screen = default;
+                var screenSet = aioScreens is not null && aioScreens.TryGetValue(key, out screen);
+                if (!_aioControl.TryGetValue(key, out var control) && !screenSet)
+                {
+                    continue;
+                }
+                var rpm = control?.Percent is int percent
+                    ? Slv3Protocol.HydroShiftPumpRpm(percent, record.DevType)
+                    : Slv3Protocol.HydroShiftDefaultPumpRpm;
+                var shown = (screenSet ? screen : Slv3AioScreen.Default) with { Brightness = 0 };
+                var block = Slv3Protocol.BuildAioParamBlock(
+                    aioSensors, Slv3Protocol.HydroShiftPumpTimer(rpm, record.DevType),
+                    shown,
+                    RadiatorFanRpm(record));
+                var payload = Slv3Protocol.BuildAioParams(record.Mac, _masterMac, record.RxType, record.Channel, BindOrdinalLocked(record.Mac), block);
+                SendRfPayloadLocked(record.Channel, record.RxType, payload);
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
+        }
+    }
 
     private SuspendSend TrySuspendSaveCfg(int number)
     {
