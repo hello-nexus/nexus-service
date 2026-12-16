@@ -214,12 +214,17 @@ public sealed class AssistSessionEndToEndTests
         var frame0 = console.RestAead!.Seal(livePayload);
 
         // Send frame0 once (accepted), then replay frame0 (counter mismatch -> fail-closed freeze on BOTH legs!)
+        var prevRestHost1 = env.Relay.GetHostConnection(env.Api.LastRidRest!);
         await console.RestConn!.SendBinaryAsync(frame0, CancellationToken.None);
         await console.RestConn.SendBinaryAsync(frame0, CancellationToken.None);
 
         await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
         // Verify rid_live was also frozen/closed on rid_rest AEAD error (weak test #4 fix).
         await WaitUntilAsync(() => !env.Relay.IsLiveHostOpen(env.Api.LastRidLive!));
+        // Wait until coordinator has replaced oldRest with a fresh open host socket before client reconnects.
+        await WaitUntilAsync(() =>
+            !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevRestHost1) &&
+            env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
 
         // Bad MAC_R1 must return HandshakeAbort(0x07) WITHOUT wiping epoch 0 resumption secrets
         await console.ReconnectRestAsync(env.Relay);
@@ -239,6 +244,7 @@ public sealed class AssistSessionEndToEndTests
         Assert.Equal(1u, postResumeLive.RootElement.GetProperty("epoch").GetUInt32());
 
         // Now test counter skip: seal two frames, drop the first, send the second (counter gap -> freeze!)
+        var prevRestHost2 = env.Relay.GetHostConnection(env.Api.LastRidRest!);
         var skippedFrame = console.RestAead!.Seal(AssistControlMessages.SerializeLivenessResponse(1, "skip", "skip"));
         var nextFrame = console.RestAead.Seal(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest { Id = 77, Method = "GET", Path = "/e2e/view" }));
         Assert.NotEmpty(skippedFrame);
@@ -247,6 +253,9 @@ public sealed class AssistSessionEndToEndTests
         await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
         // Assert skipped frame's HTTP request (Id = 77) was NOT executed (weak test #4 fix).
         Assert.Equal(0, env.ViewRouteCallCount);
+        await WaitUntilAsync(() =>
+            !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevRestHost2) &&
+            env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
 
         // Resume to epoch 2 and verify View REST works on epoch 2
         await console.ReconnectRestAsync(env.Relay);
@@ -455,7 +464,10 @@ public sealed class AssistSessionEndToEndTests
 
         public static async Task<TestHarness> CreateAsync(
             bool enableLiveHub = false,
-            Func<IDeviceIdentityKeyProvider, string, ILocalAuditChainStore>? auditStoreFactory = null)
+            Func<IDeviceIdentityKeyProvider, string, ILocalAuditChainStore>? auditStoreFactory = null,
+            int brandMaxDurationMin = 120,
+            IAppEligibilityChecker? eligibilityOverride = null,
+            INativeApprovalService? nativeApprovalOverride = null)
         {
             var tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-e2e-" + Guid.NewGuid().ToString("N"));
             System.IO.Directory.CreateDirectory(tempRoot);
@@ -471,7 +483,7 @@ public sealed class AssistSessionEndToEndTests
                 new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), BaseUnixNow - 3600, BaseUnixNow + 86400, [AssistKeyPurposes.BrandDirectory]),
             ]);
             var dirService = new BrandDirectoryService(rootKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-            ApplyDirectory(dirService, dirKey, apiKey, version: 1, globalKillSwitch: false, BaseUnixNow);
+            ApplyDirectory(dirService, dirKey, apiKey, version: 1, globalKillSwitch: false, BaseUnixNow, brandMaxDurationMin: brandMaxDurationMin);
 
             var authMgr = new SupportSessionManager();
             var builder = WebApplication.CreateSlimBuilder();
@@ -518,7 +530,7 @@ public sealed class AssistSessionEndToEndTests
             var uiSink = new FakeUiSink();
             var nativeApproval = new FakeNativeApprovalService();
             var envMonitor = new FakeEnvironmentMonitor();
-            var eligibility = new AlwaysEligibleChecker();
+            var eligibility = eligibilityOverride ?? new AlwaysEligibleChecker();
 
             var coordinator = new AssistSessionCoordinator(
                 dirService,
@@ -532,7 +544,7 @@ public sealed class AssistSessionEndToEndTests
                 new AssistCoordinatorOptions("2.4.0", ValidWebCommit, "test-build-cred", ReconnectBackoffBaseMs: 15),
                 multiplexHub: liveHub,
                 uiSink: uiSink,
-                nativeApproval: nativeApproval,
+                nativeApproval: nativeApprovalOverride ?? nativeApproval,
                 environmentMonitor: envMonitor,
                 appEligibility: eligibility,
                 clock: clock);
@@ -581,7 +593,8 @@ public sealed class AssistSessionEndToEndTests
             long now,
             string brandStatus = "active",
             string[]? revokedApiKids = null,
-            long? expiresAtOffset = null)
+            long? expiresAtOffset = null,
+            int brandMaxDurationMin = 120)
         {
             var revokedJson = revokedApiKids is { Length: > 0 }
                 ? "[" + string.Join(",", revokedApiKids.Select(k => $"\"{k}\"")) + "]"
@@ -622,7 +635,7 @@ public sealed class AssistSessionEndToEndTests
                   "status": "{{brandStatus}}",
                   "entry_point_app_ids": ["com.ibuypower.control"],
                   "pc_proof": { "min_level": 1, "smbios_manufacturers": ["iBUYPOWER"], "attestation_pubkeys": [] },
-                  "session_policy": { "default_duration_min": 60, "max_duration_min": 120, "allowed_change_groups": ["lighting"] }
+                  "session_policy": { "default_duration_min": 60, "max_duration_min": {{brandMaxDurationMin}}, "allowed_change_groups": ["lighting"] }
                 }
               ]
             }
@@ -1002,6 +1015,10 @@ public sealed class AssistSessionEndToEndTests
         public bool MismatchHostTicketSessionId { get; set; }
         public bool FailActivate { get; set; }
         public Func<Task>? OnCreateOfferAsync { get; set; }
+        public Func<CancellationToken, Task>? OnCreateOfferCancellableAsync { get; set; }
+        public Func<CancellationToken, Task>? OnActivateSessionAsync { get; set; }
+        public Func<CancellationToken, Task>? OnRequestDeviceEndChallengeAsync { get; set; }
+        public Func<string, byte[], CancellationToken, Task<AssistExtendResponse>>? OnExtendSessionAsync { get; set; }
         public bool ActivateCalled { get; private set; }
         public bool CancelOfferCalled { get; private set; }
         public bool BurnOfferCalled { get; private set; }
@@ -1027,6 +1044,8 @@ public sealed class AssistSessionEndToEndTests
 
             if (OnCreateOfferAsync is not null)
                 await OnCreateOfferAsync();
+            if (OnCreateOfferCancellableAsync is not null)
+                await OnCreateOfferCancellableAsync(ct);
 
             var now = _clock.UtcNowUnixSeconds;
             if (SimulatedOfferRttSeconds > 0)
@@ -1083,18 +1102,43 @@ public sealed class AssistSessionEndToEndTests
         public Task<AssistChallengeResponse> RequestActivateChallengeAsync(string sessionId, CancellationToken ct) =>
             Task.FromResult(new AssistChallengeResponse(RandomNumberGenerator.GetBytes(32), _clock.UtcNowUnixSeconds + 30));
 
-        public Task<AssistActivateResponse> ActivateSessionAsync(string sessionId, byte[] activateChallenge, byte[] activateSig, CancellationToken ct)
+        public async Task<AssistActivateResponse> ActivateSessionAsync(string sessionId, byte[] activateChallenge, byte[] activateSig, CancellationToken ct)
         {
+            if (OnActivateSessionAsync is not null)
+                await OnActivateSessionAsync(ct);
             if (FailActivate)
                 throw new AssistApiException(503, "Simulated nexus-api outage.");
             var msg = DeviceSignatureContracts.BuildSessionActivateMessage(sessionId, _deviceKey.Fingerprint.Span, activateChallenge);
             Assert.True(_deviceKey.VerifyData(msg, activateSig));
             ActivateCalled = true;
-            return Task.FromResult(new AssistActivateResponse("active", sessionId, _clock.UtcNowUnixSeconds));
+            return new AssistActivateResponse("active", sessionId, _clock.UtcNowUnixSeconds);
         }
 
-        public Task<AssistChallengeResponse> RequestDeviceEndChallengeAsync(string sessionId, CancellationToken ct) =>
-            Task.FromResult(new AssistChallengeResponse(RandomNumberGenerator.GetBytes(32), _clock.UtcNowUnixSeconds + 30));
+        public async Task<AssistChallengeResponse> RequestDeviceEndChallengeAsync(string sessionId, CancellationToken ct)
+        {
+            if (OnRequestDeviceEndChallengeAsync is not null)
+                await OnRequestDeviceEndChallengeAsync(ct);
+            return new AssistChallengeResponse(RandomNumberGenerator.GetBytes(32), _clock.UtcNowUnixSeconds + 30);
+        }
+
+        public Task<AssistExtendResponse> ExtendSessionAsync(string sessionId, byte[] extensionEnvelope, CancellationToken ct)
+        {
+            if (OnExtendSessionAsync is not null)
+                return OnExtendSessionAsync(sessionId, extensionEnvelope, ct);
+
+            var payload = ExtractSignedEnvelopePayload(extensionEnvelope);
+            using var doc = JsonDocument.Parse(payload);
+            var newMax = doc.RootElement.GetProperty("new_max_session_exp").GetInt64();
+            return Task.FromResult(new AssistExtendResponse("extended", newMax));
+        }
+
+        internal static ReadOnlyMemory<byte> ExtractSignedEnvelopePayload(byte[] envelopeBytes)
+        {
+            int kidLen = envelopeBytes[0];
+            int payloadLenOffset = 1 + kidLen;
+            int payloadLen = (envelopeBytes[payloadLenOffset] << 8) | envelopeBytes[payloadLenOffset + 1];
+            return new ReadOnlyMemory<byte>(envelopeBytes, payloadLenOffset + 2, payloadLen);
+        }
 
         public Task EndSessionByDeviceAsync(string sessionId, string endReason, byte[] endChallenge, byte[] deviceEndSig, CancellationToken ct)
         {
@@ -1139,9 +1183,10 @@ public sealed class AssistSessionEndToEndTests
             ulong seq,
             long iat,
             long? expOverride = null,
-            byte? extraSalt = null)
+            byte? extraSalt = null,
+            long? maxSessionExpOverride = null)
         {
-            var maxSessionExp = BaseUnixNow + 3600;
+            var maxSessionExp = maxSessionExpOverride ?? (BaseUnixNow + 3600);
             var exp = expOverride ?? Math.Min(iat + 180, maxSessionExp);
             var saltField = extraSalt.HasValue ? $",\"salt\":{extraSalt.Value}" : string.Empty;
             var json = $$"""
@@ -1213,7 +1258,11 @@ public sealed class AssistSessionEndToEndTests
             if (!_dir.IsAllowedRelayUrl(relayUrl, trustedNow))
                 throw new InvalidOperationException("Relay URL not allowlisted.");
 
-            var hostConn = new InMemoryRelayPeerConnection(auth.Rid, auth.Leg, auth.Leg == SupportLeg.Rest ? () => OnHostRestSendAsync : null);
+            var hostConn = new InMemoryRelayPeerConnection(
+                auth.Rid,
+                auth.Leg,
+                auth.Leg == SupportLeg.Rest ? () => OnHostRestSendAsync : null,
+                onClosed: conn => RemoveClosedHost(auth.Rid, conn));
             lock (_lock)
             {
                 if (auth.Leg == SupportLeg.Rest)
@@ -1222,12 +1271,23 @@ public sealed class AssistSessionEndToEndTests
                 _rooms.TryGetValue(auth.Rid, out var existing);
                 var updated = (hostConn, existing.Client);
                 _rooms[auth.Rid] = updated;
-                if (existing.Client is not null)
+                if (existing.Client is { IsOpen: true })
                     InMemoryRelayPeerConnection.Pair(hostConn, existing.Client);
             }
             Interlocked.Increment(ref _hostConnectAttempts);
 
             return Task.FromResult<ISupportRelayConnection>(hostConn);
+        }
+
+        private void RemoveClosedHost(string rid, InMemoryRelayPeerConnection conn)
+        {
+            lock (_lock)
+            {
+                if (_rooms.TryGetValue(rid, out var pair) && ReferenceEquals(pair.Host, conn))
+                {
+                    _rooms[rid] = (null, pair.Client);
+                }
+            }
         }
 
         public Task<InMemoryRelayPeerConnection> ConnectClientAsync(string rid) =>
@@ -1242,10 +1302,11 @@ public sealed class AssistSessionEndToEndTests
             lock (_lock)
             {
                 _rooms.TryGetValue(rid, out var existing);
-                var updated = (existing.Host, clientConn);
+                var liveHost = existing.Host is { IsOpen: true } ? existing.Host : null;
+                var updated = (liveHost, clientConn);
                 _rooms[rid] = updated;
-                if (existing.Host is not null)
-                    InMemoryRelayPeerConnection.Pair(existing.Host, clientConn);
+                if (liveHost is not null)
+                    InMemoryRelayPeerConnection.Pair(liveHost, clientConn);
             }
 
             return Task.FromResult(clientConn);
@@ -1317,13 +1378,20 @@ public sealed class AssistSessionEndToEndTests
         public bool IsOpen => Volatile.Read(ref _closed) == 0 && Volatile.Read(ref _aborted) == 0;
         public bool Aborted => Volatile.Read(ref _aborted) != 0;
         public bool GracefulCloseCalled { get; private set; }
+        private readonly Action<InMemoryRelayPeerConnection>? _onClosed;
+
         public Func<ReadOnlyMemory<byte>, CancellationToken, CancellationToken, Task>? CustomSendHandler { get; set; }
 
-        public InMemoryRelayPeerConnection(string rid, SupportLeg leg, Func<Func<Task>?>? onSendHookProvider = null)
+        public InMemoryRelayPeerConnection(
+            string rid,
+            SupportLeg leg,
+            Func<Func<Task>?>? onSendHookProvider = null,
+            Action<InMemoryRelayPeerConnection>? onClosed = null)
         {
             Rid = rid;
             Leg = leg;
             _onSendHookProvider = onSendHookProvider;
+            _onClosed = onClosed;
         }
 
         public static void Pair(InMemoryRelayPeerConnection a, InMemoryRelayPeerConnection b)
@@ -1369,6 +1437,7 @@ public sealed class AssistSessionEndToEndTests
             if (Interlocked.Exchange(ref _aborted, 1) == 0)
             {
                 Interlocked.Exchange(ref _closed, 1);
+                _onClosed?.Invoke(this);
                 try { _abortCts.Cancel(); } catch { }
                 _inbox.Writer.TryComplete();
             }
@@ -1379,6 +1448,7 @@ public sealed class AssistSessionEndToEndTests
             GracefulCloseCalled = true;
             if (Interlocked.Exchange(ref _closed, 1) == 0)
             {
+                _onClosed?.Invoke(this);
                 _inbox.Writer.TryWrite(new RelayIncomingFrame(RelayFrameKind.Close, Array.Empty<byte>(), closeStatus, reason));
                 _inbox.Writer.TryComplete();
                 var peer = _peer;
@@ -1414,8 +1484,15 @@ public sealed class AssistSessionEndToEndTests
     internal sealed class FakeNativeApprovalService : INativeApprovalService
     {
         public NativeIdentityPromptRequest? LastPrompt { get; private set; }
+        public NativeExtensionPromptRequest? LastExtensionPrompt { get; private set; }
+        public List<(string ApprovalId, string Reason)> CancelledPrompts { get; } = new();
         public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastPrompt = request;
-        public void CancelPrompt(string approvalId, string reason) { }
+        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
+        {
+            LastExtensionPrompt = request;
+            return true;
+        }
+        public void CancelPrompt(string approvalId, string reason) => CancelledPrompts.Add((approvalId, reason));
     }
 
     internal sealed class FakeEnvironmentMonitor : ISessionEnvironmentMonitor

@@ -597,6 +597,51 @@
       "class": "Never"
     },
     {
+      "method": "DELETE",
+      "template": "/assist/apps/{appId}/approve",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/assist/apps/{appId}/approve",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/assist/offers",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/assist/offers/cancel",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/assist/receipts",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/assist/receipts/{localSessionId}/export",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/assist/session/end",
+      "class": "Never"
+    },
+    {
+      "method": "POST",
+      "template": "/assist/session/extend",
+      "class": "Never"
+    },
+    {
+      "method": "GET",
+      "template": "/assist/status",
+      "class": "Never"
+    },
+    {
       "method": "GET",
       "template": "/astral",
       "class": "View"

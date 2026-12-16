@@ -101,7 +101,8 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [Fact]
     public void Every_assist_customer_route_is_LocalhostOnly_SupportNever_and_never_AllowPanel_or_Public()
     {
-        if (_factory.Services.GetService<AssistSessionCoordinator>() is null)
+        AssertAssistRegistrationMatchesBuildFlags();
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
 
         var dataSource = _factory.Services.GetRequiredService<EndpointDataSource>();
@@ -147,7 +148,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
 #if DEV_TOOLS
         Assert.NotEmpty(devTypes);
-        Assert.Equal(2, devRoutes.Count);
+        Assert.Equal(3, devRoutes.Count);
 #else
         Assert.Empty(devTypes);
         Assert.Empty(devRoutes);
@@ -172,7 +173,8 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
         string method,
         string path)
     {
-        if (_factory.Services.GetService<AssistSessionCoordinator>() is null)
+        AssertAssistRegistrationMatchesBuildFlags();
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
         using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var dirSpki = dirKey.ExportSubjectPublicKeyInfo();
@@ -297,7 +299,8 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [Fact]
     public async Task Provisioned_assist_route_refuses_PanelOnly_and_unverified_process_callers()
     {
-        if (_factory.Services.GetService<AssistSessionCoordinator>() is null)
+        AssertAssistRegistrationMatchesBuildFlags();
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
 
         using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -639,7 +642,8 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [Fact]
     public async Task Provisioned_receipts_list_and_export_return_signed_receipt_for_desktop_caller()
     {
-        if (_factory.Services.GetService<AssistSessionCoordinator>() is null)
+        AssertAssistRegistrationMatchesBuildFlags();
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
         using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var pinnedKeys = new PinnedKeySet(new[]
@@ -707,10 +711,10 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             string? revokedReason = null;
             store.CapabilityRevokedOrRemoved += (id, reason) => { if (id == appId) revokedReason = reason; };
 
-            // v1 does not declare support.assist
+            // v1 does not declare support.assist -> zero provenance record and zero disk I/O
             store.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: false);
-            Assert.True(store.TryGet(appId, out var v1));
-            Assert.False(v1!.SupportAssistApproved);
+            Assert.False(store.TryGet(appId, out _));
+            Assert.False(File.Exists(Path.Combine(tempRoot, "assist", "store-provenance.json")));
 
             // Auto-update to v2 adds support.assist -> MUST NOT be auto-approved
             store.RecordMarketplaceInstall(appId, "1.1.0", new string('c', 64), "sig2", new string('d', 64), declaredSupportAssist: true);
@@ -819,6 +823,28 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
         return rawToken;
     }
 
+    private static bool ShouldAssistBeRegisteredInCurrentBuild()
+    {
+#if DEV_TOOLS
+        return true;
+#else
+        return Nexus.Service.Common.ClientCredential.IsOfficial;
+#endif
+    }
+
+    private void AssertAssistRegistrationMatchesBuildFlags()
+    {
+        var coordinator = _factory.Services.GetService<AssistSessionCoordinator>();
+        if (ShouldAssistBeRegisteredInCurrentBuild())
+        {
+            Assert.NotNull(coordinator);
+        }
+        else
+        {
+            Assert.Null(coordinator);
+        }
+    }
+
     private static string CreateTempDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "nexus-assist-wiring-" + Guid.NewGuid().ToString("N"));
@@ -858,7 +884,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
         string entryPointAppId,
         bool globalKillSwitch = false)
     {
-        var apiSpkiB64 = Convert.ToBase64String(apiKey.ExportSubjectPublicKeyInfo());
+        var apiSpkiB64 = AssistControlMessages.Base64UrlEncode(apiKey.ExportSubjectPublicKeyInfo());
         var payloadJson = $$"""
         {
           "version": {{version}},

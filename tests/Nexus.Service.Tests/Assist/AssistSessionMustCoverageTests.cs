@@ -509,11 +509,14 @@ public sealed class AssistSessionMustCoverageTests
             _ = await console.ReadNextSealedJsonAsync();
 
             // Simulate 2 transient relay connect failures during relay restart (H8).
+            var prevRestHost = env.Relay.GetHostConnection(env.Api.LastRidRest!);
             env.Relay.FailNextHostConnects = 2;
             await console.RestConn!.CloseAsync(1001, "relay_restart");
             await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
-            // Backoff loop must recover and connect host socket!
-            await WaitUntilAsync(() => env.Relay.IsRestHostOpen(env.Api.LastRidRest!), timeoutMs: 5000);
+            // Backoff loop must recover and connect a new host socket!
+            await WaitUntilAsync(() =>
+                !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevRestHost) &&
+                env.Relay.IsRestHostOpen(env.Api.LastRidRest!), timeoutMs: 5000);
 
             await console.ReconnectRestAsync(env.Relay);
 
@@ -1030,7 +1033,8 @@ public sealed class AssistSessionMustCoverageTests
 
             // Drive termination from RunRestReceiveLoopAsync (spawned during the liveness-timeout freeze).
             await console.SendSealedAsync(AssistControlMessages.SerializeSessionEnd("remote_end"));
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await releaseDeadlineTask.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await WaitUntilAsync(() => env.UiSink.LastEndedReason == "remote_end");
 
             Assert.Equal(1, env.Coordinator.DeadlineTaskWaitCountForTest);
         }
