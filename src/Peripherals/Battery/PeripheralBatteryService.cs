@@ -43,7 +43,7 @@ public sealed class PeripheralBatteryService : BackgroundService
             config,
             store,
             log,
-            new List<IBatteryReader> { new CorsairVirtuosoBatteryReader(hid, store, log, pid => presence.UsbPresent(CorsairVirtuosoProtocol.VendorId, pid)) },
+            new List<IBatteryReader>(),
             LogitechHidppBatteryProtocol.ReceiverProductIds
                 .Select(pid => (IBatteryReader)new LogitechHidppBatteryReader(pid, hid, store, log, p => presence.UsbPresent(LogitechHidppBatteryProtocol.VendorId, p)))
                 .ToList())
