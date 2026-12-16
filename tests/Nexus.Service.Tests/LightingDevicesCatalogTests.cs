@@ -154,7 +154,9 @@ public class LightingDevicesCatalogTests
     [InlineData("Lian Li", "HydroShift II OLED Curved", "0x1CBE", "0xA068")]
     [InlineData("Lian Li", "Strimer Wireless", "-", "-")]
     [InlineData("Lian Li", "LANCOOL 217 INF", "-", "-")]
+#if WINDOWS
     [InlineData("Lian Li", "EDGE Hub ADV", "0x39B0", "0x0101")]
+#endif
     [InlineData("Asiahorse", "Umbra V1", "0x1A86", "0xFE05")]
     [InlineData("Asiahorse", "Umbra V2", "0x1A86", "0xFE04")]
     [InlineData("Tryx", "Panorama", "0x391A", "0x1011")]
@@ -367,5 +369,24 @@ public class LightingDevicesCatalogTests
 
         Assert.Contains(rows, d => d.Vendor == "Cooler Master");
         Assert.DoesNotContain(rows, d => d.Vendor == "Cooler");
+    }
+
+    [Fact]
+    public void Catalog_EdgeHubAdvIsWindowsOnlyWithSensorsCapability()
+    {
+        var row = LightingDevicesCatalog.EdgeHubAdvRow;
+        Assert.Equal("nexus", row.Source);
+        Assert.Equal("Lian Li", row.Vendor);
+        Assert.Equal("EDGE Hub ADV", row.Model);
+        Assert.Equal("controller", row.Category);
+        Assert.Equal("0x39B0", row.VendorId);
+        Assert.Equal("0x0101", row.ProductId);
+        Assert.Equal(new[] { "sensors" }, row.Capabilities);
+
+#if WINDOWS
+        Assert.Contains(LightingDevicesCatalog.All, d => d.VendorId == "0x39B0" && d.ProductId == "0x0101");
+#else
+        Assert.DoesNotContain(LightingDevicesCatalog.All, d => d.VendorId == "0x39B0" && d.ProductId == "0x0101");
+#endif
     }
 }

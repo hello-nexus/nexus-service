@@ -4,11 +4,6 @@ namespace Nexus.Service.Peripherals.LianLiEdgeHubAdv;
 
 public readonly record struct LianLiEdgeHubAdvReading(float Temp1C, float Temp2C);
 
-/// <summary>
-/// Read-only HID protocol for the Lian Li EDGE Hub ADV (VID 0x39B0, PID 0x0101).
-/// Poll payload is 0x01 followed by 63 zero bytes; reply header is 0x01 0x01 with
-/// temperature 1 at offsets [13..14] and temperature 2 at offsets [15..16] (whole C, tenths).
-/// </summary>
 public static class LianLiEdgeHubAdvProtocol
 {
     public const int VendorId = 0x39B0;
@@ -23,7 +18,7 @@ public static class LianLiEdgeHubAdvProtocol
     public const string Temp1SensorId = DeviceId + ":temp1";
     public const string Temp2SensorId = DeviceId + ":temp2";
 
-    // Sensor assignment (12V-2x6 connector vs ambient) is unconfirmed; keep provisional labels here.
+    // Sensor assignment (12V-2x6 connector vs ambient) is unconfirmed; provisional labels live here.
     public const string Temp1Name = "Temperature 1";
     public const string Temp2Name = "Temperature 2";
 
@@ -38,11 +33,10 @@ public static class LianLiEdgeHubAdvProtocol
     private const int Temp2WholeOffset = 15;
     private const int Temp2TenthsOffset = 16;
 
-    /// <summary>Exact VID:PID gate; never matches any other 0x39B0 product.</summary>
+    // Exact VID:PID gate; never probe other 0x39B0 products.
     public static bool IsSupported(int vendorId, int productId) =>
         vendorId == VendorId && productId == ProductId;
 
-    /// <summary>64-byte HID poll payload: 0x01 followed by 63 zero bytes.</summary>
     public static byte[] BuildPollPayload()
     {
         var payload = new byte[ReportPayloadLength];
@@ -50,7 +44,7 @@ public static class LianLiEdgeHubAdvProtocol
         return payload;
     }
 
-    /// <summary>65-byte Windows HID output report: leading 0x00 report ID plus the 64-byte poll payload.</summary>
+    // Windows prefixes unnumbered HID reports with a leading 0x00 report ID byte.
     public static byte[] BuildHidOutputReport()
     {
         var report = new byte[WindowsReportLength];
@@ -59,10 +53,7 @@ public static class LianLiEdgeHubAdvProtocol
         return report;
     }
 
-    /// <summary>
-    /// Validates and parses either a 64-byte payload or a 65-byte Windows HID input report
-    /// (leading 0x00 report ID). Returns false for any malformed or out-of-range frame.
-    /// </summary>
+    // Reply layout: [0..1]=0x01 0x01, [13..14]=temp1 (whole C, tenths), [15..16]=temp2 (whole C, tenths).
     public static bool TryParseReport(ReadOnlySpan<byte> raw, out LianLiEdgeHubAdvReading reading)
     {
         reading = default;

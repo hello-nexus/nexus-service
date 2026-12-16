@@ -9,6 +9,7 @@ using Nexus.Service.Monitoring;
 using Nexus.Service.Peripherals;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.LianLiEdgeHubAdv;
+using Nexus.Service.Persistence;
 using Xunit;
 
 namespace Nexus.Service.Tests.LianLiEdgeHubAdv;
@@ -83,17 +84,14 @@ public class LianLiEdgeHubAdvTests
     {
         var valid = FromHex(Capture_26_9_and_26_8);
 
-        // Wrong lengths
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(Array.Empty<byte>(), out _));
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(valid[..63], out _));
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(new byte[66], out _));
 
-        // 65-byte report with non-zero report ID
         var badReportId = WithWindowsReportId(valid);
         badReportId[0] = 0x01;
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(badReportId, out _));
 
-        // Wrong header bytes
         var badHeader0 = (byte[])valid.Clone();
         badHeader0[0] = 0x02;
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(badHeader0, out _));
@@ -102,7 +100,6 @@ public class LianLiEdgeHubAdvTests
         badHeader1[1] = 0x00;
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(badHeader1, out _));
 
-        // Tenths byte out of 0..9
         var badTenths1 = (byte[])valid.Clone();
         badTenths1[14] = 10;
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(badTenths1, out _));
@@ -111,7 +108,6 @@ public class LianLiEdgeHubAdvTests
         badTenths2[16] = 0xFF;
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(badTenths2, out _));
 
-        // Out-of-range temperatures (> 120 C or < -20 C)
         var tooHot = (byte[])valid.Clone();
         tooHot[13] = 121;
         tooHot[14] = 0;
@@ -128,7 +124,7 @@ public class LianLiEdgeHubAdvTests
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(tooCold, out _));
 
         var sentinelHighByte = (byte[])valid.Clone();
-        sentinelHighByte[13] = 0x80; // -128 as sbyte
+        sentinelHighByte[13] = 0x80;
         sentinelHighByte[14] = 0;
         Assert.False(LianLiEdgeHubAdvProtocol.TryParseReport(sentinelHighByte, out _));
     }
@@ -172,6 +168,17 @@ public class LianLiEdgeHubAdvTests
         public List<UsbDeviceEntry> Enumerate() => new(Entries);
     }
 
+    private sealed class InMemoryConfigStore : IConfigStore
+    {
+        private readonly NexusSettings _settings = new();
+        public string SettingsPath => "";
+        public event Action? OnChanged;
+        public NexusSettings Load() => _settings;
+        public void Update(Action<NexusSettings> mutator) { mutator(_settings); OnChanged?.Invoke(); }
+        public void FlushNow() { }
+        public void Reload() { }
+    }
+
     private sealed class FakeHidDevice : IHidDevice
     {
         private readonly Queue<Func<int, (int Result, byte[]? Data)>> _readScript = new();
@@ -189,12 +196,12 @@ public class LianLiEdgeHubAdvTests
         public int GetInputReportCalls { get; private set; }
         public int SetOutputReportCalls { get; private set; }
         public bool FailWrites { get; set; }
+        public int LastWriteError { get; set; }
         public bool Disposed { get; private set; }
 
         public void EnqueueReply(byte[] report) => _readScript.Enqueue(_ => (report.Length, report));
         public void EnqueueTimeout() => _readScript.Enqueue(_ => (0, null));
         public void EnqueueDisconnect() => _readScript.Enqueue(_ => (-1, null));
-        public void EnqueueAction(Func<int, (int Result, byte[]? Data)> fn) => _readScript.Enqueue(fn);
 
         public bool SetFeature(ReadOnlySpan<byte> report) { SetFeatureCalls++; return false; }
         public bool GetFeature(Span<byte> buffer) { GetFeatureCalls++; return false; }
@@ -229,7 +236,8 @@ public class LianLiEdgeHubAdvTests
     private sealed class FakeHidEnumerator : IHidEnumerator
     {
         public List<(int Vid, int Pid)> FindCalls { get; } = new();
-        public List<(string Path, bool ForInput)> OpenCalls { get; } = new();
+        public List<(string Path, bool ForInput)> LoudOpenCalls { get; } = new();
+        public List<(string Path, bool ForInput)> QuietOpenCalls { get; } = new();
         public List<HidDeviceInfo> Devices { get; } = new();
         public Func<string, IHidDevice?>? OnOpen { get; set; }
 
@@ -241,7 +249,13 @@ public class LianLiEdgeHubAdvTests
 
         public IHidDevice? Open(string path, bool forInput = false)
         {
-            OpenCalls.Add((path, forInput));
+            LoudOpenCalls.Add((path, forInput));
+            return OnOpen?.Invoke(path);
+        }
+
+        public IHidDevice? OpenQuiet(string path, bool forInput = false)
+        {
+            QuietOpenCalls.Add((path, forInput));
             return OnOpen?.Invoke(path);
         }
     }
@@ -265,12 +279,13 @@ public class LianLiEdgeHubAdvTests
         hub.PollOnce();
 
         Assert.Empty(hid.FindCalls);
-        Assert.Empty(hid.OpenCalls);
+        Assert.Empty(hid.LoudOpenCalls);
+        Assert.Empty(hid.QuietOpenCalls);
         Assert.Null(hub.CurrentReading);
     }
 
     [Fact]
-    public void Hub_WritesOnlyThe01PollReport_AndOpensForInput()
+    public void Hub_WritesOnlyThe01PollReport_AndOpensQuietForInput()
     {
         var usb = new FakeUsbEnumerator();
         usb.Entries.Add(new UsbDeviceEntry { VendorId = 0x39B0, ProductId = 0x0101 });
@@ -278,10 +293,7 @@ public class LianLiEdgeHubAdvTests
         var fakeDev = new FakeHidDevice();
         fakeDev.EnqueueReply(WithWindowsReportId(FromHex(Capture_26_9_and_26_8)));
 
-        var hid = new FakeHidEnumerator
-        {
-            OnOpen = _ => fakeDev,
-        };
+        var hid = new FakeHidEnumerator { OnOpen = _ => fakeDev };
         hid.Devices.Add(new HidDeviceInfo
         {
             VendorId = 0x39B0,
@@ -296,7 +308,8 @@ public class LianLiEdgeHubAdvTests
         hub.PollOnce();
 
         Assert.Equal(new[] { (0x39B0, 0x0101) }, hid.FindCalls);
-        Assert.Equal(new[] { (fakeDev.Path, true) }, hid.OpenCalls);
+        Assert.Empty(hid.LoudOpenCalls);
+        Assert.Equal(new[] { (fakeDev.Path, true) }, hid.QuietOpenCalls);
         Assert.Single(fakeDev.Writes);
         Assert.Equal(LianLiEdgeHubAdvProtocol.BuildHidOutputReport(), fakeDev.Writes[0]);
         Assert.Equal(0, fakeDev.SetFeatureCalls);
@@ -307,6 +320,135 @@ public class LianLiEdgeHubAdvTests
         Assert.NotNull(hub.CurrentReading);
         Assert.Equal(26.9f, hub.CurrentReading!.Value.Temp1C, precision: 1);
         Assert.Equal(26.8f, hub.CurrentReading!.Value.Temp2C, precision: 1);
+    }
+
+    [Fact]
+    public void Hub_RepeatedWriteFailuresGrowBackoffUpToCap()
+    {
+        var usb = new FakeUsbEnumerator();
+        usb.Entries.Add(new UsbDeviceEntry { VendorId = 0x39B0, ProductId = 0x0101 });
+
+        var hid = new FakeHidEnumerator
+        {
+            OnOpen = _ => new FakeHidDevice { FailWrites = true, LastWriteError = 5 },
+        };
+        hid.Devices.Add(new HidDeviceInfo
+        {
+            VendorId = 0x39B0,
+            ProductId = 0x0101,
+            Path = @"\\?\hid#vid_39b0&pid_0101",
+            UsagePage = 0xFF00,
+            Usage = 0x0001,
+        });
+
+        using var hub = new LianLiEdgeHubAdvHub(
+            hid,
+            new HardwarePresence(usb),
+            pollIntervalMs: 1000,
+            maxBackoffMs: 16_000);
+
+        var d1 = hub.PollOnce();
+        var d2 = hub.PollOnce();
+        var d3 = hub.PollOnce();
+        var d4 = hub.PollOnce();
+        var d5 = hub.PollOnce();
+
+        Assert.Equal(TimeSpan.FromMilliseconds(2000), d1);
+        Assert.Equal(TimeSpan.FromMilliseconds(4000), d2);
+        Assert.Equal(TimeSpan.FromMilliseconds(8000), d3);
+        Assert.Equal(TimeSpan.FromMilliseconds(16_000), d4);
+        Assert.Equal(TimeSpan.FromMilliseconds(16_000), d5);
+        Assert.Empty(hid.LoudOpenCalls);
+    }
+
+    [Fact]
+    public void Hub_DisposeRacingWithOpen_ClosesFreshHandle()
+    {
+        var usb = new FakeUsbEnumerator();
+        usb.Entries.Add(new UsbDeviceEntry { VendorId = 0x39B0, ProductId = 0x0101 });
+
+        var fakeDev = new FakeHidDevice();
+        LianLiEdgeHubAdvHub? hub = null;
+        var hid = new FakeHidEnumerator
+        {
+            OnOpen = _ =>
+            {
+                hub!.Dispose();
+                return fakeDev;
+            },
+        };
+        hid.Devices.Add(new HidDeviceInfo
+        {
+            VendorId = 0x39B0,
+            ProductId = 0x0101,
+            Path = fakeDev.Path,
+            UsagePage = 0xFF00,
+            Usage = 0x0001,
+        });
+
+        hub = new LianLiEdgeHubAdvHub(hid, new HardwarePresence(usb));
+        hub.PollOnce();
+
+        Assert.True(fakeDev.Disposed);
+        Assert.False(hub.IsConnected);
+    }
+
+    [Fact]
+    public void Worker_HonorsDeviceControlGate_AndDisconnectsWhenDisabled()
+    {
+        var prevUnlocked = DeviceControlPolicy.ExperimentalUnlocked;
+        DeviceControlPolicy.ExperimentalUnlocked = true;
+        try
+        {
+            var store = new InMemoryConfigStore();
+            var gate = new DeviceControlGate(store);
+
+            var usb = new FakeUsbEnumerator();
+            usb.Entries.Add(new UsbDeviceEntry { VendorId = 0x39B0, ProductId = 0x0101 });
+
+            var fakeDev = new FakeHidDevice();
+            fakeDev.EnqueueTimeout();
+            fakeDev.EnqueueReply(WithWindowsReportId(FromHex(Capture_26_9_and_26_8)));
+            fakeDev.EnqueueTimeout();
+
+            var hid = new FakeHidEnumerator { OnOpen = _ => fakeDev };
+            hid.Devices.Add(new HidDeviceInfo
+            {
+                VendorId = 0x39B0,
+                ProductId = 0x0101,
+                Path = fakeDev.Path,
+                UsagePage = 0xFF00,
+                Usage = 0x0001,
+            });
+
+            long now = 1000;
+            using var hub = new LianLiEdgeHubAdvHub(hid, new HardwarePresence(usb), () => now);
+            var worker = new LianLiEdgeHubAdvWorker(hub, gate);
+
+            gate.SetEnabled(LianLiEdgeHubAdvProtocol.DeviceId, false);
+            worker.RunTick();
+            Assert.Empty(hid.FindCalls);
+            Assert.Empty(hid.QuietOpenCalls);
+            Assert.Null(hub.CurrentReading);
+
+            gate.SetEnabled(LianLiEdgeHubAdvProtocol.DeviceId, true);
+            worker.RunTick();
+            Assert.True(hub.IsConnected);
+            Assert.Equal(new LianLiEdgeHubAdvReading(26.9f, 26.8f), hub.CurrentReading);
+
+            gate.SetEnabled(LianLiEdgeHubAdvProtocol.DeviceId, false);
+            worker.RunTick();
+            Assert.True(fakeDev.Disposed);
+            Assert.False(hub.IsConnected);
+            Assert.Null(hub.CurrentReading);
+
+            // Must not be registered for L-Connect pause.
+            Assert.Null(DeviceControlPolicy.ConflictAppFor(LianLiEdgeHubAdvProtocol.DeviceId));
+        }
+        finally
+        {
+            DeviceControlPolicy.ExperimentalUnlocked = prevUnlocked;
+        }
     }
 
     [Fact]
@@ -344,37 +486,31 @@ public class LianLiEdgeHubAdvTests
 
         var sw = Stopwatch.StartNew();
 
-        // Tick 1: L-Connect already queued an interleaved reply before our poll,
-        // plus a malformed frame and a fresher reply arrive after our poll.
-        dev1.EnqueueReply(WithWindowsReportId(FromHex(Capture_25_4_and_26_4))); // pre-drain
-        dev1.EnqueueTimeout();                                                  // pre-drain ends
-        dev1.EnqueueReply(new byte[65]);                                        // malformed after write
-        dev1.EnqueueReply(WithWindowsReportId(FromHex(Capture_26_9_and_26_8))); // valid after write
-        dev1.EnqueueTimeout();                                                  // post-drain ends
+        dev1.EnqueueReply(WithWindowsReportId(FromHex(Capture_25_4_and_26_4)));
+        dev1.EnqueueTimeout();
+        dev1.EnqueueReply(new byte[65]);
+        dev1.EnqueueReply(WithWindowsReportId(FromHex(Capture_26_9_and_26_8)));
+        dev1.EnqueueTimeout();
 
         var delay1 = hub.PollOnce();
         Assert.Equal(TimeSpan.FromMilliseconds(1000), delay1);
         Assert.Equal(new LianLiEdgeHubAdvReading(26.9f, 26.8f), hub.CurrentReading);
 
-        // Tick 2: Dropped reply (timeout). Keeps last reading briefly and backs off.
         now += 1000;
-        dev1.EnqueueTimeout(); // pre-drain empty
-        dev1.EnqueueTimeout(); // post-write timeout
+        dev1.EnqueueTimeout();
+        dev1.EnqueueTimeout();
         var delay2 = hub.PollOnce();
         Assert.True(delay2 > TimeSpan.FromMilliseconds(1000));
         Assert.Equal(new LianLiEdgeHubAdvReading(26.9f, 26.8f), hub.CurrentReading);
 
-        // Tick 3: Interleaved L-Connect reply arrives in pre-drain, then our own poll reply is dropped.
-        // We still accept the valid interleaved frame and recover normal cadence.
         now += 2000;
-        dev1.EnqueueReply(WithWindowsReportId(FromHex(Capture_27_0_and_26_7))); // pre-drain from L-Connect
-        dev1.EnqueueTimeout();                                                  // pre-drain ends
-        dev1.EnqueueTimeout();                                                  // post-write timeout
+        dev1.EnqueueReply(WithWindowsReportId(FromHex(Capture_27_0_and_26_7)));
+        dev1.EnqueueTimeout();
+        dev1.EnqueueTimeout();
         var delay3 = hub.PollOnce();
         Assert.Equal(TimeSpan.FromMilliseconds(1000), delay3);
         Assert.Equal(new LianLiEdgeHubAdvReading(27.0f, 26.7f), hub.CurrentReading);
 
-        // Tick 4: Device disconnects mid-read -> handle disposed, backs off without busy-looping.
         now += 1000;
         dev1.EnqueueDisconnect();
         var delay4 = hub.PollOnce();
@@ -382,24 +518,21 @@ public class LianLiEdgeHubAdvTests
         Assert.True(delay4 >= TimeSpan.FromMilliseconds(2000));
         Assert.False(hub.IsConnected);
 
-        // Tick 5: Device reconnects -> reopens handle and resumes reading.
         now += 2000;
-        dev2.EnqueueTimeout();                                                  // pre-drain empty
-        dev2.EnqueueReply(WithWindowsReportId(FromHex(Capture_27_0_and_26_8))); // post-write reply
-        dev2.EnqueueTimeout();                                                  // post-drain ends
+        dev2.EnqueueTimeout();
+        dev2.EnqueueReply(WithWindowsReportId(FromHex(Capture_27_0_and_26_8)));
+        dev2.EnqueueTimeout();
         var delay5 = hub.PollOnce();
         Assert.Equal(2, openCount);
         Assert.Equal(TimeSpan.FromMilliseconds(1000), delay5);
         Assert.Equal(new LianLiEdgeHubAdvReading(27.0f, 26.8f), hub.CurrentReading);
 
-        // Staleness: after staleAfterMs with no fresh frame, CurrentReading returns null.
         now += 6000;
         Assert.Null(hub.CurrentReading);
 
         sw.Stop();
         Assert.True(sw.ElapsedMilliseconds < 2000, $"poll loop stalled: took {sw.ElapsedMilliseconds}ms");
 
-        // Every write across both handles was strictly the 0x01 poll report.
         var expectedReport = LianLiEdgeHubAdvProtocol.BuildHidOutputReport();
         Assert.All(dev1.Writes.Concat(dev2.Writes), w => Assert.Equal(expectedReport, w));
     }
@@ -454,7 +587,6 @@ public class LianLiEdgeHubAdvTests
         Assert.Equal(26.8f, provider.ReadTemperature(LianLiEdgeHubAdvProtocol.Temp2SensorId)!.Value, precision: 1);
         Assert.Null(provider.ReadTemperature("other:temp1"));
 
-        // Verify projection into Cooler category via HubCoolerSensors.
         var coolers = HubCoolerSensors.Build(sources);
         var component = Assert.Single(coolers);
         Assert.Equal(LianLiEdgeHubAdvProtocol.DeviceId, component.Id);
@@ -466,7 +598,7 @@ public class LianLiEdgeHubAdvTests
     }
 
     [Fact]
-    public void DeviceInventory_ListsEdgeHubAdvFromUsbAsControllerWithNoLighting()
+    public void DeviceInventory_ListsEdgeHubAdvFromUsbAsControllerWithSensorsOnly()
     {
         var usb = new[]
         {
@@ -483,7 +615,7 @@ public class LianLiEdgeHubAdvTests
             Array.Empty<IDeviceHandler>(),
             new HashSet<string>(),
             new HashSet<(int, int)>(),
-            AllSupportedDevices.All);
+            new[] { LightingDevicesCatalog.EdgeHubAdvRow });
 
         var row = Assert.Single(rows);
         Assert.Equal("Lian Li", row.Vendor);

@@ -7,9 +7,8 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.LianLiEdgeHubAdv;
 
 /// <summary>
-/// Read-only HID poller for the Lian Li EDGE Hub ADV. Opens the handle shared so L-Connect can
-/// poll concurrently, accepts any well-formed 0x01 0x01 reply, backs off on timeouts/disconnects,
-/// and publishes readings lock-free via a volatile snapshot.
+/// Read-only HID poller for the Lian Li EDGE Hub ADV. Opens shared so L-Connect can poll
+/// concurrently, accepts any well-formed reply, and publishes readings via a volatile snapshot.
 /// </summary>
 public sealed class LianLiEdgeHubAdvHub : IDisposable
 {
@@ -17,11 +16,21 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
     public const int DefaultAbsentCheckIntervalMs = 2000;
     public const int DefaultReadTimeoutMs = 250;
     public const int DefaultStaleAfterMs = 10_000;
-    public const int DefaultMaxBackoffMs = 5000;
+    public const int DefaultMaxBackoffMs = 30_000;
     public const int ReopenAfterConsecutiveTimeouts = 5;
 
     private const int MaxPreDrainReads = 8;
     private const int MaxPostWriteReads = 4;
+
+    private enum DiagnosticState
+    {
+        None,
+        NoMatch,
+        OpenFailed,
+        WriteRejected,
+        Timeout,
+        Healthy,
+    }
 
     private sealed record Snapshot(LianLiEdgeHubAdvReading Reading, long UpdatedAtMs);
 
@@ -38,8 +47,10 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
 
     private IHidDevice? _device;
     private Snapshot? _snapshot;
-    private int _openFailures;
+    private int _ioFailures;
     private int _consecutiveTimeouts;
+    private DiagnosticState _diagState;
+    private int _lastLoggedWriteError;
     private volatile bool _disposed;
 
     public LianLiEdgeHubAdvHub(
@@ -64,7 +75,6 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
 
     public bool IsConnected => Volatile.Read(ref _device) is not null;
 
-    /// <summary>Latest valid temperature reading if fresh within the staleness window, else null.</summary>
     public LianLiEdgeHubAdvReading? CurrentReading
     {
         get
@@ -78,10 +88,17 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
         }
     }
 
-    /// <summary>
-    /// Runs one poll cycle (presence check, shared open if needed, poll write, bounded read/drain)
-    /// and returns the delay before the next cycle. Never throws on I/O errors.
-    /// </summary>
+    /// <summary>Closes any open handle and clears cached readings without disposing the hub.</summary>
+    public void Disconnect()
+    {
+        CloseHandle();
+        Volatile.Write(ref _snapshot, null);
+        _ioFailures = 0;
+        _consecutiveTimeouts = 0;
+        _diagState = DiagnosticState.None;
+    }
+
+    /// <summary>Runs one poll cycle and returns the delay until the next cycle.</summary>
     public TimeSpan PollOnce()
     {
         if (_disposed)
@@ -91,20 +108,23 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
 
         if (!_presence.UsbPresent(LianLiEdgeHubAdvProtocol.VendorId, LianLiEdgeHubAdvProtocol.ProductId))
         {
-            CloseHandle();
-            Volatile.Write(ref _snapshot, null);
-            _openFailures = 0;
-            _consecutiveTimeouts = 0;
+            Disconnect();
             return TimeSpan.FromMilliseconds(_absentCheckIntervalMs);
         }
 
         if (_device is null && !TryOpen())
         {
-            _openFailures++;
-            return BackoffDelay(_openFailures);
+            _ioFailures++;
+            return BackoffDelay(_ioFailures);
         }
 
-        var dev = _device!;
+        var dev = _device;
+        if (dev is null || _disposed)
+        {
+            CloseHandle();
+            return TimeSpan.FromMilliseconds(_absentCheckIntervalMs);
+        }
+
         var gotValid = false;
         LianLiEdgeHubAdvReading latest = default;
 
@@ -115,7 +135,7 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
             if (n < 0)
             {
                 HandleIoFailure();
-                return BackoffDelay(_openFailures);
+                return BackoffDelay(_ioFailures);
             }
             if (n == 0)
             {
@@ -128,22 +148,21 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
             }
         }
 
-        // Read-only protocol: the 0x01 poll report is the only write ever sent.
         if (!SafeWrite(dev, _pollReport))
         {
+            LogWriteRejected(dev.LastWriteError);
             HandleIoFailure();
-            return BackoffDelay(_openFailures);
+            return BackoffDelay(_ioFailures);
         }
 
         for (var i = 0; i < MaxPostWriteReads; i++)
         {
-            // Wait up to _readTimeoutMs until we have a reply, then drain any extra queued reply with 0 ms.
             var timeout = (i == 0 || !gotValid) ? _readTimeoutMs : 0;
             var n = SafeRead(dev, timeout);
             if (n < 0)
             {
                 HandleIoFailure();
-                return BackoffDelay(_openFailures);
+                return BackoffDelay(_ioFailures);
             }
             if (n == 0)
             {
@@ -160,10 +179,12 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
         {
             Volatile.Write(ref _snapshot, new Snapshot(latest, _nowMs()));
             _consecutiveTimeouts = 0;
-            _openFailures = 0;
+            _ioFailures = 0;
+            LogHealthy(latest);
             return TimeSpan.FromMilliseconds(_pollIntervalMs);
         }
 
+        LogTimeout();
         _consecutiveTimeouts++;
         if (_consecutiveTimeouts >= ReopenAfterConsecutiveTimeouts)
         {
@@ -207,17 +228,26 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
 
             if (match is null)
             {
+                LogState(DiagnosticState.NoMatch, "[edge-hub-adv] USB present but no matching HID interface found");
                 return false;
             }
 
-            var opened = _hid.Open(match.Path, forInput: true);
+            // OpenQuiet avoids per-reopen Info log spam when writes fail repeatedly.
+            var opened = _hid.OpenQuiet(match.Path, forInput: true);
             if (opened is null)
             {
+                LogState(DiagnosticState.OpenFailed, "[edge-hub-adv] failed to open HID interface");
                 return false;
             }
 
+            // Write handle before re-checking _disposed so a racing Dispose cannot miss and leak it.
             Volatile.Write(ref _device, opened);
-            _openFailures = 0;
+            if (_disposed)
+            {
+                CloseHandle();
+                return false;
+            }
+
             _consecutiveTimeouts = 0;
             return true;
         }
@@ -257,7 +287,7 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
     private void HandleIoFailure()
     {
         CloseHandle();
-        _openFailures++;
+        _ioFailures++;
     }
 
     private void CloseHandle()
@@ -272,8 +302,44 @@ public sealed class LianLiEdgeHubAdvHub : IDisposable
 
     private TimeSpan BackoffDelay(int failures)
     {
-        var shift = Math.Clamp(failures, 1, 3);
+        var shift = Math.Clamp(failures, 1, 5);
         var ms = Math.Min(_maxBackoffMs, _pollIntervalMs * (1 << shift));
         return TimeSpan.FromMilliseconds(Math.Max(_pollIntervalMs, ms));
+    }
+
+    private void LogState(DiagnosticState state, string message)
+    {
+        if (_diagState == state)
+        {
+            return;
+        }
+        _diagState = state;
+        ServiceLog.Warn(message);
+    }
+
+    private void LogWriteRejected(int error)
+    {
+        if (_diagState == DiagnosticState.WriteRejected && _lastLoggedWriteError == error)
+        {
+            return;
+        }
+        _diagState = DiagnosticState.WriteRejected;
+        _lastLoggedWriteError = error;
+        ServiceLog.Warn($"[edge-hub-adv] poll write failed (err={error})");
+    }
+
+    private void LogTimeout()
+    {
+        LogState(DiagnosticState.Timeout, "[edge-hub-adv] poll unanswered (timeout)");
+    }
+
+    private void LogHealthy(LianLiEdgeHubAdvReading reading)
+    {
+        if (_diagState == DiagnosticState.Healthy)
+        {
+            return;
+        }
+        _diagState = DiagnosticState.Healthy;
+        ServiceLog.Info($"[edge-hub-adv] reading temperatures ({reading.Temp1C:F1} C, {reading.Temp2C:F1} C)");
     }
 }
