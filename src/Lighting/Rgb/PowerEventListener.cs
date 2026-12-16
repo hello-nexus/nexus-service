@@ -36,6 +36,11 @@ public sealed class PowerEventListener : IHostedService, IDisposable
     private bool _subscribed;
 #endif
 
+#if WINDOWS
+    /// <summary>Raised inline when the OS enters sleep or hibernate (PowerModes.Suspend). Subscribers must return promptly.</summary>
+    public static event Action? SystemSuspending;
+#endif
+
     public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null)
     {
         _curveEngine = curveEngine;
@@ -91,6 +96,8 @@ public sealed class PowerEventListener : IHostedService, IDisposable
         if (e.Mode == PowerModes.Suspend)
         {
             ServiceLog.Info($"[resume] suspend: devices={_bridge.Devices.Count}, smbus mutex={RgbBridge.ProbeSmbusMutex()}, {RgbBridge.LhmWalkSummary()}");
+            try { SystemSuspending?.Invoke(); }
+            catch (Exception ex) { ServiceLog.Warn($"[power-events] suspend subscriber failed: {ex.Message}"); }
             _blackout.OnSuspending();
             // The SaveCfg sequence runs on a hub background task; this pump waits only for its first
             // attempt, hard-capped by the hub, so a stuck USB write cannot hold it.

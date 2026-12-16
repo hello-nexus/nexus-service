@@ -108,6 +108,7 @@ public static class SupportSessionLogTagPolicy
             "Can carry console usernames, profile names, clipboard errors, or third-party client binary paths.",
             new[]
             {
+                "assist-pipe",
                 "clipboard-helper",
                 "clipboard-linux",
                 "clipboard-mac",

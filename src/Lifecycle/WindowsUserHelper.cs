@@ -60,6 +60,7 @@ internal static class WindowsUserHelper
     // Latest perfoverlay.state push: the tray item's checkmark.
     private static volatile string s_perfOverlayMode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff;
     private static volatile string? s_language;
+    private static volatile string s_activeAssistSessionId = "";
 
     public static int Run(string[] args)
     {
@@ -214,6 +215,39 @@ internal static class WindowsUserHelper
             Platform.Windows.TrayIcon.SetInstallProblem).Register(handlerRegistry);
         new ConflictNoticeHandler(p => ShowConflictLaunchNotice(p, outbound)).Register(handlerRegistry);
         new AstralNoticeHandler(p => ShowAstralNotice(p, outbound)).Register(handlerRegistry);
+        new AssistHelperHandler(
+            onShowPrompt: p => Platform.Windows.AssistApprovalWindow.Show(p, (kind, approvalId, allowed) =>
+                _ = outbound.SendAsync(
+                    type: AssistPipeMessages.PromptDecisionType,
+                    payload: new AssistPromptDecisionPayload
+                    {
+                        Kind = kind,
+                        ApprovalId = approvalId,
+                        Allowed = allowed,
+                    },
+                    payloadType: AppJsonContext.Default.AssistPromptDecisionPayload)),
+            onCancelPrompt: p => Platform.Windows.AssistApprovalWindow.Cancel(p.ApprovalId),
+            onIndicatorState: p =>
+            {
+                s_activeAssistSessionId = p.Active ? p.SessionId : "";
+                Platform.Windows.TrayIcon.SetAssistActive(p.Active, p.BrandName);
+                Platform.Windows.AssistIndicatorWindow.Update(p, sessionId =>
+                    _ = outbound.SendAsync(
+                        type: AssistPipeMessages.EndSessionType,
+                        payload: new AssistEndSessionPayload { SessionId = sessionId, Source = "indicator" },
+                        payloadType: AppJsonContext.Default.AssistEndSessionPayload));
+            }).Register(handlerRegistry);
+        Platform.Windows.TrayIcon.ConfigureAssistSession(() =>
+        {
+            try
+            {
+                _ = outbound.SendAsync(
+                    type: AssistPipeMessages.EndSessionType,
+                    payload: new AssistEndSessionPayload { SessionId = s_activeAssistSessionId, Source = "tray" },
+                    payloadType: AppJsonContext.Default.AssistEndSessionPayload);
+            }
+            catch { /* best-effort */ }
+        });
         // Runs in the user session, so this set lands on the clipboard the
         // user actually pastes from (the service's Session-0 one is invisible).
         new ClipboardHandler(new Platform.Clipboard.WindowsClipboardProvider().SetText).Register(handlerRegistry);
@@ -403,6 +437,10 @@ internal static class WindowsUserHelper
             outbound,
             onDisconnected: () =>
             {
+                Platform.Windows.AssistApprovalWindow.CancelCurrent();
+                Platform.Windows.AssistIndicatorWindow.Hide();
+                Platform.Windows.TrayIcon.SetAssistActive(false, null);
+                s_activeAssistSessionId = "";
                 Platform.Windows.TrayIcon.SetVisible(false);
                 // With no service there is nothing to act on a press, so give the combos back.
                 globalHotkeys.Clear();

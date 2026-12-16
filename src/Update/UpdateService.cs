@@ -73,6 +73,9 @@ public sealed class UpdateService : BackgroundService
     /// <summary>True while an install or background stage holds the install gate.</summary>
     public bool IsInstalling => Volatile.Read(ref _installing) != 0;
 
+    /// <summary>Raised when an update transitions into the installing state so active Assist sessions terminate immediately.</summary>
+    public event Action? UpdateInstalling;
+
     /// <summary>Takes the install gate for a service restart: false when an install or stage already holds it, and no install can start while it is held.</summary>
     public bool TryHoldInstallGate() => Interlocked.CompareExchange(ref _installing, 1, 0) == 0;
 
@@ -1829,6 +1832,11 @@ public sealed class UpdateService : BackgroundService
             CanAutoInstall = _status.CanAutoInstall,
             CanStage = _status.CanStage,
         };
+        if (string.Equals(state, "installing", StringComparison.Ordinal))
+        {
+            try { UpdateInstalling?.Invoke(); }
+            catch { /* best-effort */ }
+        }
     }
 
     /// <summary>

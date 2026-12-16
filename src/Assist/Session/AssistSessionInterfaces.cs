@@ -107,6 +107,8 @@ public enum SessionEnvironmentEvent
     Sleep = 4,
     AppCapabilityRevoked = 5,
     AppRemoved = 6,
+    ServiceStopping = 7,
+    ServiceUpdating = 8,
 }
 
 /// <summary>

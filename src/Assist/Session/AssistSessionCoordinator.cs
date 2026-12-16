@@ -378,6 +378,33 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     }
 
     /// <summary>
+    /// Returns the OS user SID and WTS session id that opened the active offer/session, if any.
+    /// </summary>
+    public bool TryGetActiveSessionOwner(out string? ownerUserId, out int? ownerSessionId)
+    {
+        lock (_gate)
+        {
+            if (_startingOffer && !string.IsNullOrEmpty(_startingOfferOwnerUserId))
+            {
+                ownerUserId = _startingOfferOwnerUserId;
+                ownerSessionId = _startingOfferOwnerSessionId;
+                return true;
+            }
+            if (_state is not (AssistProtocolState.Off or AssistProtocolState.Ended)
+                && !string.IsNullOrEmpty(_ownerUserId))
+            {
+                ownerUserId = _ownerUserId;
+                ownerSessionId = _ownerSessionId;
+                return true;
+            }
+
+            ownerUserId = null;
+            ownerSessionId = null;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Returns true if the given OS caller identity matches the desktop caller that opened
     /// the current offer/session, or if no owner-bound offer/session is active.
     /// </summary>
@@ -1678,6 +1705,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             SessionEnvironmentEvent.Sleep => "os_sleep",
             SessionEnvironmentEvent.AppCapabilityRevoked => "app_capability_revoked",
             SessionEnvironmentEvent.AppRemoved => "app_removed",
+            SessionEnvironmentEvent.ServiceStopping => "service_stop",
+            SessionEnvironmentEvent.ServiceUpdating => "service_update",
             _ => "environment_trigger",
         };
         CancellationTokenSource? inFlightStartCts = null;

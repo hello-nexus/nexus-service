@@ -3546,17 +3546,39 @@ public static class NexusServiceCollectionExtensions
 #endif
         });
 
-        // ISessionEnvironmentMonitor and INativeApprovalService remain interfaces; Windows
-        // implementations land in a separate track. On Windows, NullSessionEnvironmentMonitor
-        // and FailClosedNativeApprovalService cause AssistSessionCoordinator to refuse offers.
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Helper.Domains.IAssistHelperPipeBridge>(sp =>
+            new Nexus.Service.Helper.Domains.WindowsHelperPipeBridge(
+                sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>()));
+        services.AddSingleton<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>(sp =>
+            new Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor(
+                sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
+                sp.GetService<Nexus.Service.Update.UpdateService>()));
+        services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>());
+        services.AddSingleton<Nexus.Service.Assist.Session.PipeNativeApprovalService>(sp =>
+            new Nexus.Service.Assist.Session.PipeNativeApprovalService(
+                sp.GetRequiredService<Nexus.Service.Helper.Domains.IAssistHelperPipeBridge>(),
+                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>()));
+        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.PipeNativeApprovalService>());
+        services.AddSingleton<Nexus.Service.Assist.Session.AssistIndicatorController>(sp =>
+            new Nexus.Service.Assist.Session.AssistIndicatorController(
+                sp.GetRequiredService<Nexus.Service.Helper.Domains.IAssistHelperPipeBridge>()));
+        services.AddSingleton<Nexus.Service.Assist.Session.ISupportHostUiSink>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.AssistIndicatorController>());
+#else
+        // Mac and Linux keep fail-closed; DEV_TOOLS harness is on the Mac only.
         services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(
             Nexus.Service.Assist.Session.NullSessionEnvironmentMonitor.Instance);
-
-#if DEV_TOOLS
+        services.AddSingleton<Nexus.Service.Assist.Session.ISupportHostUiSink>(
+            Nexus.Service.Assist.Session.NullSupportHostUiSink.Instance);
+#if MACOS && DEV_TOOLS
         services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService, Nexus.Service.Assist.Dev.DevNativeApprovalService>();
 #else
         services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService>(
             Nexus.Service.Assist.Session.FailClosedNativeApprovalService.Instance);
+#endif
 #endif
 
         services.AddSingleton<Nexus.Service.Assist.Session.AssistSessionCoordinator>(sp =>
@@ -3585,7 +3607,7 @@ public static class NexusServiceCollectionExtensions
                 authSessionManager: sp.GetRequiredService<SupportSessionManager>(),
                 options: options,
                 multiplexHub: sp.GetRequiredService<MultiplexHub>(),
-                uiSink: Nexus.Service.Assist.Session.NullSupportHostUiSink.Instance,
+                uiSink: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportHostUiSink>(),
                 nativeApproval: sp.GetRequiredService<Nexus.Service.Assist.Session.INativeApprovalService>(),
                 environmentMonitor: sp.GetRequiredService<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(),
                 appEligibility: sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>(),
@@ -3593,6 +3615,11 @@ public static class NexusServiceCollectionExtensions
 
             var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
             coordinator.AttachProvenanceStore(provenance);
+#if WINDOWS
+            sp.GetRequiredService<Nexus.Service.Assist.Session.PipeNativeApprovalService>().AttachCoordinator(coordinator);
+            sp.GetRequiredService<Nexus.Service.Assist.Session.AssistIndicatorController>().AttachCoordinator(coordinator);
+            sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>().AttachCoordinator(coordinator);
+#endif
 
             return coordinator;
         });

@@ -1158,6 +1158,21 @@ static void FastServiceShutdown(WebApplication app)
             catch { }
         }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Telemetry.UsageTelemetrySink>()?.PersistForShutdown(sp.GetRequiredService<IConfigStore>(), sp.GetRequiredService<Nexus.Service.Telemetry.TelemetryClient>()); } catch { } }),
+#if OFFICIAL_BUILD || DEV_TOOLS
+        Task.Run(() =>
+        {
+            try
+            {
+                var assist = sp.GetService<Nexus.Service.Assist.Session.AssistSessionCoordinator>();
+                if (assist is not null)
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    assist.StopAsync(cts.Token).GetAwaiter().GetResult();
+                }
+            }
+            catch { }
+        }),
+#endif
         Task.Run(() =>
         {
             // The fast teardown skips the hubs' disconnect, so the remembered picture is written before the flush.
