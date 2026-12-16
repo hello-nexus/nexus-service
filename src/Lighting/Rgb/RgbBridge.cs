@@ -424,6 +424,21 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    private Nexus.Service.Lighting.MsiMysticLightService? _msiMysticLight;
+
+    internal void AttachMsiMysticLight(Nexus.Service.Lighting.MsiMysticLightService service) => _msiMysticLight = service;
+
+    internal void RequestMsi761BuiltInWakeup() => Redetect("msi-mystic-light-builtin", detectorsChanged: true);
+
+    internal void ReleaseMsi761DirectMode(int address)
+    {
+        lock (_lock)
+        {
+            _directModeApplied.Remove(address);
+        }
+        ForgetBaseline(address);
+    }
+
     /// <summary>The AMD graphics card lighting switch moved the force-disabled detector set; re-detect when it did.</summary>
     public void OnAmdGpuLightingChanged()
     {
@@ -2409,6 +2424,11 @@ public sealed class RgbBridge : IDisposable
                 }
             }
 
+            if (_msiMysticLight is not null)
+            {
+                await _msiMysticLight.OnBridgeDevicesUpdatedAsync(devices).ConfigureAwait(false);
+            }
+
             // Apply direct mode to any device we haven't seen yet. A fully
             // uncontrolled device is skipped (and left out of _directModeApplied)
             // so its firmware/vendor lighting stays live; the next refresh
@@ -2428,7 +2448,10 @@ public sealed class RgbBridge : IDisposable
                     continue;
                 }
 
-                if (OpenRgbZoneSupport.IsFullyUncontrolled(dev, settingsSnapshot) || SkipsWriteDuringShutdown(dev))
+                if (OpenRgbZoneSupport.IsFullyUncontrolled(dev, settingsSnapshot)
+                    || (settingsSnapshot.Devices.MsiMysticLightLighting.HardwareModeActive
+                        && Nexus.Service.Lighting.MsiMysticLightLightingModes.IsMsi761Device(dev))
+                    || SkipsWriteDuringShutdown(dev))
                 {
                     continue;
                 }
@@ -3669,9 +3692,18 @@ public sealed class RgbBridge : IDisposable
         {
             foreach (var e in OpenRgbGamepadDefaults.Entries)
             {
-                if (heldOff.Contains(e.Detector) && !present.Contains(e.Detector) && _hid.Find(e.VendorId, e.ProductId).Count > 0)
+                if (!heldOff.Contains(e.Detector) || present.Contains(e.Detector))
                 {
-                    present.Add(e.Detector);
+                    continue;
+                }
+                var matches = _hid.Find(e.VendorId, e.ProductId);
+                for (var i = 0; i < matches.Count; i++)
+                {
+                    if (OpenRgbGamepadDefaults.MatchesHid(e, matches[i]))
+                    {
+                        present.Add(e.Detector);
+                        break;
+                    }
                 }
             }
         }

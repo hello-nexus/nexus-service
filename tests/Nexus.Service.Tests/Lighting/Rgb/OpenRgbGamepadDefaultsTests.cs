@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Nexus.Service.Lighting.Rgb;
+using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Tests.Lighting.Rgb;
@@ -16,7 +18,7 @@ public class OpenRgbGamepadDefaultsTests
     {
         var held = OpenRgbGamepadDefaults.HeldOffDetectors(new NexusSettings());
 
-        Assert.Equal(new[] { "Corsair Dark Core RGB Pro (Wired)", "Corsair Katar Pro", "Corsair Katar Pro V2", "Corsair Katar Pro XT", "Corsair M55 RGB PRO", "Corsair M65 RGB Ultra Wired", "Corsair Scimitar PRO RGB", "GameSir Nova 2 Lite", "HyperX Pulsefire Haste", "Sony DualSense", "Sony DualSense Edge", "Sony DualShock 4" }, held);
+        Assert.Equal(new[] { "Corsair Dark Core RGB Pro (Wired)", "Corsair Katar Pro", "Corsair Katar Pro V2", "Corsair Katar Pro XT", "Corsair M55 RGB PRO", "Corsair M65 RGB Ultra Wired", "Corsair Scimitar PRO RGB", "GameSir Nova 2 Lite", "HyperX Pulsefire Haste", "MSI Mystic Light X870", "Sony DualSense", "Sony DualSense Edge", "Sony DualShock 4" }, held);
     }
 
     [Fact]
@@ -219,5 +221,70 @@ public class OpenRgbGamepadDefaultsTests
         Assert.False(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x1B1C, 0x1B80));
         Assert.DoesNotContain(detector, OpenRgbGamepadDefaults.HeldOffDetectors(settings));
         Assert.Contains("Corsair Katar Pro", settings.Devices.OpenRgbGamepadDetectorsAllowed);
+    }
+
+    [Fact]
+    public void Msi761_usage_disambiguation_never_matches_185_byte_boards()
+    {
+        var settings = new NexusSettings();
+
+        Assert.True(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x0DB0, 0x0076, 0xFF00, 0x01));
+        Assert.False(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x0DB0, 0x0076, 0x0001, 0x00));
+        // USB topology without HID usage must not suppress 0DB0:0076 arrivals for 185-byte boards.
+        Assert.False(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x0DB0, 0x0076));
+
+        var msiEntry = Assert.Single(OpenRgbGamepadDefaults.Entries, e => e.Detector == OpenRgbGamepadDefaults.Msi761Detector);
+        Assert.True(OpenRgbGamepadDefaults.MatchesHid(msiEntry, new HidDeviceInfo { VendorId = 0x0DB0, ProductId = 0x0076, UsagePage = 0xFF00, Usage = 0x01 }));
+        Assert.False(OpenRgbGamepadDefaults.MatchesHid(msiEntry, new HidDeviceInfo { VendorId = 0x0DB0, ProductId = 0x0076, UsagePage = 0x0001, Usage = 0x00 }));
+    }
+
+    [Fact]
+    public void KeepMsi761On_opts_existing_install_in_and_preserves_existing_exclusions()
+    {
+        var upgrading = new NexusSettings();
+        OpenRgbGamepadDefaults.KeepMsi761On(upgrading);
+        Assert.Contains(OpenRgbGamepadDefaults.Msi761Detector, upgrading.Devices.OpenRgbGamepadDetectorsAllowed);
+        Assert.DoesNotContain(OpenRgbGamepadDefaults.Msi761Detector, OpenRgbGamepadDefaults.HeldOffDetectors(upgrading));
+
+        var alreadyExcluded = new NexusSettings();
+        alreadyExcluded.Devices.OpenRgbDetectorExclusions["openrgb-s-MSI761"] = new OpenRgbDetectorExclusion
+        {
+            DetectorName = OpenRgbGamepadDefaults.Msi761Detector,
+        };
+        OpenRgbGamepadDefaults.KeepMsi761On(alreadyExcluded);
+        Assert.DoesNotContain(OpenRgbGamepadDefaults.Msi761Detector, alreadyExcluded.Devices.OpenRgbGamepadDetectorsAllowed);
+    }
+
+    [Fact]
+    public void JsonConfigStore_v34_migration_keeps_existing_and_schemaless_msi761_on_while_fresh_holds_off()
+    {
+        var fresh = new NexusSettings();
+        Assert.Contains(OpenRgbGamepadDefaults.Msi761Detector, OpenRgbGamepadDefaults.HeldOffDetectors(fresh));
+
+        var dir = Path.Combine(Path.GetTempPath(), $"nexus-msi761-mig-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var v33Path = Path.Combine(dir, "v33-settings.json");
+            File.WriteAllText(v33Path, """{"schemaVersion":33}""");
+            using (var store = new JsonConfigStore(v33Path))
+            {
+                var loaded = store.Load();
+                Assert.Equal(NexusSettings.CurrentSchemaVersion, loaded.SchemaVersion);
+                Assert.Contains(OpenRgbGamepadDefaults.Msi761Detector, loaded.Devices.OpenRgbGamepadDetectorsAllowed);
+            }
+
+            var schemalessPath = Path.Combine(dir, "schemaless-settings.json");
+            File.WriteAllText(schemalessPath, """{"devices":{}}""");
+            using (var store = new JsonConfigStore(schemalessPath))
+            {
+                var loaded = store.Load();
+                Assert.Contains(OpenRgbGamepadDefaults.Msi761Detector, loaded.Devices.OpenRgbGamepadDetectorsAllowed);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
     }
 }

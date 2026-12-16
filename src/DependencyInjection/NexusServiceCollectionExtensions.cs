@@ -2025,6 +2025,14 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.AsiahorseUmbraHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.TryxHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.LogitechSpeakerHandler>();
+        services.AddSingleton(sp => new Nexus.Service.Lighting.MsiMysticLightService(
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+            sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>(),
+            sp.GetService<Nexus.Service.Peripherals.Hid.IHidEnumerator>(),
+            sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
+            sp.GetService<Nexus.Service.Devices.DeviceControlGate>(),
+            sp.GetService<Nexus.Service.Sockets.MultiplexHub>()));
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.MsiMysticLightHandler>();
         // Registered as itself (not just IDeviceHandler) - StreamDeckRoutes.cs
         // injects the concrete type directly for GetWarning's detectedDevices.
         services.AddSingleton<Nexus.Service.Devices.Handlers.StreamDeckHandler>();

@@ -405,7 +405,13 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         }
     }
 
-    public async Task<bool> SaveModeAsync(int address, RgbMode mode, CancellationToken ct = default)
+    public Task<bool> UpdateModeAsync(int address, RgbMode mode, CancellationToken ct = default) =>
+        SendModePacketAsync(address, mode, OpenRgbProtocol.PacketId.RgbControllerUpdateMode, "update mode", ct);
+
+    public Task<bool> SaveModeAsync(int address, RgbMode mode, CancellationToken ct = default) =>
+        SendModePacketAsync(address, mode, OpenRgbProtocol.PacketId.RgbControllerSaveMode, "save mode", ct);
+
+    private async Task<bool> SendModePacketAsync(int address, RgbMode mode, OpenRgbProtocol.PacketId packetId, string verb, CancellationToken ct)
     {
         var session = Volatile.Read(ref _session);
         if (session is null || session.Closed || !session.Ready)
@@ -415,18 +421,18 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         await WaitRequestLockAsync(ct).ConfigureAwait(false);
         try
         {
-            // The daemon ACKs after the controller thread ran the save, so an OK status means it is applied.
-            var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RgbControllerSaveMode, (uint)address,
+            // The daemon ACKs after the controller thread ran the request, so an OK status means it is applied.
+            var (_, status) = await RequestLockedAsync(session, packetId, (uint)address,
                 OpenRgbProtocol.BuildUpdateModeBody(mode.Index, mode.Bytes), reply: null, replyOnly: false, ct).ConfigureAwait(false);
             if (status != OpenRgbProtocol.StatusOk)
             {
-                ServiceLog.Warn($"[openrgb] save mode on controller {address} refused (status {status})");
+                ServiceLog.Warn($"[openrgb] {verb} on controller {address} refused (status {status})");
             }
             return status == OpenRgbProtocol.StatusOk;
         }
         catch (IOException ex)
         {
-            ServiceLog.Warn($"[openrgb] save mode on controller {address} failed: {ex.Message}");
+            ServiceLog.Warn($"[openrgb] {verb} on controller {address} failed: {ex.Message}");
             return false;
         }
         finally

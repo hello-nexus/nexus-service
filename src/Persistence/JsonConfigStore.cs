@@ -201,6 +201,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         {
             doc.FeaturesOnboardingCompleted = true;
             Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMiceOn(doc);
+            Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMsi761On(doc);
             pinsMigrated = true;
         }
         if (doc.SchemaVersion < NexusSettings.CurrentSchemaVersion)
@@ -594,6 +595,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         if (doc.SchemaVersion < KeebSharedBrightness.SchemaVersion)
         {
             KeebSharedBrightness.Apply(doc);
+        }
+        if (doc.SchemaVersion < 34)
+        {
+            Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMsi761On(doc);
         }
         doc.SchemaVersion = NexusSettings.CurrentSchemaVersion;
     }

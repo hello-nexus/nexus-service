@@ -49,6 +49,7 @@ public static partial class DevicesRoutes
         MapNollieEndpoints(app);
         MapAsiahorseUmbraEndpoints(app);
         MapLogitechSpeakerEndpoints(app);
+        MapMsiMysticLightEndpoints(app);
     }
 
     /// <summary>

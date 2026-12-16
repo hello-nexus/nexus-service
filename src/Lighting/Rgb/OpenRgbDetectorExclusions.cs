@@ -237,6 +237,14 @@ public static class OpenRgbDetectorExclusions
 
         foreach (var group in byDetector)
         {
+            // Keep MSI 761 boards loaded in OpenRGB while running a user-selected built-in effect
+            // so live UpdateMode / SaveMode changes apply immediately without bouncing the daemon.
+            if (group.Key == OpenRgbGamepadDefaults.Msi761Detector
+                && settings.Devices.MsiMysticLightLighting.HardwareModeActive)
+            {
+                continue;
+            }
+
             var allExcludable = true;
             foreach (var d in group.Value)
             {

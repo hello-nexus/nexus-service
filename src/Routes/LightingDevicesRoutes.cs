@@ -930,7 +930,8 @@ public static partial class DevicesRoutes
             Nexus.Service.Lighting.Zones.ZoneTopology topology,
             Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
             Nexus.Service.Lighting.Smart.SmartLightProvider smart,
-            FeatureGates gates) =>
+            FeatureGates gates,
+            Nexus.Service.Lighting.MsiMysticLightService? msiMysticLight) =>
         {
             if (!gates.Lighting)
             {
@@ -955,6 +956,10 @@ public static partial class DevicesRoutes
                 {
                     smart.RestoreStatic(id);
                 }
+            }
+            foreach (var id in group)
+            {
+                msiMysticLight?.OnLightingCardControlledChanged(id, body.Controlled);
             }
             CaptureDeviceStateIntoActive(store);
             bridge?.RequestTopologyRefresh();

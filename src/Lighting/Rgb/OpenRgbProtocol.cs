@@ -542,6 +542,71 @@ public static class OpenRgbProtocol
     }
 
     /// <summary>
+    /// Returns a copy of <paramref name="modeBytes"/> with the requested v3+ mode fields patched.
+    /// Handles protocol v6 dropping the leading 4-byte mode value field.
+    /// </summary>
+    public static byte[] PatchModeBytes(
+        ReadOnlySpan<byte> modeBytes,
+        uint protocolVersion,
+        uint? speed = null,
+        uint? brightness = null,
+        uint? direction = null,
+        uint? colorMode = null,
+        ReadOnlySpan<RgbColor> colors = default,
+        bool replaceColors = false)
+    {
+        if (protocolVersion < 3 || modeBytes.Length < 2)
+        {
+            return modeBytes.ToArray();
+        }
+        var nameLen = BinaryPrimitives.ReadUInt16LittleEndian(modeBytes.Slice(0, 2));
+        var fixedStart = 2 + nameLen - (protocolVersion >= 6 ? 4 : 0);
+        var colorCountOffset = fixedStart + 48;
+        if (fixedStart + 4 < 0 || colorCountOffset + 2 > modeBytes.Length)
+        {
+            return modeBytes.ToArray();
+        }
+
+        byte[] result;
+        if (replaceColors)
+        {
+            result = new byte[colorCountOffset + 2 + (colors.Length * 4)];
+            modeBytes.Slice(0, colorCountOffset).CopyTo(result);
+            BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(colorCountOffset, 2), (ushort)colors.Length);
+            for (var i = 0; i < colors.Length; i++)
+            {
+                var off = colorCountOffset + 2 + (i * 4);
+                result[off + 0] = colors[i].R;
+                result[off + 1] = colors[i].G;
+                result[off + 2] = colors[i].B;
+                result[off + 3] = 0;
+            }
+        }
+        else
+        {
+            result = modeBytes.ToArray();
+        }
+
+        if (speed.HasValue)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(fixedStart + 32, 4), speed.Value);
+        }
+        if (brightness.HasValue)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(fixedStart + 36, 4), brightness.Value);
+        }
+        if (direction.HasValue)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(fixedStart + 40, 4), direction.Value);
+        }
+        if (colorMode.HasValue)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(fixedStart + 44, 4), colorMode.Value);
+        }
+        return result;
+    }
+
+    /// <summary>
     /// Build the RGBCONTROLLER_UPDATEMODE body. The OpenRGB SDK server runs
     /// <c>SetModeDescription(data)</c> then <c>UpdateMode()</c> on receipt, which
     /// calls each controller's <c>DeviceUpdateMode()</c> - for ENE-style DRAM
