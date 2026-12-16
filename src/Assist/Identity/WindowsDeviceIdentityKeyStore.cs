@@ -877,7 +877,9 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
             creationParams.Parameters.Add(new CngProperty(
                 SecurityDescriptorPropertyName,
                 securityDescriptorBytes,
-                CngPropertyOptions.Persist | DaclSecurityInformation));
+                // Owner too: without it the key takes the creator's default owner, which for
+                // the LocalSystem service token is BUILTIN\Administrators, and VerifyOwner fails.
+                CngPropertyOptions.Persist | OwnerAndDaclSecurityInformation));
 
             return new RealCngKeyHandle(CngKey.Create(CngAlgorithm.ECDsaP256, keyName, creationParams));
         }
