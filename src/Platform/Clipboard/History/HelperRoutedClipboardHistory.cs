@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Nexus.Service.Helper;
 using Nexus.Service.Helper.Domains;
 using Nexus.Service.Models.Clipboard;
+using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Platform.Clipboard.History;
@@ -19,11 +20,13 @@ namespace Nexus.Service.Platform.Clipboard.History;
 public sealed class HelperRoutedClipboardHistory : IClipboardHistory, IDisposable
 {
     private readonly HelperRegistry _registry;
+    private readonly IConfigStore _config;
     private ClipboardHistoryPayload? _cached;
 
-    public HelperRoutedClipboardHistory(HelperRegistry registry)
+    public HelperRoutedClipboardHistory(HelperRegistry registry, IConfigStore config)
     {
         _registry = registry;
+        _config = config;
         _registry.ConsoleInboundEnvelope += OnEnvelope;
         _registry.ConsoleHelperChanged += OnRoutedChanged;
         if (_registry.GetAny() is not null)
@@ -70,7 +73,8 @@ public sealed class HelperRoutedClipboardHistory : IClipboardHistory, IDisposabl
     {
         try
         {
-            var reply = await ClipboardHistoryCommands.SendAsync(_registry, new ClipboardHistoryRequest { Op = "get" }).ConfigureAwait(false);
+            // A helper starts unpaused, so every connect hands it the persisted flag; the reply is the payload.
+            var reply = await ClipboardHistoryCommands.SendAsync(_registry, new ClipboardHistoryRequest { Op = "pause", Paused = _config.Load().ClipboardHistoryPaused }).ConfigureAwait(false);
             if (reply is not null)
             {
                 Volatile.Write(ref _cached, reply.Payload);
@@ -108,7 +112,12 @@ public sealed class HelperRoutedClipboardHistory : IClipboardHistory, IDisposabl
     public Task<ClipboardHistoryOutcome> CopyAsync(string id) => OperateAsync(new ClipboardHistoryRequest { Op = "copy", Id = id });
     public Task<ClipboardHistoryOutcome> RemoveAsync(string id) => OperateAsync(new ClipboardHistoryRequest { Op = "remove", Id = id });
     public Task<ClipboardHistoryOutcome> ClearAsync() => OperateAsync(new ClipboardHistoryRequest { Op = "clear" });
-    public Task<ClipboardHistoryOutcome> SetPausedAsync(bool paused) => OperateAsync(new ClipboardHistoryRequest { Op = "pause", Paused = paused });
+    public Task<ClipboardHistoryOutcome> SetPausedAsync(bool paused)
+    {
+        // Saved here, not in the helper: the helper restarts and reconnects, the service settings outlive both.
+        _config.Update(s => s.ClipboardHistoryPaused = paused);
+        return OperateAsync(new ClipboardHistoryRequest { Op = "pause", Paused = paused });
+    }
 
     private async Task<ClipboardHistoryOutcome> OperateAsync(ClipboardHistoryRequest request)
     {

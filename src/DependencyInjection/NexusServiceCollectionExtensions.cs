@@ -2481,23 +2481,24 @@ public static class NexusServiceCollectionExtensions
             if (!System.Environment.UserInteractive)
             {
                 return new Nexus.Service.Platform.Clipboard.History.HelperRoutedClipboardHistory(
-                    sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>());
+                    sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>(),
+                    sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
             }
-            var local = new Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory(new Nexus.Service.Platform.Clipboard.History.WindowsClipboardSurface());
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.WindowsClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
             local.Start();
             return local;
         });
 #elif MACOS
-        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(_ =>
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
         {
-            var local = new Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory(new Nexus.Service.Platform.Clipboard.History.MacClipboardSurface());
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.MacClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
             local.Start();
             return local;
         });
 #elif LINUX
-        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(_ =>
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
         {
-            var local = new Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory(new Nexus.Service.Platform.Clipboard.History.LinuxClipboardSurface());
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.LinuxClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
             local.Start();
             return local;
         });

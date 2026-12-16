@@ -24,15 +24,26 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
     // Serializes capture against re-copy so the own-write token is recorded before the watcher can read it.
     private readonly object _gate = new();
     private long _lastToken = -1;
+    private readonly Action<bool>? _savePaused;
     private volatile bool _paused;
     private bool _started;
 
-    public LocalClipboardHistory(IClipboardSurface surface, ClipboardHistoryStore? store = null, Func<string, bool>? pathExists = null)
+    public LocalClipboardHistory(IClipboardSurface surface, ClipboardHistoryStore? store = null, Func<string, bool>? pathExists = null,
+        Func<bool>? loadPaused = null, Action<bool>? savePaused = null)
     {
         _surface = surface;
         _store = store ?? new ClipboardHistoryStore();
         _pathExists = pathExists ?? (p => File.Exists(p) || Directory.Exists(p));
+        // Only the paused flag outlives the process; the history itself stays in memory.
+        _paused = loadPaused?.Invoke() ?? false;
+        _savePaused = savePaused;
     }
+
+    /// <summary>A history whose paused flag is read from and written to the settings document.</summary>
+    internal static LocalClipboardHistory WithPersistedPause(IClipboardSurface surface, Persistence.IConfigStore config)
+        => new(surface,
+            loadPaused: () => config.Load().ClipboardHistoryPaused,
+            savePaused: paused => config.Update(s => s.ClipboardHistoryPaused = paused));
 
     public event Action? Changed;
 
@@ -44,8 +55,15 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
             return;
         }
         _started = true;
-        _surface.Start(OnSurfaceChanged);
-        OnSurfaceChanged();
+        try
+        {
+            _surface.Start(OnSurfaceChanged);
+            OnSurfaceChanged();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[clipboard-history] start failed: {ex.GetType().Name}");
+        }
     }
 
     internal void OnSurfaceChanged()
@@ -107,6 +125,10 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
             return Fail(ClipboardHistoryErrors.NotFound, "That clipboard item is no longer in the history.", 404);
         }
         var content = entry.Content;
+        if (content is TextContent { Truncated: true })
+        {
+            return Fail(ClipboardHistoryErrors.TooLarge, "This text is too large to copy again.", 409);
+        }
         if (content is ImageContent { TooLarge: true })
         {
             return Fail(ClipboardHistoryErrors.TooLarge, "This image is too large to copy again.", 409);
@@ -153,6 +175,7 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
         if (_paused != paused)
         {
             _paused = paused;
+            _savePaused?.Invoke(paused);
             Changed?.Invoke();
         }
         return Task.FromResult(new ClipboardHistoryOutcome(BuildPayload()));
@@ -186,7 +209,7 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
                 item.Text = t.Text.Length > PreviewChars ? PreviewOf(t.Text) : t.Text;
                 item.CharCount = t.OriginalLength;
                 item.Truncated = t.Truncated;
-                item.Available = true;
+                item.Available = !t.Truncated;
                 break;
             case ImageContent i:
                 item.Kind = "image";

@@ -89,9 +89,50 @@ public sealed class LocalClipboardHistoryTests
         Assert.True(item.Truncated);
         Assert.Equal(raw.Length, item.CharCount);
         Assert.Equal(LocalClipboardHistory.PreviewChars, item.Text!.Length);
-        // The re-copied text is the stored (capped) text, not the preview.
-        await history.CopyAsync(item.Id);
-        Assert.Equal(TransferInbox.MaxClipboardChars, ((TextContent)surface.Writes[0]).Text.Length);
+        // Only a cut copy is held, so it is listed but cannot be pasted back.
+        Assert.False(item.Available);
+        var outcome = await history.CopyAsync(item.Id);
+        Assert.Equal(ClipboardHistoryErrors.TooLarge, outcome.Error);
+        Assert.Equal(409, outcome.Status);
+        Assert.Empty(surface.Writes);
+    }
+
+    [Fact]
+    public async Task Start_ASurfaceThatThrowsOnRead_DoesNotThrow()
+    {
+        var history = new LocalClipboardHistory(new ThrowingReadSurface());
+
+        history.Start();
+
+        Assert.Empty((await history.GetAsync()).Items);
+    }
+
+    [Fact]
+    public async Task Pause_IsSavedAndReloadedByTheNextHistory()
+    {
+        var saved = false;
+        var first = new LocalClipboardHistory(new FakeClipboardSurface(), loadPaused: () => saved, savePaused: p => saved = p);
+        await first.SetPausedAsync(true);
+
+        var surface = new FakeClipboardSurface { Current = Content.Text("while paused") };
+        var second = new LocalClipboardHistory(surface, loadPaused: () => saved, savePaused: p => saved = p);
+        second.Start();
+
+        var payload = await second.GetAsync();
+        Assert.True(payload.Paused);
+        Assert.Empty(payload.Items);
+        await second.SetPausedAsync(false);
+        Assert.False(saved);
+    }
+
+    private sealed class ThrowingReadSurface : IClipboardSurface
+    {
+        public bool IsSupported => true;
+        public void Start(Action changed) { }
+        public long ChangeToken() => 1;
+        public ClipboardContent? Read() => throw new InvalidOperationException("boom");
+        public long Write(ClipboardContent content) => -1;
+        public void Dispose() { }
     }
 
     [Fact]
