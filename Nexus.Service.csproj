@@ -929,6 +929,7 @@
     <Compile Remove="src/Activity/WasapiLoopbackBeatsProvider.cs" />
     <Compile Remove="src/Activity/WindowsShortcutsProvider.cs" />
     <Compile Remove="src/Platform/Radios/WindowsRadioProvider.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/WindowsClipboardSurface.cs" />
   </ItemGroup>
 
   <!-- Foreign-platform providers are dropped from a published single-RID binary
