@@ -32,7 +32,10 @@ public sealed class HelperPipeServer : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        var sec = BuildSecurity();
+        bool runningAsSystem;
+        using (var identity = WindowsIdentity.GetCurrent())
+            runningAsSystem = identity.User?.IsWellKnown(WellKnownSidType.LocalSystemSid) == true;
+        var sec = BuildSecurity(ownedBySystem: runningAsSystem);
         while (!ct.IsCancellationRequested)
         {
             var isFirstInstance = Volatile.Read(ref _activeServerInstances) == 0;
@@ -86,9 +89,14 @@ public sealed class HelperPipeServer : BackgroundService
             ? PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance
             : PipeOptions.Asynchronous;
 
-    internal static PipeSecurity BuildSecurity()
+    internal static PipeSecurity BuildSecurity(bool ownedBySystem)
     {
         var sec = new PipeSecurity();
+        // A LocalSystem token's default owner is BUILTIN\Administrators, and
+        // HelperClientLoop refuses any pipe not owned by S-1-5-18. Only a
+        // SYSTEM token may name S-1-5-18 as owner (ERROR_INVALID_OWNER otherwise).
+        if (ownedBySystem)
+            sec.SetOwner(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null));
         sec.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
             PipeAccessRights.FullControl,

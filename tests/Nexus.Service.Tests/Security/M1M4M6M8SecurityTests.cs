@@ -64,7 +64,7 @@ public sealed class M1M4M6M8SecurityTests
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var sec = HelperPipeServer.BuildSecurity();
+        var sec = HelperPipeServer.BuildSecurity(ownedBySystem: true);
         var rules = sec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
             .Cast<PipeAccessRule>()
             .ToList();
@@ -81,6 +81,18 @@ public sealed class M1M4M6M8SecurityTests
         Assert.True(intRule.PipeAccessRights.HasFlag(PipeAccessRights.ReadWrite));
         Assert.False(intRule.PipeAccessRights.HasFlag(PipeAccessRights.CreateNewInstance),
             "INTERACTIVE must not hold CreateNewInstance on the helper pipe");
+    }
+
+    [Fact]
+    public void M1_HelperPipeOwner_IsLocalSystemOnlyWhenOwnedBySystem()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var systemOwned = HelperPipeServer.BuildSecurity(ownedBySystem: true).GetOwner(typeof(SecurityIdentifier));
+        var defaultOwned = HelperPipeServer.BuildSecurity(ownedBySystem: false).GetOwner(typeof(SecurityIdentifier));
+
+        Assert.Equal(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), systemOwned);
+        Assert.Null(defaultOwned);
     }
 
     [Fact]
