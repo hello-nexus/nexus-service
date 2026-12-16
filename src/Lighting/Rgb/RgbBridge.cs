@@ -428,7 +428,7 @@ public sealed class RgbBridge : IDisposable
 
     internal void AttachMsiMysticLight(Nexus.Service.Lighting.MsiMysticLightService service) => _msiMysticLight = service;
 
-    internal void RequestMsi761BuiltInWakeup() => Redetect("msi-mystic-light-builtin", detectorsChanged: true);
+    internal void RequestMsi761Redetect(string reason = "msi-mystic-light-builtin") => Redetect(reason, detectorsChanged: true);
 
     internal void ReleaseMsi761DirectMode(int address)
     {
@@ -666,17 +666,29 @@ public sealed class RgbBridge : IDisposable
     /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
     /// without releasing other controllers.
     /// </summary>
-    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
+    internal async Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
         bool osShutdown,
         TimeSpan elapsed,
         Func<bool>? consumeReleaseMarker = null)
     {
+        if (!osShutdown && _msiMysticLight is not null)
+        {
+            using var restoreCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            try
+            {
+                await _msiMysticLight.RestoreForShutdownAsync(Devices, restoreCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[rgb-bridge] MSI 761 shutdown restore failed: {ex.Message}");
+            }
+        }
         var cap = osShutdown
             ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
             : Lifecycle.HostShutdown.FastTeardownBudget;
         var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline);
         var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
-        return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
+        return await StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -689,6 +701,7 @@ public sealed class RgbBridge : IDisposable
         Action<ReadOnlyMemory<byte>>? frameHandler;
         Action? deviceListHandler;
         CancellationTokenSource? cts;
+        IReadOnlyList<RgbDevice> devicesSnapshot;
 
         lock (_lock)
         {
@@ -704,6 +717,7 @@ public sealed class RgbBridge : IDisposable
             _deviceListHandler = null;
             cts = _refreshCts;
             _refreshCts = null;
+            devicesSnapshot = _devices;
             _devices = Array.Empty<RgbDevice>();
             // The next activation must not republish this session's OpenRGB frames before a daemon exists.
             _bridgeFrameIds = new HashSet<string>(StringComparer.Ordinal);
@@ -747,6 +761,19 @@ public sealed class RgbBridge : IDisposable
                 try
                 { await pendingStart.ConfigureAwait(false); }
                 catch { }
+            }
+            // Restore MSI 761 boards out of Direct mode before stopping OpenRGB so they never freeze.
+            if (_msiMysticLight is not null && devicesSnapshot.Count > 0)
+            {
+                using var restoreCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                try
+                {
+                    await _msiMysticLight.RestoreForShutdownAsync(devicesSnapshot, restoreCts.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Warn($"[rgb-bridge] MSI 761 deactivate restore failed: {ex.Message}");
+                }
             }
             // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs; the last
             // queued frame must land before the daemon goes, or a kill can cut a transaction.

@@ -34,6 +34,9 @@ public static class MsiMysticLightLightingModes
     public const int DirectionMin = 0;
     public const int DirectionMax = 1;
 
+    /// <summary>Default built-in effect applied when leaving Direct mode with no user selection.</summary>
+    public const string DefaultFallbackEffect = "wave";
+
     private static readonly string[] DefaultColors = { "#FF0000", "#FF6400" };
 
     public static readonly MsiMysticLightEffectInfo[] Catalog =
@@ -162,5 +165,30 @@ public static class MsiMysticLightLightingModes
             Flags = rawMode.Flags,
             Bytes = patchedBytes,
         };
+    }
+
+    /// <summary>
+    /// Builds the built-in <see cref="RgbMode"/> to apply when leaving Direct mode (Nexus Control off
+    /// or graceful service shutdown): uses the user's persisted effect when set, or falls back to
+    /// default rainbow Wave so the board is never left frozen on the last streamed frame.
+    /// </summary>
+    public static RgbMode? BuildRestoreMode(
+        RgbDevice device,
+        MsiMysticLightLightingSettings settings,
+        uint protocolVersion = OpenRgbProtocol.CurrentProtocolVersion)
+    {
+        if (Find(settings.Effect) is not null)
+        {
+            return BuildPatchedMode(device, settings, protocolVersion);
+        }
+        return BuildPatchedMode(
+            device,
+            new MsiMysticLightLightingSettings
+            {
+                Effect = DefaultFallbackEffect,
+                Speed = 1,
+                Brightness = BrightnessMax,
+            },
+            protocolVersion);
     }
 }

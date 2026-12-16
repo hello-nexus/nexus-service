@@ -924,14 +924,15 @@ public static partial class DevicesRoutes
         // lights additionally re-push their static color on re-enable: while
         // no effect runs nothing else re-pushes it (effect mode recovers on
         // its own writer tick once the id drops out of the uncontrolled list).
-        app.MapPost("/devices/lighting-devices/controlled", (
+        app.MapPost("/devices/lighting-devices/controlled", async (
             SetLightingDeviceControlledBody body,
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.Zones.ZoneTopology topology,
             Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
             Nexus.Service.Lighting.Smart.SmartLightProvider smart,
             FeatureGates gates,
-            Nexus.Service.Lighting.MsiMysticLightService? msiMysticLight) =>
+            Nexus.Service.Lighting.MsiMysticLightService? msiMysticLight,
+            CancellationToken ct) =>
         {
             if (!gates.Lighting)
             {
@@ -957,9 +958,12 @@ public static partial class DevicesRoutes
                     smart.RestoreStatic(id);
                 }
             }
-            foreach (var id in group)
+            if (msiMysticLight is not null)
             {
-                msiMysticLight?.OnLightingCardControlledChanged(id, body.Controlled);
+                foreach (var id in group)
+                {
+                    await msiMysticLight.OnLightingCardControlledChangedAsync(id, body.Controlled, ct).ConfigureAwait(false);
+                }
             }
             CaptureDeviceStateIntoActive(store);
             bridge?.RequestTopologyRefresh();

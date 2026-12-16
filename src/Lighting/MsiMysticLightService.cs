@@ -238,7 +238,7 @@ public sealed class MsiMysticLightService : IDisposable
             if (!wasNexusControl && ls.Effect is not null)
             {
                 ls.HardwareModeActive = true;
-                RemoveHeldOffCard(s);
+                RemoveMsi761DetectorExclusions(s);
                 if (live is not null)
                 {
                     MarkBoardUncontrolled(s, live);
@@ -266,7 +266,7 @@ public sealed class MsiMysticLightService : IDisposable
                 }
                 if (needsWakeup)
                 {
-                    _bridge?.RequestMsi761BuiltInWakeup();
+                    _bridge?.RequestMsi761Redetect("msi-mystic-light-builtin");
                 }
             }
         }
@@ -287,8 +287,9 @@ public sealed class MsiMysticLightService : IDisposable
 
     /// <summary>
     /// Switches the MSI 761 board into or out of Nexus Control streaming.
-    /// Turning off returns the board to the selected built-in effect (live), or
-    /// releases the detector so the fork destructor restores the board's pre-Nexus state.
+    /// Turning off explicitly applies the persisted built-in effect (or default Wave
+    /// when none is set) via UpdateMode (RAM, no flash write) so the board is never
+    /// left frozen on the last streamed Direct frame.
     /// </summary>
     public async Task SetNexusControlAsync(bool enabled, CancellationToken ct = default)
     {
@@ -308,7 +309,14 @@ public sealed class MsiMysticLightService : IDisposable
                 OpenRgbGamepadDefaults.AllowDetector(s, OpenRgbGamepadDefaults.Msi761Detector);
                 ClearBoardUncontrolledAndExclusions(s, live);
             });
-            _bridge?.RequestTopologyRefresh();
+            if (live is null)
+            {
+                _bridge?.RequestMsi761Redetect("msi-mystic-light-control-on");
+            }
+            else
+            {
+                _bridge?.RequestTopologyRefresh();
+            }
         }
         else
         {
@@ -317,6 +325,10 @@ public sealed class MsiMysticLightService : IDisposable
             _store.Update(s =>
             {
                 s.Devices.MsiMysticLightLighting.HardwareModeActive = hasEffect;
+                if (hasEffect)
+                {
+                    RemoveMsi761DetectorExclusions(s);
+                }
                 if (live is not null)
                 {
                     MarkBoardUncontrolled(s, live);
@@ -328,26 +340,27 @@ public sealed class MsiMysticLightService : IDisposable
                 _bridge?.ReleaseMsi761DirectMode(live.Address);
             }
 
+            if (live is not null && _controller.IsConnected)
+            {
+                await ApplyRestoreModeAsync(live, _store.Load().Devices.MsiMysticLightLighting, ct).ConfigureAwait(false);
+            }
+
             if (hasEffect)
             {
-                if (live is not null && _controller.IsConnected)
-                {
-                    await ApplyLiveModeAndScheduleSaveAsync(live, _store.Load().Devices.MsiMysticLightLighting, scheduleFlashSave: false, ct).ConfigureAwait(false);
-                }
-                else
+                if (live is null || !_controller.IsConnected)
                 {
                     lock (_lock)
                     {
                         _pendingApply = true;
                         _pendingFlashSave = false;
                     }
-                    _bridge?.RequestMsi761BuiltInWakeup();
+                    _bridge?.RequestMsi761Redetect("msi-mystic-light-builtin");
                 }
             }
             else
             {
-                // No built-in effect selected: trigger topology refresh so detector exclusion
-                // releases the controller and the fork destructor restores pre_init_setup_.
+                // No built-in effect selected: default Wave has already been applied live via
+                // UpdateMode above; refresh topology so detector exclusion can release the board.
                 _bridge?.RequestTopologyRefresh();
             }
         }
@@ -362,7 +375,7 @@ public sealed class MsiMysticLightService : IDisposable
     /// Called when a user toggles a lighting card via POST /devices/lighting-devices/controlled
     /// on the Lighting page so built-in mode and Nexus Control stay synchronized.
     /// </summary>
-    public void OnLightingCardControlledChanged(string cardId, bool controlled)
+    public async Task OnLightingCardControlledChangedAsync(string cardId, bool controlled, CancellationToken ct = default)
     {
         var live = FindLiveBoard();
         var heldOffKey = OpenRgbGamepadDefaults.KeyOf(OpenRgbGamepadDefaults.Msi761Detector);
@@ -379,9 +392,15 @@ public sealed class MsiMysticLightService : IDisposable
                 _pendingApply = false;
                 _pendingFlashSave = false;
             }
-            if (_store.Load().Devices.MsiMysticLightLighting.HardwareModeActive)
+            var before = _store.Load();
+            if (before.Devices.MsiMysticLightLighting.HardwareModeActive
+                || !OpenRgbGamepadDefaults.IsAllowed(before, OpenRgbGamepadDefaults.Msi761Detector))
             {
-                _store.Update(s => s.Devices.MsiMysticLightLighting.HardwareModeActive = false);
+                _store.Update(s =>
+                {
+                    s.Devices.MsiMysticLightLighting.HardwareModeActive = false;
+                    OpenRgbGamepadDefaults.AllowDetector(s, OpenRgbGamepadDefaults.Msi761Detector);
+                });
             }
             return;
         }
@@ -397,8 +416,31 @@ public sealed class MsiMysticLightService : IDisposable
         if (MsiMysticLightLightingModes.Find(settings.Devices.MsiMysticLightLighting.Effect) is not null)
         {
             _store.Update(s => s.Devices.MsiMysticLightLighting.HardwareModeActive = true);
-            _ = ApplyLiveModeAndScheduleSaveAsync(live, _store.Load().Devices.MsiMysticLightLighting, scheduleFlashSave: false, CancellationToken.None);
         }
+
+        if (_controller.IsConnected)
+        {
+            await ApplyRestoreModeAsync(live, _store.Load().Devices.MsiMysticLightLighting, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Graceful service shutdown hook: if an MSI 761 board is currently live under Nexus Control
+    /// (Direct 0x09), explicitly switches it back to the persisted built-in effect (or default Wave
+    /// when none is set) via UpdateMode (RAM, no flash write) before OpenRGB stops.
+    /// </summary>
+    public async Task RestoreForShutdownAsync(IReadOnlyList<RgbDevice>? devices = null, CancellationToken ct = default)
+    {
+        CancelPendingFlashSave();
+        var live = FindLiveBoard(devices);
+        if (live is null || !_controller.IsConnected)
+            return;
+
+        var settings = _store.Load();
+        if (!IsNexusControlActive(settings))
+            return;
+
+        await ApplyRestoreModeAsync(live, settings.Devices.MsiMysticLightLighting, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -435,6 +477,22 @@ public sealed class MsiMysticLightService : IDisposable
         if (apply && _controller.IsConnected)
         {
             await ApplyLiveModeAndScheduleSaveAsync(live, _store.Load().Devices.MsiMysticLightLighting, scheduleFlashSave: flashSave, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ApplyRestoreModeAsync(
+        RgbDevice device,
+        MsiMysticLightLightingSettings ls,
+        CancellationToken ct)
+    {
+        var patched = MsiMysticLightLightingModes.BuildRestoreMode(device, ls);
+        if (patched is null)
+            return;
+
+        var ok = await _controller.UpdateModeAsync(device.Address, patched, ct).ConfigureAwait(false);
+        if (!ok)
+        {
+            ServiceLog.Warn($"[msi-mystic-light] restore UpdateModeAsync failed for effect '{ls.Effect ?? MsiMysticLightLightingModes.DefaultFallbackEffect}'");
         }
     }
 
@@ -537,18 +595,30 @@ public sealed class MsiMysticLightService : IDisposable
         }
     }
 
-    private static void RemoveHeldOffCard(NexusSettings s)
+    private static void RemoveMsi761DetectorExclusions(NexusSettings s)
     {
-        var key = OpenRgbGamepadDefaults.KeyOf(OpenRgbGamepadDefaults.Msi761Detector);
-        if (s.Devices.OpenRgbDetectorExclusions.ContainsKey(key))
+        var heldOffKey = OpenRgbGamepadDefaults.KeyOf(OpenRgbGamepadDefaults.Msi761Detector);
+        List<string>? toRemove = null;
+        foreach (var kv in s.Devices.OpenRgbDetectorExclusions)
+        {
+            if (kv.Key == heldOffKey
+                || kv.Value.DetectorName == OpenRgbGamepadDefaults.Msi761Detector
+                || kv.Value.ReleasedFromDetector == OpenRgbGamepadDefaults.Msi761Detector)
+            {
+                toRemove ??= new List<string>();
+                toRemove.Add(kv.Key);
+            }
+        }
+        if (toRemove is not null)
         {
             var next = new Dictionary<string, OpenRgbDetectorExclusion>(s.Devices.OpenRgbDetectorExclusions);
-            next.Remove(key);
+            foreach (var key in toRemove)
+                next.Remove(key);
             s.Devices.OpenRgbDetectorExclusions = next;
         }
-        if (s.Devices.UncontrolledLightingDevices.Contains(key))
+        if (s.Devices.UncontrolledLightingDevices.Contains(heldOffKey))
         {
-            s.Devices.UncontrolledLightingDevices = s.Devices.UncontrolledLightingDevices.FindAll(id => id != key);
+            s.Devices.UncontrolledLightingDevices = s.Devices.UncontrolledLightingDevices.FindAll(id => id != heldOffKey);
         }
     }
 

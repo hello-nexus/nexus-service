@@ -82,11 +82,19 @@ public class MsiMysticLightTests
             _settings = initial ?? new NexusSettings();
         }
 
+        public string SettingsPath => "";
+        public event Action? OnChanged;
+
         public NexusSettings Load() => _settings;
 
-        public void Update(Action<NexusSettings> mutate) => mutate(_settings);
+        public void Update(Action<NexusSettings> mutate)
+        {
+            mutate(_settings);
+            OnChanged?.Invoke();
+        }
 
         public void FlushNow() { }
+        public void Reload() { }
         public void Replace(NexusSettings next) => _settings = next;
     }
 
@@ -336,14 +344,17 @@ public class MsiMysticLightTests
 
         // Turning Nexus Control OFF with no built-in effect selected:
         // marks cards uncontrolled, leaves HardwareModeActive=false so OpenRgbDetectorExclusions
-        // excludes the detector (releasing the controller so the fork destructor restores pre_init_setup_).
+        // excludes the detector, and explicitly applies default Wave via live UpdateModeAsync
+        // (no flash write) so the board is never left frozen on Direct.
         await service.SetNexusControlAsync(false);
         Assert.False(service.IsNexusControlActive());
         Assert.False(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
         Assert.True(OpenRgbZoneSupport.IsFullyUncontrolled(board, settings));
         var deltaNoEffect = OpenRgbDetectorExclusions.Compute(new[] { board }, settings, detectorMap);
         Assert.Single(deltaNoEffect.Add);
-        Assert.Empty(controller.Updates);
+        Assert.Single(controller.Updates);
+        Assert.Equal("Wave", controller.Updates[0].Mode.Name);
+        Assert.Empty(controller.Saves);
 
         // User picks a built-in effect ("flame"): HardwareModeActive becomes true,
         // live UpdateModeAsync runs immediately, and OpenRgbDetectorExclusions keeps the detector open.
@@ -357,8 +368,8 @@ public class MsiMysticLightTests
         Assert.Null(err);
         Assert.False(resp!.NexusControl);
         Assert.True(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
-        Assert.Single(controller.Updates);
-        Assert.Equal("Flame", controller.Updates[0].Mode.Name);
+        Assert.Equal(2, controller.Updates.Count);
+        Assert.Equal("Flame", controller.Updates[1].Mode.Name);
         var deltaWithEffect = OpenRgbDetectorExclusions.Compute(new[] { board }, settings, detectorMap);
         Assert.True(deltaWithEffect.IsEmpty);
 
@@ -373,8 +384,226 @@ public class MsiMysticLightTests
         await service.SetNexusControlAsync(false);
         Assert.False(service.IsNexusControlActive());
         Assert.True(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
-        Assert.Equal(2, controller.Updates.Count);
-        Assert.Equal("Flame", controller.Updates[1].Mode.Name);
+        Assert.Equal(3, controller.Updates.Count);
+        Assert.Equal("Flame", controller.Updates[2].Mode.Name);
         Assert.Empty(controller.Saves);
+    }
+
+    [Fact]
+    public async Task Wakeup_from_held_off_applies_once_and_settled_reconnect_never_writes()
+    {
+        var settings = new NexusSettings();
+        var heldOffKey = OpenRgbGamepadDefaults.KeyOf(OpenRgbGamepadDefaults.Msi761Detector);
+        settings.Devices.OpenRgbDetectorExclusions[heldOffKey] = new OpenRgbDetectorExclusion
+        {
+            DetectorName = OpenRgbGamepadDefaults.Msi761Detector,
+        };
+        settings.Devices.OpenRgbDetectorExclusions["openrgb-s-MSI761"] = new OpenRgbDetectorExclusion
+        {
+            DetectorName = OpenRgbGamepadDefaults.Msi761Detector,
+        };
+        settings.Devices.UncontrolledLightingDevices.Add(heldOffKey);
+
+        var store = new FakeConfigStore(settings);
+        var controller = new RecordingRgbController();
+        var board = MakeMsi761Device(address: 5);
+        var detectorMap = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector };
+        var liveDevices = new List<RgbDevice>();
+        var saveDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var service = new MsiMysticLightService(store, controller, saveDebounce: TimeSpan.FromMilliseconds(60))
+        {
+            DevicesProvider = () => liveDevices,
+            DetectorMapOverride = detectorMap,
+            OnFlashSaveCompleted = ok => saveDone.TrySetResult(ok),
+        };
+
+        // Pick an effect while the board is held off (not yet in OpenRGB).
+        var (resp, err) = await service.ApplyUpdateAsync(new MsiMysticLightLightingRequest
+        {
+            Effect = "meteor",
+            Colors = new[] { "#112233" },
+            Speed = 2,
+            Brightness = 4,
+            Rainbow = false,
+            Direction = 1,
+        });
+        Assert.Null(err);
+        Assert.NotNull(resp);
+        Assert.True(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
+        Assert.Empty(settings.Devices.OpenRgbDetectorExclusions);
+        Assert.DoesNotContain(OpenRgbGamepadDefaults.Msi761Detector, OpenRgbGamepadDefaults.HeldOffDetectors(settings));
+        Assert.Empty(controller.Updates);
+
+        // Board arrives after OpenRGB redetect: pending effect applies live + schedules one flash save.
+        liveDevices.Add(board);
+        await service.OnBridgeDevicesUpdatedAsync(liveDevices);
+        Assert.Single(controller.Updates);
+        Assert.Equal("Meteor", controller.Updates[0].Mode.Name);
+        Assert.True(OpenRgbZoneSupport.IsFullyUncontrolled(board, settings));
+        Assert.True(await saveDone.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Single(controller.Saves);
+
+        // Subsequent settled reconnect / startup does NOT write live or flash again.
+        await service.OnBridgeDevicesUpdatedAsync(liveDevices);
+        Assert.Single(controller.Updates);
+        Assert.Single(controller.Saves);
+    }
+
+    [Fact]
+    public async Task Lighting_page_card_toggle_synchronizes_with_hardware_mode_and_allowed_list()
+    {
+        var settings = new NexusSettings();
+        var store = new FakeConfigStore(settings);
+        var controller = new RecordingRgbController();
+        var board = MakeMsi761Device(address: 6);
+        var detectorMap = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector };
+
+        using var service = new MsiMysticLightService(store, controller, saveDebounce: TimeSpan.FromMilliseconds(200))
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = detectorMap,
+        };
+
+        // Fresh install picks a built-in effect (not yet in OpenRgbGamepadDetectorsAllowed).
+        var (_, err) = await service.ApplyUpdateAsync(new MsiMysticLightLightingRequest { Effect = "lightning", Colors = new[] { "#0000FF" } });
+        Assert.Null(err);
+        Assert.True(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
+        Assert.False(OpenRgbGamepadDefaults.IsAllowed(settings, OpenRgbGamepadDefaults.Msi761Detector));
+
+        // User enables one of the board's cards on the Lighting page -> detector becomes allowed and Nexus Control active.
+        var cardIds = MsiMysticLightService.CollectCardIds(board, settings);
+        Assert.NotEmpty(cardIds);
+        settings.Devices.UncontrolledLightingDevices.Remove(cardIds[0]);
+        await service.OnLightingCardControlledChangedAsync(cardIds[0], controlled: true);
+        Assert.False(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
+        Assert.True(OpenRgbGamepadDefaults.IsAllowed(settings, OpenRgbGamepadDefaults.Msi761Detector));
+        Assert.True(service.IsNexusControlActive());
+
+        // User disables every card on the Lighting page -> returns immediately to "lightning" without flash-write.
+        foreach (var id in cardIds)
+        {
+            if (!settings.Devices.UncontrolledLightingDevices.Contains(id))
+                settings.Devices.UncontrolledLightingDevices.Add(id);
+        }
+        await service.OnLightingCardControlledChangedAsync(cardIds[0], controlled: false);
+        Assert.True(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
+        Assert.False(service.IsNexusControlActive());
+        Assert.Equal(2, controller.Updates.Count);
+        Assert.Equal("Lightning", controller.Updates[1].Mode.Name);
+        Assert.Empty(controller.Saves);
+    }
+
+    [Fact]
+    public async Task Lighting_page_card_off_with_no_saved_effect_applies_default_wave()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+        var store = new FakeConfigStore(settings);
+        var controller = new RecordingRgbController();
+        var board = MakeMsi761Device(address: 8);
+        var detectorMap = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector };
+
+        using var service = new MsiMysticLightService(store, controller)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = detectorMap,
+        };
+
+        var cardIds = MsiMysticLightService.CollectCardIds(board, settings);
+        foreach (var id in cardIds)
+            settings.Devices.UncontrolledLightingDevices.Add(id);
+
+        await service.OnLightingCardControlledChangedAsync(cardIds[0], controlled: false);
+        Assert.Single(controller.Updates);
+        Assert.Equal("Wave", controller.Updates[0].Mode.Name);
+        Assert.Empty(controller.Saves);
+    }
+
+    [Fact]
+    public async Task RestoreForShutdownAsync_applies_persisted_or_default_effect_when_under_nexus_control_and_skips_otherwise()
+    {
+        var board = MakeMsi761Device(address: 9);
+        var detectorMap = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector };
+
+        // Case 1: Nexus Control active, no persisted effect -> applies default Wave via UpdateMode, no SaveMode.
+        var s1 = new NexusSettings();
+        s1.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+        var c1 = new RecordingRgbController();
+        using (var svc1 = new MsiMysticLightService(new FakeConfigStore(s1), c1)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = detectorMap,
+        })
+        {
+            await svc1.RestoreForShutdownAsync(new[] { board });
+            Assert.Single(c1.Updates);
+            Assert.Equal("Wave", c1.Updates[0].Mode.Name);
+            Assert.Empty(c1.Saves);
+        }
+
+        // Case 2: Nexus Control active, persisted effect "flame" -> applies Flame via UpdateMode, no SaveMode.
+        var s2 = new NexusSettings();
+        s2.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+        s2.Devices.MsiMysticLightLighting.Effect = "flame";
+        s2.Devices.MsiMysticLightLighting.Colors = new List<string> { "#FF0000", "#0000FF" };
+        var c2 = new RecordingRgbController();
+        using (var svc2 = new MsiMysticLightService(new FakeConfigStore(s2), c2)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = detectorMap,
+        })
+        {
+            await svc2.RestoreForShutdownAsync(new[] { board });
+            Assert.Single(c2.Updates);
+            Assert.Equal("Flame", c2.Updates[0].Mode.Name);
+            Assert.Empty(c2.Saves);
+        }
+
+        // Case 3: HardwareModeActive (Nexus Control OFF) -> no-op on shutdown, zero writes.
+        var s3 = new NexusSettings();
+        s3.Devices.MsiMysticLightLighting.Effect = "steady";
+        s3.Devices.MsiMysticLightLighting.HardwareModeActive = true;
+        var c3 = new RecordingRgbController();
+        using (var svc3 = new MsiMysticLightService(new FakeConfigStore(s3), c3)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = detectorMap,
+        })
+        {
+            await svc3.RestoreForShutdownAsync(new[] { board });
+            Assert.Empty(c3.Updates);
+            Assert.Empty(c3.Saves);
+        }
+    }
+
+    [Fact]
+    public void BuildPatchedMode_encodes_all_six_effects_with_expected_color_modes_and_counts()
+    {
+        var board = MakeMsi761Device(address: 1);
+
+        var off = MsiMysticLightLightingModes.BuildPatchedMode(board, new MsiMysticLightLightingSettings { Effect = "off" });
+        Assert.NotNull(off);
+        Assert.Equal(MsiMysticLightLightingModes.ColorModeNone, off!.ColorMode);
+
+        var wave = MsiMysticLightLightingModes.BuildPatchedMode(board, new MsiMysticLightLightingSettings { Effect = "wave", Speed = 2, Brightness = 3 });
+        Assert.NotNull(wave);
+        Assert.Equal(MsiMysticLightLightingModes.ColorModeRandom, wave!.ColorMode);
+
+        var steady = MsiMysticLightLightingModes.BuildPatchedMode(board, new MsiMysticLightLightingSettings { Effect = "steady", Brightness = 4, Colors = new List<string> { "#123456" } });
+        Assert.NotNull(steady);
+        Assert.Equal(MsiMysticLightLightingModes.ColorModeSpecific, steady!.ColorMode);
+
+        var flame = MsiMysticLightLightingModes.BuildPatchedMode(board, new MsiMysticLightLightingSettings { Effect = "flame", Speed = 0, Brightness = 5, Colors = new List<string> { "#FF0000", "#00FF00" } });
+        Assert.NotNull(flame);
+        Assert.Equal(MsiMysticLightLightingModes.ColorModeSpecific, flame!.ColorMode);
+
+        var meteorRainbow = MsiMysticLightLightingModes.BuildPatchedMode(board, new MsiMysticLightLightingSettings { Effect = "meteor", Rainbow = true, Direction = 1 });
+        Assert.NotNull(meteorRainbow);
+        Assert.Equal(MsiMysticLightLightingModes.ColorModeRandom, meteorRainbow!.ColorMode);
+
+        var meteorCustom = MsiMysticLightLightingModes.BuildPatchedMode(board, new MsiMysticLightLightingSettings { Effect = "meteor", Rainbow = false, Direction = 0, Colors = new List<string> { "#ABCDEF" } });
+        Assert.NotNull(meteorCustom);
+        Assert.Equal(MsiMysticLightLightingModes.ColorModeSpecific, meteorCustom!.ColorMode);
     }
 }
