@@ -130,6 +130,8 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>Whether sleep blackout is enabled; read on suspend outside the hub lock.</summary>
     public Func<bool>? SleepBlackoutEnabled { get; set; }
+    private readonly object _suspendStateLock = new();
+    private int _suspendGeneration;
     private volatile bool _suspendZeroAioBrightness;
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
@@ -1352,7 +1354,11 @@ public sealed partial class Slv3Hub : IDisposable
     public void OnSystemResumed()
     {
         Diag.Event("resume");
-        _suspendZeroAioBrightness = false;
+        lock (_suspendStateLock)
+        {
+            _suspendGeneration++;
+            _suspendZeroAioBrightness = false;
+        }
         Volatile.Write(ref _powerQuietUntilMs, _nowMs() + PortCycleResumeQuietMs);
     }
 
@@ -4832,6 +4838,11 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return Task.CompletedTask;
         }
+        int suspendGen;
+        lock (_suspendStateLock)
+        {
+            suspendGen = ++_suspendGeneration;
+        }
         var firstAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sequence = Task.Run(() =>
         {
@@ -4844,6 +4855,10 @@ public sealed partial class Slv3Hub : IDisposable
                     {
                         // Gap between tries per MasterDevice.SaveConfig, outside the lock.
                         SleepMs(SuspendSaveCfgGapMs);
+                        if (!IsCurrentSuspendGeneration(suspendGen))
+                        {
+                            break;
+                        }
                     }
                     var result = TrySuspendSaveCfg(i);
                     firstAttempted.TrySetResult();
@@ -4854,7 +4869,7 @@ public sealed partial class Slv3Hub : IDisposable
                     sent += result == SuspendSend.Sent ? 1 : 0;
                 }
                 // Zero AIO RF brightness only after the last SaveCfg so SaveCfg never captures 0 into flash.
-                TrySuspendZeroAioBrightness();
+                TrySuspendZeroAioBrightness(suspendGen);
                 ServiceLog.Info($"[lianli-wireless] suspend SaveCfg sent {sent}/{SuspendSaveCfgSends}");
             }
             catch (Exception ex)
@@ -4872,8 +4887,20 @@ public sealed partial class Slv3Hub : IDisposable
 
     private enum SuspendSend { Sent, Skipped, Failed, Down }
 
-    private void TrySuspendZeroAioBrightness()
+    private bool IsCurrentSuspendGeneration(int suspendGen)
     {
+        lock (_suspendStateLock)
+        {
+            return _suspendGeneration == suspendGen;
+        }
+    }
+
+    private void TrySuspendZeroAioBrightness(int suspendGen)
+    {
+        if (!IsCurrentSuspendGeneration(suspendGen))
+        {
+            return;
+        }
         bool blackoutOn;
         try
         {
@@ -4888,7 +4915,6 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return;
         }
-        _suspendZeroAioBrightness = true;
         var aioSensors = ReadAioSensors();
         var aioScreens = ReadAioScreens();
         if (!Monitor.TryEnter(_lock, SuspendLockWaitMs))
@@ -4901,6 +4927,14 @@ public sealed partial class Slv3Hub : IDisposable
             if (_disposed || !IsConnected || _tx is not { IsOpen: true })
             {
                 return;
+            }
+            lock (_suspendStateLock)
+            {
+                if (_suspendGeneration != suspendGen)
+                {
+                    return;
+                }
+                _suspendZeroAioBrightness = true;
             }
             foreach (var record in _lastFanRecords)
             {
