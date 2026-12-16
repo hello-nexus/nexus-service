@@ -824,16 +824,19 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             {
                 if (!string.IsNullOrEmpty(localSessionId))
                 {
-                    _auditStore.Append(
-                        localSessionId,
-                        new AuditEntryInput(
-                            EventType: AuditEventTypes.IdentityDecision,
-                            TimestampMonoMs: _clock.MonotonicNowMs,
-                            TimestampUtcMs: _clock.UtcNowUnixMs,
-                            SessionId: sessionId ?? string.Empty,
-                            TranscriptHash: transcriptHash,
-                            RedactedSummary: "declined"),
-                        forceCheckpoint: true);
+                    lock (_auditLifecycleLock)
+                    {
+                        _auditStore.Append(
+                            localSessionId,
+                            new AuditEntryInput(
+                                EventType: AuditEventTypes.IdentityDecision,
+                                TimestampMonoMs: _clock.MonotonicNowMs,
+                                TimestampUtcMs: _clock.UtcNowUnixMs,
+                                SessionId: sessionId ?? string.Empty,
+                                TranscriptHash: transcriptHash,
+                                RedactedSummary: "declined"),
+                            forceCheckpoint: true);
+                    }
                 }
             }
             catch
@@ -878,16 +881,19 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         // Spec Section 7.5: flush signed audit checkpoint BEFORE acknowledging identity_decision.
         try
         {
-            _auditStore.Append(
-                localSessionId!,
-                new AuditEntryInput(
-                    EventType: AuditEventTypes.IdentityDecision,
-                    TimestampMonoMs: _clock.MonotonicNowMs,
-                    TimestampUtcMs: _clock.UtcNowUnixMs,
-                    SessionId: sessionId!,
-                    TranscriptHash: transcriptHash,
-                    RedactedSummary: "allowed"),
-                forceCheckpoint: true);
+            lock (_auditLifecycleLock)
+            {
+                _auditStore.Append(
+                    localSessionId!,
+                    new AuditEntryInput(
+                        EventType: AuditEventTypes.IdentityDecision,
+                        TimestampMonoMs: _clock.MonotonicNowMs,
+                        TimestampUtcMs: _clock.UtcNowUnixMs,
+                        SessionId: sessionId!,
+                        TranscriptHash: transcriptHash,
+                        RedactedSummary: "allowed"),
+                    forceCheckpoint: true);
+            }
         }
         catch
         {
@@ -1330,16 +1336,19 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         {
             try
             {
-                _auditStore.Append(
-                    localSessionId,
-                    new AuditEntryInput(
-                        EventType: AuditEventTypes.SessionExtended,
-                        TimestampMonoMs: _clock.MonotonicNowMs,
-                        TimestampUtcMs: _clock.UtcNowUnixMs,
-                        SessionId: sessionId,
-                        TranscriptHash: transcriptHash,
-                        RedactedSummary: $"new_max_session_exp={newMaxExp}"),
-                    forceCheckpoint: true);
+                lock (_auditLifecycleLock)
+                {
+                    _auditStore.Append(
+                        localSessionId,
+                        new AuditEntryInput(
+                            EventType: AuditEventTypes.SessionExtended,
+                            TimestampMonoMs: _clock.MonotonicNowMs,
+                            TimestampUtcMs: _clock.UtcNowUnixMs,
+                            SessionId: sessionId,
+                            TranscriptHash: transcriptHash,
+                            RedactedSummary: $"new_max_session_exp={newMaxExp}"),
+                        forceCheckpoint: true);
+                }
             }
             catch
             {
@@ -2810,6 +2819,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     {
         ulong startedAtUtcMs = 0;
         string? startedExportId = null;
+        SupportExportStartedInfo? startedInfo = null;
         string? capturedLocalSessionId = null;
         string? capturedSessionId = null;
         byte[]? capturedTranscriptHash = null;
@@ -2879,6 +2889,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     // Record that status=started was durably flushed so any subsequent state change writes status=aborted.
                     startedAtUtcMs = startUtcMs;
                     startedExportId = info.ExportId;
+                    startedInfo = info;
                     capturedLocalSessionId = localSessionId;
                     capturedSessionId = sessionId;
                     capturedTranscriptHash = transcriptHash;
@@ -3016,30 +3027,15 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 // Append download abort audit entry if a download-start entry was already flushed (Spec Section 7.5).
                 if (startedExportId is not null && !string.IsNullOrEmpty(capturedLocalSessionId))
                 {
-                    try
-                    {
-                        lock (_auditLifecycleLock)
-                        {
-                            _auditStore.Append(
-                                capturedLocalSessionId,
-                                new AuditEntryInput(
-                                    EventType: AuditEventTypes.Download,
-                                    TimestampMonoMs: _clock.MonotonicNowMs,
-                                    TimestampUtcMs: _clock.UtcNowUnixMs,
-                                    SessionId: capturedSessionId ?? string.Empty,
-                                    TranscriptHash: capturedTranscriptHash,
-                                    RouteTemplate: string.Empty,
-                                    RouteClass: AuditRouteClasses.None,
-                                    GrantEpoch: 0,
-                                    ChangeSeq: 0,
-                                    ResultCode: 0,
-                                    RedactedSummary: $"status=aborted;kind={outcome.Kind};export_id={outcome.ExportId};total_bytes={outcome.TotalBytes};sha256={outcome.Sha256Digest};reason={outcome.AbortReason ?? "aborted"}"));
-                        }
-                    }
-                    catch
-                    {
-                        // Audit session may already be closed during concurrent teardown.
-                    }
+                    AppendDownloadAbortedBestEffort(
+                        capturedLocalSessionId,
+                        capturedSessionId,
+                        capturedTranscriptHash,
+                        outcome.Kind ?? startedInfo?.Kind ?? string.Empty,
+                        outcome.ExportId ?? startedExportId,
+                        outcome.TotalBytes,
+                        outcome.Sha256Digest ?? startedInfo?.Sha256Digest ?? string.Empty,
+                        outcome.AbortReason ?? "aborted");
                 }
             }
         }
@@ -3054,6 +3050,19 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 {
                     _activeExport = null;
                 }
+            }
+
+            if (startedExportId is not null && !string.IsNullOrEmpty(capturedLocalSessionId))
+            {
+                AppendDownloadAbortedBestEffort(
+                    capturedLocalSessionId,
+                    capturedSessionId,
+                    capturedTranscriptHash,
+                    startedInfo?.Kind ?? string.Empty,
+                    startedExportId,
+                    startedInfo?.TotalBytes ?? 0,
+                    startedInfo?.Sha256Digest ?? string.Empty,
+                    "cancelled");
             }
         }
         catch (Exception)
@@ -3076,10 +3085,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     _activeExport = null;
                 }
 
-                if (_state != AssistProtocolState.ActiveConnected || _resumptionGeneration != generation)
-                    return;
-
-                if (startedExportId is null)
+                if (_state == AssistProtocolState.ActiveConnected
+                    && _resumptionGeneration == generation
+                    && startedExportId is null)
                 {
                     AppendAuditBestEffortLocked(
                         AuditEventTypes.RouteRequest,
@@ -3091,6 +3099,55 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     EnqueueOutboundLocked(serialized);
                 }
             }
+
+            if (startedExportId is not null && !string.IsNullOrEmpty(capturedLocalSessionId))
+            {
+                AppendDownloadAbortedBestEffort(
+                    capturedLocalSessionId,
+                    capturedSessionId,
+                    capturedTranscriptHash,
+                    startedInfo?.Kind ?? string.Empty,
+                    startedExportId,
+                    startedInfo?.TotalBytes ?? 0,
+                    startedInfo?.Sha256Digest ?? string.Empty,
+                    "dispatch_error");
+            }
+        }
+    }
+
+    private void AppendDownloadAbortedBestEffort(
+        string localSessionId,
+        string? sessionId,
+        byte[]? transcriptHash,
+        string kind,
+        string exportId,
+        long totalBytes,
+        string sha256Digest,
+        string reason)
+    {
+        try
+        {
+            lock (_auditLifecycleLock)
+            {
+                _auditStore.Append(
+                    localSessionId,
+                    new AuditEntryInput(
+                        EventType: AuditEventTypes.Download,
+                        TimestampMonoMs: _clock.MonotonicNowMs,
+                        TimestampUtcMs: _clock.UtcNowUnixMs,
+                        SessionId: sessionId ?? string.Empty,
+                        TranscriptHash: transcriptHash,
+                        RouteTemplate: string.Empty,
+                        RouteClass: AuditRouteClasses.None,
+                        GrantEpoch: 0,
+                        ChangeSeq: 0,
+                        ResultCode: 0,
+                        RedactedSummary: $"status=aborted;kind={kind};export_id={exportId};total_bytes={totalBytes};sha256={sha256Digest};reason={reason}"));
+            }
+        }
+        catch
+        {
+            // Audit session may already be closed during concurrent teardown.
         }
     }
 

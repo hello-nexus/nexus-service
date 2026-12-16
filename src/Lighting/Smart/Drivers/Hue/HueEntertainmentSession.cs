@@ -62,7 +62,7 @@ public sealed class HueEntertainmentSession : IDisposable
 
         var psk = Convert.FromHexString(_clientKeyHex);
         _dtls = await DtlsPskClient.ConnectAsync(_host, StreamPort, _appKey, psk, ct).ConfigureAwait(false);
-        ServiceLog.Info($"[hue-entertainment] streaming '{chosen.Metadata?.Name}' ({_lightToChannel.Count} channels mapped)");
+        ServiceLog.Info($"[hue-entertainment] streaming '{ServiceLog.Redactable("name", chosen.Metadata?.Name)}' ({_lightToChannel.Count} channels mapped)");
     }
 
     // lightRid → owning device → entertainment service → config channel id.
