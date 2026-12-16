@@ -149,7 +149,7 @@ public sealed partial class ScanService
             return new ScanCheckSummary(
                 present.Count,
                 sinceUtcMs > 0 ? present.Count(i => i.FirstSeenUtcMs > sinceUtcMs) : 0,
-                present.Count(i => Project(i, marks, file.BaselineUtcMs, now, explain).Recommended is not null));
+                present.Count(i => Project(i, marks, file.BaselineUtcMs, now, explain, file.SeenUtcMs).Recommended is not null));
         });
     }
 
@@ -275,7 +275,7 @@ public sealed partial class ScanService
         {
             var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
             var now = _now();
-            var items = file.Items.Select(i => Project(i, marks, file.BaselineUtcMs, now, explain)).ToList();
+            var items = file.Items.Select(i => Project(i, marks, file.BaselineUtcMs, now, explain, file.SeenUtcMs)).ToList();
             items.Sort((a, b) =>
             {
                 var byFlag = b.Flagged.CompareTo(a.Flagged);
@@ -294,6 +294,7 @@ public sealed partial class ScanService
                 Changes = file.Changes.OrderByDescending(c => c.TUtcMs).ToList(),
                 ActiveCleanupJobId = ActiveCleanupJobId(),
                 FirstScan = new ScanFirstScan { CompletedUtcMs = file.FirstScan.CompletedUtcMs, Reviewed = file.FirstScan.Reviewed },
+                SeenUtcMs = file.SeenUtcMs,
                 Reclaimed = new ScanReclaimed
                 {
                     MemMb = file.Reclaimed.MemMb, DiskMb = file.Reclaimed.DiskMb, StartupItems = file.Reclaimed.StartupItems, SinceUtcMs = file.Reclaimed.SinceUtcMs,
@@ -312,6 +313,9 @@ public sealed partial class ScanService
         return true;
     });
 
+    /// <summary>Records that the user looked at the findings now. Never moves the marker backward.</summary>
+    public void MarkSeen() => _store.Update(f => f.SeenUtcMs = Math.Max(f.SeenUtcMs, _now()));
+
     private ScanItem? ProjectOne(string key)
     {
         var explain = ExplainView();
@@ -319,7 +323,7 @@ public sealed partial class ScanService
         {
             var stored = file.Items.FirstOrDefault(i => i.Key == key);
             var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
-            return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now(), explain);
+            return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now(), explain, file.SeenUtcMs);
         });
     }
 
@@ -603,7 +607,7 @@ public sealed partial class ScanService
         item.ExplainRetryAfterUtcMs = 0;
     }
 
-    private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now, ExplainContext explain)
+    private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now, ExplainContext explain, long seenMs = 0)
     {
         var item = stored.Copy();
         ApplyExplainState(item, explain);
@@ -615,6 +619,7 @@ public sealed partial class ScanService
         ScanPolicy.ApplyCapabilities(item, mark is not null);
         item.Recommended = ScanPolicy.Recommend(item, mark is not null, now);
         item.IsNew = item.FirstSeenUtcMs > baselineMs && now - item.FirstSeenUtcMs < (long)TimeSpan.FromDays(NewWindowDays).TotalMilliseconds;
+        item.Unseen = item.IsNew && item.Status == "present" && item.FirstSeenUtcMs > seenMs;
         return item;
     }
 

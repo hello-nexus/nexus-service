@@ -203,6 +203,77 @@ public sealed class ScanServiceTests : IDisposable
         Assert.DoesNotContain(service.Findings().Items, i => i.IsNew);
     }
 
+    private async Task<ScanService> ServiceWithOneNewItem()
+    {
+        var platform = ScanFixtures.SamplePlatform();
+        var service = NewService(platform);
+        await RunScan(service);
+        platform.Build = _ =>
+        {
+            var inv = ScanFixtures.Sample();
+            inv.Runs.Add(new ScanRunEntry("run-machine", "Fresh", @"""C:\Program Files\Fresh\fresh.exe""", true));
+            return inv;
+        };
+        await RunScan(service);
+        return service;
+    }
+
+    [Fact]
+    public async Task Unseen_clears_after_seen_and_returns_for_an_item_found_later()
+    {
+        var service = await ServiceWithOneNewItem();
+        var before = service.Findings();
+        Assert.Equal(0, before.SeenUtcMs);
+        Assert.Single(before.Items, i => i.Unseen && i.Key == "|fresh.exe");
+
+        service.MarkSeen();
+        var after = service.Findings();
+        Assert.True(after.SeenUtcMs > 0);
+        Assert.Contains(after.Items, i => i.IsNew && i.Key == "|fresh.exe");
+        Assert.DoesNotContain(after.Items, i => i.Unseen);
+
+        var platform = ScanFixtures.SamplePlatform();
+        platform.Build = _ =>
+        {
+            var inv = ScanFixtures.Sample();
+            inv.Runs.Add(new ScanRunEntry("run-machine", "Fresh", @"""C:\Program Files\Fresh\fresh.exe""", true));
+            inv.Runs.Add(new ScanRunEntry("run-machine", "Later", @"""C:\Program Files\Later\later.exe""", true));
+            return inv;
+        };
+        var again = ScanFixtures.NewService(platform, new ScanFindingsStore(StorePath), null, () => Interlocked.Add(ref _clock, 10));
+        await RunScan(again);
+        Assert.Single(again.Findings().Items, i => i.Unseen);
+        Assert.Contains(again.Findings().Items, i => i.Unseen && i.Key == "|later.exe");
+    }
+
+    [Fact]
+    public async Task Seen_marker_survives_a_reload_and_never_moves_backward()
+    {
+        var service = await ServiceWithOneNewItem();
+        service.MarkSeen();
+        var marker = service.Findings().SeenUtcMs;
+
+        var reloaded = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), new ScanFindingsStore(StorePath));
+        Assert.Equal(marker, reloaded.Findings().SeenUtcMs);
+
+        var earlier = ScanFixtures.NewService(ScanFixtures.SamplePlatform(), new ScanFindingsStore(StorePath), null, () => 5);
+        earlier.MarkSeen();
+        Assert.Equal(marker, earlier.Findings().SeenUtcMs);
+        reloaded.MarkSeen();
+        Assert.True(reloaded.Findings().SeenUtcMs >= marker);
+    }
+
+    [Fact]
+    public async Task Seen_and_unseen_serialize_with_their_wire_names()
+    {
+        var service = await ServiceWithOneNewItem();
+        var json = System.Text.Json.JsonSerializer.Serialize(service.Findings(), Nexus.Service.Serialization.AppJsonContext.Default.ScanFindingsResponse);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+
+        Assert.Equal(0, doc.RootElement.GetProperty("seenUtcMs").GetInt64());
+        Assert.Contains(doc.RootElement.GetProperty("items").EnumerateArray(), e => e.GetProperty("unseen").GetBoolean());
+    }
+
     [Fact]
     public async Task Status_reports_running_and_progress_only_while_a_scan_runs()
     {

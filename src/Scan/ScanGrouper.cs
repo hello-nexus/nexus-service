@@ -25,7 +25,7 @@ public sealed class ScanGroup
 }
 
 /// <summary>Ties programs, startup entries, tasks, services and processes to one item per product.</summary>
-public static class ScanGrouper
+public static partial class ScanGrouper
 {
     public const int MaxGroups = 2500;
 
@@ -150,12 +150,12 @@ public static class ScanGrouper
             var target = task.Command.StartsWith("comhandler:", StringComparison.OrdinalIgnoreCase)
                 ? null
                 : ScanPaths.EffectiveTarget(Expand(task.Command, inv), Expand(task.Arguments, inv));
-            var inMicrosoftFolder = task.FullPath.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase);
+            var inMicrosoftFolder = IsWindowsOwnedTaskPath(task.FullPath);
             if (target is not null && ScanPaths.IsUnder(target, windir) && !inMicrosoftFolder)
             {
                 continue;
             }
-            var name = ScanPaths.FileName(task.FullPath.Replace('\\', '/'));
+            var name = StripInstanceGuid(ScanPaths.FileName(task.FullPath.Replace('\\', '/')));
             Builder? b;
             if (inMicrosoftFolder)
             {
@@ -248,6 +248,21 @@ public static class ScanGrouper
         }
         return merged.Values.ToList();
     }
+
+    /// <summary>Windows keeps its own tasks under the Microsoft folder, and the per-user Soft Landing folder sits at the root beside third-party folders. Anything else is judged on its own evidence.</summary>
+    internal static bool IsWindowsOwnedTaskPath(string fullPath) =>
+        fullPath.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase)
+        || fullPath.StartsWith(@"\SoftLanding\", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Windows recreates some tasks under a fresh GUID suffix; dropping it keeps one identity across the rebuilds.</summary>
+    internal static string StripInstanceGuid(string name)
+    {
+        var m = InstanceGuid().Match(name);
+        return m.Success && m.Index > 0 ? name[..m.Index] : name;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"[-_ ]?\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex InstanceGuid();
 
     internal static void MergeInto(ScanGroup into, ScanGroup other)
     {

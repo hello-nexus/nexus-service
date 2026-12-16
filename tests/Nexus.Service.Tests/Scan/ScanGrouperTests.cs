@@ -131,4 +131,63 @@ public sealed class ScanGrouperTests
     [Fact]
     public void Inline_interpreter_command_has_no_target() =>
         Assert.Null(ScanPaths.EffectiveTarget("powershell.exe", "-Command Get-Date"));
+
+    private static ScanInventory WithTasks(params ScanTaskEntry[] tasks)
+    {
+        var inv = ScanFixtures.Sample();
+        foreach (var t in tasks)
+        {
+            inv.Tasks.Add(t);
+        }
+        return inv;
+    }
+
+    private const string SoftLandingUser = @"\SoftLanding\S-1-5-21-1-2-3-1001\";
+
+    [Theory]
+    [InlineData("ActionCenterDeferralTask-{455759c4-7e51-439f-8b1a-49e6f2d9bbec}", "actioncenterdeferraltask")]
+    [InlineData("ActionCenterRefreshForExpirationTask-{e235e0b4-5e07-406e-86f8-90acbd1bf528}", "actioncenterrefreshforexpirationtask")]
+    [InlineData("SoftLandingDeferralTask-{faeab878-8b20-4d73-93ae-b16db449fd7c}", "softlandingdeferraltask")]
+    [InlineData("SoftLandingRefreshForExpirationTask-{ae98db66-6b0a-4f39-82df-965eb66829f5}", "softlandingrefreshforexpirationtask")]
+    public void Windows_soft_landing_tasks_are_not_orphans_and_key_without_the_guid(string task, string expectedExe)
+    {
+        var inv = WithTasks(new ScanTaskEntry(SoftLandingUser + task, "", "comhandler:{11111111-2222-3333-4444-555555555555}", "", true, false));
+        var item = ScanGrouper.Group(inv, ScanFixtures.SamplePlatform()).Single(g => g.Item.Key == "|" + expectedExe).Item;
+
+        Assert.True(item.IsMicrosoft);
+        Assert.False(item.Orphan);
+        Assert.False(ScanMerge.IsFlagged(item, false));
+    }
+
+    [Fact]
+    public void A_task_recreated_under_a_new_guid_keeps_one_identity()
+    {
+        var first = ScanGrouper.Group(
+            WithTasks(new ScanTaskEntry(SoftLandingUser + "SoftLandingDeferralTask-{faeab878-8b20-4d73-93ae-b16db449fd7c}", "", "comhandler:{a}", "", true, false)),
+            ScanFixtures.SamplePlatform());
+        var second = ScanGrouper.Group(
+            WithTasks(new ScanTaskEntry(SoftLandingUser + "SoftLandingDeferralTask-{ae98db66-6b0a-4f39-82df-965eb66829f5}", "", "comhandler:{a}", "", true, false)),
+            ScanFixtures.SamplePlatform());
+
+        Assert.Equal(first.Single(g => g.Item.Key.Contains("softlanding")).Item.Key, second.Single(g => g.Item.Key.Contains("softlanding")).Item.Key);
+    }
+
+    [Fact]
+    public void A_third_party_task_with_a_missing_program_and_no_owner_is_still_an_orphan()
+    {
+        var inv = WithTasks(new ScanTaskEntry(@"\OldVendor\Updater-{455759c4-7e51-439f-8b1a-49e6f2d9bbec}", "Old Vendor", @"""C:\Program Files\OldVendor\upd.exe""", "", true, false));
+        var item = ScanGrouper.Group(inv, ScanFixtures.SamplePlatform()).Single(g => g.Item.Key == "|upd.exe").Item;
+
+        Assert.True(item.Orphan);
+        Assert.False(item.IsMicrosoft);
+        Assert.True(ScanMerge.IsFlagged(item, false));
+    }
+
+    [Theory]
+    [InlineData("Task-{455759c4-7e51-439f-8b1a-49e6f2d9bbec}", "Task")]
+    [InlineData("Task{455759c4-7e51-439f-8b1a-49e6f2d9bbec}", "Task")]
+    [InlineData("{455759c4-7e51-439f-8b1a-49e6f2d9bbec}", "{455759c4-7e51-439f-8b1a-49e6f2d9bbec}")]
+    [InlineData("Plain", "Plain")]
+    public void Instance_guid_suffix_is_dropped_only_when_a_name_remains(string name, string expected) =>
+        Assert.Equal(expected, ScanGrouper.StripInstanceGuid(name));
 }
