@@ -451,7 +451,13 @@ public static class AssistRoutes
             if (!AppIds.IsValid(appId))
                 return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
 
+#if DEV_TOOLS
+            var status = ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
+                ? devChecker.GetAppEligibilityStatus(appId, smbiosProofChecker)
+                : eligibilityChecker.GetAppEligibilityStatus(appId, smbiosProofChecker);
+#else
             var status = eligibilityChecker.GetAppEligibilityStatus(appId, smbiosProofChecker);
+#endif
             return Results.Json(
                 new AssistAppEligibilityResponse(
                     AppId: status.AppId,
@@ -479,6 +485,22 @@ public static class AssistRoutes
             if (!AppIds.IsValid(appId))
                 return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
 
+#if DEV_TOOLS
+            if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
+                && devChecker.IsDevApp(appId))
+            {
+                if (!directory.TryFindActiveBrandForApp(appId, clock.UtcNowUnixSeconds, out var devBrand, out var devDirFailure)
+                    || devBrand is null)
+                {
+                    return Results.Json(
+                        new AssistActionResponse(Ok: false, Error: $"Dev app '{appId}' is not listed as an active entry point in the signed brand directory ({devDirFailure})."),
+                        AssistRouteJsonContext.Default.AssistActionResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+                devChecker.SetDevAppApproved(true);
+                return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+            }
+#endif
             if (!eligibilityChecker.VerifyLocalMarketplaceIntegrity(appId, out var integrityError))
             {
                 return Results.Json(
@@ -522,6 +544,11 @@ public static class AssistRoutes
             if (!AppIds.IsValid(appId))
                 return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
 
+#if DEV_TOOLS
+            if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
+                && devChecker.IsDevApp(appId))
+                devChecker.SetDevAppApproved(false);
+#endif
             _ = provenance.SetSupportAssistApproved(appId, approved: false);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).LocalhostOnly().SupportNever();

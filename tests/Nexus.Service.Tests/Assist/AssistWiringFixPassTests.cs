@@ -346,6 +346,90 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         }
     }
 
+#if DEV_TOOLS
+    [Fact]
+    public async Task Dev_eligible_sideloaded_app_reports_verified_and_approves_in_memory_while_other_sideloads_stay_refused()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var userRoot = Path.Combine(tempRoot, "user-apps");
+            Directory.CreateDirectory(userRoot);
+            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var storeSpki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
+            var clock = new FixedClock(1_780_000_000L);
+
+            var pinnedKeys = new PinnedKeySet(new[]
+            {
+                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+            });
+            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+            var signedDir = CreateSignedDirectory(dirKey, "dir-1", apiKey, version: 1, now: clock.UtcNowUnixSeconds, entryPointAppId: "com.ibuypower.control");
+            Assert.True(dirService.ApplySignedDirectory(signedDir, clock.UtcNowUnixSeconds).IsValid);
+
+            var provenance = new StoreProvenanceStore(tempRoot);
+            WriteTestApp(userRoot, "com.ibuypower.control", "1.0.0", supportAssist: true);
+            WriteTestApp(userRoot, "com.example.sideload", "1.0.0", supportAssist: true);
+
+            var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
+            var marketplace = new MarketplaceAppEligibilityChecker(registry, provenance, dirService, clock, storeSpki);
+            var devChecker = new DevAppEligibilityChecker(marketplace, dirService, clock, "com.ibuypower.control");
+
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(dirService);
+                    services.RemoveAll<IAssistClock>();
+                    services.AddSingleton<IAssistClock>(clock);
+                    services.RemoveAll<StoreProvenanceStore>();
+                    services.AddSingleton(provenance);
+                    services.RemoveAll<MarketplaceAppEligibilityChecker>();
+                    services.AddSingleton(marketplace);
+                    services.RemoveAll<IAppEligibilityChecker>();
+                    services.AddSingleton<IAppEligibilityChecker>(devChecker);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            var token = await PairDesktopTokenAsync(client);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            async Task<(bool Verified, bool Approved)> StatusAsync()
+            {
+                using var resp = await client.GetAsync("/assist/apps/com.ibuypower.control/status");
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                return (doc.RootElement.GetProperty("marketplaceVerified").GetBoolean(), doc.RootElement.GetProperty("approved").GetBoolean());
+            }
+
+            Assert.Equal((true, false), await StatusAsync());
+
+            using (var okResp = await client.PostAsync("/assist/apps/com.ibuypower.control/approve", null))
+                Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+            Assert.Equal((true, true), await StatusAsync());
+            Assert.False(provenance.TryGet("com.ibuypower.control", out _));
+
+            using (var otherResp = await client.PostAsync("/assist/apps/com.example.sideload/approve", null))
+                Assert.Equal(HttpStatusCode.Forbidden, otherResp.StatusCode);
+
+            using (var revokeResp = await client.DeleteAsync("/assist/apps/com.ibuypower.control/approve"))
+                Assert.Equal(HttpStatusCode.OK, revokeResp.StatusCode);
+            Assert.Equal((true, false), await StatusAsync());
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+#endif
+
     [Fact]
     public async Task H2_Delete_approve_ends_active_session_end_to_end()
     {

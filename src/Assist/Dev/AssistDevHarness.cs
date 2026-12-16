@@ -211,6 +211,22 @@ public sealed class DevAppEligibilityChecker : IAppEligibilityChecker
         _devEligibleAppId = string.IsNullOrWhiteSpace(devEligibleAppId) ? null : devEligibleAppId.Trim();
     }
 
+    private volatile bool _devAppApproved;
+
+    public bool IsDevApp(string appId) =>
+        _devEligibleAppId is not null && string.Equals(appId, _devEligibleAppId, StringComparison.Ordinal);
+
+    /// <summary>In-memory approval for the dev app, which has no Marketplace provenance record to hold it.</summary>
+    public void SetDevAppApproved(bool approved) => _devAppApproved = approved;
+
+    public AppEligibilityStatus GetAppEligibilityStatus(string appId, ISmbiosProofChecker smbiosProofChecker)
+    {
+        var status = _inner.GetAppEligibilityStatus(appId, smbiosProofChecker);
+        return IsDevApp(appId)
+            ? status with { MarketplaceVerified = true, Approved = status.DeclaresSupportAssist && _devAppApproved }
+            : status;
+    }
+
     public bool HasAnyEligibleOrDevApp() =>
         !string.IsNullOrEmpty(_devEligibleAppId) || _inner.HasAnyInstalledSupportAssistApp();
 
