@@ -2797,7 +2797,18 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             {
                 var outcome = await _httpDispatcher.DispatchAsync(request, principal, dispatchCt).ConfigureAwait(false);
 
-                if (string.Equals(outcome.RouteClass, AuditRouteClasses.Change, StringComparison.Ordinal))
+                // Spec Section 7.5: only a COMMITTED Change (2xx response from a Change route under an active write grant)
+                // takes the forced-checkpoint fail-closed path. Refused Change attempts (e.g. 403 in Phase 1 view-only)
+                // stay on the best-effort route_request path so they cannot force K_dev/TPM signatures or end the session.
+                var authSnap = _authSessionManager.GetSnapshot();
+                var hasActiveWriteGrant = authSnap.State == Auth.SupportSessionState.ActiveWriteGranted
+                    && authSnap.ActiveGrantEpoch > 0
+                    && string.Equals(authSnap.ActiveSessionId, principal.SessionId, StringComparison.Ordinal);
+                var isCommittedChange = string.Equals(outcome.RouteClass, AuditRouteClasses.Change, StringComparison.Ordinal)
+                    && outcome.Response.Status is >= 200 and < 300
+                    && hasActiveWriteGrant;
+
+                if (isCommittedChange)
                 {
                     // Spec Section 7.5: for an already-committed irreversible Change (route_request),
                     // flush the checkpointed audit entry BEFORE acknowledging; if flush fails, NEVER
@@ -2831,7 +2842,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                                         TranscriptHash: transcriptHash,
                                         RouteTemplate: outcome.RouteTemplate,
                                         RouteClass: outcome.RouteClass,
-                                        GrantEpoch: principal.GrantEpoch,
+                                        GrantEpoch: authSnap.ActiveGrantEpoch,
                                         ChangeSeq: 0,
                                         ResultCode: (ushort)Math.Clamp(outcome.Response.Status, 0, ushort.MaxValue),
                                         RedactedSummary: $"{request.Method} {outcome.RouteTemplate}"),

@@ -187,7 +187,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
             var entries = new List<AuditEntry> { entry };
             var checkpoints = new List<AuditSignedCheckpoint>();
 
-            if (AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass))
+            if (AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass, entry.ResultCode))
             {
                 checkpoints.Add(CreateSignedCheckpoint(deviceKey, entry));
             }
@@ -328,7 +328,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
             var checkpoints = new List<AuditSignedCheckpoint>(existing.Checkpoints.Count + 1);
             checkpoints.AddRange(existing.Checkpoints);
 
-            var shouldSign = forceCheckpoint || AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass);
+            var shouldSign = forceCheckpoint || AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass, entry.ResultCode);
             if (shouldSign)
             {
                 checkpoints.Add(CreateSignedCheckpoint(deviceKey, entry));
