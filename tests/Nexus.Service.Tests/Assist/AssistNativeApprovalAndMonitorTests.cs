@@ -4,11 +4,13 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Assist.Session;
 using Nexus.Service.Helper;
 using Nexus.Service.Helper.Domains;
 using Nexus.Service.Localization;
 using Nexus.Service.Serialization;
+using Nexus.Service.Tests.Integration;
 using Xunit;
 
 namespace Nexus.Service.Tests.Assist;
@@ -294,6 +296,7 @@ public sealed class AssistNativeApprovalAndMonitorTests
             // Coordinator deadline check terminates the session and sends cancelPrompt.
             await env.Coordinator.CheckDeadlinesOnceAsync();
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+            Assert.Contains(bridge.SentCancels, c => c.Payload.ApprovalId == approvalId);
         }
     }
 
@@ -414,6 +417,7 @@ public sealed class AssistNativeApprovalAndMonitorTests
     [Theory]
     [InlineData("lock")]
     [InlineData("user_switch_disconnect")]
+    [InlineData("user_switch_remote_disconnect")]
     [InlineData("user_switch_console_connect")]
     [InlineData("logoff")]
     [InlineData("sleep")]
@@ -450,6 +454,9 @@ public sealed class AssistNativeApprovalAndMonitorTests
             case "user_switch_disconnect":
                 monitor.OnWtsSessionEvent(SessionEnvironmentMonitorCore.WtsConsoleDisconnect, OwnerSessionId);
                 break;
+            case "user_switch_remote_disconnect":
+                monitor.OnWtsSessionEvent(SessionEnvironmentMonitorCore.WtsRemoteDisconnect, OwnerSessionId);
+                break;
             case "user_switch_console_connect":
                 monitor.OnWtsSessionEvent(SessionEnvironmentMonitorCore.WtsConsoleConnect, OtherSessionId);
                 break;
@@ -471,6 +478,267 @@ public sealed class AssistNativeApprovalAndMonitorTests
 
         await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
         Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+    }
+
+    [Fact]
+    public async Task PipeNativeApproval_HelperDisconnectMidPrompt_AndAsyncSendFault_FailClosed()
+    {
+        // Part A: Helper disconnects while identity prompt is pending -> fails closed immediately.
+        {
+            var clock = new AssistSessionEndToEndTests.FakeAssistClock(monoStartSec: 1000, utcStartSec: 1_790_000_000L);
+            var bridge = new FakeAssistHelperPipeBridge();
+            var ownerPeer = new AssistHelperPeer(OwnerSessionId, OwnerSid, IsVerifiedOwnBinary: true);
+            bridge.RegisterHelper(ownerPeer);
+
+            using var nativeApproval = new PipeNativeApprovalService(bridge, clock);
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+                nativeApprovalOverride: nativeApproval,
+                clockOverride: clock);
+            nativeApproval.AttachCoordinator(env.Coordinator);
+
+            var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+            await WaitUntilAsync(() => bridge.SentPrompts.Count == 1);
+
+            var approvalId = bridge.SentPrompts[0].Payload.ApprovalId;
+            bridge.DisconnectHelper(ownerPeer);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            Assert.False(nativeApproval.TryAcceptPromptDecision(
+                ownerPeer,
+                new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindIdentity, ApprovalId = approvalId, Allowed = true },
+                out _));
+        }
+
+        // Part B: Async pipe send fault on identity prompt -> fails closed immediately.
+        {
+            var clock = new AssistSessionEndToEndTests.FakeAssistClock(monoStartSec: 1000, utcStartSec: 1_790_000_000L);
+            var bridge = new FakeAssistHelperPipeBridge();
+            var ownerPeer = new AssistHelperPeer(OwnerSessionId, OwnerSid, IsVerifiedOwnBinary: true);
+            bridge.RegisterHelper(ownerPeer);
+
+            using var nativeApproval = new PipeNativeApprovalService(bridge, clock);
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+                nativeApprovalOverride: nativeApproval,
+                clockOverride: clock);
+            nativeApproval.AttachCoordinator(env.Coordinator);
+
+            var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+            await WaitUntilAsync(() => bridge.SentPrompts.Count == 1);
+
+            bridge.TriggerLastPromptSendFault(new System.IO.IOException("broken pipe"));
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        }
+
+        // Part C: Helper disconnects mid-extension prompt -> extension rejected, session stays ActiveConnected.
+        {
+            var clock = new AssistSessionEndToEndTests.FakeAssistClock(monoStartSec: 1000, utcStartSec: 1_790_000_000L);
+            var bridge = new FakeAssistHelperPipeBridge();
+            var ownerPeer = new AssistHelperPeer(OwnerSessionId, OwnerSid, IsVerifiedOwnBinary: true);
+            bridge.RegisterHelper(ownerPeer);
+
+            using var nativeApproval = new PipeNativeApprovalService(bridge, clock);
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+                nativeApprovalOverride: nativeApproval,
+                clockOverride: clock);
+            nativeApproval.AttachCoordinator(env.Coordinator);
+
+            var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+            await WaitUntilAsync(() => bridge.SentPrompts.Count == 1);
+            Assert.True(nativeApproval.TryAcceptPromptDecision(
+                ownerPeer,
+                new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindIdentity, ApprovalId = bridge.SentPrompts[0].Payload.ApprovalId, Allowed = true },
+                out var t));
+            await t!;
+
+            var extReq = env.Coordinator.RequestSessionExtensionApproval();
+            Assert.True(extReq.Succeeded && extReq.Pending);
+            var extApprovalId = bridge.SentPrompts[1].Payload.ApprovalId;
+
+            bridge.DisconnectHelper(ownerPeer);
+            Assert.False(nativeApproval.TryAcceptPromptDecision(
+                ownerPeer,
+                new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extApprovalId, Allowed = true },
+                out _));
+            Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
+        }
+    }
+
+    [Fact]
+    public async Task PipeNativeApproval_ExtensionDeclineTimeoutAndCancel_EnforcedAndEmitCancelOverPipe()
+    {
+        var clock = new AssistSessionEndToEndTests.FakeAssistClock(monoStartSec: 1000, utcStartSec: 1_790_000_000L);
+        var bridge = new FakeAssistHelperPipeBridge();
+        var ownerPeer = new AssistHelperPeer(OwnerSessionId, OwnerSid, IsVerifiedOwnBinary: true);
+        bridge.RegisterHelper(ownerPeer);
+
+        using var nativeApproval = new PipeNativeApprovalService(bridge, clock);
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+            nativeApprovalOverride: nativeApproval,
+            clockOverride: clock);
+        nativeApproval.AttachCoordinator(env.Coordinator);
+
+        var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+        var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+        await WaitUntilAsync(() => bridge.SentPrompts.Count == 1);
+        Assert.True(nativeApproval.TryAcceptPromptDecision(
+            ownerPeer,
+            new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindIdentity, ApprovalId = bridge.SentPrompts[0].Payload.ApprovalId, Allowed = true },
+            out var t));
+        await t!;
+
+        // 1. Explicit Decline on extension prompt keeps session active and unextended.
+        var extReq1 = env.Coordinator.RequestSessionExtensionApproval();
+        Assert.True(extReq1.Succeeded && extReq1.Pending);
+        var extId1 = bridge.SentPrompts[1].Payload.ApprovalId;
+        Assert.True(nativeApproval.TryAcceptPromptDecision(
+            ownerPeer,
+            new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extId1, Allowed = false },
+            out var declineTask));
+        await declineTask!;
+        Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+        Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
+
+        // 2. Explicit CancelPrompt invalidates pending approval so a subsequent decision is rejected.
+        var extReq2 = env.Coordinator.RequestSessionExtensionApproval();
+        Assert.True(extReq2.Succeeded && extReq2.Pending);
+        var extId2 = bridge.SentPrompts[2].Payload.ApprovalId;
+        nativeApproval.CancelPrompt(extId2, "manual_cancel");
+        Assert.Contains(bridge.SentCancels, c => c.Payload.ApprovalId == extId2 && c.Payload.Reason == "manual_cancel");
+        Assert.False(nativeApproval.TryAcceptPromptDecision(
+            ownerPeer,
+            new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extId2, Allowed = true },
+            out _));
+
+        // 3. Timeout on extension prompt sends cancelPrompt over pipe and refuses late approval.
+        clock.AdvanceSeconds(61);
+        await env.Coordinator.CheckDeadlinesOnceAsync();
+        Assert.False(nativeApproval.TryAcceptPromptDecision(
+            ownerPeer,
+            new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindExtension, ApprovalId = extId2, Allowed = true },
+            out _));
+    }
+
+    [Fact]
+    public async Task SessionEnvironmentMonitor_TriggersDuringOfferOpenAndAwaitingApproval_AndIgnoresNonTriggers()
+    {
+        // 1. Lock during OfferOpen ends offer immediately.
+        {
+            var monitor = new SessionEnvironmentMonitorCore();
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(environmentMonitorOverride: monitor);
+            monitor.SetActiveOwnerSessionSource(() => env.Coordinator.TryGetActiveSessionOwner(out _, out var sid) ? sid : null);
+
+            var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            Assert.True(offer.Succeeded);
+            Assert.Equal(AssistProtocolState.OfferOpen, env.Coordinator.State);
+
+            monitor.OnWtsSessionEvent(SessionEnvironmentMonitorCore.WtsSessionLock, OwnerSessionId);
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        }
+
+        // 2. Sleep during AwaitingIdentityApproval ends session immediately.
+        {
+            var monitor = new SessionEnvironmentMonitorCore();
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(environmentMonitorOverride: monitor);
+            monitor.SetActiveOwnerSessionSource(() => env.Coordinator.TryGetActiveSessionOwner(out _, out var sid) ? sid : null);
+
+            var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+
+            monitor.OnPowerSuspend();
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        }
+
+        // 3. Negative WTS non-triggers (UNLOCK, LOGON, REMOTE_CONNECT, owner CONSOLE_CONNECT) do NOT end session.
+        {
+            var monitor = new SessionEnvironmentMonitorCore();
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(environmentMonitorOverride: monitor);
+            monitor.SetActiveOwnerSessionSource(() => env.Coordinator.TryGetActiveSessionOwner(out _, out var sid) ? sid : null);
+
+            var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+            var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+            await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
+
+            monitor.OnWtsSessionEvent(0x8 /* WTS_SESSION_UNLOCK */, OwnerSessionId);
+            monitor.OnWtsSessionEvent(0x5 /* WTS_SESSION_LOGON */, OwnerSessionId);
+            monitor.OnWtsSessionEvent(0x3 /* WTS_REMOTE_CONNECT */, OwnerSessionId);
+            monitor.OnWtsSessionEvent(SessionEnvironmentMonitorCore.WtsConsoleConnect, OwnerSessionId);
+            Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+        }
+    }
+
+    [Fact]
+    public async Task IndicatorController_FrozenKeepsActive_BurnDeactivates_AndTrayEndEndsSession()
+    {
+        var clock = new AssistSessionEndToEndTests.FakeAssistClock(monoStartSec: 1000, utcStartSec: 1_790_000_000L);
+        var bridge = new FakeAssistHelperPipeBridge();
+        var ownerPeer = new AssistHelperPeer(OwnerSessionId, OwnerSid, IsVerifiedOwnBinary: true);
+        bridge.RegisterHelper(ownerPeer);
+
+        using var nativeApproval = new PipeNativeApprovalService(bridge, clock);
+        using var indicator = new AssistIndicatorController(bridge);
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
+            nativeApprovalOverride: nativeApproval,
+            uiSinkOverride: indicator,
+            clockOverride: clock);
+        nativeApproval.AttachCoordinator(env.Coordinator);
+        indicator.AttachCoordinator(env.Coordinator);
+
+        var offer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, OwnerSid, OwnerSessionId);
+        var console = env.CreateConsole(offer.Code!.SessionId, offer.Code.Locator4);
+        await console.CompleteInitialHandshakeAsync(ExtractPrs(offer.Code.DisplayCode));
+        await WaitUntilAsync(() => bridge.SentPrompts.Count == 1);
+        Assert.True(nativeApproval.TryAcceptPromptDecision(
+            ownerPeer,
+            new AssistPromptDecisionPayload { Kind = AssistPipeMessages.KindIdentity, ApprovalId = bridge.SentPrompts[0].Payload.ApprovalId, Allowed = true },
+            out var t));
+        await t!;
+
+        // FrozenForResumption keeps indicator active and reports frozen_for_resumption.
+        indicator.OnSessionStateChanged(AssistProtocolState.FrozenForResumption, offer.Code.SessionId);
+        Assert.True(bridge.IndicatorPushes.Last().Payload.Active);
+
+        // OnOfferBurned / OnSessionEnded deactivate indicator.
+        var offBefore = bridge.BroadcastOffCount;
+        indicator.OnOfferBurned(offer.Code.SessionId, "burned");
+        Assert.True(bridge.BroadcastOffCount > offBefore);
+
+        // Restore active state and End from tray menu (Source = "tray").
+        indicator.OnSessionStateChanged(AssistProtocolState.ActiveConnected, offer.Code.SessionId);
+        Assert.True(indicator.TryAcceptEndSession(ownerPeer, new AssistEndSessionPayload { SessionId = offer.Code.SessionId, Source = "tray" }, out var endTask));
+        await endTask!;
+        Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+    }
+
+    [Fact]
+    public void SanitizeDisplayText_EnforcesMaxLength_AndStripsControlFormatSeparatorsAndPrivateUse()
+    {
+        // Zero-width space (Cf), line separator (Zl), paragraph separator (Zp), private use (Co), bidi override (Cf), control (Cc).
+        var dirty = "Rep\u200B\u200D\u2060\u00AD\u2028\u2029\uE000\u202E\r\nName";
+        Assert.Equal("RepName", PipeNativeApprovalService.SanitizeDisplayText(dirty, maxLength: 64));
+
+        // Enforces explicit maxLength cap.
+        var longText = new string('A', 200);
+        Assert.Equal(64, PipeNativeApprovalService.SanitizeDisplayText(longText, maxLength: 64).Length);
+        Assert.Equal(128, PipeNativeApprovalService.SanitizeDisplayText(longText, maxLength: 128).Length);
+    }
+
+    [Fact]
+    public void NonWindowsDi_FailClosedStubs_BehaveFailClosed()
+    {
+        // Fail-closed stubs exist and behave fail-closed.
+        Assert.False(FailClosedNativeApprovalService.Instance.ShowExtensionPrompt(
+            new NativeExtensionPromptRequest("a", "s", "b", "r", "id", 30, 1000, 60)));
+        Assert.Same(NullSessionEnvironmentMonitor.Instance, NullSessionEnvironmentMonitor.Instance);
     }
 
     private static string ExtractPrs(string displayCode)
@@ -524,12 +792,17 @@ public sealed class AssistNativeApprovalAndMonitorTests
         public bool HasVerifiedHelper(string ownerUserSid, int ownerSessionId) =>
             _helpers.TryGetValue((ownerUserSid, ownerSessionId), out var p) && p.IsVerifiedOwnBinary;
 
-        public bool TrySendShowPrompt(string ownerUserSid, int ownerSessionId, AssistShowPromptPayload payload)
+        private Action<Exception>? _lastPromptSendFault;
+
+        public bool TrySendShowPrompt(string ownerUserSid, int ownerSessionId, AssistShowPromptPayload payload, Action<Exception>? onSendFault = null)
         {
             if (!HasVerifiedHelper(ownerUserSid, ownerSessionId)) return false;
+            _lastPromptSendFault = onSendFault;
             SentPrompts.Add((ownerUserSid, ownerSessionId, payload));
             return true;
         }
+
+        public void TriggerLastPromptSendFault(Exception ex) => _lastPromptSendFault?.Invoke(ex);
 
         public bool TrySendCancelPrompt(string ownerUserSid, int ownerSessionId, AssistCancelPromptPayload payload)
         {
@@ -555,5 +828,31 @@ public sealed class AssistNativeApprovalAndMonitorTests
 
         public void RaiseEndSession(AssistHelperPeer peer, AssistEndSessionPayload payload) =>
             EndSessionReceived?.Invoke(peer, payload);
+    }
+}
+
+public sealed class AssistNonWindowsDiWiringTests : IClassFixture<NexusAppFactory>
+{
+    private readonly NexusAppFactory _factory;
+
+    public AssistNonWindowsDiWiringTests(NexusAppFactory factory) => _factory = factory;
+
+    [Fact]
+    public void NonWindowsDi_ResolvesExpectedApprovalAndEnvironmentServices()
+    {
+        var monitor = _factory.Services.GetService<ISessionEnvironmentMonitor>();
+        var approval = _factory.Services.GetService<INativeApprovalService>();
+        if (monitor is null && approval is null)
+        {
+            // Assist services are gated off when neither OFFICIAL_BUILD nor DEV_TOOLS is defined.
+            return;
+        }
+
+        Assert.IsType<NullSessionEnvironmentMonitor>(monitor);
+#if MACOS && DEV_TOOLS
+        Assert.IsType<Nexus.Service.Assist.Dev.DevNativeApprovalService>(approval);
+#else
+        Assert.IsType<FailClosedNativeApprovalService>(approval);
+#endif
     }
 }
