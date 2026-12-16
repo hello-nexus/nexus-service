@@ -5189,10 +5189,12 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     // Bounded inline cap covering black upload + first SaveCfg before returning to the OS power pump.
-    // Hold wait + black upload are capped to SuspendFirstSendCapMs - SuspendSaveCfgAllowanceMs (default 850 ms).
+    // Hold wait + black upload are capped to SuspendFirstSendCapMs - SuspendSaveCfgAllowanceMs,
+    // leaving lock wait + TX write timeout for SaveCfg #1.
     private const int SuspendLockWaitDefaultMs = 300;
-    private const int SuspendInlineCapDefaultMs = 1200;
-    internal const int SuspendSaveCfgAllowanceMs = 350;
+    private const int SuspendWriteTimeoutMs = 500;
+    private const int SuspendInlineCapDefaultMs = 1400;
+    internal const int SuspendSaveCfgAllowanceMs = SuspendLockWaitDefaultMs + SuspendWriteTimeoutMs;
     internal const int SuspendBlackoutMinFitMs = 250;
     internal int SuspendLockWaitMs { get; init; } = SuspendLockWaitDefaultMs;
     internal int SuspendFirstSendCapMs { get; init; } = SuspendInlineCapDefaultMs;
