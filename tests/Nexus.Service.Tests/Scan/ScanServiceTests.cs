@@ -420,6 +420,9 @@ public sealed class ScanServiceTests : IDisposable
             f.Items.Add(OldTaskItem(goneKey, SoftTask("aaaaaaaa-1111-4111-8111-111111111111"), "gone", 90));
             f.Items.Add(OldTaskItem(liveKey, SoftTask("bbbbbbbb-1111-4111-8111-111111111111"), "present", 200, seen: 300));
             f.Marks.Add(new ScanMarkEntry { Key = goneKey, Name = goneKey, Mark = "known", MarkedUtcMs = 120 });
+            f.Marks.Add(new ScanMarkEntry { Key = liveKey, Name = liveKey, Mark = "ignored", MarkedUtcMs = 200 });
+            f.PendingUninstalls.Add(new ScanPendingUninstall { Key = goneKey, RequestedUtcMs = 130 });
+            f.PendingUninstalls.Add(new ScanPendingUninstall { Key = liveKey, RequestedUtcMs = 140 });
             f.Startup.Add(new ScanStartupRecord { Key = liveKey, Entries = { new ScanStartupRecordEntry { Kind = "task", Id = SoftTask("bbbbbbbb-1111-4111-8111-111111111111"), PreviousEnabled = true, ChangedUtcMs = 110 } } });
         });
         var platform = SoftLandingPlatform(new ScanTaskEntry(SoftTask("cccccccc-1111-4111-8111-111111111111"), "", "comhandler:{a}", "", true, false));
@@ -430,7 +433,9 @@ public sealed class ScanServiceTests : IDisposable
         var item = findings.Items.Single(i => i.Key == NewSoftKey);
         Assert.Equal("present", item.Status);
         Assert.Equal(100, item.FirstSeenUtcMs);
-        Assert.Equal("known", item.Mark?.Mark);
+        Assert.Equal("ignored", item.Mark?.Mark);
+        Assert.Single(store.Read(f => f.Marks.Where(m => m.Key == NewSoftKey).ToList()));
+        Assert.Single(store.Read(f => f.PendingUninstalls.Where(p => p.Key == NewSoftKey).ToList()));
         Assert.Equal(300, store.Read(f => f.Items.Single(i => i.Key == NewSoftKey).SeenUtcMs));
         Assert.Equal(NewSoftKey, store.Read(f => f.Startup.Single().Key));
         Assert.DoesNotContain(findings.Changes, c => c.Key == NewSoftKey);
@@ -472,21 +477,19 @@ public sealed class ScanServiceTests : IDisposable
     {
         await ServiceWithOneNewItem();
         var service = ReloadedService();
-        var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        File.SetLastWriteTimeUtc(StorePath, old);
+        service.Findings();
+        File.Delete(StorePath);
 
         Assert.True(service.MarkSeen(new List<string?>()));
+        Assert.False(File.Exists(StorePath));
         Assert.True(service.MarkSeen(new List<string?> { "|nothing.exe" }));
-        await Task.Delay(700);
-        Assert.Equal(old, File.GetLastWriteTimeUtc(StorePath));
+        Assert.False(File.Exists(StorePath));
 
         Assert.True(service.MarkSeen(new List<string?> { "|fresh.exe" }));
-        await Task.Delay(700);
-        Assert.NotEqual(old, File.GetLastWriteTimeUtc(StorePath));
-        File.SetLastWriteTimeUtc(StorePath, old);
+        Assert.True(File.Exists(StorePath));
+        File.Delete(StorePath);
         Assert.True(service.MarkSeen(new List<string?> { "|fresh.exe" }));
-        await Task.Delay(700);
-        Assert.Equal(old, File.GetLastWriteTimeUtc(StorePath));
+        Assert.False(File.Exists(StorePath));
     }
 
     [Fact]

@@ -245,7 +245,7 @@ public static partial class ScanGrouper
         {
             if (merged.TryGetValue(g.Item.Key, out var existing))
             {
-                // Windows-owned task keys start with "wintask:"; every other key is a normalized (letters and digits only) publisher, then "|", so the two cannot collide.
+                // Windows-owned task keys start with "wintask:"; every other key is a normalized (letters, digits and spaces only) publisher, then "|", so the two cannot collide.
                 MergeInto(existing, g);
             }
             else

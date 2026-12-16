@@ -81,7 +81,7 @@ public static class ScanRoutes
         });
     }
 
-    /// <summary>Room for the most keys of the longest length plus JSON escaping and framing.</summary>
+    /// <summary>Sized for the most keys of the longest length when they are ASCII, plus JSON framing; non-ASCII keys that escape larger are refused.</summary>
     internal const int SeenBodyLimitBytes = 512 * 1024;
 
     // The service-wide body limit is sized for media uploads, so this route sets its own before reading; a declared length over it is refused up front, a chunked body by Kestrel.

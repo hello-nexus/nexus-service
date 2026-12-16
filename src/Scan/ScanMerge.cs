@@ -121,7 +121,7 @@ public static class ScanMerge
 
     private const string TaskSourcePrefix = "Scheduled task: ";
 
-    /// <summary>Soft Landing tasks used to be keyed by their GUID-suffixed name. A stored item moves to its new key only when the scan no longer produces its old key (a live item is never a source), it is not already a Windows-owned item, every source is a task, and its single task path has the Windows-owned shape. The store keeps no action command or author, so those two parts of the shape are checked at scan time only. Several old items for one new key fold into one: present beats gone, first-seen is the earliest, the seen time is the earliest non-zero one, and mark, explanation, startup undo records and history move over. Does nothing once no old keys remain.</summary>
+    /// <summary>Soft Landing tasks used to be keyed by their GUID-suffixed name. A stored item moves to its new key only when the scan no longer produces its old key (a live item is never a source), it is not already a Windows-owned item, every source is a task, and its task paths all map to one Windows-owned target key. The store keeps no action command or author, so those two parts of the shape are checked at scan time only. Several old items for one new key fold into one: present beats gone, first-seen is the earliest, the seen time is the earliest non-zero one, the mark with the latest time wins (ties keep the earlier key), and explanation, startup undo records and history move over. Does nothing once no old keys remain.</summary>
     private static void MigrateSoftLandingKeys(ScanFindingsFile file, IReadOnlyList<ScanItem> scanned)
     {
         var fresh = scanned.Select(i => i.Key).ToHashSet(StringComparer.Ordinal);
@@ -205,22 +205,35 @@ public static class ScanMerge
         }
         foreach (var mark in file.Marks.Where(m => m.Key == oldKey).ToList())
         {
-            if (file.Marks.Any(m => m.Key == newKey))
+            var home = file.Marks.FirstOrDefault(m => m.Key == newKey);
+            if (home is null)
             {
-                file.Marks.Remove(mark);
+                mark.Key = newKey;
+            }
+            else if (mark.MarkedUtcMs > home.MarkedUtcMs)
+            {
+                file.Marks.Remove(home);
+                mark.Key = newKey;
             }
             else
             {
-                mark.Key = newKey;
+                file.Marks.Remove(mark);
             }
         }
         foreach (var change in file.Changes.Where(c => c.Key == oldKey))
         {
             change.Key = newKey;
         }
-        foreach (var pending in file.PendingUninstalls.Where(p => p.Key == oldKey))
+        foreach (var pending in file.PendingUninstalls.Where(p => p.Key == oldKey).ToList())
         {
-            pending.Key = newKey;
+            if (file.PendingUninstalls.Any(p => p.Key == newKey))
+            {
+                file.PendingUninstalls.Remove(pending);
+            }
+            else
+            {
+                pending.Key = newKey;
+            }
         }
     }
 
