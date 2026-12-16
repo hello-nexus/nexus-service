@@ -1457,6 +1457,26 @@ public sealed class ThermalGuardController
         return (GetState(), null);
     }
 
+    /// <summary>The effective limit now and the one a limit change would apply, through the same clamp
+    /// <see cref="SetConfig"/> uses. <paramref name="autoLimit"/> targets the detected limit. Error while detection is unresolved.</summary>
+    public (double FromC, double ToC, string? Error) PreviewLimitChange(double? requestedC, bool autoLimit)
+    {
+        lock (_gate)
+        {
+            if (!_detectionResolved)
+            {
+                return (0, 0, "Still detecting the CPU limit, try again in a moment.");
+            }
+            if (requestedC is { } r && !double.IsFinite(r))
+            {
+                return (0, 0, "The limit must be a number.");
+            }
+            var from = EffectiveFor(_overrideC).LimitC;
+            var to = autoLimit ? _detected.LimitC : ThermalLimits.ClampUser(requestedC ?? from, _detected.LimitC);
+            return (from, to, null);
+        }
+    }
+
     /// <summary>Marks an ended trip as dealt with. Refused while the trip is still active; a no-op when there is no trip.</summary>
     public (ThermalGuardResponse? Result, string? Error) AcknowledgeTrip()
     {

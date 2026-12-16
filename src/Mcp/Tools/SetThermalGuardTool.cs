@@ -37,10 +37,9 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
         "Turns the CPU thermal guard on or off (enabled), sets its CPU limit in degrees C (limitC), or returns the " +
         "limit to automatic (autoLimit). Send at least one; limitC and autoLimit together are refused. Turning the " +
         "guard off asks the user to confirm in the Nexus window and they may decline. Turning it on and changing the " +
-        "limit need no prompt. Call get_cooling_state to see the current guard state.";
+        "limit need no prompt, but raising the limit asks the user to confirm too. Call get_cooling_state to see the current guard state.";
 
     public McpCapability Capability => McpCapability.Cooling;
-    public bool IsAllowed(Nexus.Service.Persistence.AiIntegrationSettings settings) => true;
     public bool ReadOnly => false;
 
     /// <summary>Over /mcp/wingman only the running job's token reaches it, so a client that merely holds the AI Integration token cannot.</summary>
@@ -60,47 +59,94 @@ public sealed class SetThermalGuardTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error("Cooling is disabled in Settings.");
         }
 
-        var body = new SetThermalGuardConfigBody { LimitOverrideC = McpArgs.NumberArg(args, "limitC") };
-        if (HasBool(args, "enabled", out var enabled))
-        {
-            body.Enabled = enabled;
-        }
-        if (HasBool(args, "autoLimit", out var auto))
-        {
-            body.ClearLimitOverride = auto;
-        }
-        if (body.Enabled is null && body.LimitOverrideC is null && body.ClearLimitOverride is null)
+        var limitC = McpArgs.NumberArg(args, "limitC");
+        bool? enabled = HasBool(args, "enabled", out var e) ? e : null;
+        var auto = HasBool(args, "autoLimit", out var a) && a;
+        if (enabled is null && limitC is null && !auto)
         {
             return McpToolExecutionResult.Error("Send at least one of 'enabled', 'limitC' or 'autoLimit'.");
         }
-        if (body.LimitOverrideC is not null && body.ClearLimitOverride == true)
+        if (limitC is not null && auto)
         {
             return McpToolExecutionResult.Error("Send either 'limitC' or 'autoLimit', not both.");
         }
-
-        if (body.Enabled == false && _guard.GetState().Enabled)
+        if (enabled == false && (limitC is not null || auto))
         {
-            var outcome = await _confirm.RequestAsync(new WingmanConfirmRequest
+            return McpToolExecutionResult.Error("Turn the guard off or change the limit, one at a time.");
+        }
+
+        if (enabled == false)
+        {
+            if (!_guard.GetState().Enabled)
             {
-                Kind = "thermal-guard-off",
-                Tool = Name,
-            }, ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            if (outcome != WingmanConfirmOutcome.Approved)
+                return Done(_guard.GetState());
+            }
+            var off = await AskAsync(new WingmanConfirmRequest { Kind = "thermal-guard-off", Tool = Name }, "turning the thermal guard off", ct).ConfigureAwait(false);
+            if (off is { } declinedOff)
             {
-                var why = outcome == WingmanConfirmOutcome.TimedOut ? "did not answer in time, so it counts as declined" : "declined";
-                ServiceLog.Info($"[thermal-guard] set_thermal_guard user {why} turning the guard off");
-                return McpToolExecutionResult.Error($"The user {why} turning the thermal guard off. Nothing was changed; do not ask again unless they do.");
+                return declinedOff;
+            }
+            if (!_guard.GetState().Enabled)
+            {
+                return Done(_guard.GetState());
+            }
+            return Apply(new SetThermalGuardConfigBody { Enabled = false });
+        }
+
+        var body = new SetThermalGuardConfigBody { Enabled = enabled };
+        if (limitC is not null || auto)
+        {
+            var (from, to, error) = _guard.PreviewLimitChange(limitC, auto);
+            if (error is not null)
+            {
+                return McpToolExecutionResult.Error(error);
+            }
+            if (to > from)
+            {
+                var raise = await AskAsync(
+                    new WingmanConfirmRequest { Kind = "thermal-guard-limit", Tool = Name, FromC = from, ToC = to },
+                    "raising the thermal guard limit", ct).ConfigureAwait(false);
+                if (raise is { } declinedRaise)
+                {
+                    return declinedRaise;
+                }
+            }
+            if (auto)
+            {
+                body.ClearLimitOverride = true;
+            }
+            else
+            {
+                body.LimitOverrideC = to;
             }
         }
-
-        var (result, error) = _guard.SetConfig(body);
-        if (error is not null || result is null)
-        {
-            return McpToolExecutionResult.Error(error ?? "The thermal guard could not be changed.");
-        }
-        return McpToolExecutionResult.Ok(JsonSerializer.Serialize(result, AppJsonContext.Default.ThermalGuardResponse));
+        return Apply(body);
     }
+
+    /// <summary>Null when approved; otherwise the declined or timed-out result.</summary>
+    private async Task<McpToolExecutionResult?> AskAsync(WingmanConfirmRequest request, string what, CancellationToken ct)
+    {
+        var outcome = await _confirm.RequestAsync(request, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (outcome == WingmanConfirmOutcome.Approved)
+        {
+            return null;
+        }
+        var why = outcome == WingmanConfirmOutcome.TimedOut ? "did not answer in time, so it counts as declined" : "declined";
+        ServiceLog.Info($"[thermal-guard] set_thermal_guard user {why} {what}");
+        return McpToolExecutionResult.Error($"The user {why} {what}. Nothing was changed; do not ask again unless they do.");
+    }
+
+    private McpToolExecutionResult Apply(SetThermalGuardConfigBody body)
+    {
+        var (result, error) = _guard.SetConfig(body);
+        return error is not null || result is null
+            ? McpToolExecutionResult.Error(error ?? "The thermal guard could not be changed.")
+            : Done(result);
+    }
+
+    private static McpToolExecutionResult Done(ThermalGuardResponse state) =>
+        McpToolExecutionResult.Ok(JsonSerializer.Serialize(state, AppJsonContext.Default.ThermalGuardResponse));
 
     private static bool HasBool(JsonElement? args, string name, out bool value)
     {

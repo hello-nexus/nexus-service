@@ -21,6 +21,10 @@ public sealed class WingmanConfirmRequest
     public int Instances { get; set; }
     public double MemoryMb { get; set; }
     public double CpuPercent { get; set; }
+    /// <summary>For kind "thermal-guard-limit": the current effective CPU limit in C. Null for other kinds.</summary>
+    public double? FromC { get; set; }
+    /// <summary>For kind "thermal-guard-limit": the limit that applies if approved, in C. Null for other kinds.</summary>
+    public double? ToC { get; set; }
 }
 
 public sealed class WingmanConfirmChangedFrame
