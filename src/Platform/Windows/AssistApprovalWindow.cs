@@ -99,6 +99,7 @@ internal static partial class AssistApprovalWindow
         public bool DecisionEmitted;
         public int RemainingSeconds;
         public bool ApproveEnabled;
+        public long ApproveEnabledAtTickMs;
         public int Dpi = 96;
         public Palette Pal;
         public IntPtr TitleFont;
@@ -404,6 +405,7 @@ internal static partial class AssistApprovalWindow
     private static void ArmApproveGrace(DialogInstance instance, IntPtr hwnd)
     {
         instance.ApproveEnabled = false;
+        instance.ApproveEnabledAtTickMs = Environment.TickCount64 + ApproveGraceMs;
         if (instance.ApproveBtn != IntPtr.Zero)
         {
             EnableWindow(instance.ApproveBtn, false);
@@ -472,6 +474,10 @@ internal static partial class AssistApprovalWindow
                     var timerId = (ulong)wParam.ToInt64();
                     if (timerId == ApproveGraceTimerId)
                     {
+                        if (Environment.TickCount64 < instance.ApproveEnabledAtTickMs)
+                        {
+                            return IntPtr.Zero;
+                        }
                         KillTimer(hwnd, new UIntPtr(ApproveGraceTimerId));
                         instance.ApproveEnabled = true;
                         if (instance.ApproveBtn != IntPtr.Zero)
@@ -503,8 +509,15 @@ internal static partial class AssistApprovalWindow
                     var id = (int)(wParam.ToInt64() & 0xFFFF);
                     if (id == IdApprove)
                     {
-                        if (!instance.ApproveEnabled)
+                        // Same-user input spoofing after the grace period is outside the helper's threat model (no secure desktop in Phase 1).
+                        if (!instance.ApproveEnabled
+                            || Environment.TickCount64 < instance.ApproveEnabledAtTickMs
+                            || instance.ApproveBtn == IntPtr.Zero
+                            || lParam != instance.ApproveBtn
+                            || !IsWindowEnabled(instance.ApproveBtn))
+                        {
                             return IntPtr.Zero;
+                        }
                         EmitDecisionOnce(instance, allowed: true);
                         DestroyWindow(hwnd);
                         return IntPtr.Zero;
@@ -723,6 +736,10 @@ internal static partial class AssistApprovalWindow
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool EnableWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool bEnable);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsWindowEnabled(IntPtr hWnd);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

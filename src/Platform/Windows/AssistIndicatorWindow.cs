@@ -205,14 +205,29 @@ internal static partial class AssistIndicatorWindow
         catch { /* non-fatal UI error */ }
         finally
         {
+            if (s_titleFont != IntPtr.Zero) { DeleteObject(s_titleFont); s_titleFont = IntPtr.Zero; }
+            if (s_timeFont != IntPtr.Zero) { DeleteObject(s_timeFont); s_timeFont = IntPtr.Zero; }
+            s_endBtn = IntPtr.Zero;
+
+            // Close the teardown race: if Update() set a new active state after DestroyWindow
+            // began but before finally ran, start a fresh window thread immediately under s_gate.
+            Thread? restartThread = null;
             lock (s_gate)
             {
                 s_hwnd = IntPtr.Zero;
                 s_thread = null;
+                if (s_state is not null && s_state.Active)
+                {
+                    restartThread = new Thread(RunWindow)
+                    {
+                        IsBackground = true,
+                        Name = "NexusAssistIndicator",
+                    };
+                    restartThread.SetApartmentState(ApartmentState.STA);
+                    s_thread = restartThread;
+                }
             }
-            if (s_titleFont != IntPtr.Zero) { DeleteObject(s_titleFont); s_titleFont = IntPtr.Zero; }
-            if (s_timeFont != IntPtr.Zero) { DeleteObject(s_timeFont); s_timeFont = IntPtr.Zero; }
-            s_endBtn = IntPtr.Zero;
+            restartThread?.Start();
         }
     }
 

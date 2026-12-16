@@ -42,7 +42,13 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
 #endif
 
 #if WINDOWS
-    /// <summary>Raised inline when the OS enters sleep or hibernate (PowerModes.Suspend). Subscribers must return promptly.</summary>
+    /// <summary>
+    /// Raised when the OS enters S3 sleep, hibernate, or Modern Standby (S0ix).
+    /// May fire more than once per suspend transition (on S3 systems where both
+    /// <c>SystemEvents.PowerModeChanged</c> and <c>PowerRegisterSuspendResumeNotification</c>
+    /// deliver suspend) and may execute on a native power-callback thread.
+    /// Subscribers MUST be idempotent, thread-safe, and non-blocking.
+    /// </summary>
     public static event Action? SystemSuspending;
 #endif
 
