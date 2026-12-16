@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Nexus.Service.Assist.Envelope;
 
 namespace Nexus.Service.Assist.Session;
@@ -83,4 +84,19 @@ public sealed class AssistViewingState
     public string? Path => _path;
 
     public void Set(string? path) => _path = path;
+
+    private AssistPing? _ping;
+    private long _pingSeq;
+
+    /// <summary>The rep's latest ping, or null once it is older than <paramref name="maxAge"/>.</summary>
+    public AssistPing? RecentPing(TimeSpan maxAge)
+    {
+        var ping = Volatile.Read(ref _ping);
+        return ping is not null && DateTime.UtcNow - ping.AtUtc <= maxAge ? ping : null;
+    }
+
+    public void Ping(string target, double x, double y) =>
+        Volatile.Write(ref _ping, new AssistPing(Interlocked.Increment(ref _pingSeq), target, x, y, DateTime.UtcNow));
 }
+
+public sealed record AssistPing(long Seq, string Target, double X, double Y, DateTime AtUtc);

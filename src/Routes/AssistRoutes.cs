@@ -87,7 +87,14 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("activeExport")] AssistExportActivityDto? ActiveExport = null,
     [property: JsonPropertyName("completedExports")] List<AssistExportActivityDto>? CompletedExports = null,
     [property: JsonPropertyName("pendingApproval")] AssistPendingApprovalDto? PendingApproval = null,
-    [property: JsonPropertyName("viewingPath")] string? ViewingPath = null);
+    [property: JsonPropertyName("viewingPath")] string? ViewingPath = null,
+    [property: JsonPropertyName("ping")] AssistPingDto? Ping = null);
+
+public sealed record AssistPingDto(
+    [property: JsonPropertyName("seq")] long Seq,
+    [property: JsonPropertyName("target")] string Target,
+    [property: JsonPropertyName("x")] double X,
+    [property: JsonPropertyName("y")] double Y);
 
 public sealed record AssistReceiptSummaryDto(
     [property: JsonPropertyName("localSessionId")] string LocalSessionId,
@@ -130,6 +137,7 @@ public sealed record AssistPendingApprovalDto(
 [JsonSerializable(typeof(AssistReceiptListResponse))]
 [JsonSerializable(typeof(AssistApprovalDecisionRequest))]
 [JsonSerializable(typeof(AssistPendingApprovalDto))]
+[JsonSerializable(typeof(AssistPingDto))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 {
@@ -312,7 +320,10 @@ public static class AssistRoutes
                         : snap.State == AssistProtocolState.AwaitingIdentityApproval)
                     ? new AssistPendingApprovalDto(p.Kind, p.ApprovalId, p.BrandName, p.RepDisplayName, p.RepId, p.ExtensionMinutes)
                     : null,
-                ViewingPath: snap.State == AssistProtocolState.ActiveConnected ? viewing.Path : null);
+                ViewingPath: snap.State == AssistProtocolState.ActiveConnected ? viewing.Path : null,
+                Ping: snap.State == AssistProtocolState.ActiveConnected && viewing.RecentPing(TimeSpan.FromSeconds(4)) is { } ping
+                    ? new AssistPingDto(ping.Seq, ping.Target, ping.X, ping.Y)
+                    : null);
             return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
         }).LocalhostOnly().SupportNever();
 
@@ -620,6 +631,23 @@ public static class AssistRoutes
             if (path.Length is 0 or > 160 || path[0] != '/' || !IsSafeViewingPath(path))
                 return Results.BadRequest();
             viewing.Set(path);
+            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+        }).SupportView();
+
+        // The rep points at an element; the customer's Nexus pulses the same element.
+        app.MapGet("/assist/support/ping", (HttpContext ctx, AssistViewingState viewing) =>
+        {
+            if (!SupportSessionContext.IsSupportDispatch(ctx))
+                return Results.NotFound();
+            var target = ctx.Request.Query["target"].ToString();
+            if (target.Length > 400 || target.Any(char.IsControl)
+                || !double.TryParse(ctx.Request.Query["x"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var x)
+                || !double.TryParse(ctx.Request.Query["y"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var y)
+                || x is not (>= 0 and <= 1) || y is not (>= 0 and <= 1))
+            {
+                return Results.BadRequest();
+            }
+            viewing.Ping(target, x, y);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).SupportView();
     }
