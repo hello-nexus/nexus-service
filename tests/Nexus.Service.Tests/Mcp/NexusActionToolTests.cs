@@ -117,8 +117,8 @@ public sealed class NexusActionToolTests : IDisposable
     private readonly WingmanConfirmGate _confirm = new(null, TimeSpan.FromSeconds(5));
     private readonly HomeAssistantHub _ha;
 
-    private static HaEntityDto Entity(string id, string name, bool codeRequired = false) =>
-        new() { Id = id, Name = name, Domain = id[..id.IndexOf('.')], State = "off", Reachable = true, CodeRequired = codeRequired };
+    private static HaEntityDto Entity(string id, string name, bool codeRequired = false, bool dimmable = false, bool speed = false) =>
+        new() { Id = id, Name = name, Domain = id[..id.IndexOf('.')], State = "off", Reachable = true, CodeRequired = codeRequired, SupportsBrightness = dimmable, SupportsSpeed = speed };
 
     public NexusActionToolTests()
     {
@@ -152,7 +152,8 @@ public sealed class NexusActionToolTests : IDisposable
         _ha = new HomeAssistantHub(_store, new HomeAssistantClient(new NoHttp()), hub, NullLogger<HomeAssistantHub>.Instance, TimeSpan.FromMilliseconds(300),
             new HomeAssistantHub.InitialState(true, "", new[]
             {
-                Entity("light.desk", "Desk lamp"), Entity("fan.office", "Office fan"), Entity("input_boolean.guest", "Guest mode"),
+                Entity("light.desk", "Desk lamp", dimmable: true), Entity("fan.office", "Office fan", speed: true),
+                Entity("light.heater", "Heater as a light"), Entity("fan.relay", "Relay as a fan"), Entity("input_boolean.guest", "Guest mode"),
                 Entity("switch.heater", "Space heater"), Entity("script.garage", "Garage\u202E script"), Entity("scene.movie", "Movie"),
                 Entity("button.doorbell", "Doorbell"), Entity("input_button.reset", "Reset"), Entity("automation.night", "Night"),
                 Entity("cover.blind", "Blind"), Entity("lock.front_door", "Front door"), Entity("lock.coded", "Coded lock", codeRequired: true),
@@ -411,6 +412,10 @@ public sealed class NexusActionToolTests : IDisposable
     }
 
     [Theory]
+    [InlineData("light.heater", "on", true, "ha.turnOn")]
+    [InlineData("light.heater", "on", false, "ha.turnOff")]
+    [InlineData("fan.relay", "on", true, "ha.turnOn")]
+    [InlineData("fan.relay", "on", false, "ha.turnOff")]
     [InlineData("switch.heater", "on", true, "ha.turnOn")]
     [InlineData("switch.heater", "on", false, "ha.turnOff")]
     [InlineData("input_boolean.guest", "on", true, "ha.turnOn")]
@@ -504,15 +509,16 @@ public sealed class NexusActionToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Home_assistant_a_call_the_hub_cannot_resolve_reaches_the_handler_which_refuses_it_without_a_prompt()
+    public async Task Home_assistant_a_call_the_hub_cannot_resolve_is_refused_at_the_gate_without_a_prompt()
     {
         Record("homeAssistant.setEntity");
 
         var (badAction, p2) = await RunAnswering("homeAssistant.setEntity", new { id = "cover.blind", action = 7 }, approve: true);
 
         Assert.Null(p2);
-        Assert.False(badAction.IsError);
-        Assert.Single(_stubCalls);
+        Assert.True(badAction.IsError);
+        Assert.Contains("does not apply", badAction.Text);
+        Assert.Empty(_stubCalls);
     }
 
     [Theory]
@@ -554,14 +560,21 @@ public sealed class NexusActionToolTests : IDisposable
     {
         Record("obs.toggleStreaming");
         _obs.Streaming = false;
-        var call = _tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { action = "obs.toggleStreaming" }), CancellationToken.None);
-        for (var i = 0; i < 200 && _confirm.Current is null; i++)
+        var opened = new TaskCompletionSource<WingmanConfirmRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        WingmanConfirmGate? signalled = null;
+        signalled = new WingmanConfirmGate(() =>
         {
-            await Task.Delay(10);
-        }
-        Assert.Equal("start", _confirm.Current!.Target);
+            if (signalled!.Current is { } shown)
+            {
+                opened.TrySetResult(shown);
+            }
+        }, TimeSpan.FromSeconds(5));
+        var tool = new NexusActionTool(_registry, _services, _store, new WingmanAuthoringGate(), signalled);
+        var call = tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { action = "obs.toggleStreaming" }), CancellationToken.None);
+        var prompt = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("start", prompt.Target);
         _obs.Streaming = true;
-        Assert.True(_confirm.Answer(_confirm.Current.Id, approve: true));
+        Assert.True(signalled.Answer(prompt.Id, approve: true));
 
         var result = await call;
 
@@ -602,15 +615,34 @@ public sealed class NexusActionToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Obs_toggle_with_obs_unreachable_still_asks_and_omits_the_target()
+    public async Task Obs_toggle_with_obs_unreachable_is_refused_without_a_prompt()
     {
         Record("obs.toggleStreaming");
         _obs.Connected = false;
 
-        var (_, prompt) = await RunAnswering("obs.toggleStreaming", null, approve: true);
+        var (result, prompt) = await RunAnswering("obs.toggleStreaming", null, approve: true);
 
-        Assert.Equal("obs.streaming", prompt!.Action);
-        Assert.Null(prompt.Target);
+        Assert.True(result.IsError);
+        Assert.Contains("not reachable", result.Text);
+        Assert.Null(prompt);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Fact]
+    public void The_hub_marks_a_light_dimmable_and_a_fan_speed_capable_only_from_what_Home_assistant_reports()
+    {
+        static HaEntityDto Make(string json) => HomeAssistantHub.NormalizeEntity(JsonDocument.Parse(json).RootElement)!;
+
+        Assert.False(Make("""{"entity_id":"light.a","state":"on","attributes":{"supported_color_modes":["onoff"]}}""").SupportsBrightness);
+        Assert.False(Make("""{"entity_id":"light.a","state":"on","attributes":{}}""").SupportsBrightness);
+        Assert.True(Make("""{"entity_id":"light.a","state":"on","attributes":{"supported_color_modes":["brightness"]}}""").SupportsBrightness);
+        Assert.True(Make("""{"entity_id":"light.a","state":"on","attributes":{"supported_color_modes":["color_temp","xy"]}}""").SupportsBrightness);
+        Assert.False(Make("""{"entity_id":"fan.a","state":"on","attributes":{"supported_features":0}}""").SupportsSpeed);
+        Assert.False(Make("""{"entity_id":"fan.a","state":"on","attributes":{"supported_features":4}}""").SupportsSpeed);
+        Assert.True(Make("""{"entity_id":"fan.a","state":"on","attributes":{"supported_features":1}}""").SupportsSpeed);
+        Assert.True(Make("""{"entity_id":"fan.a","state":"on","attributes":{"percentage_step":33.3}}""").SupportsSpeed);
+        Assert.False(Make("""{"entity_id":"switch.a","state":"on","attributes":{"supported_features":1}}""").SupportsSpeed);
+        Assert.DoesNotContain("SupportsSpeed", JsonSerializer.Serialize(Make("""{"entity_id":"fan.a","state":"on","attributes":{"supported_features":1}}""")));
     }
 
     [Fact]

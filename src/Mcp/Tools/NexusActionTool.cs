@@ -133,7 +133,7 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         "media.transport {action: play|pause|playpause|next|prev}; media.seek {positionMs}; media.setVolume {value 0-1}; focus.setActive {id|null}; " +
         "panel.activatePage {panel, page}; streamdeck.setPage {deck, page}; " +
         "obs.setScene {name from obs.status}; obs.toggleRecording and obs.toggleStreaming flip the state and ask the user first (read obs.status first, and only toggle streaming when asked); " +
-        "homeAssistant.setEntity {id, on?, brightnessPct?, colorTempK?, rgb?, action?: run|close|stop|lock} (light and fan run at once; any other entity asks the user first; unlock and open are refused); notify.show {title, body?}.\"}," +
+        "homeAssistant.setEntity {id, on?, brightnessPct?, colorTempK?, rgb?, action?: run|close|stop|lock} (a dimmable light or a fan with speed runs at once; any other entity asks the user first; unlock and open are refused); notify.show {title, body?}.\"}," +
         "\"args\":{\"type\":\"object\",\"description\":\"Arguments for the action, as shown.\"}" +
         "},\"required\":[\"action\"],\"additionalProperties\":false}";
 
@@ -236,11 +236,12 @@ public sealed class NexusActionTool : IWingmanOnlyTool
                     }
                 }
                 target = await Direction().ConfigureAwait(false);
-                if (target is not null)
+                if (target is null)
                 {
-                    var approvedFor = target;
-                    stillTrue = async () => await Direction().ConfigureAwait(false) == approvedFor;
+                    return McpToolExecutionResult.Error("OBS is not reachable, so it cannot be toggled. Check obs.status and ask the user to open OBS.");
                 }
+                var approvedFor = target;
+                stillTrue = async () => await Direction().ConfigureAwait(false) == approvedFor;
                 break;
             }
             case "homeAssistant.setEntity":
@@ -278,7 +279,7 @@ public sealed class NexusActionTool : IWingmanOnlyTool
 
     private const string UnlockRefusal = "Unlocking and opening are not available here; the user does that in Home Assistant or Nexus.";
 
-    // Lights and fans are the everyday toggles and run at once. Every other domain asks, including input_boolean (helpers
+    // A real light or fan is the everyday toggle and runs at once. Everything else asks, including input_boolean (helpers
     // often drive alarms and garage doors). The prompt code comes from the domain and service the hub resolves, never
     // from the model's own 'action' word. Unlock and open are refused by name for any entity, and an entity the hub has
     // not cached is refused, so a lock that appears between this check and the handler cannot be unlocked unprompted.
@@ -316,14 +317,17 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         var (service, ok) = HomeAssistantHub.ResolveService(entity.Domain, body, entity.CodeRequired);
         if (!ok)
         {
-            return HomeAssistantDecision.Run;
+            refusal = entity.CodeRequired ? "This lock needs a code, which Nexus cannot supply." : $"That command does not apply to a {entity.Domain}.";
+            return HomeAssistantDecision.Refuse;
         }
         if (service is "unlock" or "open_cover")
         {
             refusal = UnlockRefusal;
             return HomeAssistantDecision.Refuse;
         }
-        if (entity.Domain is "light" or "fan")
+        // switch_as_x and template entities can put a heater or relay under light.* or fan.*, so the domain alone is not
+        // trusted: a light counts only when the hub saw a dimming or color mode, a fan only when it can set a speed.
+        if ((entity.Domain == "light" && entity.SupportsBrightness) || (entity.Domain == "fan" && entity.SupportsSpeed))
         {
             return HomeAssistantDecision.Run;
         }

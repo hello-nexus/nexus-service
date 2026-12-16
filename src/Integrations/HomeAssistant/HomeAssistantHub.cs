@@ -1028,6 +1028,7 @@ public sealed class HomeAssistantHub : BackgroundService
         string unit = "", deviceClass = "";
         int positionPct = -1;
         bool codeRequired = false;
+        bool supportsSpeed = false;
 
         if (stateEl.TryGetProperty("attributes", out var attrs))
         {
@@ -1058,6 +1059,14 @@ public sealed class HomeAssistantHub : BackgroundService
                 codeEl.ValueKind != JsonValueKind.Null)
             {
                 codeRequired = true;
+            }
+
+            if (domain == "fan")
+            {
+                // FanEntityFeature.SET_SPEED is bit 0.
+                supportsSpeed = (attrs.TryGetProperty("supported_features", out var featEl) && featEl.ValueKind == JsonValueKind.Number
+                                    && featEl.TryGetInt32(out var features) && (features & 1) != 0)
+                                || (attrs.TryGetProperty("percentage_step", out var stepEl) && stepEl.ValueKind == JsonValueKind.Number);
             }
 
             if (domain == "light")
@@ -1132,6 +1141,7 @@ public sealed class HomeAssistantHub : BackgroundService
             SupportsBrightness = supportsBrightness,
             SupportsColor = supportsColor,
             SupportsColorTemp = supportsColorTemp,
+            SupportsSpeed = supportsSpeed,
             Rgb = rgb,
             ColorTempK = colorTempK,
             Area = "",

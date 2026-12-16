@@ -16,6 +16,9 @@ public sealed class HaEntityDto
     public bool SupportsBrightness { get; set; }
     public bool SupportsColor { get; set; }
     public bool SupportsColorTemp { get; set; }
+    /// <summary>Fan only: it can set a speed (the speed feature flag or a percentage step). Kept off the wire; Wingman uses it to tell a real fan from a relay exposed as one.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool SupportsSpeed { get; set; }
     public int[]? Rgb { get; set; }
     public int ColorTempK { get; set; }
     public string Area { get; set; } = "";
