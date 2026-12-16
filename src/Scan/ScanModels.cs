@@ -180,8 +180,12 @@ public sealed class ScanItem
     public long LastSeenUtcMs { get; set; }
     public string Status { get; set; } = "present";
     public bool IsNew { get; set; }
-    /// <summary>Present, new, and first seen after the user last opened the findings; set on every read.</summary>
-    public bool Unseen { get; set; }
+    /// <summary>Set on every read; null in the stored file.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Unseen { get; set; }
+    /// <summary>When the user's page first showed this item; stored, never sent over HTTP (cleared on read).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SeenUtcMs { get; set; }
     public string? LocalClass { get; set; }
     /// <summary>The leaf name of the primary executable; part of the identity of an item with no installed program.</summary>
     public string? ExeName { get; set; }
@@ -292,8 +296,6 @@ public sealed class ScanFindingsFile
     public List<ScanStartupRecord> Startup { get; set; } = new();
     public List<ScanPendingUninstall> PendingUninstalls { get; set; } = new();
     public ScanFirstScan FirstScan { get; set; } = new();
-    /// <summary>When the user last looked at the findings; only ever moves forward, 0 when never.</summary>
-    public long SeenUtcMs { get; set; }
     public ScanReclaimed Reclaimed { get; set; } = new();
 }
 
@@ -319,7 +321,6 @@ public sealed class ScanFindingsResponse
     public List<ScanItem> Items { get; set; } = new();
     public List<ScanChange> Changes { get; set; } = new();
     public ScanFirstScan FirstScan { get; set; } = new();
-    public long SeenUtcMs { get; set; }
     public ScanReclaimed Reclaimed { get; set; } = new();
     /// <summary>The cleanup job still running, or null.</summary>
     public string? ActiveCleanupJobId { get; set; }
@@ -356,6 +357,11 @@ public sealed class ScanMarkBody
 {
     public string? Mark { get; set; }
     public string? Note { get; set; }
+}
+
+public sealed class ScanSeenBody
+{
+    public List<string?>? Keys { get; set; }
 }
 
 public sealed class ScanMarksResponse

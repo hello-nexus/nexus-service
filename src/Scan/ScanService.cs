@@ -149,7 +149,7 @@ public sealed partial class ScanService
             return new ScanCheckSummary(
                 present.Count,
                 sinceUtcMs > 0 ? present.Count(i => i.FirstSeenUtcMs > sinceUtcMs) : 0,
-                present.Count(i => Project(i, marks, file.BaselineUtcMs, now, explain, file.SeenUtcMs).Recommended is not null));
+                present.Count(i => Project(i, marks, file.BaselineUtcMs, now, explain).Recommended is not null));
         });
     }
 
@@ -275,7 +275,7 @@ public sealed partial class ScanService
         {
             var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
             var now = _now();
-            var items = file.Items.Select(i => Project(i, marks, file.BaselineUtcMs, now, explain, file.SeenUtcMs)).ToList();
+            var items = file.Items.Select(i => Project(i, marks, file.BaselineUtcMs, now, explain)).ToList();
             items.Sort((a, b) =>
             {
                 var byFlag = b.Flagged.CompareTo(a.Flagged);
@@ -294,7 +294,6 @@ public sealed partial class ScanService
                 Changes = file.Changes.OrderByDescending(c => c.TUtcMs).ToList(),
                 ActiveCleanupJobId = ActiveCleanupJobId(),
                 FirstScan = new ScanFirstScan { CompletedUtcMs = file.FirstScan.CompletedUtcMs, Reviewed = file.FirstScan.Reviewed },
-                SeenUtcMs = file.SeenUtcMs,
                 Reclaimed = new ScanReclaimed
                 {
                     MemMb = file.Reclaimed.MemMb, DiskMb = file.Reclaimed.DiskMb, StartupItems = file.Reclaimed.StartupItems, SinceUtcMs = file.Reclaimed.SinceUtcMs,
@@ -313,8 +312,31 @@ public sealed partial class ScanService
         return true;
     });
 
-    /// <summary>Records that the user looked at the findings now. Never moves the marker backward.</summary>
-    public void MarkSeen() => _store.Update(f => f.SeenUtcMs = Math.Max(f.SeenUtcMs, _now()));
+    /// <summary>Longest key a scan item can have: a Windows task path is capped well below this.</summary>
+    public const int SeenKeyMaxLength = 512;
+    public const int SeenKeysMax = 500;
+
+    /// <summary>Stamps the named present items as seen once; unknown keys are ignored. Returns false, changing nothing, when the list is missing, too long, or holds a null or over-long key.</summary>
+    public bool MarkSeen(IReadOnlyList<string?>? keys)
+    {
+        if (keys is null || keys.Count > SeenKeysMax || keys.Any(k => k is null || k.Length > SeenKeyMaxLength))
+        {
+            return false;
+        }
+        var wanted = keys.Select(k => k!).ToHashSet(StringComparer.Ordinal);
+        var now = _now();
+        _store.Update(f =>
+        {
+            foreach (var item in f.Items)
+            {
+                if (wanted.Contains(item.Key) && item.SeenUtcMs is null or 0)
+                {
+                    item.SeenUtcMs = now;
+                }
+            }
+        });
+        return true;
+    }
 
     private ScanItem? ProjectOne(string key)
     {
@@ -323,7 +345,7 @@ public sealed partial class ScanService
         {
             var stored = file.Items.FirstOrDefault(i => i.Key == key);
             var marks = file.Marks.ToDictionary(m => m.Key, StringComparer.Ordinal);
-            return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now(), explain, file.SeenUtcMs);
+            return stored is null ? null : Project(stored, marks, file.BaselineUtcMs, _now(), explain);
         });
     }
 
@@ -607,7 +629,7 @@ public sealed partial class ScanService
         item.ExplainRetryAfterUtcMs = 0;
     }
 
-    private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now, ExplainContext explain, long seenMs = 0)
+    private static ScanItem Project(ScanItem stored, Dictionary<string, ScanMarkEntry> marks, long baselineMs, long now, ExplainContext explain)
     {
         var item = stored.Copy();
         ApplyExplainState(item, explain);
@@ -619,7 +641,8 @@ public sealed partial class ScanService
         ScanPolicy.ApplyCapabilities(item, mark is not null);
         item.Recommended = ScanPolicy.Recommend(item, mark is not null, now);
         item.IsNew = item.FirstSeenUtcMs > baselineMs && now - item.FirstSeenUtcMs < (long)TimeSpan.FromDays(NewWindowDays).TotalMilliseconds;
-        item.Unseen = item.IsNew && item.Status == "present" && item.FirstSeenUtcMs > seenMs;
+        item.Unseen = item.IsNew && item.Status == "present" && item.Flagged && mark is null && stored.SeenUtcMs is null or 0;
+        item.SeenUtcMs = null;
         return item;
     }
 

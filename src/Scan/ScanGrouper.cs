@@ -35,6 +35,7 @@ public static partial class ScanGrouper
         public string Name = "";
         public string Publisher = "";
         public bool Unowned;
+        public string? ItemKey;
         public readonly List<ScanProgram> Programs = new();
         public readonly List<(ScanEntryRef Ref, ScanSource Source, string? Target, bool UserAuthored, bool Startup, string Label)> Entries = new();
         public readonly List<string> Paths = new();
@@ -150,21 +151,26 @@ public static partial class ScanGrouper
             var target = task.Command.StartsWith("comhandler:", StringComparison.OrdinalIgnoreCase)
                 ? null
                 : ScanPaths.EffectiveTarget(Expand(task.Command, inv), Expand(task.Arguments, inv));
-            var inMicrosoftFolder = IsWindowsOwnedTaskPath(task.FullPath);
+            var windowsTask = WindowsTaskKey(task) is not null;
+            var inMicrosoftFolder = windowsTask || task.FullPath.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase);
             if (target is not null && ScanPaths.IsUnder(target, windir) && !inMicrosoftFolder)
             {
                 continue;
             }
-            var name = StripInstanceGuid(ScanPaths.FileName(task.FullPath.Replace('\\', '/')));
+            var name = ScanPaths.FileName(task.FullPath.Replace('\\', '/'));
             Builder? b;
             if (inMicrosoftFolder)
             {
-                // Windows' own promo tasks are items of their own, keyed by task path: never folded into a third-party product.
+                // Windows' own tasks are never folded into a third-party product. Soft Landing tasks also get their own item key.
                 var pre = "mstask:" + task.FullPath;
                 if (!builders.TryGetValue(pre, out b))
                 {
-                    b = new Builder { Key = pre, Unowned = true };
+                    b = new Builder { Key = pre, Unowned = true, ItemKey = WindowsTaskKey(task) };
                     builders[pre] = b;
+                }
+                if (windowsTask)
+                {
+                    name = StripInstanceGuid(name);
                 }
             }
             else
@@ -239,7 +245,18 @@ public static partial class ScanGrouper
         {
             if (merged.TryGetValue(g.Item.Key, out var existing))
             {
-                MergeInto(existing, g);
+                if (existing.Item.IsMicrosoft == g.Item.IsMicrosoft)
+                {
+                    MergeInto(existing, g);
+                    continue;
+                }
+                // A third-party item that shares a key with a Windows task must not inherit its status or hide its orphan flag.
+                var windows = existing.Item.IsMicrosoft ? existing : g;
+                var other = existing.Item.IsMicrosoft ? g : existing;
+                merged.Remove(existing.Item.Key);
+                windows.Item.Key = "mstask:" + windows.Entries[0].Id.ToLowerInvariant();
+                merged[windows.Item.Key] = windows;
+                merged[other.Item.Key] = other;
             }
             else
             {
@@ -249,10 +266,25 @@ public static partial class ScanGrouper
         return merged.Values.ToList();
     }
 
-    /// <summary>Windows keeps its own tasks under the Microsoft folder, and the per-user Soft Landing folder sits at the root beside third-party folders. Anything else is judged on its own evidence.</summary>
-    internal static bool IsWindowsOwnedTaskPath(string fullPath) =>
-        fullPath.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase)
-        || fullPath.StartsWith(@"\SoftLanding\", StringComparison.OrdinalIgnoreCase);
+    /// <summary>The item key of a Soft Landing task Windows registered for a user, or null for anything else. The shape is a user SID folder, a COM handler action with no exe, and no author; the SID stays in the key so each user's copy is its own item.</summary>
+    internal static string? WindowsTaskKey(ScanTaskEntry task)
+    {
+        var parts = task.FullPath.Split('\\');
+        if (parts.Length != 4 || parts[0].Length != 0 || !parts[1].Equals("SoftLanding", StringComparison.OrdinalIgnoreCase)
+            || !UserSid().IsMatch(parts[2]) || parts[3].Length == 0
+            || !task.Command.StartsWith("comhandler:", StringComparison.OrdinalIgnoreCase) || task.Author.Trim().Length != 0)
+        {
+            return null;
+        }
+        return ("wintask:\\softlanding\\" + parts[2] + "\\" + StripInstanceGuid(parts[3])).ToLowerInvariant();
+    }
+
+    /// <summary>The item key a stored Soft Landing task path maps to, for carrying old items over; null when the path does not have the shape.</summary>
+    internal static string? WindowsTaskKeyForPath(string fullPath) =>
+        WindowsTaskKey(new ScanTaskEntry(fullPath, "", "comhandler:", "", true, false));
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^S-1-5(-[0-9]+)+$", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex UserSid();
 
     /// <summary>Windows recreates some tasks under a fresh GUID suffix; dropping it keeps one identity across the rebuilds.</summary>
     internal static string StripInstanceGuid(string name)
@@ -327,7 +359,7 @@ public static partial class ScanGrouper
         var hasProgram = b.Programs.Count > 0;
         var name = hasProgram ? b.Name : (b.DisplayLabel ?? b.Entries.FirstOrDefault().Label ?? Strip(exeName));
         var publisher = hasProgram ? b.Publisher : (signer.Signer ?? "");
-        var key = hasProgram ? b.Key : ScanKey.ForUnowned(signer.Signer, exeName, name);
+        var key = hasProgram ? b.Key : b.ItemKey ?? ScanKey.ForUnowned(signer.Signer, exeName, name);
         var startupEntries = b.Entries.Where(e => e.Startup).ToList();
 
         var microsoft = b.MicrosoftEntry

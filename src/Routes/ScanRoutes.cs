@@ -42,11 +42,8 @@ public static class ScanRoutes
         app.MapPost("/scan/first-review", (ScanService scan) =>
             scan.MarkFirstScanReviewed() ? Results.Ok(ApiResponse.Ok()) : Results.Conflict(ApiResponse.Fail("the first scan has not completed")));
 
-        app.MapPost("/scan/seen", (ScanService scan) =>
-        {
-            scan.MarkSeen();
-            return Results.Ok(ApiResponse.Ok());
-        });
+        app.MapPost("/scan/seen", (ScanSeenBody? body, ScanService scan) =>
+            scan.MarkSeen(body?.Keys) ? Results.Ok(ApiResponse.Ok()) : Results.BadRequest(ApiResponse.Fail("keys must be up to 500 strings of at most 512 characters")));
 
         app.MapPost("/scan/cleanup", (ScanCleanupBody? body, ScanService scan) =>
         {
