@@ -75,6 +75,7 @@ public sealed class EndProcessTool : IWingmanOnlyTool
 
         var outcome = await _confirm.RequestAsync(new WingmanConfirmRequest
         {
+            Kind = "end-process",
             Tool = Name,
             Name = live[0].Name,
             DisplayName = DisplayNameFor(live[0].Name),

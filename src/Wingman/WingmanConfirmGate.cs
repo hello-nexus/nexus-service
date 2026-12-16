@@ -10,6 +10,8 @@ public sealed class WingmanConfirmRequest
 {
     /// <summary>Set by the gate; an answer must name it.</summary>
     public string Id { get; set; } = "";
+    /// <summary>What the window is asking about: "end-process" or "thermal-guard-off". Serialized as kind.</summary>
+    public string Kind { get; set; } = "";
     /// <summary>The tool asking, e.g. end_process.</summary>
     public string Tool { get; set; } = "";
     /// <summary>The process name the action targets.</summary>

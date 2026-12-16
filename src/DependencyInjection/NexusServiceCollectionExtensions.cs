@@ -3429,6 +3429,7 @@ public static class NexusServiceCollectionExtensions
 #if DEV_TOOLS || INTERNAL_ALPHA
         // Only a build that serves Wingman's routes can answer the prompt this tool raises.
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.EndProcessTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetThermalGuardTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.KeebFirmwareLightingAdapter>();
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.LightingDeviceBrightnessAdapter>();

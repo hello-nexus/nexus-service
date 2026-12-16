@@ -123,6 +123,19 @@ public sealed class EndProcessToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Prompt_carries_the_end_process_kind()
+    {
+        var rig = new Rig(null, Chrome(1, 600, 2));
+        var run = rig.Tool.ExecuteAsync(Args("chrome"), CancellationToken.None);
+
+        var prompt = await rig.NextPromptAsync();
+
+        Assert.Equal("end-process", prompt.Kind);
+        rig.Gate.Answer(prompt.Id, approve: false);
+        await run;
+    }
+
+    [Fact]
     public async Task Declined_confirm_ends_nothing_and_tells_the_model_the_user_declined()
     {
         var rig = new Rig(null, Chrome(1, 600, 2), Chrome(2, 400.04, 1));

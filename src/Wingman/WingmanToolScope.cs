@@ -19,7 +19,7 @@ public static class WingmanToolScope
         "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time", "get_scan_findings", "get_app_palette",
         // Writes
         "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_app_lighting_preset",
-        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "nexus_action",
+        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "set_thermal_guard", "nexus_action",
         // Widget authoring: advertised only while the active provider supports authoring
         "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget", "render_widget",
     };
@@ -54,6 +54,7 @@ public static class WingmanToolScope
         ["get_screen_time"] = "Per-app focus time: 'date' (a day), 'date'+'hour', 'from'+'to' (per-day totals), or 'app'+'from'+'to' (one app's days). trackingEnabled false: tracking is off.",
         ["get_scan_findings"] = "Last PC scan: what each installed app, service, task and startup item is, category, gaming impact, safe to remove, memory and CPU cost, flagged first. 'query' finds one app by name.",
         ["get_process_info"] = "File, version, signature and path detail for a process by exact name. Call get_top_apps first for the name.",
+        ["set_thermal_guard"] = "Thermal guard on/off (enabled), CPU limit in C (limitC) or back to automatic (autoLimit). Turning it off needs the user to confirm in the Nexus window. State: get_cooling_state.",
         ["end_process"] = "Ends every instance of an app by exact process name (like End task). You can close apps. To free RAM or CPU: get_top_apps, say which to close, then call this; the user approves each call and can decline. Use get_process_info if unsure what an app is.",
         ["apply_cooling_preset"] = "Applies a preset (off, silent, balanced, turbo, max) to every unpinned fan channel. Pinned fans and fans on their own curve are left alone.",
         ["set_global_fan_speed"] = "Scales every curve-driven fan by a percentage (100 normal, 50 half, 0 stopped). Manually set fans are unaffected.",
