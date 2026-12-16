@@ -39,7 +39,7 @@ public sealed class AssistNativeApprovalAndMonitorTests
             BrandName = "iBUYPOWER",
             RepDisplayName = "Jane D.",
             RepId = "rep-42",
-            ScopeSummary = ServiceText.For("en", "assist.identityScope"),
+            ScopeSummary = ServiceText.For("en", "assist.identityScope", "rep-42"),
             ExtensionMinutes = 0,
             TimeoutSeconds = 60,
         };

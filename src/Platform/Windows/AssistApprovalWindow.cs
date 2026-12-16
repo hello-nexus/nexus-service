@@ -478,10 +478,6 @@ internal static partial class AssistApprovalWindow
                             EmitDecisionOnce(instance, allowed: false);
                             DestroyWindow(hwnd);
                         }
-                        else
-                        {
-                            InvalidateRect(hwnd, IntPtr.Zero, false);
-                        }
                     }
                 }
                 return IntPtr.Zero;
@@ -721,10 +717,6 @@ internal static partial class AssistApprovalWindow
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool KillTimer(IntPtr hWnd, UIntPtr uIDEvent);
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, [MarshalAs(UnmanagedType.Bool)] bool bErase);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
