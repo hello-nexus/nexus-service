@@ -176,16 +176,13 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         }
     }
 
-    /// <summary>Unfiltered running ids (including background-service-only matches) so launch tracking distinguishes a reveal from a fresh start.</summary>
+    /// <summary>Unfiltered window-app ids, like <see cref="IsAppRunning"/>; excludes background-service-only matches so a window launch still fires a notice.</summary>
     public IReadOnlyCollection<string> RunningIds
     {
         get
         {
             EnsureFresh();
-            var all = _all;
-            var svc = _serviceOnly;
-            if (svc.Count == 0) return all.Select(c => c.Id).ToArray();
-            return all.Concat(svc).Select(c => c.Id).ToArray();
+            return _all.Select(c => c.Id).ToArray();
         }
     }
 
@@ -477,6 +474,13 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         });
     }
 
+    private enum MatchTier
+    {
+        WindowApp,
+        BackgroundService,
+        BackOffOnly,
+    }
+
     private (List<DetectedConflict> Apps, List<DetectedConflict> ServiceOnly) DetectRunningConflicts()
     {
         var byName = _processIndex?.Invoke() ?? BuildProcessNameIndex();
@@ -488,9 +492,9 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         foreach (var def in ConflictAppCatalog.All)
         {
             DetectedConflict? best = null;
-            int bestTier = int.MaxValue;
-            // Priority: window app (0) > background service (1) > back-off-only installer (2).
-            void Consider(string[] names, int tier)
+            MatchTier? bestTier = null;
+            // Window app wins over background service, which wins over a back-off-only installer.
+            void Consider(string[] names, MatchTier tier)
             {
                 foreach (var procName in names)
                 {
@@ -519,8 +523,8 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
                                 Category = def.Category,
                                 ProcessName = procName,
                                 Pid = hit.Pid,
-                                BackOffOnly = tier == 2,
-                                ServiceProcessOnly = tier == 1,
+                                BackOffOnly = tier == MatchTier.BackOffOnly,
+                                ServiceProcessOnly = tier == MatchTier.BackgroundService,
                                 DeviceOverlapKnown = ConflictDeviceOwnership.DeviceOverlapKnown(def),
                                 ClaimsAllRgb = def.ClaimsAllRgb,
                             };
@@ -528,9 +532,9 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
                     }
                 }
             }
-            Consider(def.ProcessNames, 0);
-            Consider(def.ServiceProcessNames, 1);
-            Consider(def.BackOffOnlyProcessNames, 2);
+            Consider(def.ProcessNames, MatchTier.WindowApp);
+            Consider(def.ServiceProcessNames, MatchTier.BackgroundService);
+            Consider(def.BackOffOnlyProcessNames, MatchTier.BackOffOnly);
             if (best is not null)
             {
                 if (best.ServiceProcessOnly)

@@ -70,20 +70,14 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
             {
                 return false;
             }
-            if (BulkPipeLiveness.RemovalEpoch(_devicePath) != _openedRemovalEpoch
-                || (_usbDeviceInstanceId.Length > 0 && BulkPipeLiveness.RemovalEpoch(_usbDeviceInstanceId) != _openedUsbEpoch))
+            if (BulkPipeLiveness.IsPipeGone(
+                _devicePath, _openedRemovalEpoch,
+                _usbDeviceInstanceId, _openedUsbEpoch,
+                _instanceId, _openedArrival,
+                static id => (CfgMgr32.TryGetLastArrival(id, out var arrival), arrival)))
             {
                 _gone = true;
                 return true;
-            }
-            if (_openedArrival != 0)
-            {
-                var present = CfgMgr32.TryGetLastArrival(_instanceId, out var currentArrival);
-                if (BulkPipeLiveness.IsArrivalStale(_openedArrival, present, currentArrival))
-                {
-                    _gone = true;
-                    return true;
-                }
             }
             return false;
         }
@@ -241,7 +235,7 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
             {
                 Volatile.Write(ref _lastWriteError, startError == (int)Slv3WinUsbInterop.ERROR_IO_PENDING ? 0 : startError);
             }
-            if (!ok && startError != (int)Slv3WinUsbInterop.ERROR_IO_PENDING && BulkPipeLiveness.IsDeviceGoneError(startError))
+            if (!ok && BulkPipeLiveness.IsDeviceGoneError(startError))
             {
                 _gone = true;
             }

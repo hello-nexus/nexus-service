@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 
 namespace Nexus.Service.Peripherals.BulkPanels;
 
@@ -14,8 +14,11 @@ internal static class BulkPipeLiveness
     private const int ErrorInvalidHandle = 6;
     private const int ErrorNoSuchDevice = 433;
     private const int ErrorDeviceNotConnected = 1167;
+    internal const int MaxTrackedKeys = 256;
 
-    private static readonly ConcurrentDictionary<string, int> RemovalEpochs = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object EpochLock = new();
+    private static readonly Dictionary<string, int> RemovalEpochs = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Queue<string> EpochOrder = new();
 
     /// <summary>
     /// Records a PnP device-interface removal for <paramref name="symbolicLink"/> under both
@@ -28,12 +31,30 @@ internal static class BulkPipeLiveness
         {
             return;
         }
-        RemovalEpochs.AddOrUpdate(symbolicLink, 1, static (_, prev) => unchecked(prev + 1));
         var instanceId = ExtractUsbDeviceInstanceId(symbolicLink);
-        if (instanceId.Length > 0)
+        lock (EpochLock)
         {
-            RemovalEpochs.AddOrUpdate(instanceId, 1, static (_, prev) => unchecked(prev + 1));
+            BumpLocked(symbolicLink);
+            if (instanceId.Length > 0)
+            {
+                BumpLocked(instanceId);
+            }
         }
+    }
+
+    private static void BumpLocked(string key)
+    {
+        if (RemovalEpochs.TryGetValue(key, out var prev))
+        {
+            RemovalEpochs[key] = unchecked(prev + 1);
+            return;
+        }
+        while (RemovalEpochs.Count >= MaxTrackedKeys && EpochOrder.Count > 0)
+        {
+            RemovalEpochs.Remove(EpochOrder.Dequeue());
+        }
+        RemovalEpochs[key] = 1;
+        EpochOrder.Enqueue(key);
     }
 
     /// <summary>
@@ -69,8 +90,47 @@ internal static class BulkPipeLiveness
     }
 
     /// <summary>Current removal count for a symbolic link or USB device instance id; comparing against the count at open detects any intervening removal.</summary>
-    public static int RemovalEpoch(string key) =>
-        !string.IsNullOrEmpty(key) && RemovalEpochs.TryGetValue(key, out var epoch) ? epoch : 0;
+    public static int RemovalEpoch(string key)
+    {
+        if (string.IsNullOrEmpty(key))
+        {
+            return 0;
+        }
+        lock (EpochLock)
+        {
+            return RemovalEpochs.TryGetValue(key, out var epoch) ? epoch : 0;
+        }
+    }
+
+    /// <summary>
+    /// Combined Windows bulk-pipe liveness check shared by <see cref="WindowsBulkUsbPipe"/>
+    /// and cross-platform tests: checks path removal epoch, parent USB device removal epoch,
+    /// and devnode arrival FILETIME staleness.
+    /// </summary>
+    internal static bool IsPipeGone(
+        string devicePath,
+        int openedPathEpoch,
+        string usbDeviceInstanceId,
+        int openedUsbEpoch,
+        string instanceId,
+        long openedArrival,
+        Func<string, (bool Present, long Arrival)> probeArrival)
+    {
+        if (RemovalEpoch(devicePath) != openedPathEpoch
+            || (usbDeviceInstanceId.Length > 0 && RemovalEpoch(usbDeviceInstanceId) != openedUsbEpoch))
+        {
+            return true;
+        }
+        if (openedArrival != 0)
+        {
+            var (present, currentArrival) = probeArrival(instanceId);
+            if (IsArrivalStale(openedArrival, present, currentArrival))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /// <summary>True for unambiguous Win32 errors that mean the device handle is gone, never for timeouts or cancellations.</summary>
     public static bool IsDeviceGoneError(int win32Error) =>

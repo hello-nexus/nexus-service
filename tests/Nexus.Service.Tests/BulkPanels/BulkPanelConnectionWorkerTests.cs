@@ -190,6 +190,26 @@ public class BulkPanelConnectionWorkerTests
     }
 
     [Fact]
+    public void BulkPipeLiveness_IsPipeGone_EvaluatesPathEpochParentUsbEpochAndArrivalStaleness()
+    {
+        const string miPath = @"\\?\usb#vid_1cbe&pid_a099&mi_00#7&abc&0&0000#{11111111-2222-3333-4444-555555555555}";
+        const string parentInstance = @"USB\VID_1CBE&PID_A099\UNIT99";
+        const string parentLink = @"\\?\USB#VID_1CBE&PID_A099#UNIT99#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+        var pathEpoch = BulkPipeLiveness.RemovalEpoch(miPath);
+        var usbEpoch = BulkPipeLiveness.RemovalEpoch(parentInstance);
+
+        // Live device: same epochs, same arrival FILETIME.
+        Assert.False(BulkPipeLiveness.IsPipeGone(miPath, pathEpoch, parentInstance, usbEpoch, "inst", 5000, _ => (true, 5000)));
+        // Arrival moved (re-enumerated): gone even before any removal notification.
+        Assert.True(BulkPipeLiveness.IsPipeGone(miPath, pathEpoch, parentInstance, usbEpoch, "inst", 5000, _ => (true, 5001)));
+        // Devnode absent: gone.
+        Assert.True(BulkPipeLiveness.IsPipeGone(miPath, pathEpoch, parentInstance, usbEpoch, "inst", 5000, _ => (false, 0)));
+        // Parent USB device removal notification fires while arrival is unknown (0): gone via parent epoch.
+        BulkPipeLiveness.ObserveUsbRemoval(parentLink);
+        Assert.True(BulkPipeLiveness.IsPipeGone(miPath, pathEpoch, parentInstance, usbEpoch, "inst", 0, _ => (true, 0)));
+    }
+
+    [Fact]
     public async Task A_usb_removal_notification_for_the_open_path_reopens_without_presence_missing()
     {
         const string path = @"\\?\usb#vid_1cbe&pid_a034#hs2-resume-test#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";

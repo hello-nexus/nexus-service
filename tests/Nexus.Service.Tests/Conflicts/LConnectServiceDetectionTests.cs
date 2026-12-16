@@ -274,6 +274,36 @@ public class LConnectServiceDetectionTests
         Assert.Equal(1, recoveries);
     }
 
+    [Fact]
+    public void LaunchNotifier_FiresWhenLConnectWindowOpensWhileBackgroundServiceWasAlreadyRunning()
+    {
+        var store = OnboardedStore(lconnectWhitelisted: false);
+        store.Update(s =>
+        {
+            s.Ui.EndConflictsOnLaunch = false;
+            s.Ui.NotifyConflictLaunches = true;
+        });
+        var procs = Running(("L-Connect-Service", 410));
+        var (watcher, _, _) = BuildRig(
+            store,
+            () => procs,
+            handlerInUse: h => h == "lianli-hydroshift2");
+        var notifier = new ConflictLaunchNotifier(watcher, store);
+        var launched = new List<string>();
+        notifier.AppLaunched += a => launched.Add(a.Id);
+
+        // Baseline while only the background service is running: no launch notice.
+        notifier.Tick(0);
+        notifier.Tick(6_000);
+        Assert.Empty(launched);
+
+        // User opens the L-Connect window while the service was already running: notice must fire.
+        procs = Running(("L-Connect-Service", 410), ("L-Connect 3", 411));
+        watcher.PillarsChanged();
+        notifier.Tick(12_000);
+        Assert.Equal(new[] { "lian-li-l-connect" }, launched);
+    }
+
     private sealed class DesktopModeUsb : IUsbEnumerator
     {
         private readonly List<UsbDeviceEntry> _entries;
