@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using Nexus.Service.Platform.Clipboard.History;
 using Xunit;
 
@@ -99,6 +100,46 @@ public sealed class WindowsClipboardFormatsTests
         var data = WindowsClipboardFormats.BuildDropFiles(paths);
 
         Assert.Equal(paths, WindowsClipboardFormats.ParseDropFiles(data, 100));
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, 1)]
+    [InlineData(1, int.MaxValue)]
+    [InlineData(46341, 46341)]
+    [InlineData(100000, 100000)]
+    public void Dib_WithHugeDeclaredSize_IsRejectedBeforeAnyAllocation(int width, int height)
+    {
+        var dib = new byte[40 + 64];
+        BinaryPrimitives.WriteInt32LittleEndian(dib, 40);
+        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(4), width);
+        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(8), height);
+        BinaryPrimitives.WriteInt16LittleEndian(dib.AsSpan(12), 1);
+        BinaryPrimitives.WriteInt16LittleEndian(dib.AsSpan(14), 32);
+
+        Assert.False(WindowsClipboardFormats.TryDibToBgra(dib, out var bgra, out _, out _, out _));
+        Assert.Empty(bgra);
+    }
+
+    [Fact]
+    public void Dib_WithNegativeColorTableCount_IsRejected()
+    {
+        var dib = Dib24(2, 2, true, new byte[12]);
+        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(32), int.MinValue);
+
+        Assert.False(WindowsClipboardFormats.TryDibToBgra(dib, out _, out _, out _, out _));
+    }
+
+    [Fact]
+    public void DropFiles_NarrowList_DecodesWithTheGivenAnsiEncoding()
+    {
+        var path = "C:\\caf\u00e9.txt";
+        var ansi = Encoding.Latin1;
+        var body = ansi.GetBytes(path + "\0\0");
+        var data = new byte[20 + body.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(data, 20);
+        Buffer.BlockCopy(body, 0, data, 20, body.Length);
+
+        Assert.Equal(new[] { path }, WindowsClipboardFormats.ParseDropFiles(data, 10, ansi));
     }
 
     [Fact]

@@ -15,7 +15,6 @@ namespace Nexus.Service.Platform.Clipboard.History;
 /// </summary>
 internal sealed partial class WindowsClipboardSurface : IClipboardSurface
 {
-    private const uint CfText = 1;
     private const uint CfDib = 8;
     private const uint CfUnicodeText = 13;
     private const uint CfHdrop = 15;
@@ -32,13 +31,17 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
     private IntPtr _hwnd;
     private uint _threadId;
     private volatile bool _stopping;
+    private volatile bool _setupFailed;
+    // The pump only signals; Read and the handler run on their own thread. A handler that blocks the
+    // pump would also block the WM_DESTROYCLIPBOARD our own EmptyClipboard sends it, deadlocking a re-copy.
+    private readonly AutoResetEvent _notify = new(false);
 
     private uint _fmtPng;
     private uint _fmtDropEffect;
     private uint _fmtExclude;
     private uint _fmtCanInclude;
 
-    public bool IsSupported => OperatingSystem.IsWindows();
+    public bool IsSupported => OperatingSystem.IsWindows() && !_setupFailed;
 
     public void Start(Action changed)
     {
@@ -56,20 +59,41 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
             _fmtDropEffect = RegisterClipboardFormat("Preferred DropEffect");
             _fmtExclude = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
             _fmtCanInclude = RegisterClipboardFormat("CanIncludeInClipboardHistory");
-            using var ready = new ManualResetEventSlim();
-            _thread = new Thread(() => Pump(changed, ready)) { IsBackground = true, Name = "clipboard-history-listener" };
+            // Not disposed: the pump may still signal it after a timed-out wait, and it holds no handle until waited on.
+            var ready = new ManualResetEventSlim();
+            new Thread(() => Dispatch(changed)) { IsBackground = true, Name = "clipboard-history-dispatch" }.Start();
+            _thread = new Thread(() => Pump(ready)) { IsBackground = true, Name = "clipboard-history-listener" };
             _thread.Start();
-            ready.Wait(TimeSpan.FromSeconds(5));
+            if (!ready.Wait(TimeSpan.FromSeconds(5)))
+            {
+                _setupFailed = true;
+                ServiceLog.Warn("[clipboard-history] listener did not start in time");
+            }
         }
     }
 
-    private void Pump(Action changed, ManualResetEventSlim ready)
+    private void Dispatch(Action changed)
+    {
+        while (!_stopping)
+        {
+            _notify.WaitOne();
+            if (_stopping)
+            {
+                return;
+            }
+            try { changed(); }
+            catch (Exception ex) { ServiceLog.Warn($"[clipboard-history] change handler failed: {ex.GetType().Name}"); }
+        }
+    }
+
+    private void Pump(ManualResetEventSlim ready)
     {
         // STATIC needs no window procedure of ours: WM_CLIPBOARDUPDATE is a posted message the loop sees before dispatch.
         var hwnd = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, HwndMessage, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (hwnd == IntPtr.Zero || !AddClipboardFormatListener(hwnd))
         {
             ServiceLog.Warn($"[clipboard-history] listener setup failed: {Marshal.GetLastPInvokeError()}");
+            _setupFailed = true;
             if (hwnd != IntPtr.Zero)
             {
                 DestroyWindow(hwnd);
@@ -86,8 +110,7 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
             {
                 if (msg.Message == WmClipboardUpdate)
                 {
-                    try { changed(); }
-                    catch (Exception ex) { ServiceLog.Warn($"[clipboard-history] change handler failed: {ex.GetType().Name}"); }
+                    _notify.Set();
                 }
             }
         }
@@ -107,6 +130,19 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
         {
             return null;
         }
+        try
+        {
+            return ReadCore();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[clipboard-history] read failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    private ClipboardContent? ReadCore()
+    {
         byte[]? raw = null;
         string? text = null;
         List<string>? files = null;
@@ -136,14 +172,9 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
             }
             else if (IsClipboardFormatAvailable(CfUnicodeText))
             {
+                // Windows synthesizes this from an ANSI-only source, so the narrow text format is never read.
                 var block = CopyBlock(GetClipboardData(CfUnicodeText));
                 text = block is null ? null : DecodeWide(block);
-            }
-            else if (IsClipboardFormatAvailable(CfText))
-            {
-                // Rare ANSI-only source; Windows would otherwise synthesize CF_UNICODETEXT, so this is only reached when it cannot.
-                var block = CopyBlock(GetClipboardData(CfText));
-                text = block is null ? null : Encoding.Default.GetString(block).TrimEnd('\0');
             }
             else if (_fmtPng != 0 && IsClipboardFormatAvailable(_fmtPng))
             {
@@ -163,7 +194,7 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
         // Everything below works on copies, so the clipboard is held only for the reads above.
         if (raw is not null)
         {
-            files = WindowsClipboardFormats.ParseDropFiles(raw, LocalClipboardHistory.MaxStoredPaths);
+            files = WindowsClipboardFormats.ParseDropFiles(raw, LocalClipboardHistory.MaxStoredPaths, AnsiEncoding.Value);
             return files.Count == 0 ? null : new FilesContent(files, wasCut);
         }
         if (!string.IsNullOrEmpty(text))
@@ -235,6 +266,11 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
                 _ => false,
             };
         }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[clipboard-history] write failed: {ex.GetType().Name}");
+            ok = false;
+        }
         finally { CloseClipboard(); }
         return ok ? GetClipboardSequenceNumber() : -1;
     }
@@ -288,6 +324,20 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
         finally { GlobalUnlock(handle); }
     }
 
+    // A narrow CF_HDROP list is in the system ANSI code page, which is not the UTF-8 that Encoding.Default means on .NET.
+    private static readonly Lazy<Encoding> AnsiEncoding = new(() =>
+    {
+        try
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding((int)GetACP());
+        }
+        catch
+        {
+            return Encoding.Latin1;
+        }
+    });
+
     private static string DecodeWide(byte[] block)
     {
         var s = Encoding.Unicode.GetString(block);
@@ -312,6 +362,7 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
     public void Dispose()
     {
         _stopping = true;
+        _notify.Set();
         if (_threadId != 0)
         {
             PostThreadMessage(_threadId, WmQuit, UIntPtr.Zero, IntPtr.Zero);
@@ -382,6 +433,9 @@ internal sealed partial class WindowsClipboardSurface : IClipboardSurface
 
     [LibraryImport("kernel32.dll")]
     private static partial uint GetCurrentThreadId();
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetACP();
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial IntPtr GlobalAlloc(uint flags, UIntPtr bytes);

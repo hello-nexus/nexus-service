@@ -52,9 +52,14 @@ internal static class WindowsClipboardFormats
             return false;
         }
         var h = Math.Abs(rawHeight);
+        // Sizes come from an untrusted header: check them in 64-bit math before any allocation or index.
+        if ((long)w * h > ClipboardImageCodec.MaxPixels)
+        {
+            return false;
+        }
         var bottomUp = rawHeight > 0;
 
-        var offset = headerSize;
+        long offset = headerSize;
         uint alphaMask = 0;
         if (headerSize >= 108 && compression is BiBitfields or BiAlphaBitfields)
         {
@@ -84,22 +89,24 @@ internal static class WindowsClipboardFormats
         }
         if (clrUsed > 0)
         {
-            offset += clrUsed * 4;
+            offset += (long)clrUsed * 4;
         }
 
         var bytesPerPixel = bitCount / 8;
-        var stride = ((w * bitCount) + 31) / 32 * 4;
-        if (offset < 0 || (long)stride * h + offset > dib.Length)
+        var stride = (((long)w * bitCount) + 31) / 32 * 4;
+        if (offset < 0 || stride * h + offset > dib.Length)
         {
             return false;
         }
+        var start = (int)offset;
+        var rowStride = (int)stride;
 
         var wantAlpha = bitCount == 32 && headerSize >= V5HeaderSize && alphaMask == MaskAlpha;
-        var outBytes = new byte[checked(w * h * 4)];
+        var outBytes = new byte[(long)w * h * 4];
         var anyAlpha = false;
         for (var y = 0; y < h; y++)
         {
-            var srcRow = offset + (bottomUp ? h - 1 - y : y) * stride;
+            var srcRow = start + (bottomUp ? h - 1 - y : y) * rowStride;
             var dstRow = y * w * 4;
             for (var x = 0; x < w; x++)
             {
@@ -156,8 +163,8 @@ internal static class WindowsClipboardFormats
         return dib;
     }
 
-    /// <summary>Paths of a CF_HDROP DROPFILES payload; empty when malformed.</summary>
-    public static List<string> ParseDropFiles(ReadOnlySpan<byte> data, int maxPaths)
+    /// <summary>Paths of a CF_HDROP DROPFILES payload; empty when malformed. A narrow list is decoded with <paramref name="ansi"/>, the system ANSI code page the caller resolves.</summary>
+    public static List<string> ParseDropFiles(ReadOnlySpan<byte> data, int maxPaths, Encoding? ansi = null)
     {
         var paths = new List<string>();
         if (data.Length < 20)
@@ -184,7 +191,7 @@ internal static class WindowsClipboardFormats
             {
                 break;
             }
-            var text = wide ? Encoding.Unicode.GetString(list[pos..end]) : Encoding.Default.GetString(list[pos..end]);
+            var text = wide ? Encoding.Unicode.GetString(list[pos..end]) : (ansi ?? Encoding.Latin1).GetString(list[pos..end]);
             paths.Add(text);
             pos = end + unit;
         }

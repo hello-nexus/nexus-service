@@ -17,7 +17,7 @@ internal static class ClipboardImageCodec
     public const int ThumbnailEdge = 256;
 
     /// <summary>Decode ceiling, so a pathological bitmap cannot exhaust memory before the byte cap applies.</summary>
-    private const long MaxPixels = 64L * 1024 * 1024;
+    internal const long MaxPixels = 64L * 1024 * 1024;
 
     private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
