@@ -61,8 +61,14 @@ public sealed class SupportCapabilityTableTests : IClassFixture<NexusAppFactory>
 
         if (string.Equals(Environment.GetEnvironmentVariable(RegenEnvVar), "1", StringComparison.Ordinal))
         {
+#if DEV_TOOLS
+            Assert.Fail(
+                $"Refusing to regenerate {Path.GetRelativePath(repoRoot, fixturePath)} under DEV_TOOLS. " +
+                $"Regenerate without -p:DevTools=true so DEV_TOOLS-only routes are never written to the committed table.");
+#else
             Directory.CreateDirectory(Path.GetDirectoryName(fixturePath)!);
             File.WriteAllBytes(fixturePath, generatedBytes);
+#endif
         }
 
         Assert.True(
@@ -71,6 +77,9 @@ public sealed class SupportCapabilityTableTests : IClassFixture<NexusAppFactory>
             $"Run with {RegenEnvVar}=1 to generate it.");
 
         var committedBytes = File.ReadAllBytes(fixturePath);
+#if DEV_TOOLS
+        VerifyDevToolsTableAgainstCommitted(table, committedBytes, Path.GetRelativePath(repoRoot, fixturePath));
+#else
         if (!committedBytes.AsSpan().SequenceEqual(generatedBytes))
         {
             var committedText = Utf8NoBom.GetString(committedBytes);
@@ -81,7 +90,77 @@ public sealed class SupportCapabilityTableTests : IClassFixture<NexusAppFactory>
                 $"{diffSummary}\n" +
                 $"Regenerate with: {RegenEnvVar}=1 dotnet test tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --filter {nameof(SupportCapabilityTableTests)}");
         }
+#endif
     }
+
+#if DEV_TOOLS
+    private static void VerifyDevToolsTableAgainstCommitted(
+        SupportCapabilityTable runtimeTable,
+        byte[] committedBytes,
+        string relativeFixturePath)
+    {
+        var committed = JsonSerializer.Deserialize<SupportCapabilityTable>(committedBytes)
+            ?? throw new InvalidOperationException($"Failed to deserialize committed capability table at {relativeFixturePath}.");
+
+        Assert.Equal(committed.Version, runtimeTable.Version);
+        Assert.Equal(committed.Topics, runtimeTable.Topics);
+
+        var runtimeByKey = runtimeTable.Routes.ToDictionary(
+            r => (r.Method, r.Template),
+            r => r.Class,
+            RouteKeyOrdinalIgnoreCaseComparer.Instance);
+        var committedByKey = committed.Routes.ToDictionary(
+            r => (r.Method, r.Template),
+            r => r.Class,
+            RouteKeyOrdinalIgnoreCaseComparer.Instance);
+
+        // 1. Every committed (non-DEV_TOOLS) route must exist in the DEV_TOOLS build with the exact same class.
+        var missingOrChanged = new List<string>();
+        foreach (var entry in committed.Routes)
+        {
+            var key = (entry.Method, entry.Template);
+            if (!runtimeByKey.TryGetValue(key, out var runtimeClass))
+            {
+                missingOrChanged.Add($"MISSING committed route: {entry.Method} {entry.Template} (expected {entry.Class})");
+            }
+            else if (!string.Equals(runtimeClass, entry.Class, StringComparison.Ordinal))
+            {
+                missingOrChanged.Add($"CLASS CHANGED on {entry.Method} {entry.Template}: committed={entry.Class}, runtime={runtimeClass}");
+            }
+        }
+
+        Assert.True(
+            missingOrChanged.Count == 0,
+            $"Non-DEV_TOOLS routes differed from {relativeFixturePath}:\n" + string.Join("\n", missingOrChanged));
+
+        // 2. Every DEV_TOOLS-only route (present at runtime, absent from committed table) must be SupportNever.
+        var devOnlyRoutes = runtimeTable.Routes
+            .Where(r => !committedByKey.ContainsKey((r.Method, r.Template)))
+            .ToList();
+        Assert.NotEmpty(devOnlyRoutes);
+
+        var nonNeverDevRoutes = devOnlyRoutes
+            .Where(r => !string.Equals(r.Class, SupportCapability.Never.ToString(), StringComparison.Ordinal))
+            .Select(r => $"{r.Method} {r.Template} ({r.Class})")
+            .ToList();
+        Assert.True(
+            nonNeverDevRoutes.Count == 0,
+            "DEV_TOOLS-only routes must always be classified as SupportNever:\n" + string.Join("\n", nonNeverDevRoutes));
+
+        // 3. Committed table must never contain /assist/dev/ routes, and runtime DEV_TOOLS build must expose them as Never.
+        var committedAssistDev = committed.Routes
+            .Where(r => r.Template.StartsWith("/assist/dev/", StringComparison.OrdinalIgnoreCase))
+            .Select(r => $"{r.Method} {r.Template}")
+            .ToList();
+        Assert.True(
+            committedAssistDev.Count == 0,
+            $"Committed table {relativeFixturePath} must not include DEV_TOOLS-only /assist/dev/ routes:\n" + string.Join("\n", committedAssistDev));
+
+        Assert.Contains(devOnlyRoutes, r => r.Method == "GET" && r.Template == "/assist/dev/pending-approval");
+        Assert.Contains(devOnlyRoutes, r => r.Method == "POST" && r.Template == "/assist/dev/identity-decision");
+        Assert.Contains(devOnlyRoutes, r => r.Method == "POST" && r.Template == "/assist/dev/extension-decision");
+    }
+#endif
 
     private SupportCapabilityTable BuildTable()
     {
