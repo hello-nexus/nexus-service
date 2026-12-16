@@ -24,7 +24,7 @@ public static class DiagnosticsAlertRoutes
             Rules = FanLabeled(engine.Rules(), store, fans),
             States = engine.States(),
             History = engine.History(),
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         app.MapPost("/diagnostics/alerts", (SensorAlertRule? body, IConfigStore store, SensorAlertEngine engine) =>
         {
@@ -80,7 +80,7 @@ public static class DiagnosticsAlertRoutes
             }
             engine.Reconcile();
             return Results.Created($"/diagnostics/alerts/{body.Id}", body);
-        }).Produces<SensorAlertRule>(StatusCodes.Status201Created).Produces<ApiResponse>(StatusCodes.Status400BadRequest).Produces<SensorAlreadyTrackedResponse>(StatusCodes.Status409Conflict).SupportChange();
+        }).Produces<SensorAlertRule>(StatusCodes.Status201Created).Produces<ApiResponse>(StatusCodes.Status400BadRequest).Produces<SensorAlreadyTrackedResponse>(StatusCodes.Status409Conflict);
 
         app.MapPut("/diagnostics/alerts/{id}", (string id, SensorAlertRule? body, IConfigStore store, SensorAlertEngine engine, IMetricsHistoryStore history, MetricsSampleBuffer buffer, FeatureGates gates) =>
         {
@@ -177,7 +177,7 @@ public static class DiagnosticsAlertRoutes
                 body.Enabled = live.Enabled;
             }
             return Results.Ok(body);
-        }).Produces<SensorAlertRule>().Produces<ApiResponse>(StatusCodes.Status400BadRequest).Produces<ApiResponse>(StatusCodes.Status404NotFound).Produces<SensorAlreadyTrackedResponse>(StatusCodes.Status409Conflict).SupportChange();
+        }).Produces<SensorAlertRule>().Produces<ApiResponse>(StatusCodes.Status400BadRequest).Produces<ApiResponse>(StatusCodes.Status404NotFound).Produces<SensorAlreadyTrackedResponse>(StatusCodes.Status409Conflict);
 
         app.MapDelete("/diagnostics/alerts/{id}", (string id, IConfigStore store, SensorAlertEngine engine, IMetricsHistoryStore history, MetricsSampleBuffer buffer) =>
         {
@@ -193,7 +193,7 @@ public static class DiagnosticsAlertRoutes
             }
             engine.Reconcile();
             return Results.NoContent();
-        }).Produces(StatusCodes.Status204NoContent).Produces<ApiResponse>(StatusCodes.Status409Conflict).SupportChange();
+        }).Produces(StatusCodes.Status204NoContent).Produces<ApiResponse>(StatusCodes.Status409Conflict);
 
         // Writes the factory state back (the series is kept: it is the same sensor). No id resets every built-in.
         app.MapPost("/diagnostics/alerts/builtins/reset", (string? id, IConfigStore store, SensorAlertEngine engine, Nexus.Service.Cooling.IFanControlProvider fans) =>
@@ -222,7 +222,7 @@ public static class DiagnosticsAlertRoutes
             });
             engine.Reconcile();
             return Results.Ok(new SensorAlertsResponse { Rules = FanLabeled(engine.Rules(), store, fans), States = engine.States(), History = engine.History() });
-        }).Produces<SensorAlertsResponse>().Produces<ApiResponse>(StatusCodes.Status404NotFound).SupportChange();
+        }).Produces<SensorAlertsResponse>().Produces<ApiResponse>(StatusCodes.Status404NotFound);
 
         app.MapGet("/diagnostics/alerts/history-series", (
             long? from, long? to, int? maxPoints, string? ruleId,
@@ -309,7 +309,7 @@ public static class DiagnosticsAlertRoutes
                 ServiceLog.Warn($"[sensor-alerts] history-series query failed: {ex.Message}");
                 return Results.Ok(new MetricsHistoryResponse { Supported = false });
             }
-        }).AllowPanel().Produces<MetricsHistoryResponse>().Produces<ApiResponse>(StatusCodes.Status400BadRequest).SupportView();
+        }).AllowPanel().Produces<MetricsHistoryResponse>().Produces<ApiResponse>(StatusCodes.Status400BadRequest);
 
         app.MapPost("/diagnostics/alerts/{id}/acknowledge", (string id, IConfigStore store, SensorAlertEngine engine) =>
         {
@@ -319,13 +319,13 @@ public static class DiagnosticsAlertRoutes
             }
             engine.Acknowledge(id);
             return Results.NoContent();
-        }).Produces(StatusCodes.Status204NoContent).Produces<ApiResponse>(StatusCodes.Status404NotFound).SupportChange();
+        }).Produces(StatusCodes.Status204NoContent).Produces<ApiResponse>(StatusCodes.Status404NotFound);
 
         app.MapPost("/diagnostics/alerts/history/clear", (SensorAlertEngine engine) =>
         {
             engine.ClearHistory();
             return Results.NoContent();
-        }).Produces(StatusCodes.Status204NoContent).SupportNever();
+        }).Produces(StatusCodes.Status204NoContent);
     }
 
     private static List<SensorAlertRule> FanLabeled(List<SensorAlertRule> rules, IConfigStore store, Nexus.Service.Cooling.IFanControlProvider fans) =>

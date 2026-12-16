@@ -22,7 +22,7 @@ public static class SentryRoutes
     {
         app.MapGet("/sentry", (SentryCoordinator sentry) =>
             Results.Json(sentry.GetStatus(), AppJsonContext.Default.SentryStatusResponse))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         // A paired phone may lock first only when it holds per-device Power permission.
         app.MapPost("/sentry/arm", async (HttpContext ctx, SentryArmBody? body, SentryCoordinator sentry, PanelPhonePairingService pairing) =>
@@ -51,13 +51,13 @@ public static class SentryRoutes
                     Error(StatusCodes.Status504GatewayTimeout, "lock_not_confirmed"),
                 _ => Error(StatusCodes.Status500InternalServerError, "lock_failed"),
             };
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/sentry/disarm", (SentryCoordinator sentry) =>
         {
             sentry.Disarm();
             return Results.Json(sentry.GetStatus(), AppJsonContext.Default.SentryStatusResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPut("/panel/phone/push", (PanelPhonePushBody? body, HttpContext ctx, PanelPhonePairingService pairing) =>
         {
@@ -74,7 +74,7 @@ public static class SentryRoutes
             return pairing.SetPushTarget(sessionId, target)
                 ? Results.Ok(ApiResponse.Ok("saved"))
                 : Results.NotFound(ApiResponse.Fail("session not found"));
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapDelete("/panel/phone/push", (HttpContext ctx, PanelPhonePairingService pairing) =>
         {
@@ -85,7 +85,7 @@ public static class SentryRoutes
             }
             pairing.SetPushTarget(sessionId, null);
             return Results.Ok(ApiResponse.Ok("removed"));
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     private static IResult Error(int status, string code) =>

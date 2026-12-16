@@ -11,10 +11,10 @@ public static class PeripheralRoutes
     {
         // Static catalog - input peripherals Nexus drives natively.
         app.MapGet("/peripherals/supported", () =>
-            new GetSupportedDevicesResponse { Items = SupportedDevicesCatalog.All.ToList() }).SupportView();
+            new GetSupportedDevicesResponse { Items = SupportedDevicesCatalog.All.ToList() });
 
         // Static catalog - everything: peripherals + lighting merged and deduped.
         app.MapGet("/peripherals/all-supported", () =>
-            new GetSupportedDevicesResponse { Items = AllSupportedDevices.Listed.ToList() }).SupportView();
+            new GetSupportedDevicesResponse { Items = AllSupportedDevices.Listed.ToList() });
     }
 }

@@ -22,7 +22,7 @@ public static partial class DevicesRoutes
     private static void MapAsiahorseUmbraEndpoints(WebApplication app)
     {
         app.MapGet("/devices/asiahorse-umbra", (UmbraHub hub, IConfigStore store, AsiahorseUmbraCoolingProvider cooling) =>
-            UmbraState(hub, store, cooling)).SupportView();
+            UmbraState(hub, store, cooling));
 
         app.MapPut("/devices/asiahorse-umbra/lighting", (
             UmbraLightingRequest body, UmbraHub hub, IConfigStore store, AsiahorseUmbraCoolingProvider cooling,
@@ -39,7 +39,7 @@ public static partial class DevicesRoutes
             }
             store.Update(s => s.Devices.AsiahorseUmbra = AsiahorseUmbraRouteLogic.ApplyLighting(s.Devices.AsiahorseUmbra, body));
             return Changed(hub, store, cooling, lighting, mux);
-        }).SupportChange();
+        });
 
         app.MapPut("/devices/asiahorse-umbra/fan", (
             UmbraFanRequest body, UmbraHub hub, IConfigStore store, AsiahorseUmbraCoolingProvider cooling,
@@ -60,7 +60,7 @@ public static partial class DevicesRoutes
                 return UmbraError("the device did not accept the fan mode", StatusCodes.Status500InternalServerError);
             }
             return Changed(hub, store, cooling, lighting, mux);
-        }).SupportNever();
+        });
 
         app.MapPut("/devices/asiahorse-umbra/ports/{index:int}", async (
             int index, UmbraPortRequest body, UmbraHub hub, IConfigStore store, AsiahorseUmbraCoolingProvider cooling,
@@ -76,7 +76,7 @@ public static partial class DevicesRoutes
                 return UmbraError(portError, status);
             }
             return Changed(hub, store, cooling, lighting, mux);
-        }).SupportNever();
+        });
 
         app.MapPost("/devices/asiahorse-umbra/auto-detect", async (
             UmbraHub hub, IConfigStore store, AsiahorseUmbraCoolingProvider cooling,
@@ -94,7 +94,7 @@ public static partial class DevicesRoutes
             }
             hub.RefreshPorts();
             return Changed(hub, store, cooling, lighting, mux);
-        }).SupportNever();
+        });
 
         app.MapPut("/devices/asiahorse-umbra/boot", (
             UmbraBootRequest body, UmbraHub hub, IConfigStore store, AsiahorseUmbraCoolingProvider cooling,
@@ -126,7 +126,7 @@ public static partial class DevicesRoutes
                 return UmbraError("the device did not accept the boot setting", StatusCodes.Status500InternalServerError);
             }
             return Changed(hub, store, cooling, lighting, mux);
-        }).SupportNever();
+        });
     }
 
     private static IResult? RestartFailure(UmbraRestartResult restart) => restart switch

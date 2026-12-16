@@ -33,7 +33,7 @@ public static class StreamedPanelRoutes
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
             return Results.Json(coordinator.GetAssignments(), AppJsonContext.Default.StreamAssignmentsResponse);
-        }).SupportNever();
+        });
 
         // One long-lived chunked POST per stream session carrying framed
         // H.264 access units (see StreamFraming). The body never ends while
@@ -92,7 +92,7 @@ public static class StreamedPanelRoutes
                 coordinator.OnIngestClosed(sessionId, ctx);
             }
             return Results.Ok();
-        }).SupportNever();
+        });
 
         // One long-lived GET per touch session: a line per contact, "<pointerId> <down|move|up> <x> <y>",
         // with x and y fractions of the page's width and height. Blank lines are keepalives.
@@ -118,7 +118,7 @@ public static class StreamedPanelRoutes
                 feed.Unsubscribe(reader);
             }
             return Results.Empty;
-        }).SupportNever();
+        });
     }
 
     private static async Task StreamTouchAsync(HttpContext ctx, ChannelReader<PanelTouchContact> reader, CancellationToken ct)

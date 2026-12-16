@@ -157,8 +157,8 @@ public static class LightingRoutes
 
     public static void MapLightingEndpoints(this WebApplication app)
     {
-        app.MapPost("/lighting/stop", (ILightingProvider l, MultiplexHub hub) => { l.StopAll(); ResetEffectSignature(); PanelTopics.BroadcastLighting(hub); return ApiResponse.Ok(); }).AllowPanel().SupportChange();
-        app.MapGet("/lighting/current", (ILightingProvider l) => new CurrentSyncResponse { Sync = l.GetSync(), Paused = l.IsPaused, StudioLive = l.StudioLiveActive }).AllowPanel().SupportView();
+        app.MapPost("/lighting/stop", (ILightingProvider l, MultiplexHub hub) => { l.StopAll(); ResetEffectSignature(); PanelTopics.BroadcastLighting(hub); return ApiResponse.Ok(); }).AllowPanel();
+        app.MapGet("/lighting/current", (ILightingProvider l) => new CurrentSyncResponse { Sync = l.GetSync(), Paused = l.IsPaused, StudioLive = l.StudioLiveActive }).AllowPanel();
         // Freeze/resume the active effect's rendered frame. No-op with no active
         // effect (engine not running); returns the resulting paused state either way.
         app.MapPost("/lighting/pause", (Models.Lighting.LightingPauseBody body, ILightingProvider l, MultiplexHub hub) =>
@@ -166,11 +166,11 @@ public static class LightingRoutes
             l.SetPaused(body.Paused);
             PanelTopics.BroadcastLighting(hub);
             return Results.Json(new Models.Lighting.LightingPauseResponse { Paused = l.IsPaused }, AppJsonContext.Default.LightingPauseResponse);
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         app.MapGet("/lighting/animate/settings", (Nexus.Service.Persistence.IConfigStore store) =>
-            SnapshotUnderLock(store, s => s.Lighting.Animate, AppJsonContext.Default.AnimateSettings)).AllowPanel().SupportView();
+            SnapshotUnderLock(store, s => s.Lighting.Animate, AppJsonContext.Default.AnimateSettings)).AllowPanel();
         app.MapGet("/lighting/static/settings", (Nexus.Service.Persistence.IConfigStore store) =>
-            SnapshotUnderLock(store, s => s.Lighting.Static, AppJsonContext.Default.StaticSettings)).AllowPanel().SupportView();
+            SnapshotUnderLock(store, s => s.Lighting.Static, AppJsonContext.Default.StaticSettings)).AllowPanel();
         // Canonical default template bundles. The web keeps no copy of these
         // tables; it merges this over the sparse user deltas from
         // /lighting/animate/settings. Static per binary, so clients revalidate
@@ -185,7 +185,7 @@ public static class LightingRoutes
                 return Results.StatusCode(StatusCodes.Status304NotModified);
             }
             return Results.Bytes(AnimateTemplateDefaults.SerializedJson, "application/json");
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
         app.MapPost("/lighting/animate/templates", (SetAnimateTemplatesBody body, ILightingProvider l, MultiplexHub hub) =>
         {
             // Persist + reconcile: if the edited slot is the one driving the LEDs,
@@ -193,7 +193,7 @@ public static class LightingRoutes
             l.SaveAnimateTemplates(body.Templates ?? new());
             PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         app.MapGet("/lighting/effects/{key}/thumbnail.bmp", (string key, ILightingProvider l, HttpRequest req, HttpResponse res) =>
         {
             var fresh = req.Query.ContainsKey("fresh");
@@ -223,7 +223,7 @@ public static class LightingRoutes
                 res.Headers.CacheControl = "no-store";
             }
             return Results.File(bytes, "image/bmp");
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
         // Music reactive toggle: persists the flag and starts/stops audio capture
         // only when the active effect is audio-reactive.
         app.MapPost("/lighting/music-reactive", (Models.Lighting.MusicReactiveBody body,
@@ -233,9 +233,9 @@ public static class LightingRoutes
             l.SetMusicReactive(body.Enabled);
             PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         app.MapGet("/lighting/music-reactive", (Nexus.Service.Persistence.IConfigStore store) =>
-            new Models.Lighting.MusicReactiveBody { Enabled = store.Load().Lighting.MusicReactive }).AllowPanel().SupportView();
+            new Models.Lighting.MusicReactiveBody { Enabled = store.Load().Lighting.MusicReactive }).AllowPanel();
         // Which output audio-reactive capture listens to. The Windows capture
         // loop re-reads it periodically, so no restart is needed here.
         app.MapGet("/lighting/audio-output", (Nexus.Service.Persistence.IConfigStore store) =>
@@ -247,7 +247,7 @@ public static class LightingRoutes
                 DeviceName = l.AudioOutputDeviceName,
                 Direction = l.AudioOutputDeviceDirection == "input" ? "input" : "output",
             };
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         app.MapPost("/lighting/audio-output", (Models.Lighting.AudioOutputBody body,
             Nexus.Service.Persistence.IConfigStore store,
             MultiplexHub hub) =>
@@ -266,11 +266,11 @@ public static class LightingRoutes
             // Settings and the lighting canvas each show the pick; the bump makes the other re-read it.
             PanelTopics.BroadcastLighting(hub);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         // Blank lighting while the host sleeps. Host-only: this is a property of
         // the machine going to sleep, not something a paired phone should flip.
         app.MapGet("/lighting/sleep-blackout", (Nexus.Service.Persistence.IConfigStore store) =>
-            new Models.Lighting.SleepBlackoutBody { Enabled = store.Load().Lighting.SleepBlackout }).LocalhostOnly().SupportNever();
+            new Models.Lighting.SleepBlackoutBody { Enabled = store.Load().Lighting.SleepBlackout }).LocalhostOnly();
         app.MapPost("/lighting/sleep-blackout", (Models.Lighting.SleepBlackoutBody body,
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.SleepBlackoutCoordinator blackout) =>
@@ -283,11 +283,11 @@ public static class LightingRoutes
                 blackout.OnResumed();
             }
             return ApiResponse.Ok();
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
         // Blank lighting while the session is locked. Host-only for the same
         // reason as sleep-blackout: it is a property of this machine.
         app.MapGet("/lighting/lock-blackout", (Nexus.Service.Persistence.IConfigStore store) =>
-            new Models.Lighting.LockBlackoutBody { Enabled = store.Load().Lighting.LockBlackout }).LocalhostOnly().SupportNever();
+            new Models.Lighting.LockBlackoutBody { Enabled = store.Load().Lighting.LockBlackout }).LocalhostOnly();
         app.MapPost("/lighting/lock-blackout", (Models.Lighting.LockBlackoutBody body,
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.SleepBlackoutCoordinator blackout) =>
@@ -300,19 +300,12 @@ public static class LightingRoutes
                 blackout.OnSessionUnlocked();
             }
             return ApiResponse.Ok();
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
         app.MapGet("/lighting/shaders/{name}", (string name, HttpContext ctx, Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
         {
             name = name.ToLowerInvariant();
             if (ShaderLibrary.IsCustomKey(name))
             {
-                if (SupportSessionContext.TryGetPrincipal(ctx, out _))
-                {
-                    return Results.Json(
-                        ApiResponse.Fail("Custom shaders are not accessible in a support session."),
-                        AppJsonContext.Default.ApiResponse,
-                        statusCode: StatusCodes.Status403Forbidden);
-                }
                 // Read through the store so the first request after a boot sees the persisted source.
                 var entry = custom.Get(name[ShaderLibrary.CustomPrefix.Length..]);
                 return entry is null
@@ -322,13 +315,13 @@ public static class LightingRoutes
             if (!ShaderLibrary.AllEffectKeys.Contains(name))
                 return Results.NotFound();
             return Results.Json(ToShaderSource(ShaderLibrary.Get(name), ShaderLibrary.SensorUniforms(name)), AppJsonContext.Default.ShaderSourceResponse);
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
         MapCustomEffects(app);
         MapStudioLive(app);
 #if DEV_TOOLS
         EffectMarketRoutes.Map(app);
 #endif
-        app.MapGet("/lighting/screen/monitors", (ILightingProvider l) => l.GetScreenSyncOptions()).AllowPanel().SupportNever();
+        app.MapGet("/lighting/screen/monitors", (ILightingProvider l) => l.GetScreenSyncOptions()).AllowPanel();
         app.MapGet("/lighting/status", (Nexus.Service.Lighting.Engine.LightingEngine engine, ILightingDeviceProvider devices, IServiceProvider sp) =>
         {
             // OpenRgbProcessManager only exists on Windows/macOS; resolve optionally so Linux returns false.
@@ -368,13 +361,13 @@ public static class LightingRoutes
                 GpuSoftware = gpu is { Available: true, IsWarp: true },
                 GpuSoftwareForced = gpu is { Available: true, IsWarp: true } && GpuBackend.SoftwareForced,
             };
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
         // Master brightness slider: joined to each device's brightness before an LED
         // leaves the RGB bridge, as a cap or (masterScalesDevices) a multiplier. Read live by
         // RgbBridge.OnFrame, so a POST takes effect on the next frame push
         // without restarting any effect.
         app.MapGet("/lighting/global-brightness", (Nexus.Service.Persistence.IConfigStore store) =>
-            ToGlobalBrightnessBody(store.Load())).AllowPanel().SupportView();
+            ToGlobalBrightnessBody(store.Load())).AllowPanel();
         app.MapPost("/lighting/global-brightness", (Models.Lighting.GlobalBrightnessBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub) =>
         {
@@ -397,24 +390,17 @@ public static class LightingRoutes
             });
             PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         // Time-of-day cap on master brightness. Read live by every frame writer
         // through MasterBrightness.Effective, so a POST lands on the next push.
         // AllowPanel like the slider: a paired phone toggles it from bed.
         app.MapGet("/lighting/brightness-schedule", (HttpContext ctx, Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver) =>
-            SupportResponseRedactor.Redact(ctx, BuildBrightnessScheduleBody(store.Load().Lighting.BrightnessSchedule ?? new(), sunResolver))).AllowPanel().SupportView();
+            BuildBrightnessScheduleBody(store.Load().Lighting.BrightnessSchedule ?? new(), sunResolver)).AllowPanel();
         app.MapPost("/lighting/brightness-schedule", (HttpContext ctx, Models.Lighting.BrightnessScheduleBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub,
             Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver) =>
         {
-            if (SupportSessionContext.TryGetPrincipal(ctx, out _) && body.LocationSpecified)
-            {
-                return Results.Json(
-                    ApiResponse.Fail("Location cannot be modified in a support session."),
-                    AppJsonContext.Default.ApiResponse,
-                    statusCode: StatusCodes.Status403Forbidden);
-            }
             // Below the editor's floor there is no curve to interpolate. Values
             // are clamped rather than refused so an out-of-range hand edit still
             // saves. One point per hour, the last sent winning, so the writers
@@ -514,8 +500,8 @@ public static class LightingRoutes
             }
             var saved = store.Load().Lighting.BrightnessSchedule;
             PanelTopics.BroadcastLighting(hub);
-            return Results.Ok(SupportResponseRedactor.Redact(ctx, BuildBrightnessScheduleBody(saved, sunResolver, forceResolve: changed)));
-        }).AllowPanel().SupportChange();
+            return Results.Ok(BuildBrightnessScheduleBody(saved, sunResolver, forceResolve: changed));
+        }).AllowPanel();
         // Which devices follow the schedule, with the cap each wears now. A
         // device follows only once the user opted it in (the default is off);
         // the master switch above must be on for any following to happen.
@@ -523,7 +509,7 @@ public static class LightingRoutes
             Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState follow,
             Nexus.Service.Panel.Streams.StreamedPanelCoordinator? panels,
             Nexus.Service.Peripherals.Nzxt.KrakenHub? kraken) =>
-            Results.Json(BuildFollowDevices(store.Load(), follow, panels, kraken), AppJsonContext.Default.ScheduleFollowDevicesResponse)).AllowPanel().SupportView();
+            Results.Json(BuildFollowDevices(store.Load(), follow, panels, kraken), AppJsonContext.Default.ScheduleFollowDevicesResponse)).AllowPanel();
         app.MapPost("/lighting/brightness-schedule/devices", (Models.Lighting.ScheduleFollowSetBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub,
             Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState follow,
@@ -565,7 +551,7 @@ public static class LightingRoutes
             var device = BuildFollowDevices(store.Load(), follow, panels, kraken).Devices.FirstOrDefault(d => d.Key == key)
                 ?? new Models.Lighting.ScheduleFollowDeviceDto { Key = key, Follows = body.Follows };
             return Results.Json(device, AppJsonContext.Default.ScheduleFollowDeviceDto);
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         // Dim to a user-set level while the PC is idle. The controller picks the
         // change up from the store, so a POST applies at once (a dimmed room
         // releases on the unlock ramp when it is turned off).
@@ -586,7 +572,7 @@ public static class LightingRoutes
                 ScreenOffSupported = idleDim.ScreenOffSupported,
                 OsScreenOffSeconds = idleDim.ScreenOffSupported ? Nexus.Service.Lighting.IdleDim.OsScreenOffTimeout.ReadSeconds() : null,
             };
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
         app.MapPost("/lighting/idle-dim", (Models.Lighting.IdleDimBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub) =>
         {
@@ -602,7 +588,7 @@ public static class LightingRoutes
             store.Update(s => s.Lighting.IdleDim = new() { Enabled = body.Enabled, TimeoutSeconds = timeout, Level = level });
             PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         // Render-GPU selection (which card runs the lighting shaders). Host-only
         // (LocalhostOnly) -- a paired phone must not flip the host's GPU. The POST
         // persists + writes the OS preference; applying it needs a service restart
@@ -616,7 +602,7 @@ public static class LightingRoutes
                 SoftwareRenderingAvailable = GpuBackend.SoftwareRenderingAvailable(
                     lighting.RenderBackend, GpuBackend.AngleAvailable()),
             };
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
         app.MapPost("/lighting/render-gpu", (Models.Lighting.RenderGpuBody body,
             Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Sensors.ISensorProvider sensors) =>
         {
@@ -637,13 +623,13 @@ public static class LightingRoutes
             GpuRenderSelect.ClearState();
 #endif
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
         // The GL backend Windows creates the lighting context with. No UI: it is
         // the escape (wgl) if a driver ever refuses ANGLE, and support
         // needs to be able to flip it without hand-editing settings.json as
         // SYSTEM. Restart-to-apply.
         app.MapGet("/lighting/render-backend", (Nexus.Service.Persistence.IConfigStore store) =>
-            new Models.Lighting.RenderGpuBody { Value = store.Load().Lighting.RenderBackend }).LocalhostOnly().SupportNever();
+            new Models.Lighting.RenderGpuBody { Value = store.Load().Lighting.RenderBackend }).LocalhostOnly();
         app.MapPost("/lighting/render-backend", (Models.Lighting.RenderGpuBody body,
             Nexus.Service.Persistence.IConfigStore store) =>
         {
@@ -651,7 +637,7 @@ public static class LightingRoutes
             var value = string.Equals(requested, "wgl", StringComparison.OrdinalIgnoreCase) ? "wgl" : "angle";
             store.Update(s => s.Lighting.RenderBackend = value);
             return ApiResponse.Ok();
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
         // Headless start endpoints
         app.MapPost("/lighting/animate/headless-start", (AnimateHeadlessStart body, ILightingProvider l, MultiplexHub hub, FeatureGates gates, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Persistence.IConfigStore store) =>
         {
@@ -662,7 +648,7 @@ public static class LightingRoutes
             StartAndCapture(telemetry, store, "animate", body.Effect, null, () => l.StartAnimate(body));
             PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         app.MapPost("/lighting/animate/simple", (AnimateSimpleBody body, ILightingProvider l, MultiplexHub hub, FeatureGates gates) =>
         {
             if (!gates.Lighting)
@@ -672,7 +658,7 @@ public static class LightingRoutes
             l.SetAnimateSimple(body.Simple);
             PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         app.MapPost("/lighting/static/headless-start", (StaticHeadlessStart body, ILightingProvider l, MultiplexHub hub, FeatureGates gates, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Persistence.IConfigStore store) =>
         {
             if (!gates.Lighting)
@@ -683,7 +669,7 @@ public static class LightingRoutes
             catch (System.ArgumentException ex) { return Results.Ok(ApiResponse.Fail(ex.Message)); }
             PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         app.MapPost("/lighting/screen/headless-start", (ScreenHeadlessStart body, ILightingProvider l, MultiplexHub hub, FeatureGates gates, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Persistence.IConfigStore store) =>
         {
             if (!gates.Lighting)
@@ -700,7 +686,7 @@ public static class LightingRoutes
             }
             PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         // Re-open the OS screen picker to change the mirrored screen (Wayland).
         app.MapPost("/lighting/screen/reselect", (ILightingProvider l, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -711,26 +697,26 @@ public static class LightingRoutes
             l.ReselectScreen();
             PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         // Screen Mirror + Media post-process (hue / colorize / saturation / contrast).
         // Same shape for both modes so the right-pane Effect tab can drive either
         // with one slider set.
         app.MapGet("/lighting/screen/effect", (Nexus.Service.Persistence.IConfigStore store) =>
-            store.Load().Lighting.ScreenEffect).AllowPanel().SupportNever();
+            store.Load().Lighting.ScreenEffect).AllowPanel();
         app.MapPost("/lighting/screen/effect", (Nexus.Service.Models.Lighting.PostProcessBody body, ILightingProvider l, MultiplexHub hub) =>
         {
             l.UpdateScreenEffect(body.Hue, body.Colorize, body.Saturation, body.Contrast, body.FlipX, body.FlipY, body.Persist, body.Reactive, body.Reactivity, body.Intensity);
             PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         app.MapGet("/lighting/media/effect", (Nexus.Service.Persistence.IConfigStore store) =>
-            store.Load().Lighting.MediaEffect).AllowPanel().SupportNever();
+            store.Load().Lighting.MediaEffect).AllowPanel();
         app.MapPost("/lighting/media/effect", (Nexus.Service.Models.Lighting.PostProcessBody body, ILightingProvider l, MultiplexHub hub) =>
         {
             l.UpdateMediaEffect(body.Hue, body.Colorize, body.Saturation, body.Contrast, body.FlipX, body.FlipY, body.Persist);
             PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     private static ShaderSourceResponse ToShaderSource(string frag, IReadOnlyList<Nexus.Service.Lighting.Engine.Gpu.SensorUniformSpec> sensors)
@@ -765,7 +751,7 @@ public static class LightingRoutes
     private static void MapCustomEffects(WebApplication app)
     {
         app.MapGet("/lighting/custom-effects", (Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
-            Results.Json(custom.List().Select(ToResponse).ToList(), AppJsonContext.Default.ListCustomEffectResponse)).AllowPanel().SupportNever();
+            Results.Json(custom.List().Select(ToResponse).ToList(), AppJsonContext.Default.ListCustomEffectResponse)).AllowPanel();
         app.MapPut("/lighting/custom-effects/{id}", (string id, Nexus.Service.Models.Lighting.CustomEffectPutBody? body,
             Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom,
             Nexus.Service.Lighting.CustomEffects.CustomFragCompiler compile,
@@ -798,7 +784,7 @@ public static class LightingRoutes
             l.ReloadCustomEffect(ShaderLibrary.CustomPrefix + id);
             PanelTopics.BroadcastLighting(hub);
             return Results.Json(ToResponse(entry), AppJsonContext.Default.CustomEffectResponse);
-        }).SupportNever();
+        });
         app.MapDelete("/lighting/custom-effects/{id}", (string id,
             Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom,
             ILightingProvider l, MultiplexHub hub, Nexus.Service.Persistence.IConfigStore config) =>
@@ -829,7 +815,7 @@ public static class LightingRoutes
             }
             PanelTopics.BroadcastLighting(hub);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportNever();
+        });
     }
 
     // Shader Studio live preview. Dashboard-only: no AllowPanel, so a panel token is refused on both verbs.
@@ -867,7 +853,7 @@ public static class LightingRoutes
                 SessionId = result.SessionId,
                 LightingOff = result.LightingOff,
             }, AppJsonContext.Default.StudioLiveResponse);
-        }).SupportNever();
+        });
         app.MapDelete("/lighting/studio-live", (string? sessionId, ILightingProvider l, MultiplexHub hub) =>
         {
             if (l.StopStudioLive(sessionId))
@@ -875,7 +861,7 @@ public static class LightingRoutes
                 PanelTopics.BroadcastLighting(hub);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportNever();
+        });
     }
 
     // The three headless-start routes are re-posted on every slider move, so

@@ -19,7 +19,7 @@ public static class InstallDefaultsRoutes
     /// </summary>
     public static void MapDefaultsEndpoints(this WebApplication app)
     {
-        app.MapGet("/defaults", () => InstallDefaults.All).AllowPanel().SupportView();
+        app.MapGet("/defaults", () => InstallDefaults.All).AllowPanel();
 
         app.MapGet("/defaults/snapshot", (IConfigStore store) =>
         {
@@ -169,7 +169,7 @@ public static class InstallDefaultsRoutes
                     RemoteControlEnabled = s.Auth?.RemoteControlEnabled ?? InstallDefaults.Auth.RemoteControlEnabled,
                 },
             };
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     // Flatten a runtime PanelLayoutDto (pages → widgets) into the

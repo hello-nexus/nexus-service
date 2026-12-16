@@ -33,7 +33,7 @@ public static partial class DevicesRoutes
             // flip the hub back to Software on the next curve write.
             hub.SetDesiredFanControlMode((byte)body.Mode);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
     }
 }
 

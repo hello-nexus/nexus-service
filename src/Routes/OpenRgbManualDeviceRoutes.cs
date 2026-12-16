@@ -26,7 +26,7 @@ public static partial class DevicesRoutes
         {
             var response = new OpenRgbZonesResponse { Devices = provider.GetSizableZones() };
             return Results.Json(response, AppJsonContext.Default.OpenRgbZonesResponse);
-        }).SupportView();
+        });
 
         app.MapPost("/devices/openrgb/zones/size", (SetOpenRgbZoneSizeBody body, OpenRgbLightingDeviceProvider provider, Nexus.Service.Sockets.MultiplexHub hub) =>
         {
@@ -37,7 +37,7 @@ public static partial class DevicesRoutes
             }
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         app.MapGet("/devices/openrgb/manual-devices", (IConfigStore store) =>
         {
@@ -62,7 +62,7 @@ public static partial class DevicesRoutes
                 });
             }
             return Results.Json(response, AppJsonContext.Default.OpenRgbManualDevicesResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/devices/openrgb/manual-devices/qmk", (AddQmkDeviceBody body, IConfigStore store, RgbBridge? bridge) =>
         {
@@ -96,7 +96,7 @@ public static partial class DevicesRoutes
             });
             if (changed) bridge?.BounceForManualDevices();
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         app.MapPost("/devices/openrgb/manual-devices/e131", (AddE131DeviceBody body, IConfigStore store, RgbBridge? bridge) =>
         {
@@ -131,7 +131,7 @@ public static partial class DevicesRoutes
             });
             if (changed) bridge?.BounceForManualDevices();
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         app.MapPost("/devices/openrgb/manual-devices/remove", (RemoveManualDeviceBody body, IConfigStore store, RgbBridge? bridge) =>
         {
@@ -159,7 +159,7 @@ public static partial class DevicesRoutes
             });
             if (removed > 0) bridge?.BounceForManualDevices();
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         app.MapPost("/devices/openrgb/manual-devices/import", (ImportOpenRgbConfigBody body, IConfigStore store, RgbBridge? bridge) =>
         {
@@ -190,7 +190,7 @@ public static partial class DevicesRoutes
                 QmkSeen = imported.Qmk.Count,
                 E131Seen = imported.E131.Count,
             }, AppJsonContext.Default.ImportOpenRgbConfigResponse);
-        }).SupportNever();
+        });
     }
 
 }

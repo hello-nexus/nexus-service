@@ -32,7 +32,7 @@ public static partial class DevicesRoutes
             var settings = store.Load();
             var response = BuildStructureResponse(structure, settings, topology, composables);
             return Results.Json(response, AppJsonContext.Default.DeviceStructureResponse);
-        }).SupportView();
+        });
 
         app.MapPost("/devices/lighting-devices/{deviceId}/zones", (string deviceId, SaveZonePartitionBody body,
             ZoneTopology topology,
@@ -68,7 +68,7 @@ public static partial class DevicesRoutes
             bridge?.RequestTopologyRefresh();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         app.MapDelete("/devices/lighting-devices/{deviceId}/zones", (string deviceId,
             ZoneTopology topology,
@@ -103,7 +103,7 @@ public static partial class DevicesRoutes
             bridge?.RequestTopologyRefresh();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // Device-scoped LED map: the whole LED space per segment with
         // resolved positions, override markers, and zone membership. The new
@@ -126,7 +126,7 @@ public static partial class DevicesRoutes
                 settings = DeviceMapDefaultsFacade(settings);
             var response = BuildDeviceMapResponse(structure, settings, topology);
             return Results.Json(response, AppJsonContext.Default.DeviceMapResponse);
-        }).SupportView();
+        });
 
         // Device-scoped LED map save: segment-local override list replaces
         // the device's stored overrides wholesale.
@@ -162,7 +162,7 @@ public static partial class DevicesRoutes
                 topology.RefreshCardFrame(zone.Id);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // Device-scoped LED map reset: drop the device's stored overrides and
         // canvas aspect ratio so the resolver falls back to factory defaults.
@@ -182,7 +182,7 @@ public static partial class DevicesRoutes
                 topology.RefreshCardFrame(zone.Id);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
     }
 
     /// <summary>

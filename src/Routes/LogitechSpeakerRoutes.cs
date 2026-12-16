@@ -20,28 +20,28 @@ public static partial class DevicesRoutes
     private static void MapLogitechSpeakerEndpoints(WebApplication app)
     {
         app.MapGet("/devices/logitech-speaker", (IServiceProvider sp) =>
-            Results.Json(Speaker(sp)?.GetState() ?? new LogitechSpeakerStateDto(), AppJsonContext.Default.LogitechSpeakerStateDto)).SupportView();
+            Results.Json(Speaker(sp)?.GetState() ?? new LogitechSpeakerStateDto(), AppJsonContext.Default.LogitechSpeakerStateDto));
 
         app.MapPost("/devices/logitech-speaker/eq", (LogitechSpeakerEqRequest body, IServiceProvider sp) =>
-            SpeakerChange(sp, s => s.SetEq(body.Enabled, body.Bands, body.Preset))).SupportChange();
+            SpeakerChange(sp, s => s.SetEq(body.Enabled, body.Bands, body.Preset)));
 
         app.MapPost("/devices/logitech-speaker/surround", (LogitechSpeakerSurroundRequest body, IServiceProvider sp) =>
-            SpeakerChange(sp, s => s.SetSurround(body.Enabled, body.Room))).SupportChange();
+            SpeakerChange(sp, s => s.SetSurround(body.Enabled, body.Room)));
 
         app.MapPost("/devices/logitech-speaker/channel", (LogitechSpeakerChannelRequest body, IServiceProvider sp) =>
-            SpeakerChange(sp, s => body.Channel is not null && body.Gain is null ? SpeakerStatus.Invalid : s.SetChannelGain(body.Channel, body.Gain ?? 1))).SupportChange();
+            SpeakerChange(sp, s => body.Channel is not null && body.Gain is null ? SpeakerStatus.Invalid : s.SetChannelGain(body.Channel, body.Gain ?? 1)));
 
         app.MapPost("/devices/logitech-speaker/volume", (LogitechSpeakerLevelRequest body, IServiceProvider sp) =>
-            SpeakerChange(sp, s => body.Level is { } level ? s.SetVolume(level) : SpeakerStatus.Invalid)).SupportNever();
+            SpeakerChange(sp, s => body.Level is { } level ? s.SetVolume(level) : SpeakerStatus.Invalid));
 
         app.MapPost("/devices/logitech-speaker/subwoofer", (LogitechSpeakerLevelRequest body, IServiceProvider sp) =>
-            SpeakerChange(sp, s => body.Level is { } level && float.IsFinite(level) ? s.SetSubwoofer((int)Math.Round(level)) : SpeakerStatus.Invalid)).SupportChange();
+            SpeakerChange(sp, s => body.Level is { } level && float.IsFinite(level) ? s.SetSubwoofer((int)Math.Round(level)) : SpeakerStatus.Invalid));
 
         app.MapPost("/devices/logitech-speaker/presets", (LogitechSpeakerPresetRequest body, IServiceProvider sp) =>
-            SpeakerChange(sp, s => body.Name is { } name && body.Bands is { } bands ? s.SavePreset(name, bands) : SpeakerStatus.Invalid)).SupportChange();
+            SpeakerChange(sp, s => body.Name is { } name && body.Bands is { } bands ? s.SavePreset(name, bands) : SpeakerStatus.Invalid));
 
         app.MapDelete("/devices/logitech-speaker/presets/{name}", (string name, IServiceProvider sp) =>
-            SpeakerChange(sp, s => s.DeletePreset(name))).SupportChange();
+            SpeakerChange(sp, s => s.DeletePreset(name)));
 
         app.MapGet("/devices/logitech-speaker/presets/{name}/export", (string name, IServiceProvider sp) =>
         {
@@ -58,7 +58,7 @@ public static partial class DevicesRoutes
             var bytes = PresetPackage.WriteSpeakerEq(payload);
             var fileName = PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/devices/logitech-speaker/presets/import", async (HttpContext ctx, IServiceProvider sp) =>
         {
@@ -90,7 +90,7 @@ public static partial class DevicesRoutes
             }
             speaker.SetEq(true, null, uniqueName);
             return Results.Json(speaker.GetState(), AppJsonContext.Default.LogitechSpeakerStateDto);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/devices/logitech-speaker/test", (LogitechSpeakerTestRequest body, IServiceProvider sp) =>
         {
@@ -102,7 +102,7 @@ public static partial class DevicesRoutes
             return result.Ok
                 ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
                 : Failure(result.Status);
-        }).SupportNever();
+        });
     }
 
     // The speaker service runs on Windows only.

@@ -135,9 +135,9 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             });
 
             app = builder.Build();
-            app.MapPost("/mcp", HandlePostAsync).SupportNever();
+            app.MapPost("/mcp", HandlePostAsync);
             app.MapMethods("/mcp", new[] { "GET", "DELETE" },
-                () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed)).SupportNever();
+                () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed));
 
             await app.StartAsync(ct).ConfigureAwait(false);
 

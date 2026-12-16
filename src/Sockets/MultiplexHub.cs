@@ -444,7 +444,7 @@ public sealed class MultiplexHub
                         continue;
                     if (client.SupportSessionId is not null)
                     {
-                        if (!SupportTopicAllowlist.IsAllowed(topic))
+                        if (Auth.RemoteAssistDenylist.IsTopicDenied(topic))
                             continue;
                     }
                     else if (client.PhoneSessionId is not null && DesktopOnlyTopics.Contains(topic))

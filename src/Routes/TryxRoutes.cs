@@ -210,7 +210,7 @@ public static class TryxRoutes
                 PlayMode = hub.PlayMode,
             };
             return Results.Json(resp, AppJsonContext.Default.TryxStatusResponse);
-        }).SupportView();
+        });
 
         app.MapPost("/tryx/slideshow", (TryxSlideshowSnapshot body, TryxPanoramaHub hub) =>
         {
@@ -222,7 +222,7 @@ public static class TryxRoutes
                 FinishVideos = body.FinishVideos,
             });
             return Results.Json(new TryxAckResponse { Ok = true }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/tryx/play-mode", (TryxPlayModeRequest body, TryxPanoramaHub hub) =>
         {
@@ -233,19 +233,19 @@ public static class TryxRoutes
                     AppJsonContext.Default.TryxAckResponse);
             }
             return Results.Json(new TryxAckResponse { Ok = hub.SetPlayMode(body.Mode) }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/tryx/enable", (TryxEnableRequest body, TryxPanoramaHub hub) =>
         {
             var ok = hub.SetEnabled(body.Enable);
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/tryx/sleep-when-locked", (TryxEnableRequest body, Nexus.Service.Persistence.IConfigStore store) =>
         {
             store.Update(s => s.Tryx.SleepWhenLocked = body.Enable);
             return Results.Json(new TryxAckResponse { Ok = true }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/tryx/brightness", (TryxBrightnessRequest body, TryxPanoramaHub hub) =>
         {
@@ -257,7 +257,7 @@ public static class TryxRoutes
             }
             var ok = hub.SetBrightness(body.Value);
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/tryx/rotation", (TryxRotationRequest body, TryxPanoramaHub hub) =>
         {
@@ -269,13 +269,13 @@ public static class TryxRoutes
             }
             var ok = hub.SetRotation(body.Degrees);
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapGet("/tryx/presets", (TryxPanoramaHub hub) =>
         {
             var resp = new TryxPresetListResponse { Presets = ResolveAvailablePresets(hub.AvailableMediaIds) };
             return Results.Json(resp, AppJsonContext.Default.TryxPresetListResponse);
-        }).SupportView();
+        });
 
         app.MapGet("/tryx/cloud/catalog", async (TryxPanoramaHub hub, CancellationToken ct) =>
         {
@@ -300,7 +300,7 @@ public static class TryxRoutes
                 ServiceLog.Warn($"[tryx] cloud catalog fetch failed: {ex.GetType().Name}: {ex.Message}");
             }
             return Results.Json(resp, AppJsonContext.Default.TryxCloudCatalogResponse);
-        }).SupportNever();
+        });
 
         app.MapGet("/tryx/cloud/cover/{id:int}", async (int id, TryxPanoramaHub hub, CancellationToken ct) =>
         {
@@ -313,7 +313,7 @@ public static class TryxRoutes
             {
                 return Results.NotFound();
             }
-        }).AllowQueryToken().SupportNever();
+        }).AllowQueryToken();
 
         app.MapPost("/tryx/cloud/install", async (TryxCloudInstallRequest body, TryxPanoramaHub hub, CancellationToken ct) =>
         {
@@ -327,7 +327,7 @@ public static class TryxRoutes
                 ServiceLog.Warn($"[tryx] cloud install {body.Id} failed: {ex.GetType().Name}: {ex.Message}");
                 return Results.Json(new TryxAckResponse { Ok = false, Msg = "install failed" }, AppJsonContext.Default.TryxAckResponse);
             }
-        }).SupportNever();
+        });
 
         app.MapPost("/tryx/preset", (TryxPresetRequest body, TryxPanoramaHub hub) =>
         {
@@ -350,7 +350,7 @@ public static class TryxRoutes
             }
             var ok = hub.SetPreset(TryxRkProtocol.PresetMediaFile(body.Id));
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapGet("/tryx/media", (TryxPanoramaHub hub) =>
         {
@@ -385,7 +385,7 @@ public static class TryxRoutes
                 });
             }
             return Results.Json(resp, AppJsonContext.Default.TryxMediaListResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/tryx/media/select", (TryxMediaSelectRequest body, TryxPanoramaHub hub) =>
         {
@@ -397,7 +397,7 @@ public static class TryxRoutes
             }
             var ok = hub.SelectCustomMedia(body.Name);
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/tryx/media/delete", (TryxMediaDeleteRequest body, TryxPanoramaHub hub) =>
         {
@@ -415,14 +415,14 @@ public static class TryxRoutes
             }
             var ack = DeleteMediaFile(hub, body.Name);
             return Results.Json(ack, AppJsonContext.Default.TryxAckResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/tryx/overlay", (TryxOverlayRequest body, TryxPanoramaHub hub) =>
         {
             var cfg = BuildOverlayConfigFromRequest(body, hub.Overlay);
             var ok = hub.SetOverlay(cfg);
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
-        }).SupportChange();
+        });
 
         app.MapGet("/tryx/media/file", async (string? name, TryxPanoramaHub hub, CancellationToken ct) =>
         {
@@ -460,7 +460,7 @@ public static class TryxRoutes
             {
                 return Results.NotFound();
             }
-        }).DisableAntiforgery().AllowQueryToken().SupportNever();
+        }).DisableAntiforgery().AllowQueryToken();
 
         app.MapPost("/tryx/media", async (HttpContext ctx, TryxPanoramaHub hub) =>
         {
@@ -518,7 +518,7 @@ public static class TryxRoutes
             {
                 try { File.Delete(tempInput); } catch { /* best effort */ }
             }
-        }).DisableAntiforgery().SupportNever();
+        }).DisableAntiforgery();
 
         app.MapTryxSplitEndpoints();
     }

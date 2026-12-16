@@ -372,7 +372,7 @@ public static partial class DevicesRoutes
             });
             // A list that never held still across a switch is refused rather than stamped with either profile.
             return all is null ? Results.StatusCode(503) : Results.Ok(all);
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         // Whole-list replace: the page owns group order and membership, so a
         // create, rename, delete or drag all arrive as one PUT.
@@ -385,7 +385,7 @@ public static partial class DevicesRoutes
             store.Update(s => s.Lighting.DeviceGroups = groups);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(new SetDeviceGroupsBody { Groups = groups });
-        }).SupportChange();
+        });
 
         app.MapPut("/devices/lighting-devices/stacks", (
             SetDeviceStacksBody body,
@@ -398,7 +398,7 @@ public static partial class DevicesRoutes
             engine.SetStackSlots(stacks);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(new SetDeviceStacksBody { Stacks = stacks });
-        }).SupportChange();
+        });
 
         // No existence check: the id is whatever card the list handed the UI, and
         // GetAll() walks every provider, so re-enumerating the hardware to
@@ -417,7 +417,7 @@ public static partial class DevicesRoutes
             }
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         app.MapPost("/devices/lighting-devices/layout", (SaveDeviceLayoutBody body, Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Lighting.Engine.LightingEngine engine) =>
         {
@@ -432,7 +432,7 @@ public static partial class DevicesRoutes
                 { dev.X = body.X; dev.Y = body.Y; dev.W = body.W; dev.H = body.H; dev.Rotation = body.Rotation; break; }
             }
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // Reset every device frame's persisted layout back to provider-computed
         // defaults. Does NOT clear ActiveLayoutPresetId so the toolbar keeps
@@ -450,7 +450,7 @@ public static partial class DevicesRoutes
             MirrorLayoutsToEngine(new Dictionary<string, Nexus.Service.Persistence.DeviceLayout>(), lightingProvider, engine);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // Batch-replace DeviceLayouts and mirror to engine. Used by undo/redo and preset load.
         app.MapPost("/devices/lighting-devices/layouts", (
@@ -471,7 +471,7 @@ public static partial class DevicesRoutes
             MirrorLayoutsToEngine(body.Layouts, lightingProvider, engine);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         app.MapGet("/devices/lighting-devices/pins", (
             [Microsoft.AspNetCore.Mvc.FromServices] Nexus.Service.Lighting.DevicePinTracker pins) =>
@@ -479,7 +479,7 @@ public static partial class DevicesRoutes
             return Results.Json(
                 new DevicePinsResponse { Pins = DeepCopyPins(pins.Snapshot()) },
                 Nexus.Service.Serialization.AppJsonContext.Default.DevicePinsResponse);
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         // Bulk pin: every id gets the same pin, replacing any it held; a null pin
         // clears them. A pin is the per-device assignment, so there is no lock.
@@ -509,7 +509,7 @@ public static partial class DevicesRoutes
             CaptureDeviceStateIntoActive(store);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapGet("/devices/lighting-devices/layout-presets", (
             Nexus.Service.Persistence.IConfigStore store) =>
@@ -522,7 +522,7 @@ public static partial class DevicesRoutes
                     ActiveId = s.Lighting.ActiveLayoutPresetId,
                 },
                 Nexus.Service.Serialization.AppJsonContext.Default.LayoutPresetsResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/devices/lighting-devices/layout-presets", (
             CreateLayoutPresetBody body,
@@ -607,7 +607,7 @@ public static partial class DevicesRoutes
             return Results.Json(
                 new CreateLayoutPresetResponse { Preset = ToDto(created!), ActiveId = created!.Id },
                 Nexus.Service.Serialization.AppJsonContext.Default.CreateLayoutPresetResponse);
-        }).SupportChange();
+        });
 
         app.MapPut("/devices/lighting-devices/layout-presets/active", (
             SetActivePresetBody body,
@@ -618,7 +618,7 @@ public static partial class DevicesRoutes
                 s.Lighting.ActiveLayoutPresetId = body.Id;
             });
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         app.MapPut("/devices/lighting-devices/layout-presets/{id}", (
             string id,
@@ -655,7 +655,7 @@ public static partial class DevicesRoutes
                 }
             });
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         // Apps that auto-activate this preset when they take focus. An app
         // drives exactly one preset, so assigning it here unbinds it elsewhere.
@@ -754,7 +754,7 @@ public static partial class DevicesRoutes
                 preset.Apps = resolved;
             });
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/devices/lighting-devices/layout-presets/{id}", (
             string id,
@@ -773,7 +773,7 @@ public static partial class DevicesRoutes
             return Results.Json(
                 new DeletePresetResponse { ActiveId = activeId },
                 Nexus.Service.Serialization.AppJsonContext.Default.DeletePresetResponse);
-        }).SupportChange();
+        });
 
         // Panel-reachable (with the list above) so a Deck widget key bound to a
         // lighting preset fires from a panel too, matching what
@@ -801,7 +801,7 @@ public static partial class DevicesRoutes
                     statusCode: 404);
             }
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse);
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapGet("/devices/lighting-devices/layout-presets/{id}/export", (
             string id,
@@ -830,7 +830,7 @@ public static partial class DevicesRoutes
             var bytes = Nexus.Service.Profiles.PresetPackage.WriteLighting(snapshot, mediaLibrary);
             var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(snapshot.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/devices/lighting-devices/layout-presets/import", async (
             HttpContext ctx,
@@ -898,7 +898,7 @@ public static partial class DevicesRoutes
             return Results.Json(
                 new CreateLayoutPresetResponse { Preset = ToDto(created), ActiveId = store.Load().Lighting.ActiveLayoutPresetId ?? created.Id },
                 Nexus.Service.Serialization.AppJsonContext.Default.CreateLayoutPresetResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/devices/lighting-devices/power", (
             SetLightingDevicePowerBody body,
@@ -913,7 +913,7 @@ public static partial class DevicesRoutes
             ld.SetPower(body.Id, body.On);
             CaptureDeviceStateIntoActive(store);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         // Uncontrolled ids are pure persisted state - no provider owns a "not
         // controlled" action, so this writes the shared store directly rather
         // than dispatching through ILightingDeviceProvider. The refresh nudge
@@ -959,7 +959,7 @@ public static partial class DevicesRoutes
             CaptureDeviceStateIntoActive(store);
             bridge?.RequestTopologyRefresh();
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         // Per-device "Save colors to the keyboard" (Galleon 100 SD keyboard only). On keeps the board in
         // hardware mode with no live frames; off returns to the live software-mode stream on the next
         // writer tick. Keyed by the owning device id; broadcasts `lighting` so the card refetches.
@@ -989,7 +989,7 @@ public static partial class DevicesRoutes
             });
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
         app.MapPost("/devices/lighting-devices/brightness", (SetLightingDeviceBrightness body, ILightingDeviceProvider ld, FeatureGates gates) =>
         {
             if (!gates.Lighting)
@@ -998,7 +998,7 @@ public static partial class DevicesRoutes
             }
             ld.SetBrightness(body.Id, body.Brightness);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
         // Colour tuning: per-device channel / temperature / saturation trims,
         // applied by the frame writers on the way to the hardware. Read as a
         // sparse map - only cards the user actually trimmed appear, so a fresh
@@ -1048,7 +1048,7 @@ public static partial class DevicesRoutes
             return Results.Json(
                 dto,
                 Nexus.Service.Serialization.AppJsonContext.Default.LightingColorAdjustResponse);
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         app.MapPost("/devices/lighting-devices/color-adjust", (
             SetLightingColorAdjustBody body,
@@ -1123,7 +1123,7 @@ public static partial class DevicesRoutes
             }
             CaptureDeviceStateIntoActive(store);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // Per-device cap on frame pushes. Applied by RgbBridge on its next frame.
         app.MapPost("/devices/lighting-devices/max-rate", (
@@ -1162,7 +1162,7 @@ public static partial class DevicesRoutes
                 s.Devices.LightingMaxRates = rates;
             });
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // Sampling mode: "led" reads a small spot per LED; "nearest", "rows" and "columns" read the mean of the LED's cell.
         // Broadcasts `lighting` so the card's sampling/areaCells refetch without a reload.
@@ -1203,7 +1203,7 @@ public static partial class DevicesRoutes
             engine.SetSamplingModes(store.Load().Devices.SamplingModes);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // How a card's LED combines the canvas pixels it reads. Broadcasts `lighting` so the card refetches.
         app.MapPost("/devices/lighting-devices/color-sampling", (
@@ -1243,7 +1243,7 @@ public static partial class DevicesRoutes
             engine.SetColorSamplingModes(store.Load().Devices.ColorSamplingModes);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // Hue and saturation of a color-capable device (smart lights), as
         // device metadata the UI reads back. Not a pin: what a device shows on
@@ -1262,7 +1262,7 @@ public static partial class DevicesRoutes
             ld.SetSaturation(body.Id, body.Saturation);
             CaptureDeviceStateIntoActive(store);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // Motherboard ARGB zone LED count - persists and applies via OpenRGB RESIZEZONE.
         // Broadcasts `lighting` so the device list (and its cards' LED counts)
@@ -1276,7 +1276,7 @@ public static partial class DevicesRoutes
             ld.SetZoneLedCount(body.Id, body.Count);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         // Identify a strip / zone with a unique colour pulse
         app.MapPost("/devices/lighting-devices/identify", (IdentifyLightingDeviceBody body, ILightingDeviceProvider ld, FeatureGates gates) =>
@@ -1287,7 +1287,7 @@ public static partial class DevicesRoutes
             }
             ld.Identify(body.Id, body.DurationMs);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // Force-rescan: restart OpenRGB subprocess (only for plugins that scan once at boot)
         // Broadcasts a `lighting` topic frame so the SPA's useRgbStatus hook
@@ -1299,7 +1299,7 @@ public static partial class DevicesRoutes
             bridge?.ForceRescan();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // LED map: get resolved positions (defaults -> applied mapping ->
         // custom overrides) for ANY lighting device. Partition-backed cards
@@ -1381,7 +1381,7 @@ public static partial class DevicesRoutes
                     : null,
                 DeviceKey = card?.DeviceKey ?? "",
             }, Nexus.Service.Serialization.AppJsonContext.Default.LedMapResponse);
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         // LED map: save custom overrides (+ optional group replacement). The
         // body carries zone-local indices; they re-key through the card's
@@ -1411,7 +1411,7 @@ public static partial class DevicesRoutes
             });
             topology.RefreshCardFrame(id);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // LED map: reset user deltas (overrides, groups) for this card's
         // zone. The canvas aspect ratio is device-wide and shared by sibling
@@ -1434,7 +1434,7 @@ public static partial class DevicesRoutes
             });
             topology.RefreshCardFrame(id);
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // LED map editor: highlight specific LEDs (white, rest dark)
         app.MapPost("/devices/lighting-devices/{id}/led-highlight", (string id, LedHighlightBody body,
@@ -1449,7 +1449,7 @@ public static partial class DevicesRoutes
                 }
             }
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // LED map editor: per-LED colour locks. A locked LED wears its colour
         // in every mode, over the effect and any Static look, until cleared.
@@ -1463,7 +1463,7 @@ public static partial class DevicesRoutes
                     response.Leds.Add(new LedColorEntry { Index = led.Index, Color = $"#{led.R:x2}{led.G:x2}{led.B:x2}" });
             }
             return Results.Json(response, Nexus.Service.Serialization.AppJsonContext.Default.LedColorsResponse);
-        }).SupportView();
+        });
 
         app.MapPost("/devices/lighting-devices/{id}/led-colors", (string id, SetLedColorsBody body,
             [Microsoft.AspNetCore.Mvc.FromServices] Nexus.Service.Lighting.LedColorLockTracker locks) =>
@@ -1473,14 +1473,14 @@ public static partial class DevicesRoutes
                 return Results.BadRequest(ApiResponse.Fail("color must be #rrggbb or empty"));
             }
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         app.MapDelete("/devices/lighting-devices/{id}/led-colors", (string id,
             [Microsoft.AspNetCore.Mvc.FromServices] Nexus.Service.Lighting.LedColorLockTracker locks) =>
         {
             locks.ClearDevice(id);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         // LED map editor: directional test pattern
         app.MapPost("/devices/lighting-devices/{id}/led-test-pattern", (string id, LedTestPatternBody body,
@@ -1496,7 +1496,7 @@ public static partial class DevicesRoutes
                 }
             }
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         // LED map editor: transient preview layout (draft LED count + positions, not persisted)
         app.MapPost("/devices/lighting-devices/{id}/led-preview-layout", (string id, LedPreviewLayoutBody body,
@@ -1534,7 +1534,7 @@ public static partial class DevicesRoutes
             }
             var cells = engine.AreaCellsForCard(found, found?.LedCount ?? 0);
             return Results.Json(new LedPreviewLayoutResponse { AreaCells = cells }, Nexus.Service.Serialization.AppJsonContext.Default.LedPreviewLayoutResponse);
-        }).SupportChange();
+        });
 
 
         // LED map editor: clear all overlays
@@ -1553,6 +1553,6 @@ public static partial class DevicesRoutes
                 }
             }
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
     }
 }

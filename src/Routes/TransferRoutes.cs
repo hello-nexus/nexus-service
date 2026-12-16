@@ -133,7 +133,7 @@ public static class TransferRoutes
                 Inbox = dir,
                 Msg = failures > 0 ? $"{failures} file(s) failed to save" : null,
             });
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/transfer/clipboard", (TransferClipboardBody body, HttpContext ctx, IClipboardProvider clipboard, MultiplexHub hub, PanelPhonePairingService pairing, TransferInbox inbox) =>
         {
@@ -159,7 +159,7 @@ public static class TransferRoutes
                     ServiceText.Get("transfer.title"), ServiceText.Get("transfer.clipboard", BalloonSender(from)), null));
             }
             return ApiResponse.Ok();
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     private static string SenderName(HttpContext ctx, PanelPhonePairingService pairing)

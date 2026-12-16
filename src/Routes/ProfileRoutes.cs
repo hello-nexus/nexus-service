@@ -57,10 +57,10 @@ public static class ProfileRoutes
         {
             var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
             var list = BuildList(pm, assignments, isDesktop, store);
-            return SupportResponseRedactor.Redact(ctx, list);
-        }).SupportView();
+            return list;
+        });
 
-        app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto()).SupportNever();
+        app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto());
 
         app.MapGet("/session/accounts", (ProfileAssignmentService assignments) =>
         {
@@ -73,7 +73,7 @@ public static class ProfileRoutes
                 return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
             }
             return Results.Json(new SessionAccountsResponse { Accounts = assignments.AccountDtos() }, AppJsonContext.Default.SessionAccountsResponse);
-        }).SupportNever();
+        });
 
         app.MapPut("/profiles/{id}/assignment", (string id, SetAssignmentBody body, ProfileAssignmentService assignments) =>
         {
@@ -99,7 +99,7 @@ public static class ProfileRoutes
                 default:
                     return Results.Ok(ApiResponse.Ok());
             }
-        }).SupportNever();
+        });
 
         app.MapDelete("/profiles/{id}/assignment", (string id, ProfileAssignmentService assignments) =>
         {
@@ -114,7 +114,7 @@ public static class ProfileRoutes
             return assignments.Clear(id) == AssignmentOutcome.ProfileNotFound
                 ? Results.NotFound(ApiResponse.Fail("Profile not found."))
                 : Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         app.MapPost("/profiles/create", (CreateProfileBody body, ProfileManager pm) =>
         {
@@ -136,7 +136,7 @@ public static class ProfileRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail(ex.Message));
             }
-        }).SupportChange();
+        });
 
         app.MapPost("/profiles/{id}/switch", (string id, HttpContext ctx, ProfileManager pm, IConfigStore store, MultiplexHub hub, ProfileSwitchGuard guard) =>
         {
@@ -148,12 +148,12 @@ public static class ProfileRoutes
                 if (!decision.Allowed)
                 {
                     return Results.Json(
-                        SupportResponseRedactor.Redact(ctx, new ProfileAssignedToOtherResponse
+                        new ProfileAssignedToOtherResponse
                         {
                             Error = true,
                             Msg = "profile_assigned_to_other",
                             AssignedTo = new AssignedToDto { UserId = decision.Owner!.UserId, DisplayName = decision.Owner.DisplayName },
-                        }),
+                        },
                         AppJsonContext.Default.ProfileAssignedToOtherResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
@@ -185,7 +185,7 @@ public static class ProfileRoutes
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);
-                return Results.Ok(SupportResponseRedactor.Redact(ctx, new SwitchProfileResponse { Switched = id, Prefs = prefs }));
+                return Results.Ok(new SwitchProfileResponse { Switched = id, Prefs = prefs });
             }
             catch (KeyNotFoundException)
             {
@@ -195,7 +195,7 @@ public static class ProfileRoutes
             {
                 return Results.Conflict(ApiResponse.Fail("profile_unreadable"));
             }
-        }).SupportChange();
+        });
 
         app.MapPost("/profiles/{id}/rename", (string id, RenameProfileBody body, ProfileManager pm) =>
         {
@@ -223,13 +223,13 @@ public static class ProfileRoutes
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
             }
-        }).SupportChange();
+        });
 
         app.MapPost("/profiles/{id}/save", (string id, ProfileManager pm) =>
         {
             pm.SaveActiveProfile();
             return ApiResponse.Ok();
-        }).SupportChange();
+        });
 
         app.MapDelete("/profiles/{id}", (string id, ProfileManager pm) =>
         {
@@ -246,7 +246,7 @@ public static class ProfileRoutes
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
             }
-        }).SupportNever();
+        });
 
         app.MapGet("/profiles/{id}/export", (string id, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
         {
@@ -257,7 +257,7 @@ public static class ProfileRoutes
             return json == null
                 ? Results.NotFound(ApiResponse.Fail("Profile not found."))
                 : Results.Text(json, "application/json");
-        }).SupportNever();
+        });
 
         app.MapPost("/profiles/import/inspect", async (HttpRequest req) =>
         {
@@ -269,7 +269,7 @@ public static class ProfileRoutes
             return Results.Json(
                 new ProfileInspectResponse { Name = parsed.Name, AppIds = ProfileBundle.AppIdsOf(parsed.AppData), Format = parsed.Format },
                 AppJsonContext.Default.ProfileInspectResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub,
             AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts, bool? replace, string? appData) =>
@@ -344,7 +344,7 @@ public static class ProfileRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail("Invalid profile JSON."));
             }
-        }).SupportNever();
+        });
 
         app.MapGet("/preferences", (IConfigStore store) =>
         {
@@ -378,7 +378,7 @@ public static class ProfileRoutes
                 AmdGpuLightingApplicable = OperatingSystem.IsLinux(),
                 Features = s.Features,
             };
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Read current sharing config: which profile is the Primary, which
         // categories are Shared, and the full list of category ids the UI
@@ -412,7 +412,7 @@ public static class ProfileRoutes
             // a plain List no longer touched by the per-deck hotplug path that
             // motivated the old per-Decks-dictionary retry loop here.
             static int CountDeckPresets(StreamDeckSettings streamDeck) => streamDeck.Presets.Count;
-        }).SupportView();
+        });
 
         app.MapPut("/profiles/sharing/primary", (SetPrimaryBody body, ProfileManager pm, MultiplexHub hub) =>
         {
@@ -432,24 +432,13 @@ public static class ProfileRoutes
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
             }
-        }).SupportChange();
+        });
 
         app.MapPut("/profiles/sharing/categories", (SetCategorySharedBody body, HttpContext ctx, ProfileManager pm, MultiplexHub hub) =>
         {
             if (string.IsNullOrWhiteSpace(body.Category))
             {
                 return Results.BadRequest(ApiResponse.Fail("category is required."));
-            }
-            var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
-            var normalized = ProfileSharing.Normalize(body.Category);
-            if (isSupport
-                && normalized is not null
-                && ProfileSharing.SupportNeverCategories.Contains(normalized))
-            {
-                return Results.Json(
-                    ApiResponse.Fail("This category cannot be modified in a support session."),
-                    AppJsonContext.Default.ApiResponse,
-                    statusCode: StatusCodes.Status403Forbidden);
             }
             try
             {
@@ -471,7 +460,7 @@ public static class ProfileRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail(ex.Message));
             }
-        }).SupportChange();
+        });
 
         // Reset every per-profile (non-shared) category on the named profile.
         // Shared categories are untouched. If the named profile is the active
@@ -526,7 +515,7 @@ public static class ProfileRoutes
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
             }
-        }).SupportNever();
+        });
 
         // Reset a single category. If the category is shared, the reset is
         // redirected to the Primary's data and affects every profile. If the
@@ -537,17 +526,7 @@ public static class ProfileRoutes
             try
             {
                 pm.EnsureNotHeld();
-                var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
                 var normalized = ProfileSharing.Normalize(category);
-                if (isSupport
-                    && normalized is not null
-                    && ProfileSharing.SupportNeverCategories.Contains(normalized))
-                {
-                    return Results.Json(
-                        ApiResponse.Fail("This category cannot be reset in a support session."),
-                        AppJsonContext.Default.ApiResponse,
-                        statusCode: StatusCodes.Status403Forbidden);
-                }
                 var settings = store.Load();
                 var isActive = id == pm.GetManifest().ActiveProfileId;
                 // Capture the shared flag for the reset category BEFORE the
@@ -595,7 +574,7 @@ public static class ProfileRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail(ex.Message));
             }
-        }).SupportChange();
+        });
 
         app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge) =>
         {
@@ -817,7 +796,7 @@ public static class ProfileRoutes
             if (dashboardAfter is not null)
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
             return ApiResponse.Ok();
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpRequest req)

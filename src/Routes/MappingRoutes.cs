@@ -55,7 +55,7 @@ public static partial class DevicesRoutes
                 response.Offline = list.Offline;
             }
             return Results.Json(response, AppJsonContext.Default.DeviceMappingsResponse);
-        }).SupportView();
+        });
 
         // The pre-built product catalog: everything a user can hang off an ARGB
         // header. Served straight from the embedded resource - no registry, no
@@ -70,7 +70,7 @@ public static partial class DevicesRoutes
                 Total = matched,
             };
             return Results.Json(response, AppJsonContext.Default.BuiltInMappingsResponse);
-        }).SupportView();
+        });
 
         // Cache-only availability counts for the device-card badge. Never
         // touches the network: counts come from the disk cache the list
@@ -93,7 +93,7 @@ public static partial class DevicesRoutes
                     response.Counts[card.Id] = count;
             }
             return Results.Json(response, AppJsonContext.Default.MappingsAvailableResponse);
-        }).SupportView();
+        });
 
         // Apply a community mapping by registry id (must be in the cached list).
         app.MapPost("/devices/lighting-devices/{id}/mappings/apply", async (string id, ApplyMappingBody body,
@@ -119,7 +119,7 @@ public static partial class DevicesRoutes
                 MappingApplyService.ApplyOutcome.Invalid => ApiResponse.Fail("mapping failed validation"),
                 _ => ApiResponse.Fail("unknown device"),
             };
-        }).SupportChange();
+        });
 
         // Assign a pre-built mapping by product key. The user's own edits keep
         // layering on top (DeviceLedOverrides / LedGroups) and are never folded
@@ -137,7 +137,7 @@ public static partial class DevicesRoutes
                 MappingApplyService.ApplyOutcome.Invalid => ApiResponse.Fail("mapping failed validation"),
                 _ => ApiResponse.Fail("unknown device"),
             };
-        }).SupportChange();
+        });
 
         // Wire an ordered product chain to one ARGB port: three fans in series
         // become three cards, mixed types allowed. The chain owns both the
@@ -234,7 +234,7 @@ public static partial class DevicesRoutes
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             response.LedCount = plan.Total;
             return Results.Json(response, AppJsonContext.Default.SetChainResponse);
-        }).SupportChange();
+        });
 
         // Preview what the chain POST would produce, writing nothing: the same
         // validation as the POST, then the structure and device-map builders run
@@ -278,7 +278,7 @@ public static partial class DevicesRoutes
                 Map = BuildDeviceMapResponse(previewStructure, previewSettings, topology),
             };
             return Results.Json(response, AppJsonContext.Default.ChainPreviewResponse);
-        }).SupportView();
+        });
 
         // Revert the applied mapping. reason: undo (auto-apply veto) | switched | reset.
         app.MapDelete("/devices/lighting-devices/{id}/mapping", (string id, string? reason,
@@ -288,7 +288,7 @@ public static partial class DevicesRoutes
             return mappings.Revert(id, normalized)
                 ? ApiResponse.Ok()
                 : ApiResponse.Fail("no mapping applied");
-        }).SupportChange();
+        });
 
         // Import a .nexusmap artifact (validated like any other source).
         app.MapPost("/devices/lighting-devices/{id}/mappings/import", (string id, MappingArtifact artifact,
@@ -298,7 +298,7 @@ public static partial class DevicesRoutes
                 MappingApplyService.ApplyOutcome.Applied => ApiResponse.Ok(),
                 MappingApplyService.ApplyOutcome.Invalid => ApiResponse.Fail("artifact failed validation"),
                 _ => ApiResponse.Fail("unknown device"),
-            }).SupportNever();
+            });
 
         // Export the device's current resolved layout as a .nexusmap artifact.
         app.MapGet("/devices/lighting-devices/{id}/mapping/export", (string id,
@@ -311,7 +311,7 @@ public static partial class DevicesRoutes
                 Msg = artifact is null ? "unknown device" : "Ok",
                 Artifact = artifact,
             }, AppJsonContext.Default.ExportMappingResponse);
-        }).SupportNever();
+        });
 
         // Publish the current layout to the registry. Always explicit. No
         // user-authored text travels: the public name is derived from the
@@ -352,7 +352,7 @@ public static partial class DevicesRoutes
                     AppJsonContext.Default.PublishMappingResponse);
             }
             return Results.Json(published, AppJsonContext.Default.PublishMappingResponse);
-        }).SupportNever();
+        });
     }
 
     /// <summary>

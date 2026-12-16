@@ -33,7 +33,7 @@ public static partial class DevicesRoutes
                 DeviceId = hub.DeviceId,
                 State = hub.State,
             });
-        }).SupportView();
+        });
 
         app.MapGet("/devices/np50/{serial}", (string serial, Np50Hub hub) =>
         {
@@ -45,7 +45,7 @@ public static partial class DevicesRoutes
                 DeviceId = hub.DeviceId,
                 State = hub.State,
             });
-        }).SupportView();
+        });
 
         // Active cooling warnings as a flat list (parsed from the hub's
         // last warning-detail poll). Returns an empty list when nothing is
@@ -67,7 +67,7 @@ public static partial class DevicesRoutes
                 IsStartAnimationOff = d.Value.IsStartAnimationOff,
                 IsFirmwareLightingOff = d.Value.IsFirmwareLightingOff,
             });
-        }).SupportView();
+        });
 
         // Persist new firmware defaults to EEPROM. Read-before-write inside
         // SetFirmwareDefaults - if the hub already reports the same values
@@ -85,7 +85,7 @@ public static partial class DevicesRoutes
             if (!ok)
                 return Results.Problem("Failed to write firmware defaults to NP50.");
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         // Read the firmware-side LED animation (effect + RGB + brightness).
         // What the strips show when the firmware is driving them - i.e. PC
@@ -106,7 +106,7 @@ public static partial class DevicesRoutes
                 B = a.Value.B,
                 Brightness = a.Value.Brightness,
             });
-        }).SupportView();
+        });
 
         // Write firmware-side LED animation. Read-before-write inside
         // SetFirmwareAnimation; opcode 0x0C carries the SAVE byte and updates
@@ -129,7 +129,7 @@ public static partial class DevicesRoutes
             if (!ok)
                 return Results.Problem("Failed to write firmware animation to NP50.");
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         // Switch the LIVE cooling mode (opcode #3). Distinct from the
         // EEPROM-persisted default above - this is what's actively driving
@@ -147,7 +147,7 @@ public static partial class DevicesRoutes
             }
             hub.SetDesiredCoolingMode((byte)body.Mode);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         // "FW Control" - hand the fans back to the firmware's standalone
         // behaviour configured on the device page (Static @ stored % or
@@ -162,7 +162,7 @@ public static partial class DevicesRoutes
             if (!hub.ApplyFirmwareStandaloneMode())
                 return Results.Problem("Failed to apply firmware control mode to NP50.");
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         // Push an LED frame at one of the three ports. Body shape is a flat list
     }

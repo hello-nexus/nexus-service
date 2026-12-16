@@ -38,13 +38,13 @@ public static partial class DevicesRoutes
                     SlideMax = HydroShift2CurveProtocol.SlideMax,
                 },
                 AppJsonContext.Default.HydroShift2CurveHeadResponse);
-        }).SupportView();
+        });
 
         app.MapPut("/devices/lianli-hydroshift2-curve/head", (HydroShift2CurveHeadRequest body, HydroShift2CurveBoard board) =>
         {
             board.SetHeadTarget(body.Tilt, body.Slide);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/devices/lianli-hydroshift2-curve/head/recalibrate", (HydroShift2CurveBoard board) =>
         {
@@ -54,7 +54,7 @@ public static partial class DevicesRoutes
             }
             board.Recalibrate();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         app.MapGet("/devices/lianli-hydroshift2-curve/settings", (HydroShift2CurvePlayer player, HydroShift2CurveBoard board, HydroShift2CurveMedia media, IConfigStore store) =>
         {
@@ -74,7 +74,7 @@ public static partial class DevicesRoutes
                     OfflineMode = s.OfflineMode,
                 },
                 AppJsonContext.Default.HydroShift2CurveSettingsResponse);
-        }).SupportView();
+        });
 
         app.MapPut("/devices/lianli-hydroshift2-curve/settings", (HydroShift2CurveSettingsRequest body, HydroShift2CurvePlayer player, HydroShift2CurveMedia media, IConfigStore store) =>
         {
@@ -111,7 +111,7 @@ public static partial class DevicesRoutes
             }
             player.Wake();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         app.MapGet("/devices/lianli-hydroshift2-curve/media", (HydroShift2CurveMedia media) =>
         {
@@ -129,7 +129,7 @@ public static partial class DevicesRoutes
                 });
             }
             return Results.Json(new HydroShift2CurveMediaResponse { Media = items }, AppJsonContext.Default.HydroShift2CurveMediaResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/devices/lianli-hydroshift2-curve/media", async (HttpContext ctx, HydroShift2CurvePlayer player, HydroShift2CurveMedia media, IHostApplicationLifetime lifetime) =>
         {
@@ -178,7 +178,7 @@ public static partial class DevicesRoutes
             {
                 try { File.Delete(staged); } catch (IOException) { }
             }
-        }).DisableAntiforgery().SupportNever();
+        }).DisableAntiforgery();
 
         app.MapGet("/devices/lianli-hydroshift2-curve/media/{name}/preview", async (string name, HttpContext ctx, HydroShift2CurveMedia media) =>
         {
@@ -188,7 +188,7 @@ public static partial class DevicesRoutes
             }
             var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return Results.File(stream, "video/mp4", enableRangeProcessing: true);
-        }).AllowQueryToken().SupportNever();
+        }).AllowQueryToken();
 
         app.MapPost("/devices/lianli-hydroshift2-curve/media/delete", async (HydroShift2CurveMediaDeleteRequest body, HydroShift2CurvePlayer player, HydroShift2CurveMedia media, IConfigStore store) =>
         {
@@ -247,7 +247,7 @@ public static partial class DevicesRoutes
                 HydroShift2CurveMediaDelete.Busy => Results.Conflict(ApiResponse.Fail("video is in use, try again")),
                 _ => Results.BadRequest(ApiResponse.Fail("no such video")),
             };
-        }).SupportNever();
+        });
     }
 
     private static readonly TimeSpan DeleteStopTimeout = TimeSpan.FromSeconds(5);

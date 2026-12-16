@@ -44,6 +44,6 @@ public static class SmartPollRoutes
                 Choices = SmartPollPolicy.Choices,
                 Drives = drives,
             });
-        }).SupportView();
+        });
     }
 }

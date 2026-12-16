@@ -34,7 +34,7 @@ public static class CoolingRoutes
                 }).ToList();
             });
             return response;
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         app.MapPost("/cooling/curves/set", (SetCurvesBody body, ICurveProvider c, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -60,7 +60,7 @@ public static class CoolingRoutes
             store.Update(s => s.Cooling.ActivePreset = derived);
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         // Thermal guard + auto-heal. Lint is advisory and never blocks a save.
         app.MapGet("/cooling/guard", (ThermalGuardController guard) =>
@@ -70,7 +70,7 @@ public static class CoolingRoutes
             Nexus.Service.Dev.DevSimEvents.Current?.ApplyGuard(state);
 #endif
             return state;
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         app.MapPost("/cooling/guard/config", (SetThermalGuardConfigBody body, ThermalGuardController guard, FeatureGates gates) =>
         {
@@ -86,7 +86,7 @@ public static class CoolingRoutes
             }
 #endif
             return error is not null ? Results.Ok(ApiResponse.Fail(error)) : Results.Ok(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cooling/guard/trip/acknowledge", (ThermalGuardController guard, FeatureGates gates) =>
         {
@@ -112,7 +112,7 @@ public static class CoolingRoutes
             }
 #endif
             return error is not null ? Results.Ok(ApiResponse.Fail(error)) : Results.Ok(result);
-        }).SupportChange();
+        });
 
         // Ends full-speed cooling mode (watchdog latch, trip or escalation). 200 with Error set and no state when nothing is active.
         app.MapPost("/cooling/guard/restore", (ThermalGuardController guard, FeatureGates gates) =>
@@ -123,10 +123,10 @@ public static class CoolingRoutes
             }
             var (result, error) = guard.RestoreCurves();
             return error is not null ? Results.Ok(ApiResponse.Fail(error)) : Results.Ok(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cooling/curves/lint", (SetCurvesBody body, ThermalGuardController guard) =>
-            guard.Lint(body)).SupportView();
+            guard.Lint(body));
 
         app.MapPost("/cooling/heal", (ThermalGuardController guard, FeatureGates gates) =>
         {
@@ -135,7 +135,7 @@ public static class CoolingRoutes
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             return Results.Ok(guard.HealNow(automatic: false));
-        }).SupportChange();
+        });
 
         app.MapPost("/cooling/heal/keep", (ThermalGuardController guard, FeatureGates gates) =>
         {
@@ -152,7 +152,7 @@ public static class CoolingRoutes
             }
 #endif
             return Results.Ok(guard.Keep());
-        }).SupportChange();
+        });
 
         app.MapPost("/cooling/heal/undo", (ThermalGuardController guard, FeatureGates gates) =>
         {
@@ -168,7 +168,7 @@ public static class CoolingRoutes
             }
 #endif
             return Results.Ok(guard.Undo());
-        }).SupportChange();
+        });
 
         // Fan control
         app.MapGet("/cooling/fans", (IFanControlProvider f, IConfigStore store) =>
@@ -211,7 +211,7 @@ public static class CoolingRoutes
                 ch.SeriesId = Nexus.Service.Monitoring.History.MetricsHistory.SanitizeId(ch.Id);
             }
             return new GetFanChannelsResponse { Channels = channels, Groups = cooling.FanGroups };
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         // Whole-list replace, mirroring /devices/lighting-devices/groups: the
         // page owns group order and membership.
@@ -224,10 +224,10 @@ public static class CoolingRoutes
             store.Update(s => s.Cooling.FanGroups = groups);
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(new Nexus.Service.Models.Devices.SetDeviceGroupsBody { Groups = groups });
-        }).SupportChange();
+        });
 
         app.MapGet("/cooling/sources", (IFanControlProvider f) =>
-            new GetTemperatureSourcesResponse { Sources = new(f.GetTemperatureSources()) }).AllowPanel().SupportView();
+            new GetTemperatureSourcesResponse { Sources = new(f.GetTemperatureSources()) }).AllowPanel();
 
         app.MapPost("/cooling/fan/{id}/speed", (string id, SetFanSpeedBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, Nexus.Service.Telemetry.ITelemetry telemetry, FeatureGates gates) =>
         {
@@ -256,7 +256,7 @@ public static class CoolingRoutes
             PanelTopics.BroadcastCooling(hub);
             CaptureFanWrite(telemetry, body, actual);
             return Results.Ok(new SetFanSpeedResponse { ChannelId = id, Speed = actual, Mode = Nexus.Service.Models.Cooling.FanModes.Manual });
-        }).SupportChange();
+        });
 
         app.MapPost("/cooling/fan/{id}/auto", (string id, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -275,7 +275,7 @@ public static class CoolingRoutes
             store.Update(s => s.Cooling.ActivePreset = derivedAfterAuto);
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         app.MapPost("/cooling/fan/{id}/controlled", (string id, SetFanControlledBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates, Nexus.Service.Diagnostics.Alerts.SensorAlertEngine? alerts = null, Nexus.Service.Diagnostics.Cooling.CoolingStallDetector? stalls = null) =>
         {
@@ -315,7 +315,7 @@ public static class CoolingRoutes
             alerts?.Reconcile();
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         app.MapPost("/cooling/fan/{id}/name", (string id, SetFanNameBody body, IConfigStore store, MultiplexHub hub) =>
         {
@@ -347,7 +347,7 @@ public static class CoolingRoutes
             }
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportChange();
+        });
 
         app.MapPost("/cooling/fan/{id}/pin", (string id, SetFanPinBody body, IFanControlProvider f, IConfigStore store, MultiplexHub hub) =>
         {
@@ -366,7 +366,7 @@ public static class CoolingRoutes
             store.Update(s => s.Cooling.ActivePreset = derived);
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapPost("/cooling/fan/{id}/offset", (string id, SetFanOffsetBody body, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -396,7 +396,7 @@ public static class CoolingRoutes
             });
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapPost("/cooling/fan/{id}/role", (string id, SetFanRoleBody body, IFanControlProvider f, IConfigStore store, MultiplexHub hub) =>
         {
@@ -416,7 +416,7 @@ public static class CoolingRoutes
             FanProfiles.SetFanRole(ch, role, store);
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // Profiles
         app.MapGet("/cooling/profiles", (IConfigStore store) =>
@@ -424,7 +424,7 @@ public static class CoolingRoutes
             {
                 Profiles = FanProfiles.GetBuiltInProfiles(),
                 Active = store.Load().Cooling.ActivePreset,
-            }).AllowPanel().SupportView();
+            }).AllowPanel();
 
         app.MapPost("/cooling/profile/{name}", (string name, string? source, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, Nexus.Service.Telemetry.ITelemetry telemetry, FeatureGates gates) =>
         {
@@ -448,7 +448,7 @@ public static class CoolingRoutes
                 telemetry.Capture(Nexus.Service.Telemetry.TelemetryEvents.FanCurveApplied, ("preset", requested));
             }
             return Results.Ok(new ApplyProfileResponse { Applied = applied });
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // Reset a Silent / Balanced / Turbo / Max preset curve to its default
         // type + Linear parameters. Fan attachments stay intact so the active
@@ -467,7 +467,7 @@ public static class CoolingRoutes
             FanProfiles.ResetPresetCurve(canonical, f, store);
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         // User-saved presets. Distinct from the built-in modes above: a preset
         // stores fan-to-curve assignments plus which mode was active, and
@@ -480,7 +480,7 @@ public static class CoolingRoutes
                 Presets = cooling.Presets.ConvertAll(ToPresetDto),
                 ActiveId = cooling.ActivePresetId,
             };
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         app.MapPost("/cooling/presets", (CreateCoolingPresetBody body, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -525,13 +525,13 @@ public static class CoolingRoutes
                 PanelTopics.BroadcastCooling(hub);
             }
             return Results.Ok(new CreateCoolingPresetResponse { Preset = ToPresetDto(created), ActiveId = created.Id });
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapPut("/cooling/presets/active", (SetActiveCoolingPresetBody body, IConfigStore store) =>
         {
             store.Update(s => s.Cooling.ActivePresetId = body.Id);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapPut("/cooling/presets/{id}", (string id, UpdateCoolingPresetBody body, IConfigStore store) =>
         {
@@ -548,7 +548,7 @@ public static class CoolingRoutes
                 if (body.SaveCurrent) CoolingPresets.CaptureInto(preset, s.Cooling);
             });
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapDelete("/cooling/presets/{id}", (string id, IConfigStore store) =>
         {
@@ -560,7 +560,7 @@ public static class CoolingRoutes
                 activeId = s.Cooling.ActivePresetId;
             });
             return Results.Ok(new DeleteCoolingPresetResponse { ActiveId = activeId });
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapPost("/cooling/presets/{id}/activate", (string id, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -574,7 +574,7 @@ public static class CoolingRoutes
             }
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapGet("/cooling/presets/{id}/export", (string id, IConfigStore store) =>
         {
@@ -593,7 +593,7 @@ public static class CoolingRoutes
             var bytes = Nexus.Service.Profiles.PresetPackage.WriteCooling(snapshot, cooling.Curves);
             var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(snapshot.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/cooling/presets/import", async (HttpContext ctx, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -656,7 +656,7 @@ public static class CoolingRoutes
                 PanelTopics.BroadcastCooling(hub);
             }
             return Results.Ok(new CreateCoolingPresetResponse { Preset = ToPresetDto(created), ActiveId = store.Load().Cooling.ActivePresetId ?? created.Id });
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Calibration - fire-and-forget, poll status
         app.MapPost("/cooling/calibrate", (StartCalibrationBody body, IFanControlProvider f, CalibrationRunner runner, FeatureGates gates) =>
@@ -667,14 +667,14 @@ public static class CoolingRoutes
             }
             var started = runner.Start(f, body.FanIds);
             return Results.Ok(new CalibrationStartResponse { SessionId = started ? "active" : "", Error = !started, Msg = started ? "Ok" : "Calibration already running" });
-        }).SupportChange();
+        });
 
         // The last run's results, not every calibration ever stored: a fan whose
         // chip has since stopped enumerating is not part of "calibration
         // complete", and the panel rendered those stale keys as raw LHM ids.
         // Each live fan's stored calibration ships on its channel in /cooling/fans.
         app.MapGet("/cooling/calibration/results", (CalibrationRunner runner) =>
-            new GetCalibrationsResponse { Calibrations = runner.Results.ToList() }).AllowPanel().SupportView();
+            new GetCalibrationsResponse { Calibrations = runner.Results.ToList() }).AllowPanel();
 
         // Status summary
         app.MapGet("/cooling/status", (IFanControlProvider f, CalibrationRunner runner, Nexus.Service.Persistence.IConfigStore store) =>
@@ -691,7 +691,7 @@ public static class CoolingRoutes
                 ManualFans = channels.Count(c => c.Mode == Nexus.Service.Models.Cooling.FanModes.Manual),
                 ActiveCurveFanCount = channels.Count(c => c.Mode == Nexus.Service.Models.Cooling.FanModes.Curve),
             };
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
     }
 
     private static CoolingPresetDto ToPresetDto(Nexus.Service.Persistence.CoolingPreset p) => new()

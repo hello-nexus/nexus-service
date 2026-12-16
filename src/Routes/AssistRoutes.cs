@@ -59,15 +59,6 @@ public sealed record AssistExtendResponseDto(
     [property: JsonPropertyName("remainingSessionSeconds")] long RemainingSessionSeconds = 0,
     [property: JsonPropertyName("error")] string? Error = null);
 
-public sealed record AssistExportActivityDto(
-    [property: JsonPropertyName("exportId")] string ExportId,
-    [property: JsonPropertyName("kind")] string Kind,
-    [property: JsonPropertyName("status")] string Status,
-    [property: JsonPropertyName("totalBytes")] long TotalBytes,
-    [property: JsonPropertyName("sha256Digest")] string Sha256Digest,
-    [property: JsonPropertyName("startedAtUtcMs")] ulong StartedAtUtcMs,
-    [property: JsonPropertyName("completedAtUtcMs")] ulong? CompletedAtUtcMs);
-
 public sealed record AssistStatusResponse(
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("localSessionId")] string? LocalSessionId,
@@ -84,8 +75,6 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("canExtend")] bool CanExtend,
     [property: JsonPropertyName("extended")] bool Extended,
     [property: JsonPropertyName("extensionPending")] bool ExtensionPending = false,
-    [property: JsonPropertyName("activeExport")] AssistExportActivityDto? ActiveExport = null,
-    [property: JsonPropertyName("completedExports")] List<AssistExportActivityDto>? CompletedExports = null,
     [property: JsonPropertyName("pendingApproval")] AssistPendingApprovalDto? PendingApproval = null,
     [property: JsonPropertyName("viewingPath")] string? ViewingPath = null,
     [property: JsonPropertyName("ping")] AssistPingDto? Ping = null,
@@ -122,8 +111,7 @@ public sealed record AssistReceiptSummaryDto(
     [property: JsonPropertyName("endReason")] string? EndReason,
     [property: JsonPropertyName("repDisplayName")] string? RepDisplayName = null,
     [property: JsonPropertyName("brandName")] string? BrandName = null,
-    [property: JsonPropertyName("consentVersion")] string? ConsentVersion = null,
-    [property: JsonPropertyName("exports")] List<AssistExportActivityDto>? Exports = null);
+    [property: JsonPropertyName("consentVersion")] string? ConsentVersion = null);
 
 public sealed record AssistReceiptListResponse(
     [property: JsonPropertyName("receipts")] List<AssistReceiptSummaryDto> Receipts,
@@ -146,7 +134,6 @@ public sealed record AssistPendingApprovalDto(
 [JsonSerializable(typeof(AssistStartOfferResponse))]
 [JsonSerializable(typeof(AssistActionResponse))]
 [JsonSerializable(typeof(AssistExtendResponseDto))]
-[JsonSerializable(typeof(AssistExportActivityDto))]
 [JsonSerializable(typeof(AssistStatusResponse))]
 [JsonSerializable(typeof(AssistReceiptSummaryDto))]
 [JsonSerializable(typeof(AssistReceiptListResponse))]
@@ -165,7 +152,7 @@ internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 /// Customer-facing Nexus Assist routes for the host-owned ui-support-assist element.
 ///
 /// Security invariants:
-/// - Every route is marked LocalhostOnly and SupportNever (refused on LAN, phone, panel, relay, and support lane).
+/// - Every route is LocalhostOnly (refused on LAN, phone, panel and relay) and under the denylisted /assist prefix, except /assist/support/*.
 /// - Every route requires an OS-verified interactive desktop caller (DesktopCallerAuthority) and rejects opaque origins.
 /// - Every route returns 404 when the service is unprovisioned (empty pinned K_dir keyset).
 /// </summary>
@@ -274,7 +261,7 @@ public static class AssistRoutes
                     OfferTtlSeconds: result.Code.OfferTtlSeconds,
                     OfferRemainingSeconds: snap.OfferRemainingSeconds),
                 AssistRouteJsonContext.Default.AssistStartOfferResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/assist/offers/cancel", async (
             HttpContext ctx,
@@ -289,7 +276,7 @@ public static class AssistRoutes
 
             await coordinator.CancelOfferAsync(ct).ConfigureAwait(false);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/assist/status", (
             HttpContext ctx,
@@ -304,16 +291,6 @@ public static class AssistRoutes
                 return wrongOwner;
 
             var snap = coordinator.GetHostStatusSnapshot();
-            AssistExportActivityDto? activeExportDto = snap.ActiveExport is { } activeExp
-                ? ToExportDto(activeExp)
-                : null;
-            List<AssistExportActivityDto>? completedExportDtos = null;
-            if (snap.CompletedExports is { Count: > 0 } completed)
-            {
-                completedExportDtos = new List<AssistExportActivityDto>(completed.Count);
-                for (var i = 0; i < completed.Count; i++)
-                    completedExportDtos.Add(ToExportDto(completed[i]));
-            }
             var dto = new AssistStatusResponse(
                 State: FormatState(snap.State),
                 LocalSessionId: snap.LocalSessionId,
@@ -330,8 +307,6 @@ public static class AssistRoutes
                 CanExtend: snap.CanExtend,
                 Extended: snap.Extended,
                 ExtensionPending: snap.ExtensionPending,
-                ActiveExport: activeExportDto,
-                CompletedExports: completedExportDtos,
                 PendingApproval: approvals.Current is { } p
                     && (p.Kind == InAppApprovalService.KindExtension
                         ? snap.State == AssistProtocolState.ActiveConnected
@@ -345,7 +320,7 @@ public static class AssistRoutes
                     ? new AssistPingDto(ping.Seq, ping.Target, ping.X, ping.Y)
                     : null);
             return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/assist/session/end", async (
             HttpContext ctx,
@@ -359,7 +334,7 @@ public static class AssistRoutes
 
             await coordinator.EndSessionByCustomerAsync().ConfigureAwait(false);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/assist/session/extend", (
             HttpContext ctx,
@@ -386,7 +361,7 @@ public static class AssistRoutes
                 new AssistExtendResponseDto(Ok: true, Pending: true),
                 AssistRouteJsonContext.Default.AssistExtendResponseDto,
                 statusCode: StatusCodes.Status202Accepted);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/assist/receipts", (
             HttpContext ctx,
@@ -409,7 +384,7 @@ public static class AssistRoutes
                 var r = sessions[i];
                 var first = r.Entries.Count > 0 ? r.Entries[0] : null;
                 var last = r.Entries.Count > 0 ? r.Entries[^1] : null;
-                ExtractReceiptMetadata(r.Entries, activeDir, out var repDisplayName, out var brandName, out var consentVersion, out var exports);
+                ExtractReceiptMetadata(r.Entries, activeDir, out var repDisplayName, out var brandName, out var consentVersion);
                 list.Add(new AssistReceiptSummaryDto(
                     LocalSessionId: r.LocalSessionId,
                     SessionId: r.SessionId,
@@ -421,14 +396,13 @@ public static class AssistRoutes
                     EndReason: r.IsClosed ? last?.RedactedSummary : null,
                     RepDisplayName: repDisplayName,
                     BrandName: brandName,
-                    ConsentVersion: consentVersion,
-                    Exports: exports));
+                    ConsentVersion: consentVersion));
             }
 
             return Results.Json(
                 new AssistReceiptListResponse(list, auditStore.IsChainIntegrityCompromised),
                 AssistRouteJsonContext.Default.AssistReceiptListResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/assist/receipts/{localSessionId}/export", (
             string localSessionId,
@@ -467,7 +441,7 @@ public static class AssistRoutes
                     AssistRouteJsonContext.Default.AssistActionResponse,
                     statusCode: StatusCodes.Status409Conflict);
             }
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/assist/apps/{appId}/status", (
             string appId,
@@ -503,7 +477,7 @@ public static class AssistRoutes
                     BrandId: status.BrandId,
                     BrandName: status.BrandName),
                 AssistRouteJsonContext.Default.AssistAppEligibilityResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/assist/apps/{appId}/approve", (
             string appId,
@@ -571,7 +545,7 @@ public static class AssistRoutes
             }
 
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapDelete("/assist/apps/{appId}/approve", (
             string appId,
@@ -596,7 +570,7 @@ public static class AssistRoutes
 #endif
             _ = provenance.SetSupportAssistApproved(appId, approved: false);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/assist/approval/decide", async (
             HttpContext ctx,
@@ -640,7 +614,7 @@ public static class AssistRoutes
                 new AssistActionResponse(Ok: ok, Error: ok ? null : "Decision was not accepted."),
                 AssistRouteJsonContext.Default.AssistActionResponse,
                 statusCode: ok ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // The rep dashboard reports the page it has open; the customer's Nexus follows it.
         app.MapGet("/assist/support/viewing", (HttpContext ctx, AssistViewingState viewing) =>
@@ -652,7 +626,7 @@ public static class AssistRoutes
                 return Results.BadRequest();
             viewing.Set(path, "rep");
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).SupportView();
+        });
 
         // The rep dashboard polls the shared page and the customer's UI state.
         app.MapGet("/assist/support/sync", (HttpContext ctx, AssistViewingState viewing) =>
@@ -665,7 +639,7 @@ public static class AssistRoutes
             return Results.Json(
                 new AssistSyncResponse(path, seq, origin, uiSeq == sinceUi ? null : ui, uiSeq),
                 AssistRouteJsonContext.Default.AssistSyncResponse);
-        }).SupportView();
+        });
 
         // The customer's Nexus reports the page it has open; the rep's dashboard follows it.
         app.MapPost("/assist/viewing", async (
@@ -685,7 +659,7 @@ public static class AssistRoutes
                 return Results.BadRequest();
             viewing.Set(path, "customer");
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // The customer's Nexus publishes its browser-local UI state so the rep's dashboard matches it.
         app.MapPost("/assist/ui-state", async (
@@ -703,7 +677,7 @@ public static class AssistRoutes
                 return Results.BadRequest();
             viewing.SetUi(ui);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // The rep points at an element; the customer's Nexus pulses the same element.
         app.MapGet("/assist/support/ping", (HttpContext ctx, AssistViewingState viewing) =>
@@ -720,7 +694,7 @@ public static class AssistRoutes
             }
             viewing.Ping(target, x, y);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).SupportView();
+        });
     }
 
     private static bool IsSafeViewingPath(string path)
@@ -787,15 +761,6 @@ public static class AssistRoutes
         return null;
     }
 
-    private static AssistExportActivityDto ToExportDto(AssistExportActivitySnapshot snap) => new(
-        ExportId: snap.ExportId,
-        Kind: snap.Kind,
-        Status: snap.Status,
-        TotalBytes: snap.TotalBytes,
-        Sha256Digest: snap.Sha256Digest,
-        StartedAtUtcMs: snap.StartedAtUtcMs,
-        CompletedAtUtcMs: snap.CompletedAtUtcMs);
-
     private static string FormatState(AssistProtocolState state) => state switch
     {
         AssistProtocolState.Off => "off",
@@ -815,16 +780,13 @@ public static class AssistRoutes
         BrandDirectory? activeDir,
         out string? repDisplayName,
         out string? brandName,
-        out string? consentVersion,
-        out List<AssistExportActivityDto>? exports)
+        out string? consentVersion)
     {
         repDisplayName = null;
         brandName = null;
         consentVersion = null;
-        exports = null;
 
         string? brandId = null;
-        Dictionary<string, int>? exportIndexById = null;
 
         for (int i = 0; i < entries.Count; i++)
         {
@@ -843,46 +805,6 @@ public static class AssistRoutes
                     var sanitized = StrictJsonReader.SanitizeDisplayText(rawName, 64);
                     if (!string.IsNullOrWhiteSpace(sanitized))
                         repDisplayName = sanitized;
-                }
-            }
-            else if (string.Equals(e.EventType, AuditEventTypes.Download, StringComparison.Ordinal))
-            {
-                if (!TryGetSummaryField(e.RedactedSummary, "export_id", out var exportId) || string.IsNullOrEmpty(exportId))
-                    continue;
-                _ = TryGetSummaryField(e.RedactedSummary, "status", out var status);
-                _ = TryGetSummaryField(e.RedactedSummary, "kind", out var kind);
-                _ = TryGetSummaryField(e.RedactedSummary, "sha256", out var sha256);
-                long totalBytes = 0;
-                if (TryGetSummaryField(e.RedactedSummary, "total_bytes", out var bytesStr))
-                    _ = long.TryParse(bytesStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out totalBytes);
-
-                exports ??= new List<AssistExportActivityDto>();
-                exportIndexById ??= new Dictionary<string, int>(StringComparer.Ordinal);
-
-                var normalizedStatus = string.IsNullOrEmpty(status) ? "started" : status;
-                if (exportIndexById.TryGetValue(exportId, out var idx))
-                {
-                    var prev = exports[idx];
-                    exports[idx] = prev with
-                    {
-                        Kind = string.IsNullOrEmpty(kind) ? prev.Kind : kind,
-                        Status = normalizedStatus,
-                        TotalBytes = totalBytes > 0 ? totalBytes : prev.TotalBytes,
-                        Sha256Digest = string.IsNullOrEmpty(sha256) ? prev.Sha256Digest : sha256,
-                        CompletedAtUtcMs = normalizedStatus is "completed" or "aborted" ? e.TimestampUtcMs : prev.CompletedAtUtcMs,
-                    };
-                }
-                else
-                {
-                    exportIndexById[exportId] = exports.Count;
-                    exports.Add(new AssistExportActivityDto(
-                        ExportId: exportId,
-                        Kind: kind ?? string.Empty,
-                        Status: normalizedStatus,
-                        TotalBytes: totalBytes,
-                        Sha256Digest: sha256 ?? string.Empty,
-                        StartedAtUtcMs: e.TimestampUtcMs,
-                        CompletedAtUtcMs: normalizedStatus is "completed" or "aborted" ? e.TimestampUtcMs : null));
                 }
             }
         }

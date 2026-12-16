@@ -12,15 +12,15 @@ public static class AstralRoutes
 {
     public static void MapAstralEndpoints(this WebApplication app)
     {
-        app.MapGet("/astral", (AstralMonitor astral) => Json(astral.GetState())).SupportView();
-        app.MapPost("/astral/settings", (AstralSettingsPatch body, AstralMonitor astral) => Json(astral.Patch(body))).SupportNever();
+        app.MapGet("/astral", (AstralMonitor astral) => Json(astral.GetState()));
+        app.MapPost("/astral/settings", (AstralSettingsPatch body, AstralMonitor astral) => Json(astral.Patch(body)));
         app.MapPost("/astral/calibrate", (AstralCalibrateRequest? body, AstralMonitor astral) =>
         {
             astral.Recalibrate(body?.GpuId);
             return Json(astral.GetState());
-        }).SupportChange();
-        app.MapPost("/astral/shutdown/cancel", (AstralMonitor astral) => Json(astral.Cancel())).SupportNever();
-        app.MapPost("/astral/shutdown/now", (AstralMonitor astral) => Json(astral.ShutdownNow())).SupportNever();
+        });
+        app.MapPost("/astral/shutdown/cancel", (AstralMonitor astral) => Json(astral.Cancel()));
+        app.MapPost("/astral/shutdown/now", (AstralMonitor astral) => Json(astral.ShutdownNow()));
     }
 
     private static IResult Json(AstralStateDto state) => Results.Json(state, AppJsonContext.Default.AstralStateDto);

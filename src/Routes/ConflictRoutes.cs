@@ -32,7 +32,7 @@ public static class ConflictRoutes
             foreach (var c in conflicts)
                 response.Conflicts.Add(c);
             return Results.Ok(response);
-        }).SupportNever();
+        });
 
         // Every app the catalog knows about, running or not - what the
         // settings modal lists so a user can opt an app out of the startup
@@ -51,7 +51,7 @@ public static class ConflictRoutes
                 });
             }
             return Results.Ok(response);
-        }).SupportView();
+        });
 
         // Read-only: what still launches each detected conflict at boot.
         // Separate from GET /conflicts so the watcher's poll stays cheap, and
@@ -72,7 +72,7 @@ public static class ConflictRoutes
                 });
             }
             return Results.Ok(response);
-        }).SupportNever();
+        });
 
         // Disables everything the app's own recipe finds enabled. Only ever
         // reached from an explicit per-app user action; nothing here runs on
@@ -105,7 +105,7 @@ public static class ConflictRoutes
                 Msg = disabled == entries.Count ? "Ok" : $"disabled {disabled} of {entries.Count}",
                 Disabled = disabled,
             });
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Windows' own Dynamic Lighting - the conflicting "app" that ships with
         // the OS, driving the same LampArray devices. An unsupported platform
@@ -116,7 +116,7 @@ public static class ConflictRoutes
         // so the row is absent there rather than never offered.
         app.MapGet("/conflicts/dynamic-lighting", () => Results.Ok(
             WindowsDynamicLighting.IsSupported() ? WindowsDynamicLighting.Read() : new WindowsDynamicLightingState()))
-            .LocalhostOnly().SupportNever();
+            .LocalhostOnly();
 
         // Answers with the state re-read from the registry, so the SPA renders
         // what Windows actually holds rather than what it asked for. Every path
@@ -154,7 +154,7 @@ public static class ConflictRoutes
             // The running list carries this setting as a conflict, so it is rescanned now instead of at the next poll.
             watcher.PillarsChanged();
             return Results.Ok(state);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Adds or removes one app on the conflict whitelist in a single store
         // mutation, so it cannot clobber a concurrent server-side sync the way a
@@ -179,7 +179,7 @@ public static class ConflictRoutes
             // Rescans so the filtered list reflects the change at once, as a pillar change does.
             watcher.PillarsChanged();
             return Results.Ok(new SetConflictWhitelistedResponse());
-        }).SupportNever();
+        });
 
         // Also the "Turn off" action for a setting entry (Windows Dynamic
         // Lighting): ConflictKiller writes it off and answers from the re-read.
@@ -225,7 +225,7 @@ public static class ConflictRoutes
                     : "Killed",
                 Killed = outcome.Killed,
             });
-        }).SupportNever();
+        });
     }
 
     /// <summary>App kills keep working from any authenticated caller; the setting entry writes the console user's registry and needs loopback.</summary>

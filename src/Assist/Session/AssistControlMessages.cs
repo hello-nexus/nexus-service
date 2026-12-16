@@ -1,11 +1,9 @@
 using System;
 using System.Buffers;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using Nexus.Service.Assist.Crypto;
 using Nexus.Service.Assist.Envelope;
-using Nexus.Service.Models.Panel;
 
 namespace Nexus.Service.Assist.Session;
 
@@ -68,33 +66,21 @@ public static class AssistControlMessages
         return buffer.WrittenSpan.ToArray();
     }
 
-    public static byte[] SerializeResumeAck(
-        uint epoch,
-        bool granted,
-        uint grantEpoch,
-        ulong lastChangeSeq,
-        uint remainingSessionSec)
+    public static byte[] SerializeResumeAck(uint epoch, uint remainingSessionSec)
     {
-        var buffer = new ArrayBufferWriter<byte>(160);
+        var buffer = new ArrayBufferWriter<byte>(128);
         using (var w = new Utf8JsonWriter(buffer))
         {
             w.WriteStartObject();
             w.WriteString("t", "resume_ack");
             w.WriteNumber("epoch", epoch);
-            w.WriteBoolean("granted", granted);
-            w.WriteNumber("grant_epoch", grantEpoch);
-            w.WriteNumber("last_change_seq", lastChangeSeq);
             w.WriteNumber("remaining_session_sec", remainingSessionSec);
             w.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();
     }
 
-    public static byte[] SerializeLivenessChallenge(
-        uint epoch,
-        string challengeIdHex,
-        string nonceBase64Url,
-        string? changeChallengeIdHex = null)
+    public static byte[] SerializeLivenessChallenge(uint epoch, string challengeIdHex, string nonceBase64Url)
     {
         var buffer = new ArrayBufferWriter<byte>(192);
         using (var w = new Utf8JsonWriter(buffer))
@@ -104,8 +90,6 @@ public static class AssistControlMessages
             w.WriteNumber("epoch", epoch);
             w.WriteString("challenge_id", challengeIdHex);
             w.WriteString("nonce", nonceBase64Url);
-            if (!string.IsNullOrEmpty(changeChallengeIdHex))
-                w.WriteString("change_challenge_id", changeChallengeIdHex);
             w.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();
@@ -160,103 +144,6 @@ public static class AssistControlMessages
             w.WriteStartObject();
             w.WriteString("t", "lease_update");
             w.WriteString("lease", Base64UrlEncode(leaseEnvelopeBytes));
-            w.WriteEndObject();
-        }
-        return buffer.WrittenSpan.ToArray();
-    }
-
-    /// <summary>
-    /// Serializes a sealed chunked diagnostics export start record (Spec Section 7.1):
-    /// {"t":"export_start","export_id":"&lt;uuid&gt;","kind":"support_bundle"|"diagnostics_report","total_bytes":&lt;u64&gt;,"total_chunks":&lt;u32&gt;,"sha256_digest":"&lt;64-hex&gt;"}.
-    /// </summary>
-    public static byte[] SerializeExportStart(
-        string exportId,
-        string kind,
-        long totalBytes,
-        uint totalChunks,
-        string sha256Digest)
-    {
-        var buffer = new ArrayBufferWriter<byte>(256);
-        using (var w = new Utf8JsonWriter(buffer))
-        {
-            w.WriteStartObject();
-            w.WriteString("t", "export_start");
-            w.WriteString("export_id", exportId);
-            w.WriteString("kind", kind);
-            w.WriteNumber("total_bytes", totalBytes);
-            w.WriteNumber("total_chunks", totalChunks);
-            w.WriteString("sha256_digest", sha256Digest);
-            w.WriteEndObject();
-        }
-        return buffer.WrittenSpan.ToArray();
-    }
-
-    private static readonly JsonWriterOptions ExportJsonWriterOptions = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
-
-    /// <summary>
-    /// Serializes a sealed chunked diagnostics export chunk record (Spec Section 7.1):
-    /// {"t":"export_chunk","export_id":"&lt;uuid&gt;","chunk_seq":&lt;u32&gt;,"chunk_len":&lt;u32&gt;,"data":"&lt;standard-base64&gt;"}.
-    /// Uses UnsafeRelaxedJsonEscaping so standard Base64 '+' characters are emitted verbatim rather than
-    /// expanded to 6-byte \u002B escapes, keeping 184,320 raw bytes strictly within the 262,116-byte frame cap.
-    /// </summary>
-    public static byte[] SerializeExportChunk(
-        string exportId,
-        uint chunkSeq,
-        uint chunkLen,
-        string standardBase64Data)
-    {
-        var buffer = new ArrayBufferWriter<byte>(160 + standardBase64Data.Length);
-        using (var w = new Utf8JsonWriter(buffer, ExportJsonWriterOptions))
-        {
-            w.WriteStartObject();
-            w.WriteString("t", "export_chunk");
-            w.WriteString("export_id", exportId);
-            w.WriteNumber("chunk_seq", chunkSeq);
-            w.WriteNumber("chunk_len", chunkLen);
-            w.WriteString("data", standardBase64Data);
-            w.WriteEndObject();
-        }
-        return buffer.WrittenSpan.ToArray();
-    }
-
-    public static byte[] SerializeRelayHttpResponse(RelayHttpResponse response)
-    {
-        ArgumentNullException.ThrowIfNull(response);
-        var buffer = new ArrayBufferWriter<byte>(128 + (response.Body?.Length ?? 0));
-        using (var w = new Utf8JsonWriter(buffer))
-        {
-            w.WriteStartObject();
-            w.WriteNumber("id", response.Id);
-            w.WriteNumber("status", response.Status);
-            w.WriteString("body", response.Body ?? string.Empty);
-            if (response.ContentType is not null)
-                w.WriteString("contentType", response.ContentType);
-            if (response.Base64)
-                w.WriteBoolean("base64", true);
-            if (response.Gzip)
-                w.WriteBoolean("gzip", true);
-            w.WriteEndObject();
-        }
-        return buffer.WrittenSpan.ToArray();
-    }
-
-    public static byte[] SerializeRelayHttpRequest(RelayHttpRequest request)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var buffer = new ArrayBufferWriter<byte>(128 + (request.Body?.Length ?? 0));
-        using (var w = new Utf8JsonWriter(buffer))
-        {
-            w.WriteStartObject();
-            w.WriteNumber("id", request.Id);
-            w.WriteString("method", request.Method ?? "GET");
-            w.WriteString("path", request.Path ?? string.Empty);
-            if (request.Body is not null)
-                w.WriteString("body", request.Body);
-            if (request.ContentType is not null)
-                w.WriteString("contentType", request.ContentType);
             w.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();
@@ -321,12 +208,6 @@ public static class AssistControlMessages
         string? leaseB64 = null;
         string? challengeId = null;
         string? nonce = null;
-
-        int? reqId = null;
-        string? reqMethod = null;
-        string? reqPath = null;
-        string? reqBody = null;
-        string? reqContentType = null;
 
         while (reader.Read())
         {
@@ -398,107 +279,26 @@ public static class AssistControlMessages
                     }
                     nonce = reader.GetString();
                     break;
-                case "id":
-                    if (!StrictJsonReader.TryReadSafeInt32(ref reader, out var idVal))
-                    {
-                        error = "REST request 'id' must be a safe int32.";
-                        return false;
-                    }
-                    reqId = idVal;
-                    break;
-                case "method":
-                    if (reader.TokenType != JsonTokenType.String)
-                    {
-                        error = "REST request 'method' must be a string.";
-                        return false;
-                    }
-                    reqMethod = reader.GetString();
-                    break;
-                case "path":
-                    if (reader.TokenType != JsonTokenType.String)
-                    {
-                        error = "REST request 'path' must be a string.";
-                        return false;
-                    }
-                    reqPath = reader.GetString();
-                    break;
-                case "body":
-                    if (reader.TokenType == JsonTokenType.String)
-                    {
-                        reqBody = reader.GetString();
-                    }
-                    else if (reader.TokenType != JsonTokenType.Null)
-                    {
-                        error = "REST request 'body' must be a string or null.";
-                        return false;
-                    }
-                    break;
-                case "contentType":
-                    if (reader.TokenType == JsonTokenType.String)
-                    {
-                        reqContentType = reader.GetString();
-                    }
-                    else if (reader.TokenType != JsonTokenType.Null)
-                    {
-                        error = "REST request 'contentType' must be a string or null.";
-                        return false;
-                    }
-                    break;
                 default:
                     reader.Skip();
                     break;
             }
         }
 
-        var hasHttpFields = reqId.HasValue || reqMethod is not null || reqPath is not null || reqBody is not null || reqContentType is not null;
-        var hasControlFields = !string.IsNullOrEmpty(type) || epoch.HasValue || reason is not null || leaseB64 is not null || challengeId is not null || nonce is not null;
-
         if (!string.IsNullOrEmpty(type))
         {
-            if (hasHttpFields)
-            {
-                error = "Sealed REST frame cannot contain both control 't' and HTTP request fields.";
-                return false;
-            }
             message = new SealedRestMessage(
                 ControlType: type,
                 Epoch: epoch,
                 Reason: reason,
                 LeaseBase64Url: leaseB64,
                 ChallengeId: challengeId,
-                NonceBase64Url: nonce,
-                HttpRequest: null);
+                NonceBase64Url: nonce);
             error = null;
             return true;
         }
 
-        if (reqId.HasValue && !string.IsNullOrEmpty(reqMethod) && !string.IsNullOrEmpty(reqPath))
-        {
-            if (hasControlFields)
-            {
-                error = "Sealed REST frame cannot mix control fields with HTTP request fields.";
-                return false;
-            }
-            message = new SealedRestMessage(
-                ControlType: null,
-                Epoch: null,
-                Reason: null,
-                LeaseBase64Url: null,
-                ChallengeId: null,
-                NonceBase64Url: null,
-                HttpRequest: new RelayHttpRequest
-                {
-                    Id = reqId.Value,
-                    Method = reqMethod,
-                    Path = reqPath,
-                    Body = reqBody,
-                    ContentType = reqContentType,
-                });
-            error = null;
-            return true;
-        }
-
-        error = "Sealed REST frame is neither a recognized control message nor a valid HTTP request.";
+        error = "Sealed REST frame is not a control message.";
         return false;
     }
 
@@ -601,8 +401,7 @@ public sealed record SealedRestMessage(
     string? Reason,
     string? LeaseBase64Url,
     string? ChallengeId,
-    string? NonceBase64Url,
-    RelayHttpRequest? HttpRequest);
+    string? NonceBase64Url);
 
 public sealed record RelayTextEvent(
     string EventType,

@@ -50,7 +50,7 @@ public static class PanelDeckRoutes
             var latchKey = $"panel:{body.DeviceId}:{body.WidgetId}:{body.Page}:{string.Join('.', folderPath)}:{body.Slot}";
             await executor.ExecuteAsync(action, $"panel:{body.DeviceId}", body.Slot, latchKey, ct);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     /// <summary>

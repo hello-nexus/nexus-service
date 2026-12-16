@@ -45,7 +45,7 @@ public static partial class DevicesRoutes
                     Modes = modes,
                 },
                 AppJsonContext.Default.HydroShift2LightingResponse);
-        }).SupportView();
+        });
 
         app.MapPut("/devices/lianli-hydroshift2/lighting", (
             HydroShift2LightingRequest body,
@@ -77,7 +77,7 @@ public static partial class DevicesRoutes
             });
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
     }
 
     [GeneratedRegex("^#[0-9a-fA-F]{6}$")]

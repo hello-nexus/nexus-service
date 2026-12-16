@@ -26,7 +26,7 @@ public static class PanelBgRoutes
                 }
 
                 return Results.Ok(new PanelBgListResponse { Items = lib.ListItems(deviceId) });
-            }).AllowPanel().SupportNever();
+            }).AllowPanel();
 
         // --- Stage phase: upload raw, extract server-side preview ---
 
@@ -89,7 +89,7 @@ public static class PanelBgRoutes
                     try { File.Delete(tempPath); }
                     catch { }
                 }
-            }).AllowPanel().DisableAntiforgery().SupportNever();
+            }).AllowPanel().DisableAntiforgery();
 
         app.MapGet("/panel/devices/{deviceId}/background-media/stage/{stageId}/preview",
             (string deviceId, string stageId, HttpContext ctx, PanelBgLibrary lib) =>
@@ -107,7 +107,7 @@ public static class PanelBgRoutes
 
                 ctx.Response.Headers.CacheControl = "no-store";
                 return Results.File(previewPath, MediaKinds.ContentTypeFor(previewPath));
-            }).AllowPanel().AllowQueryToken().SupportNever();
+            }).AllowPanel().AllowQueryToken();
 
         // --- Commit phase: bake from staged raw using crop/dimensions ---
 
@@ -127,7 +127,7 @@ public static class PanelBgRoutes
 
                 ctx.Response.Headers.CacheControl = "no-store";
                 return Results.File(rawPath, MediaKinds.ContentTypeFor(rawPath), enableRangeProcessing: true);
-            }).AllowPanel().AllowQueryToken().SupportNever();
+            }).AllowPanel().AllowQueryToken();
 
         app.MapPost("/panel/devices/{deviceId}/background-media/commit",
             async (string deviceId, HttpContext ctx, PanelBgLibrary lib) =>
@@ -184,7 +184,7 @@ public static class PanelBgRoutes
                 }
 
                 return Results.Ok(new PanelBgImportResponse { Item = result.Item });
-            }).AllowPanel().DisableAntiforgery().SupportNever();
+            }).AllowPanel().DisableAntiforgery();
 
         // A Klipy pick lands in staging like an upload would, so the cropper
         // runs on it and the ordinary /commit finishes the import.
@@ -240,7 +240,7 @@ public static class PanelBgRoutes
                         catch { }
                     }
                 }
-            }).AllowPanel().DisableAntiforgery().SupportNever();
+            }).AllowPanel().DisableAntiforgery();
 
         // --- Cancel stage ---
 
@@ -254,7 +254,7 @@ public static class PanelBgRoutes
 
                 lib.DeleteStage(deviceId, stageId);
                 return Results.Ok(new PanelBgResponse());
-            }).AllowPanel().SupportNever();
+            }).AllowPanel();
 
         // --- Existing endpoints (unchanged) ---
 
@@ -272,7 +272,7 @@ public static class PanelBgRoutes
                 }
 
                 return lib.DeleteItem(deviceId, id) ? Results.Ok(new PanelBgResponse()) : Results.NotFound();
-            }).AllowPanel().SupportNever();
+            }).AllowPanel();
 
         app.MapGet("/panel/devices/{deviceId}/background-media/{id}/thumbnail",
             (string deviceId, string id, PanelBgLibrary lib) =>
@@ -289,7 +289,7 @@ public static class PanelBgRoutes
 
                 var path = lib.GetThumbPath(deviceId, id, lib.GetItem(deviceId, id)?.Alpha ?? false);
                 return File.Exists(path) ? Results.File(path, MediaKinds.ContentTypeFor(path)) : Results.NotFound();
-            }).AllowPanel().AllowQueryToken().SupportNever();
+            }).AllowPanel().AllowQueryToken();
 
         app.MapGet("/panel/devices/{deviceId}/background-media/{id}/file",
             (string deviceId, string id, HttpContext ctx, PanelBgLibrary lib) =>
@@ -320,7 +320,7 @@ public static class PanelBgRoutes
                 // Without ranges the Chromium <video> on the panel has to land a
                 // multi-MB body in one uninterrupted response and cannot resume.
                 return Results.File(mediaPath, MediaKinds.ContentTypeFor(mediaPath), enableRangeProcessing: true);
-            }).AllowPanel().AllowQueryToken().SupportNever();
+            }).AllowPanel().AllowQueryToken();
 
         app.MapPost("/panel/devices/{deviceId}/background-media/library/open",
             async (string deviceId, PanelBgLibrary lib, IServiceProvider sp) =>
@@ -377,6 +377,6 @@ public static class PanelBgRoutes
                     Console.Error.WriteLine($"[panel-bg] open folder failed: {ex.Message}");
                     return Results.Problem(ex.Message);
                 }
-            }).AllowPanel().SupportNever();
+            }).AllowPanel();
     }
 }

@@ -27,7 +27,7 @@ public static class ActivityRoutes
                 return Results.BadRequest(ApiResponse.Fail("invalid date"));
             }
             return Results.Ok(store.GetDay(d));
-        }).SupportNever();
+        });
 
         app.MapGet("/api/screentime/range", (string from, string to, IScreenTimeStore store) =>
         {
@@ -36,7 +36,7 @@ public static class ActivityRoutes
                 return Results.BadRequest(ApiResponse.Fail("invalid date"));
             }
             return Results.Ok(new List<DayTotal>(store.GetRange(f, t)));
-        }).SupportNever();
+        });
 
         app.MapGet("/api/screentime/app/{name}", (string name, string from, string to, IScreenTimeStore store) =>
         {
@@ -45,7 +45,7 @@ public static class ActivityRoutes
                 return Results.BadRequest(ApiResponse.Fail("invalid date"));
             }
             return Results.Ok(store.GetAppHistory(Uri.UnescapeDataString(name), f, t));
-        }).SupportNever();
+        });
 
         app.MapGet("/api/screentime/day/{date}/hour/{hour:int}", (string date, int hour, IScreenTimeStore store) =>
         {
@@ -54,7 +54,7 @@ public static class ActivityRoutes
                 return Results.BadRequest(ApiResponse.Fail("invalid date"));
             }
             return Results.Ok(new List<AppUsage>(store.GetHourUsage(d, hour)));
-        }).SupportNever();
+        });
 
         app.MapDelete("/api/screentime/day/{date}", (string date, IScreenTimeStore store) =>
         {
@@ -63,7 +63,7 @@ public static class ActivityRoutes
                 return Results.BadRequest(ApiResponse.Fail("invalid date"));
             }
             return Results.Ok(new DeleteResponse { Deleted = store.DeleteDay(d) });
-        }).SupportNever();
+        });
 
         app.MapDelete("/api/screentime/range", (string from, string to, IScreenTimeStore store) =>
         {
@@ -72,16 +72,16 @@ public static class ActivityRoutes
                 return Results.BadRequest(ApiResponse.Fail("invalid date"));
             }
             return Results.Ok(new DeleteResponse { Deleted = store.DeleteRange(f, t) });
-        }).SupportNever();
+        });
 
         app.MapDelete("/api/screentime/app/{name}", (string name, IScreenTimeStore store) =>
-            new DeleteResponse { Deleted = store.DeleteApp(Uri.UnescapeDataString(name)) }).SupportNever();
+            new DeleteResponse { Deleted = store.DeleteApp(Uri.UnescapeDataString(name)) });
 
         app.MapDelete("/api/screentime/all", (IScreenTimeStore store) =>
-            new DeleteResponse { Deleted = store.DeleteAll() }).SupportNever();
+            new DeleteResponse { Deleted = store.DeleteAll() });
 
         app.MapGet("/api/screentime/tracking", (IConfigStore config) =>
-            new TrackingStatus { Enabled = config.Load().ScreenTime?.TrackingEnabled ?? true }).SupportNever();
+            new TrackingStatus { Enabled = config.Load().ScreenTime?.TrackingEnabled ?? true });
 
         app.MapPost("/api/screentime/tracking", (SetTrackingBody body, IConfigStore config) =>
         {
@@ -91,15 +91,15 @@ public static class ActivityRoutes
                 s.ScreenTime.TrackingEnabled = body.Enabled;
             });
             return new TrackingStatus { Enabled = body.Enabled };
-        }).SupportNever();
+        });
 
         // Media
-        app.MapGet("/api/media", (IMediaProvider m) => Results.Ok(m.GetSessions())).AllowPanel().SupportNever();
+        app.MapGet("/api/media", (IMediaProvider m) => Results.Ok(m.GetSessions())).AllowPanel();
         app.MapPost("/api/media/{source}/control", (string source, MediaControlBody body, IMediaProvider m) =>
         {
             m.Control(source, body.Action);
             return ApiResponse.Ok();
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         // Absolute seek. Providers no-op when the underlying player does not
         // support it; the SPA gates the control on session.controls.isSeekEnabled.
         app.MapPost("/api/media/{source}/seek", IResult (string source, MediaSeekBody body, IMediaProvider m) =>
@@ -113,12 +113,12 @@ public static class ActivityRoutes
             }
             m.Seek(source, body.PositionMs);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         app.MapGet("/api/media/{source}/album-art", (string source, IMediaProvider m) =>
         {
             var bytes = m.GetAlbumArt(source);
             return bytes.Length == 0 ? Results.BadRequest() : Results.File(bytes, "image/png");
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         // Optional upgrade over /album-art: catalog-resolved high-res cover.
         // 404 on any miss; callers keep the standard thumbnail.
         app.MapGet("/api/media/{source}/album-art-hd", async (string source, IMediaProvider m, IAlbumArtHdResolver hd) =>
@@ -129,7 +129,7 @@ public static class ActivityRoutes
             }
             var bytes = await hd.GetHdAlbumArtAsync(session.Song);
             return bytes.Length == 0 ? Results.NotFound() : Results.File(bytes, "image/jpeg");
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Shortcuts
         app.MapGet("/shortcuts", (string? targetId, IShortcutsProvider s) =>
@@ -142,7 +142,7 @@ public static class ActivityRoutes
                     : Results.Ok(new GetShortcutResponse { Shortcut = sc });
             }
             return Results.Ok(new GetAllShortcutsResponse { Shortcuts = new(s.GetAll()) });
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         app.MapGet("/shortcuts/icon", (string? targetId, HttpContext ctx, IShortcutsProvider s) =>
         {
             if (string.IsNullOrEmpty(targetId))
@@ -169,9 +169,9 @@ public static class ActivityRoutes
             var etag = new EntityTagHeaderValue($"\"{hash}\"");
             ctx.Response.Headers.CacheControl = "private, max-age=3600, must-revalidate";
             return Results.File(bytes, "image/png", entityTag: etag);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
         app.MapPost("/shortcuts/launch", (string? targetId, IShortcutsProvider s) =>
-            s.Launch(targetId ?? "") ? ApiResponse.Ok() : ApiResponse.Fail("Not found")).AllowPanel().SupportNever();
+            s.Launch(targetId ?? "") ? ApiResponse.Ok() : ApiResponse.Fail("Not found")).AllowPanel();
 
     }
 }

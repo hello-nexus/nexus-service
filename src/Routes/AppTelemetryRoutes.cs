@@ -39,7 +39,7 @@ public static class AppTelemetryRoutes
             telemetry.Capture(TelemetryEvents.AppEvent,
                 AppTelemetryValidator.Compose(appId, entry.Manifest.Version, body, appProps));
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/apps-api/page-closed/{appId}",
             (string appId, AppPageClosedRequest body, AppRegistry registry, ITelemetry telemetry) =>
@@ -51,10 +51,10 @@ public static class AppTelemetryRoutes
             telemetry.Capture(TelemetryEvents.AppPageClosed,
                 AppTelemetryValidator.ComposePageClosed(appId, entry.Manifest.Version, body.DurationMs));
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/apps-api/telemetry/recent", (AppEventRecorder recorder) =>
-            Results.Bytes(recorder.RecentJson(), "application/json")).AllowPanel().SupportNever();
+            Results.Bytes(recorder.RecentJson(), "application/json")).AllowPanel();
     }
 
     private static IResult Fail(string msg, int status) =>

@@ -26,7 +26,7 @@ public static class LightingSceneRoutes
     public static void MapLightingSceneEndpoints(this WebApplication app)
     {
         app.MapGet("/lighting/scene", (LightingSceneStore store, IConfigStore config) =>
-            Results.Json(ToResponse(store.LoadEffective(), config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse)).SupportView();
+            Results.Json(ToResponse(store.LoadEffective(), config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse));
 
         app.MapPut("/lighting/scene", (PutLightingSceneBody body, LightingSceneStore store, IConfigStore config) =>
         {
@@ -52,7 +52,7 @@ public static class LightingSceneRoutes
                 store.Save(doc);
             }
             return Results.Json(ToResponse(store.LoadEffective(), config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse);
-        }).SupportChange();
+        });
 
         app.MapPut("/lighting/scene/import", async (HttpContext ctx, LightingSceneStore store, IConfigStore config) =>
         {
@@ -108,7 +108,7 @@ public static class LightingSceneRoutes
                 store.Save(merged);
             }
             return Results.Json(ToResponse(merged, config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/lighting/scene/import", (LightingSceneStore store, IConfigStore config) =>
         {
@@ -121,7 +121,7 @@ public static class LightingSceneRoutes
                 store.Save(doc);
             }
             return Results.Json(ToResponse(doc, config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse);
-        }).SupportNever();
+        });
 
         app.MapGet("/lighting/scene/model", (LightingSceneStore store) =>
         {
@@ -129,7 +129,7 @@ public static class LightingSceneRoutes
             return bytes is null
                 ? Results.NotFound()
                 : Results.Bytes(bytes, "model/gltf-binary");
-        }).SupportView();
+        });
 
         app.MapPut("/lighting/scene/view", (PutSceneViewBody body, IConfigStore config, LightingSceneService scene) =>
         {
@@ -163,7 +163,7 @@ public static class LightingSceneRoutes
             // A commit that changes nothing still ends the drag that drafted it.
             scene.ClearDraft(body.Session, body.Seq);
             return Results.Json(config.Load().Lighting.SceneView, AppJsonContext.Default.SceneView);
-        }).SupportChange();
+        });
     }
 
     private static LightingSceneResponse ToResponse(LightingSceneDoc doc, SceneView? view) => new()

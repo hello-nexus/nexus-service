@@ -14,12 +14,12 @@ public static class LoadProblemRoutes
     {
         app.MapGet("/system/load-problems", () => Results.Json(
             new LoadProblemsResponse { Problems = LoadProblems.Snapshot() },
-            AppJsonContext.Default.LoadProblemsResponse)).SupportNever();
+            AppJsonContext.Default.LoadProblemsResponse));
 
         app.MapDelete("/system/load-problems/{id}", (string id) =>
         {
             LoadProblems.Dismiss(id);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
     }
 }

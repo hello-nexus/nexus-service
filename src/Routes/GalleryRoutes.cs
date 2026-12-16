@@ -25,7 +25,7 @@ public static class GalleryRoutes
     public static void MapGalleryEndpoints(this WebApplication app)
     {
         app.MapGet("/gallery/sources", (GalleryLibrary lib) =>
-            new GallerySourcesResponse { Sources = lib.ListSources() }).SupportNever();
+            new GallerySourcesResponse { Sources = lib.ListSources() });
 
         app.MapPost("/gallery/sources", (AddGallerySourceBody body, HttpContext ctx, GalleryLibrary lib, MultiplexHub hub) =>
         {
@@ -37,7 +37,7 @@ public static class GalleryRoutes
 
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(result);
-        }).SupportNever();
+        });
 
         app.MapDelete("/gallery/sources/{id}", (string id, GalleryLibrary lib, GalleryResizeCache resize, MultiplexHub hub) =>
         {
@@ -53,7 +53,7 @@ public static class GalleryRoutes
             PurgeDerivatives(lib, resize);
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(new GallerySourceMutationResponse());
-        }).SupportNever();
+        });
 
         app.MapGet("/gallery/items", (GalleryLibrary lib) =>
         {
@@ -65,7 +65,7 @@ public static class GalleryRoutes
                 Playlists = lib.ListPlaylists(),
                 Sort = e.Sort,
             };
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Desktop-tier: one setting orders every surface's list, read back on
         // /gallery/items. The broadcast makes open widgets refetch in the new order.
@@ -78,7 +78,7 @@ public static class GalleryRoutes
 
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(new GallerySortMutationResponse { Sort = lib.GetSort() });
-        }).SupportNever();
+        });
 
         // Playlist management is desktop-tier like source management. Reads
         // ride on /gallery/items, so no playlist route needs panel reach.
@@ -92,7 +92,7 @@ public static class GalleryRoutes
 
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(result);
-        }).SupportNever();
+        });
 
         app.MapPut("/gallery/playlists/{id}", (string id, GalleryPlaylistBody body, GalleryLibrary lib, MultiplexHub hub) =>
         {
@@ -111,14 +111,14 @@ public static class GalleryRoutes
 
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(result);
-        }).SupportNever();
+        });
 
         // Asked before a delete so the confirmation can name the widgets that
         // would fall back to the whole library.
         app.MapGet("/gallery/playlists/{id}/usage", (string id, IConfigStore store) =>
             MediaLibrary.IsValidId(id)
                 ? Results.Ok(new GalleryPlaylistUsageResponse { Uses = GalleryPlaylistUsage.Find(store.Load(), id) })
-                : Results.NotFound()).SupportNever();
+                : Results.NotFound());
 
         app.MapDelete("/gallery/playlists/{id}", (string id, GalleryLibrary lib, MultiplexHub hub) =>
         {
@@ -129,7 +129,7 @@ public static class GalleryRoutes
 
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(new GalleryPlaylistMutationResponse());
-        }).SupportNever();
+        });
 
         app.MapGet("/gallery/items/{id}/file",
             async Task<IResult> (string id, GalleryLibrary lib, GalleryResizeCache resize, HttpContext ctx) =>
@@ -195,7 +195,7 @@ public static class GalleryRoutes
             // whole clip in one uninterrupted response and cannot seek or loop
             // without refetching it.
             return Results.File(file, ContentTypeFor(path), lastModified: lastModified, enableRangeProcessing: isVideo);
-        }).AllowPanel().AllowQueryToken().SupportNever();
+        }).AllowPanel().AllowQueryToken();
 
         // Hide a folder item / clear a source's exclusion list. References
         // only - nothing on disk is ever touched.
@@ -209,7 +209,7 @@ public static class GalleryRoutes
             PurgeDerivatives(lib, resize);
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(new GallerySourceMutationResponse());
-        }).SupportNever();
+        });
 
         app.MapPost("/gallery/sources/{id}/restore", (string id, GalleryLibrary lib, MultiplexHub hub) =>
         {
@@ -220,7 +220,7 @@ public static class GalleryRoutes
 
             PanelTopics.BroadcastGallery(hub);
             return Results.Ok(new GallerySourceMutationResponse());
-        }).SupportNever();
+        });
 
         // Native OS file/folder picker on the host PC. Desktop-tier only and
         // deliberately NOT relayed - the dialog opens on the host's screen.
@@ -239,7 +239,7 @@ public static class GalleryRoutes
                 Error = result.Error,
                 Msg = result.Msg,
             };
-        }).SupportNever();
+        });
     }
 
     /// <summary>

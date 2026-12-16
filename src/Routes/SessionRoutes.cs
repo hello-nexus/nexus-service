@@ -58,23 +58,23 @@ internal static class SessionRoutes
     public static void MapSessionEndpoints(this WebApplication app)
     {
         app.MapGet("/session/last-route", () =>
-            Results.Ok(Volatile.Read(ref _lastRoute))).LocalhostOnly().SupportNever();
+            Results.Ok(Volatile.Read(ref _lastRoute))).LocalhostOnly();
 
         app.MapPost("/session/last-route", (LastRouteDto body) =>
         {
             var stored = ToStored(body);
             Volatile.Write(ref _lastRoute, stored);
             return Results.Ok(stored);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/session/recent-apps", () =>
-            Results.Ok(new RecentAppsDto { Keys = Volatile.Read(ref _recentApps) })).LocalhostOnly().SupportNever();
+            Results.Ok(new RecentAppsDto { Keys = Volatile.Read(ref _recentApps) })).LocalhostOnly();
 
         app.MapPost("/session/recent-apps", (RecentAppsDto body) =>
         {
             Volatile.Write(ref _recentApps, SanitizeKeys(body?.Keys));
             return Results.Ok(new RecentAppsDto { Keys = Volatile.Read(ref _recentApps) });
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
     }
 
     /// <summary>The value to store for a posted route; fullscreen means nothing without a page to be fullscreen on.</summary>

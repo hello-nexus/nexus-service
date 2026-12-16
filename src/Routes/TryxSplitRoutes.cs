@@ -128,10 +128,10 @@ public static class TryxSplitRoutes
     public static void MapTryxSplitEndpoints(this WebApplication app)
     {
         app.MapGet("/tryx/split", (TryxPanoramaHub hub)
-            => Results.Json(BuildSnapshot(hub.Split), AppJsonContext.Default.TryxSplitSnapshot)).SupportView();
+            => Results.Json(BuildSnapshot(hub.Split), AppJsonContext.Default.TryxSplitSnapshot));
 
         app.MapPost("/tryx/split/mode", (TryxSplitModeRequest body, TryxPanoramaHub hub)
-            => Ack(hub.SetSplitEnabled(body.Enabled))).SupportChange();
+            => Ack(hub.SetSplitEnabled(body.Enabled)));
 
         app.MapPost("/tryx/split/media", (TryxSplitMediaRequest body, TryxPanoramaHub hub) =>
         {
@@ -143,9 +143,9 @@ public static class TryxSplitRoutes
                 return Ack(false, "not a split clip");
             }
             return Ack(hub.SetSplitMedia(area, name));
-        }).SupportNever();
+        });
 
-        app.MapPost("/tryx/split/swap", (TryxPanoramaHub hub) => Ack(hub.SwapSplitMedia())).SupportChange();
+        app.MapPost("/tryx/split/swap", (TryxPanoramaHub hub) => Ack(hub.SwapSplitMedia()));
 
         app.MapPost("/tryx/split/slideshow", (TryxSplitSlideshowRequest body, TryxPanoramaHub hub) =>
         {
@@ -159,14 +159,14 @@ public static class TryxSplitRoutes
                 Shuffle = s.Shuffle,
                 FinishVideos = s.FinishVideos,
             }));
-        }).SupportChange();
+        });
 
         app.MapPost("/tryx/split/overlay", (TryxSplitOverlayRequest body, TryxPanoramaHub hub) =>
         {
             var area = ParseArea(body.Area);
             if (area == 0) return Ack(false, "area must be left or right");
             return Ack(hub.SetSplitOverlay(area, FromRequest(body)));
-        }).SupportChange();
+        });
 
         // The panel's 1:1 clips, same item shape as /tryx/media (which lists only full-screen clips).
         app.MapGet("/tryx/split/media", (TryxPanoramaHub hub) =>
@@ -191,7 +191,7 @@ public static class TryxSplitRoutes
                 });
             }
             return Results.Json(resp, AppJsonContext.Default.TryxMediaListResponse);
-        }).SupportNever();
+        });
 
         // multipart: file, area ("left"|"right"), optional crop ("x,y,w,h[,rotate,mirror]" normalized 0..1).
         app.MapPost("/tryx/split/media/upload", async (HttpContext ctx, TryxPanoramaHub hub) =>
@@ -228,6 +228,6 @@ public static class TryxSplitRoutes
             {
                 try { File.Delete(tempInput); } catch { /* best effort */ }
             }
-        }).DisableAntiforgery().SupportNever();
+        }).DisableAntiforgery();
     }
 }

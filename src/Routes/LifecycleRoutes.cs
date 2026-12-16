@@ -10,7 +10,7 @@ public static class LifecycleRoutes
 {
     public static void MapLifecycleEndpoints(this WebApplication app)
     {
-        app.MapGet("/start", (IStartupProvider s) => new WillStartResponse { Enabled = s.IsEnabled() }).LocalhostOnly().SupportNever();
+        app.MapGet("/start", (IStartupProvider s) => new WillStartResponse { Enabled = s.IsEnabled() }).LocalhostOnly();
         app.MapPost("/start", (SetWillStartParams body, IStartupProvider s) =>
         {
             // Never accept caller-supplied executable paths or arguments (audit H3):
@@ -18,9 +18,9 @@ public static class LifecycleRoutes
             var ok = s.SetEnabled(body.Enabled, ResolveCurrentExecutablePath(), string.Empty);
             var enabled = s.IsEnabled();
             return new WillStartResponse { Enabled = enabled, Error = !ok || enabled != body.Enabled };
-        }).LocalhostOnly().RequireAdmin().SupportNever();
+        }).LocalhostOnly().RequireAdmin();
 
-        app.MapGet("/pawnio", (PawnIoGate gate) => gate.GetStatus()).SupportNever();
+        app.MapGet("/pawnio", (PawnIoGate gate) => gate.GetStatus());
 
         app.MapPost("/pawnio/fix", async (PawnIoGate gate, IHostApplicationLifetime lifetime,
             Nexus.Service.Devices.Firmware.FirmwareFlasher flasher) =>
@@ -53,7 +53,7 @@ public static class LifecycleRoutes
                 }
             }
             return Results.Json(status, Nexus.Service.Serialization.AppJsonContext.Default.PawnIoStatus);
-        }).LocalhostOnly().RequireAdmin().SupportNever();
+        }).LocalhostOnly().RequireAdmin();
 
         app.MapPost("/pawnio/restart-pc", (PawnIoGate gate, Nexus.Service.Devices.Firmware.FirmwareFlasher flasher) =>
         {
@@ -88,7 +88,7 @@ public static class LifecycleRoutes
                     statusCode: 500);
             }
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse, statusCode: 202);
-        }).LocalhostOnly().RequireAdmin().SupportNever();
+        }).LocalhostOnly().RequireAdmin();
     }
 
     private static string ResolveCurrentExecutablePath()

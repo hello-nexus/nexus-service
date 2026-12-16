@@ -22,7 +22,7 @@ public static class PerfOverlayRoutes
     {
         app.MapGet("/perf-overlay", (IConfigStore store, PerfOverlayFeed feed) =>
             Body(store, feed))
-            .LocalhostOnly().SupportNever();
+            .LocalhostOnly();
 
         app.MapPost("/perf-overlay", (PerfOverlaySettingsPatch? body, IConfigStore store, PerfOverlayFeed feed) =>
         {
@@ -32,7 +32,7 @@ public static class PerfOverlayRoutes
             return ApplyPatch(store, body, feed.SensorIndex.TypeOf)
                 ? Body(store, feed)
                 : Results.BadRequest(Models.ApiResponse.Fail("unknown preset"));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/perf-overlay/presets", (PerfOverlayPresetBody? body, IConfigStore store, PerfOverlayFeed feed) =>
         {
@@ -42,7 +42,7 @@ public static class PerfOverlayRoutes
             return SaveNamed(store, name)
                 ? Body(store, feed)
                 : Results.Json(Models.ApiResponse.Fail($"at most {PerfOverlayRules.MaxSavedPresets} saved presets"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPatch("/perf-overlay/presets/{id}", (string id, PerfOverlayPresetBody? body, IConfigStore store, PerfOverlayFeed feed) =>
         {
@@ -58,11 +58,11 @@ public static class PerfOverlayRoutes
             if (name is null)
                 return Results.BadRequest(Models.ApiResponse.Fail($"name must be 1 to {PerfOverlayRules.MaxPresetNameLength} characters"));
             return RenameNamed(store, id, name) ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found"));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapDelete("/perf-overlay/presets/{id}", (string id, IConfigStore store, PerfOverlayFeed feed) =>
             DeleteNamed(store, id) ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found")))
-            .LocalhostOnly().SupportNever();
+            .LocalhostOnly();
 
         app.MapPost("/perf-overlay/reset", (PerfOverlayResetBody? body, IConfigStore store, PerfOverlayFeed feed) =>
         {
@@ -73,11 +73,11 @@ public static class PerfOverlayRoutes
             return status == StatusCodes.Status409Conflict
                 ? Results.Json(Models.ApiResponse.Fail("a saved preset has no shipped values to reset to"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict)
                 : Body(store, feed);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/perf-overlay/sources", (PerfOverlayFeed feed) =>
             Results.Json(feed.ReadSources(), AppJsonContext.Default.PerfOverlaySourcesResponse))
-            .LocalhostOnly().SupportNever();
+            .LocalhostOnly();
 
         app.MapPost("/perf-overlay/editing", (PerfOverlayEditingBody? body, PerfOverlayEditing editing) =>
         {
@@ -85,7 +85,7 @@ public static class PerfOverlayRoutes
                 return Results.BadRequest(Models.ApiResponse.Fail("editing required"));
             editing.Set(body.Editing, body.Client);
             return Results.Ok(Models.ApiResponse.Ok());
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // One request per overlay tick.
         app.MapGet("/overlay/perf", (HttpContext ctx, PerfOverlayFeed feed, TokenService tokens) =>
@@ -93,14 +93,14 @@ public static class PerfOverlayRoutes
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
             return Results.Json(feed.Read(), AppJsonContext.Default.PerfOverlayFeedResponse);
-        }).SupportNever();
+        });
 
         app.MapGet("/overlay/perf/frames", (HttpContext ctx, long? after, PerfOverlayFeed feed, TokenService tokens) =>
         {
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
             return Results.Json(feed.ReadFrames(after ?? 0), AppJsonContext.Default.PerfOverlayFramesResponse);
-        }).SupportNever();
+        });
     }
 
     /// <summary>The problem with a built-in's new name, or null: a missing name is an error and only an explicit empty one clears it.</summary>

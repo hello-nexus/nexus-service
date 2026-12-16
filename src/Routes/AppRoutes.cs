@@ -77,7 +77,7 @@ public static class AppRoutes
                 response.Apps.Add(BuildListing(entry, oemInfo, autoInstalled));
             }
             return Results.Json(response, AppJsonContext.Default.AppInstalledListingResponse);
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         app.MapGet("/apps-api/installed/{id}", (string id, AppRegistry registry, OemInfo oemInfo, IConfigStore store) =>
         {
@@ -85,7 +85,7 @@ public static class AppRoutes
             if (!registry.TryGet(id, out var entry)) return Results.NotFound();
             if (IsOemHidden(entry, oemInfo)) return Results.NotFound();
             return Results.Json(BuildListing(entry, oemInfo, store.Load().AutoInstalledApps), AppJsonContext.Default.AppInstalledListing);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/apps-api/instance/{instanceId}/settings",
             (string instanceId, WidgetSettingsService settings) =>
@@ -95,7 +95,7 @@ public static class AppRoutes
             // returns an empty doc when the id doesn't resolve to a known
             // placement - the SPA renders that as "no settings".
             return Results.Json(settings.Get(instanceId), AppJsonContext.Default.WidgetSettingsDocument);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // The widget host posts this when an app widget mounts and hourly while it stays mounted; the settings
         // editor does not, so editing a widget is not counted as use. The per-day dedupe lives in the tracker.
@@ -105,30 +105,30 @@ public static class AppRoutes
             if (settings.TryGetApp(instanceId, out var appId, out var appVersion))
                 usage.Note(appId, appVersion);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPatch("/apps-api/instance/{instanceId}/settings",
             (string instanceId, WidgetSettingsPatch body, WidgetSettingsService settings) =>
         {
             var updated = settings.Apply(instanceId, body);
             return Results.Json(updated, AppJsonContext.Default.WidgetSettingsDocument);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/apps-api/installed/{id}/asset/{**path}",
             (string id, string? path, HttpContext ctx, AppRegistry registry) =>
-            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel().AllowQueryToken().SupportNever();
+            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel().AllowQueryToken();
 
         app.MapGet("/apps-api/available", (AppInstaller installer) =>
         {
             return Results.Json(installer.Catalogue(), AppJsonContext.Default.AppCatalogResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/apps-api/install", (AppInstallRequest body, AppInstaller installer, MultiplexHub hub) =>
         {
             var result = installer.Install(body.Id ?? "");
             if (result.Error is null) PanelTopics.BroadcastAppsChanged(hub);
             return Results.Json(result, AppJsonContext.Default.AppInstallResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Catalog passthrough. The dashboard is served under connect-src 'self',
         // so it cannot reach the cloud API itself; these hand back its JSON
@@ -149,7 +149,7 @@ public static class AppRoutes
             return body is null
                 ? Results.Json(ApiResponse.Fail("catalog unavailable"), AppJsonContext.Default.ApiResponse, statusCode: 503)
                 : Results.Content(body, "application/json");
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/apps-api/store/apps/{appId}",
             async (string appId, Nexus.Service.Store.StoreCatalogProxy proxy, Nexus.Service.Store.HardwareAppCatalog hardware, HttpContext http, CancellationToken ct) =>
@@ -168,7 +168,7 @@ public static class AppRoutes
             return body is null
                 ? Results.Json(ApiResponse.Fail("not found"), AppJsonContext.Default.ApiResponse, statusCode: 404)
                 : Results.Content(body, "application/json");
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Media rides through the service because the dashboard's img-src is
         // 'self'; a cross-origin asset host renders as a broken image.
@@ -186,7 +186,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.bytes, media.Value.contentType);
-        }).AllowPanel().AllowQueryToken().SupportNever();
+        }).AllowPanel().AllowQueryToken();
 
 #if DEV_TOOLS
         // Serves store/ files of an installed app for the local listing preview.
@@ -208,7 +208,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.Bytes, media.Value.ContentType);
-        }).AllowPanel().AllowQueryToken().SupportNever();
+        }).AllowPanel().AllowQueryToken();
 #endif
 
         // Install one version from the asset CDN. Distinct path from the
@@ -298,7 +298,7 @@ public static class AppRoutes
             }
             if (result.Ok) PanelTopics.BroadcastAppsChanged(hub);
             return Results.Json(result, AppJsonContext.Default.StoreInstallResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Manage purchases: cloud entitlements joined with what is on disk here.
         app.MapGet("/apps-api/store/library",
@@ -306,7 +306,7 @@ public static class AppRoutes
         {
             var library = await entitlements.LibraryAsync(ct);
             return Results.Json(library, AppJsonContext.Default.StoreLibraryResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/apps-api/uninstall", (AppInstallRequest body, AppInstaller installer, IConfigStore store,
                                             AppRegistry registry, PanelDeviceRegistry panels, MultiplexHub hub) =>
@@ -338,7 +338,7 @@ public static class AppRoutes
                 PanelTopics.BroadcastAppsChanged(hub);
             }
             return Results.Json(result, AppJsonContext.Default.AppInstallResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Host-action dispatch. Widgets POST { widgetId, action, args };
         // the action is validated against the manifest's capabilities.dispatch
@@ -397,14 +397,14 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = ex.Message },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 500);
             }
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/apps-api/proxy",
             async (AppProxyRequest body, AppProxyService proxy, HttpContext ctx) =>
         {
             var result = await proxy.ExecuteAsync(body, ctx.RequestAborted);
             return Results.Json(result, AppJsonContext.Default.AppProxyResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // The host posts this when an installed app's page surface opens.
         app.MapPost("/apps-api/page-opened/{appId}", (string appId, AppRegistry registry, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Telemetry.AppUsageTracker usage) =>
@@ -416,7 +416,7 @@ public static class AppRoutes
             Nexus.Service.Telemetry.AppPageTelemetry.CaptureOpened(telemetry, appId, entry.Manifest.Version);
             usage.Note(appId, entry.Manifest.Version);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Generic per-(app,key) persistent JSON document store. Gated by the
         // manifest's capabilities.appData flag, same shape check as dispatch's
@@ -433,7 +433,7 @@ public static class AppRoutes
                 : appDataStore.Get(profileId, appId, key);
             return Results.Json(new AppDataDocumentDto { ProfileId = profileId, Revision = revision, UpdatedAt = updatedAt, Data = data },
                 AppJsonContext.Default.AppDataDocumentDto);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPut("/apps-api/data/{appId}/{key}",
             (string appId, string key, AppDataPutRequest body, AppRegistry registry, AppDataStore appDataStore,
@@ -494,7 +494,7 @@ public static class AppRoutes
                     return Results.Json(new AppDataPutResultDto { Revision = result.Revision, UpdatedAt = result.UpdatedAt },
                         AppJsonContext.Default.AppDataPutResultDto);
             }
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // (The legacy GET /apps-api/installed/{id}/worker.js route was
         // removed - Tier 2 workers always boot through a per-spawn code
@@ -532,7 +532,7 @@ public static class AppRoutes
                 BaseUrl = "/apps-api/code/" + token,
                 ExpiresInSeconds = (int)AppCodeSessionService.DefaultLifetime.TotalSeconds,
             }, AppJsonContext.Default.AppCodeSessionResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Code-serving endpoint. NOT .AllowPanel() - authenticates via the
         // session token in the URL path itself, which is why module-worker
@@ -544,7 +544,7 @@ public static class AppRoutes
         app.MapGet("/apps-api/code/{sessionId}/{**path}",
             (string sessionId, string? path, HttpContext ctx,
              AppCodeSessionService sessions, AppRegistry registry) =>
-            ServeCodeFile(sessionId, path, ctx, sessions, registry)).AllowPublic().SupportNever();
+            ServeCodeFile(sessionId, path, ctx, sessions, registry)).AllowPublic();
     }
 
     private static IResult ServeCodeFile(

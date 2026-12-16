@@ -15,7 +15,7 @@ public static class HotkeyRoutes
     public static void MapHotkeyEndpoints(this WebApplication app)
     {
         app.MapGet("/hotkeys", (HotkeyService hotkeys) =>
-            Results.Json(hotkeys.BuildResponse(), AppJsonContext.Default.HotkeysResponse)).SupportNever();
+            Results.Json(hotkeys.BuildResponse(), AppJsonContext.Default.HotkeysResponse));
 
         app.MapPut("/hotkeys/{id}", async (string id, HotkeyBinding body, HotkeyService hotkeys) =>
         {
@@ -39,7 +39,7 @@ public static class HotkeyRoutes
                 return Fail(HotkeyErrorCodes.TooMany, "too many hotkeys", 409);
             }
             return Results.Json(hotkeys.BuildResponse(), AppJsonContext.Default.HotkeysResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/hotkeys/{id}", async (string id, HotkeyService hotkeys) =>
         {
@@ -48,19 +48,19 @@ public static class HotkeyRoutes
                 return Fail(HotkeyErrorCodes.NotFound, "hotkey not found", 404);
             }
             return Results.Json(hotkeys.BuildResponse(), AppJsonContext.Default.HotkeysResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/hotkeys/reset-defaults", async (HotkeyService hotkeys) =>
         {
             await hotkeys.ResetDefaultsAsync().ConfigureAwait(false);
             return Results.Json(hotkeys.BuildResponse(), AppJsonContext.Default.HotkeysResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/hotkeys/suspend", async (HotkeySuspendBody body, HotkeyService hotkeys) =>
         {
             await hotkeys.SetSuspendedAsync(body.Suspended).ConfigureAwait(false);
             return Results.Json(hotkeys.BuildResponse(), AppJsonContext.Default.HotkeysResponse);
-        }).SupportNever();
+        });
     }
 
     private static IResult Fail(string code, string message, int status)

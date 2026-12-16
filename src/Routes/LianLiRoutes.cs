@@ -36,7 +36,7 @@ public static partial class DevicesRoutes
                 FansPerPort = FansPerPort(LianLiHubSet.FansOf(s.Devices, hub.DeviceId)),
             };
             return Results.Json(resp, AppJsonContext.Default.LianLiStateResponse);
-        }).SupportView();
+        });
 
         // PUT /devices/lianli/fan-count - set fan count for one port (0..3), sends
         // SetQuantity to hub and persists the count so the lighting provider
@@ -69,7 +69,7 @@ public static partial class DevicesRoutes
             store.Update(s => LianLiHubSet.Editable(s.Devices, hub.DeviceId).Fans.SetFans(body.Port, body.Count));
             lighting.OnHubStateUpdated();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         // GET /devices/lianli/composition - mirror/combine state + per-port active flags.
         app.MapGet("/devices/lianli/composition", (LianLiHubSet hubs, IConfigStore store, [Microsoft.AspNetCore.Mvc.FromQuery(Name = "hub")] string? hubQuery) =>
@@ -98,7 +98,7 @@ public static partial class DevicesRoutes
                 ActivePorts = active,
                 FansPerPort = fans,
             }, AppJsonContext.Default.LianLiCompositionResponse);
-        }).SupportView();
+        });
 
         // PUT /devices/lianli/composition - patch combine-rings (and, for back-
         // compat, per-port on-off mapping to fan count 0 vs max; Lian Li never
@@ -177,7 +177,7 @@ public static partial class DevicesRoutes
             bridge?.RequestTopologyRefresh();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         // GET /devices/lianli/lighting - current settings + the attached family's mode catalog.
         app.MapGet("/devices/lianli/lighting", (LianLiHubSet hubs, IConfigStore store, Nexus.Service.Lighting.Zones.ZoneTopology topology, [Microsoft.AspNetCore.Mvc.FromQuery(Name = "hub")] string? hubQuery) =>
@@ -235,7 +235,7 @@ public static partial class DevicesRoutes
                 Ports = ports,
                 MergeOrder = LianLiProtocol.ValidMergeOrder(ls.MergeOrder),
             }, AppJsonContext.Default.LianLiLightingResponse);
-        }).SupportView();
+        });
 
         // PUT /devices/lianli/lighting - patch mode/speed/direction/brightness/colors.
         app.MapPut("/devices/lianli/lighting", (
@@ -306,7 +306,7 @@ public static partial class DevicesRoutes
             if (body.ArgbSync.HasValue) lighting.OnHubStateUpdated();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
     }
 

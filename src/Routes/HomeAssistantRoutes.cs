@@ -11,19 +11,19 @@ public static partial class DevicesRoutes
     private static void MapHomeAssistantEndpoints(WebApplication app)
     {
         app.MapGet("/home-assistant/config", (HomeAssistantHub hub) =>
-            hub.GetConfigResponse()).SupportNever();
+            hub.GetConfigResponse());
 
         app.MapPost("/home-assistant/config", async (HaConfigBody body, HomeAssistantHub hub, CancellationToken ct) =>
-            await hub.SetConfigAsync(body.Url, body.Token, ct)).SupportNever();
+            await hub.SetConfigAsync(body.Url, body.Token, ct));
 
         app.MapGet("/home-assistant/entities", (HomeAssistantHub hub) =>
-            hub.GetEntitiesResponse()).SupportNever();
+            hub.GetEntitiesResponse());
 
         app.MapGet("/home-assistant/dashboards", async (HomeAssistantHub hub, CancellationToken ct) =>
-            await hub.GetDashboardsAsync(ct)).SupportNever();
+            await hub.GetDashboardsAsync(ct));
 
         app.MapGet("/home-assistant/dashboard", async (string? id, HomeAssistantHub hub, CancellationToken ct) =>
-            await hub.GetDashboardAsync(id ?? "", ct)).SupportNever();
+            await hub.GetDashboardAsync(id ?? "", ct));
 
         // Returns HaEntityDto on success or ApiResponse on failure; both branches
         // use the source-gen TypeInfo overload as required for AOT.
@@ -37,6 +37,6 @@ public static partial class DevicesRoutes
                     AppJsonContext.Default.ApiResponse);
             }
             return Results.Json(result, AppJsonContext.Default.HaEntityDto);
-        }).SupportNever();
+        });
     }
 }

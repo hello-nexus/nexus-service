@@ -23,7 +23,7 @@ public static class UpdateRoutes
             status = Nexus.Service.Dev.DevSimEvents.Current?.ApplyUpdate(status) ?? status;
 #endif
             return Results.Json(status, AppJsonContext.Default.UpdateStatusResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Trigger an immediate check. Always returns 200 (network failures are
         // surfaced in lastCheckError).
@@ -31,7 +31,7 @@ public static class UpdateRoutes
         {
             var status = await svc.CheckNowAsync(ct);
             return Results.Json(status, AppJsonContext.Default.UpdateStatusResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Start a download+verify+install sequence.
         app.MapPost("/update/start", (UpdateStartRequest? body, UpdateService svc) =>
@@ -49,7 +49,7 @@ public static class UpdateRoutes
                 new UpdateStartResponse { Error = true, Started = false, Msg = reason },
                 AppJsonContext.Default.UpdateStartResponse,
                 statusCode: StatusCodes.Status409Conflict);
-        }).LocalhostOnly().RequireAdmin().SupportNever();
+        }).LocalhostOnly().RequireAdmin();
 
         // Preview the latest release on a channel without changing any state.
         app.MapGet("/update/channel-target", async (string? channel, UpdateService svc, CancellationToken ct) =>
@@ -64,7 +64,7 @@ public static class UpdateRoutes
 
             var target = await svc.GetChannelTargetAsync(channel!, ct);
             return Results.Json(target, AppJsonContext.Default.ChannelTargetResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Install the latest release of the other channel, in either version direction.
         app.MapPost("/update/switch-channel", async (SwitchChannelRequest? body, UpdateService svc, CancellationToken ct) =>
@@ -82,11 +82,11 @@ public static class UpdateRoutes
                 new UpdateStartResponse { Error = true, Started = false, Msg = reason },
                 AppJsonContext.Default.UpdateStartResponse,
                 statusCode: StatusCodes.Status409Conflict);
-        }).LocalhostOnly().RequireAdmin().SupportNever();
+        }).LocalhostOnly().RequireAdmin();
 
         // Progress polling during an active install.
         app.MapGet("/update/progress", (UpdateService svc) =>
             Results.Json(svc.Progress, AppJsonContext.Default.UpdateProgressResponse))
-            .LocalhostOnly().SupportNever();
+            .LocalhostOnly();
     }
 }

@@ -15,7 +15,7 @@ public static class DashboardPresetRoutes
     public static void MapDashboardPresetEndpoints(this WebApplication app)
     {
         app.MapGet("/dashboard/presets", (IConfigStore store) =>
-            Results.Json(DashboardPresets.ToResponse(store.Load().Panel), AppJsonContext.Default.DashboardPresetsResponse)).SupportNever();
+            Results.Json(DashboardPresets.ToResponse(store.Load().Panel), AppJsonContext.Default.DashboardPresetsResponse));
 
         app.MapPost("/dashboard/presets/seed", (DashboardPresetSeedBody body, IConfigStore store, MultiplexHub hub) =>
         {
@@ -29,7 +29,7 @@ public static class DashboardPresetRoutes
             if (seeded)
                 PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/dashboard/presets", (PanelPresetNameBody body, IConfigStore store, MultiplexHub hub) =>
         {
@@ -47,7 +47,7 @@ public static class DashboardPresetRoutes
                 return Results.BadRequest(ApiResponse.Fail($"Preset cap of {DashboardPresets.Cap} reached"));
             PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapPut("/dashboard/presets/{presetId}", (string presetId, PanelPresetNameBody body, IConfigStore store, MultiplexHub hub) =>
         {
@@ -65,7 +65,7 @@ public static class DashboardPresetRoutes
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/dashboard/presets/{presetId}", (string presetId, IConfigStore store, MultiplexHub hub) =>
         {
@@ -77,7 +77,7 @@ public static class DashboardPresetRoutes
             });
             PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/dashboard/presets/{presetId}/activate", (string presetId, IConfigStore store, MultiplexHub hub) =>
         {
@@ -92,7 +92,7 @@ public static class DashboardPresetRoutes
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapGet("/dashboard/presets/{presetId}/export", (string presetId, IConfigStore store) =>
         {
@@ -102,7 +102,7 @@ public static class DashboardPresetRoutes
             var bytes = PresetPackage.WriteDashboard(preset);
             var fileName = PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/dashboard/presets/import", async (HttpContext ctx, IConfigStore store, MultiplexHub hub) =>
         {
@@ -126,6 +126,6 @@ public static class DashboardPresetRoutes
 
             PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
     }
 }

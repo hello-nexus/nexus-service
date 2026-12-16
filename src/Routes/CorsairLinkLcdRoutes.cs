@@ -75,12 +75,12 @@ public static partial class DevicesRoutes
             {
                 try { File.Delete(tempPath); } catch { }
             }
-        }).DisableAntiforgery().SupportNever();
+        }).DisableAntiforgery();
 
         app.MapGet("/devices/corsair/lcd/media", (CorsairLinkLcdMediaLibrary library) =>
             Results.Json(
                 new LcdMediaListResponse { Items = library.ListItems().ToArray() },
-                AppJsonContext.Default.LcdMediaListResponse)).SupportNever();
+                AppJsonContext.Default.LcdMediaListResponse));
 
         app.MapDelete("/devices/corsair/lcd/media/{id}", (string id, CorsairLinkLcdMediaLibrary library) =>
         {
@@ -93,7 +93,7 @@ public static partial class DevicesRoutes
             }
             library.DeleteItem(id);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportNever();
+        });
 
         app.MapPut("/devices/corsair/lcd/settings", (
             LcdSettingsRequest body,
@@ -129,7 +129,7 @@ public static partial class DevicesRoutes
             });
 
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         // What the glass shows while Nexus is not running: a library item written into the
         // LCD's flash (MediaId), or the firmware's coolant screen (null).
@@ -183,7 +183,7 @@ public static partial class DevicesRoutes
                 return Results.Json(ApiResponse.Fail("The cooler screen did not accept the change"), AppJsonContext.Default.ApiResponse, statusCode: 502);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         app.MapGet("/devices/corsair/lcd/state", (CorsairLinkLcd lcd, IConfigStore store) =>
         {
@@ -199,7 +199,7 @@ public static partial class DevicesRoutes
                     DeviceMediaId = s.LcdDeviceMediaId,
                 },
                 AppJsonContext.Default.LcdStateResponse);
-        }).SupportView();
+        });
     }
 }
 

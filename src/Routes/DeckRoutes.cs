@@ -27,7 +27,7 @@ public static class DeckRoutes
         {
             var presets = store.Load().StreamDeck.Presets.Select(ToSummary).ToList();
             return Results.Json(new DeckPresetsListResponse { Presets = presets }, AppJsonContext.Default.DeckPresetsListResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/deck/presets/{id}", (string id, IConfigStore store) =>
         {
@@ -37,7 +37,7 @@ public static class DeckRoutes
                 return Results.Json(ApiResponse.Fail("preset not found"), AppJsonContext.Default.ApiResponse, statusCode: 404);
             }
             return Results.Json(new DeckPresetResponse { Preset = ToFull(preset) }, AppJsonContext.Default.DeckPresetResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/deck/presets", (
             CreateDeckPresetRequest body, HttpContext ctx, TokenService tokens, IConfigStore store, MultiplexHub hub,
@@ -142,7 +142,7 @@ public static class DeckRoutes
 
             BroadcastPresetsChanged(hub, store);
             return Results.Json(new DeckPresetResponse { Preset = ToFull(created!) }, AppJsonContext.Default.DeckPresetResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPut("/deck/presets/{id}", (
             string id, UpdateDeckPresetRequest body, HttpContext ctx, TokenService tokens, IConfigStore store, MultiplexHub hub, StreamDeckConnectionWorker worker, ListedAppIds listed) =>
@@ -212,7 +212,7 @@ public static class DeckRoutes
             PanelTopics.BroadcastDeck(hub, new DeckChangedFrame { Kind = "preset", PresetId = id, Summary = ToSummary(updated), Deck = updated.Deck });
             RefreshPhysicalInstancesOnPreset(store, worker, id);
             return Results.Json(new DeckPresetResponse { Preset = ToFull(updated) }, AppJsonContext.Default.DeckPresetResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapDelete("/deck/presets/{id}", (string id, IConfigStore store, MultiplexHub hub, StreamDeckConnectionWorker worker) =>
         {
@@ -269,7 +269,7 @@ public static class DeckRoutes
                 PanelTopics.BroadcastDeck(hub, new DeckChangedFrame { Kind = "active", InstanceId = instanceId, Instance = instance });
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // App Aware bindings, mirroring PUT /devices/lighting-devices/layout-presets/{id}/apps
         // exactly: an app drives exactly one preset host-wide (deck presets and
@@ -350,7 +350,7 @@ public static class DeckRoutes
 
             PanelTopics.BroadcastDeck(hub, new DeckChangedFrame { Kind = "preset", PresetId = id, Summary = ToSummary(updated), Deck = updated.Deck });
             return Results.Json(new DeckPresetAppsResponse { Preset = ToSummary(updated) }, AppJsonContext.Default.DeckPresetAppsResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/deck/presets/{id}/export", (string id, IConfigStore store, DeckImageStore images) =>
         {
@@ -361,7 +361,7 @@ public static class DeckRoutes
             }
             var zipBytes = DeckPresetPackage.Write(preset, images);
             return Results.File(zipBytes, "application/zip", SafeExportFileName(preset.Name) + ".nexus-deck");
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/deck/presets/import", async (
             HttpContext ctx, IConfigStore store, MultiplexHub hub, DeckImageStore images, DeckPresetCatalog catalog, ListedAppIds listed) =>
@@ -473,20 +473,20 @@ public static class DeckRoutes
             }
 
             return Results.Json(new DeckPresetResponse { Preset = ToFull(created!) }, AppJsonContext.Default.DeckPresetResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/deck/templates", (DeckPresetCatalog catalog, Nexus.Service.Activity.IShortcutsProvider shortcuts) =>
         {
             var installed = shortcuts.GetAll();
             var templates = catalog.Templates.Select(t => ResolveTemplate(t, installed)).ToList();
             return Results.Json(new DeckTemplatesListResponse { Templates = templates }, AppJsonContext.Default.DeckTemplatesListResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/deck/instances", (IConfigStore store) =>
         {
             var instances = new System.Collections.Generic.Dictionary<string, DeckInstance>(store.Load().StreamDeck.Instances);
             return Results.Json(new DeckInstancesResponse { Instances = instances }, AppJsonContext.Default.DeckInstancesResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // A widget passes its own grid so a first-time instance gets a preset
         // authored at that size instead of the 2x2 fallback.
@@ -513,7 +513,7 @@ public static class DeckRoutes
                 return Results.Json(new DeckInstanceResponse { Instance = lazyPhysical }, AppJsonContext.Default.DeckInstanceResponse);
             }
             return Results.Json(ApiResponse.Fail("instance not found"), AppJsonContext.Default.ApiResponse, statusCode: 404);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPut("/deck/instances/{id}", (
             string id, UpdateDeckInstanceRequest body, HttpContext ctx, TokenService tokens, IConfigStore store, DeckPresetActivator activator, ListedAppIds listed) =>
@@ -558,7 +558,7 @@ public static class DeckRoutes
 
             var result = activator.Activate(id, body.ActivePresetId, mode);
             return Results.Json(new DeckInstanceResponse { Instance = result }, AppJsonContext.Default.DeckInstanceResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // RecentAppsState is the live ring - settings.json trails it by up to
         // RecentAppsService's persist interval, so every recent-apps route
@@ -572,7 +572,7 @@ public static class DeckRoutes
                 Excluded = state.ExcludedSnapshot(),
                 FocusedProcessKey = state.FocusedProcessKey,
             }, AppJsonContext.Default.RecentAppsResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPut("/deck/recent-apps/excluded", (SetRecentAppsExcludedRequest body, MultiplexHub hub, RecentAppsState state, RecentAppsService recentApps, IConfigStore store, StreamDeckConnectionWorker worker) =>
         {
@@ -584,7 +584,7 @@ public static class DeckRoutes
             BroadcastRecentsChanged(hub, state);
             RefreshPhysicalRecentAppsInstances(store, worker);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapDelete("/deck/recent-apps", (MultiplexHub hub, RecentAppsState state, RecentAppsService recentApps, IConfigStore store, StreamDeckConnectionWorker worker) =>
         {
@@ -593,7 +593,7 @@ public static class DeckRoutes
             BroadcastRecentsChanged(hub, state);
             RefreshPhysicalRecentAppsInstances(store, worker);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/deck/recent-apps/activate", async (
             ActivateRecentAppRequest body, RecentAppsState state, RecentAppsActivator activator) =>
@@ -610,7 +610,7 @@ public static class DeckRoutes
             }
             await activator.ActivateAsync(entry).ConfigureAwait(false);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // The desktop dashboard's own Deck widget has no panel record to dispatch through, so its press of one of
         // these ops runs here, in the same executor a physical key uses. Desktop token only: a panel session
@@ -630,7 +630,7 @@ public static class DeckRoutes
                 _ => StatusCodes.Status400BadRequest,
             };
             return Results.Json(ApiResponse.Fail(result.Error ?? "failed"), AppJsonContext.Default.ApiResponse, statusCode: status);
-        }).SupportNever();
+        });
     }
 
     private static void BroadcastRecentsChanged(MultiplexHub hub, RecentAppsState state)

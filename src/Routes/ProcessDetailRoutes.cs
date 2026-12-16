@@ -44,7 +44,7 @@ public static class ProcessDetailRoutes
 
             var response = await ResolveProcessInfoAsync(name, processes, detail, firstSeen, ctx.RequestAborted);
             return response is null ? Results.NotFound() : Results.Ok(response);
-        }).SupportNever();
+        });
 
         app.MapPost("/monitoring/process-kill", async (ProcessActionBody? body, IProcessActionsProvider actions) =>
         {
@@ -65,7 +65,7 @@ public static class ProcessDetailRoutes
             var (killed, failed) = await actions.KillAsync(name);
             ServiceLog.Info($"[process-actions] kill requested name={ServiceLog.Redactable("process", name)} killed={killed} failed={failed}");
             return Results.Ok(new ProcessKillResponse { Error = false, Msg = "Ok", Killed = killed, Failed = failed });
-        }).SupportNever();
+        });
 
         app.MapPost("/monitoring/process-open-location", async (
             ProcessActionBody? body, ProcessMonitor processes, IProcessActionsProvider actions) =>
@@ -97,7 +97,7 @@ public static class ProcessDetailRoutes
                     AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status502BadGateway);
             }
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
     }
 
     private static IResult NoHelperResponse() =>

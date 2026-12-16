@@ -79,7 +79,7 @@ public static class TlLcdRoutes
                 });
             }
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
-        }).SupportView();
+        });
 
         // Rotation (sent with the screen's next Nexus frame) and the Nexus panel switch.
         app.MapPost("/devices/lianli-tl/screen/settings", (Slv3LcdSettingsRequest body, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
@@ -121,7 +121,7 @@ public static class TlLcdRoutes
                 screenRotation.NotifyScreenRotated(JpegPanelModel.TlLcd.HandlerId, body.Serial);
             }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/devices/lianli-tl/screens/order", (Slv3LcdOrderRequest body, IConfigStore store) =>
         {
@@ -138,7 +138,7 @@ public static class TlLcdRoutes
                 }
             });
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
 
         app.MapPost("/devices/lianli-tl/screen/content", (Slv3LcdContentRequest body, IConfigStore store) =>
         {
@@ -148,7 +148,7 @@ public static class TlLcdRoutes
             }
             store.Update(s => Slv3LcdRoutes.ApplyContent(ScreenOf(s.Devices, body.Serial), body));
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportNever();
+        });
     }
 
     private static LianLiWirelessScreenSettings ScreenOf(DevicesSettings devices, string serial)

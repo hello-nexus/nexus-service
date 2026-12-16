@@ -40,7 +40,7 @@ public static class CloudRoutes
                 Accounts = accounts.ListAccounts(),
                 ActiveAccountId = accounts.ActiveAccountId,
             }, AppJsonContext.Default.CloudAccountsResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/register", async (CloudRegisterBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -50,7 +50,7 @@ public static class CloudRoutes
             }
             var result = await accounts.RegisterAsync(body.Email, body.Password, body.Username, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/resend-verification", async (CloudResendVerificationBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -60,7 +60,7 @@ public static class CloudRoutes
             }
             var result = await accounts.ResendVerificationAsync(body.Email, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/login", async (CloudLoginBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -75,7 +75,7 @@ public static class CloudRoutes
             }
             var account = accountId is null ? null : FindAccount(accounts, accountId);
             return Results.Json(new CloudLoginResponse { Account = account }, AppJsonContext.Default.CloudLoginResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/logout", async (CloudLogoutBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -85,13 +85,13 @@ public static class CloudRoutes
             }
             await accounts.LogoutAsync(body.AccountId, ct).ConfigureAwait(false);
             return Results.Ok(ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/accounts/{accountId}/activate", (string accountId, CloudAccountService accounts) =>
         {
             var result = accounts.Activate(accountId);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/recovery/start", async (CloudRecoveryStartBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -101,7 +101,7 @@ public static class CloudRoutes
             }
             var result = await accounts.StartRecoveryAsync(body.Email, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         // Called by hellonexus.com's /auth/recover page when it is open in a browser on this computer.
         app.MapPost("/cloud/recovery/link", async (CloudRecoveryLinkBody body, CloudAccountService accounts, CancellationToken ct) =>
@@ -112,7 +112,7 @@ public static class CloudRoutes
             }
             var result = await accounts.LinkRecoveryAsync(body.Token, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/recovery/code", async (CloudRecoveryCodeBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -122,7 +122,7 @@ public static class CloudRoutes
             }
             var result = await accounts.SubmitRecoveryCodeAsync(body.Code, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapGet("/cloud/recovery/status", (CloudAccountService accounts) =>
         {
@@ -132,7 +132,7 @@ public static class CloudRoutes
                 Status = status.Status,
                 RecoveryFresh = status.RecoveryFresh,
             }, AppJsonContext.Default.CloudRecoveryStatusResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/password", async (CloudPasswordBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -147,7 +147,7 @@ public static class CloudRoutes
                 return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status202Accepted);
             }
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/username", async (CloudUsernameBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -157,13 +157,13 @@ public static class CloudRoutes
             }
             var result = await accounts.ChangeUsernameAsync(body.Username, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPatch("/cloud/account", async (CloudSetPrivateBody body, CloudAccountService accounts, CancellationToken ct) =>
         {
             var result = await accounts.SetPrivateAsync(body.IsPrivate, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         // DELETE bodies are not implicitly inferred by minimal APIs (unlike
         // POST/PUT/PATCH) - [FromBody] opts in explicitly. An unmarked complex
@@ -173,7 +173,7 @@ public static class CloudRoutes
         {
             var result = await accounts.DeleteAccountAsync(body?.CurrentPassword, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/avatar", async (HttpRequest req, CloudAccountService accounts, CancellationToken ct) =>
         {
@@ -203,23 +203,23 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return Results.Json(new CloudAvatarResponse { Avatar = result.Value }, AppJsonContext.Default.CloudAvatarResponse);
-        }).SupportNever();
+        });
 
         app.MapGet("/cloud/sync/status", (CloudProfileSyncService sync) =>
-            Results.Json(sync.GetStatus(), AppJsonContext.Default.CloudSyncStatusResponse)).SupportNever();
+            Results.Json(sync.GetStatus(), AppJsonContext.Default.CloudSyncStatusResponse));
 
         app.MapPost("/cloud/sync/now", async (CloudSyncNowBody? body, CloudProfileSyncService sync) =>
         {
             var result = await sync.TriggerNowAsync(string.IsNullOrWhiteSpace(body?.ProfileId) ? null : body.ProfileId).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/sync/library-decision", async (CloudLibraryDecisionBody body, CloudProfileSyncService sync, CancellationToken ct) =>
         {
             // The service's decision event refetches connected UIs.
             var result = await sync.ResolveLibraryDecisionAsync(body.Keep, body.AccountId, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/sync/resolve", async (CloudSyncResolveBody body, CloudProfileSyncService sync, CancellationToken ct) =>
         {
@@ -229,7 +229,7 @@ public static class CloudRoutes
             }
             var result = await sync.ResolveConflictAsync(body.ProfileId, body.Choice, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         // The cross-machine library: every machine on the account and what it
         // has backed up. Sync itself never pulls another machine's profile;
@@ -243,13 +243,13 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return Results.Json(result.Value, AppJsonContext.Default.CloudLibraryResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/cloud/profiles/{installId}/{profileId}", async (string installId, string profileId, CloudProfileLibraryService library, CancellationToken ct) =>
         {
             var result = await library.DeleteAsync(installId, profileId, ct).ConfigureAwait(false);
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         app.MapPost("/cloud/profiles/import", async (CloudImportRequest body, CloudProfileLibraryService library, MultiplexHub hub, CancellationToken ct) =>
         {
@@ -281,7 +281,7 @@ public static class CloudRoutes
                 return Results.Ok(new CloudImportResponse { PcSetup = setupOutcome });
             }
             return CloudResult(result);
-        }).SupportNever();
+        });
 
         // Thin forwarder: the dashboard posts the benchmark result JSON as-is
         // (no local DTO) to the cloud leaderboard, authenticated with the
@@ -306,7 +306,7 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return RawPassthrough(result.Value!, result.StatusCode);
-        }).SupportNever();
+        });
 
         // Removes the caller's own leaderboard entry. The body carries the
         // submitting browser's deviceId; upstream also accepts the bearer.
@@ -326,7 +326,7 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return RawPassthrough(result.Value!, result.StatusCode);
-        }).SupportNever();
+        });
 
         // Thin forwarder for the panel games' score submission, same raw
         // passthrough shape as /cloud/benchmarks/submit: no local DTO, bearer
@@ -354,7 +354,7 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return RawPassthrough(result.Value!, result.StatusCode);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Read side of the same two boards. The browser cannot attach the build
         // credential, so these reads go through the service like the writes
@@ -363,31 +363,31 @@ public static class CloudRoutes
         // reason the score POST is.
         app.MapGet("/cloud/benchmarks/leaderboard", async (HttpRequest req, ICloudApiClient api, CancellationToken ct) =>
             await ForwardGetAsync(api, "/benchmarks/leaderboard" + req.QueryString.Value, ct).ConfigureAwait(false))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         app.MapGet("/cloud/benchmarks/versions", async (ICloudApiClient api, CancellationToken ct) =>
             await ForwardGetAsync(api, "/benchmarks/versions", ct).ConfigureAwait(false))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         // Scales the run modal's columns; pinned to this machine's scoring version so a Mac gets portable-scoring ranges.
         app.MapGet("/cloud/benchmarks/ranges", async (Nexus.Service.Benchmarks.IBenchmarkProvider provider, ICloudApiClient api, CancellationToken ct) =>
             await ForwardGetAsync(api, "/benchmarks/ranges?scoringVersion=" + Uri.EscapeDataString(provider.ScoringVersion), ct).ConfigureAwait(false))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         app.MapGet("/cloud/games/scores", async (HttpRequest req, ICloudApiClient api, CancellationToken ct) =>
             await ForwardGetAsync(api, "/games/scores" + req.QueryString.Value, ct).ConfigureAwait(false))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         // Community FPS estimates: the dashboard resolves its rig to a signature
         // then fetches the per-game table. Same browser-cannot-sign reason to
         // proxy as the boards above.
         app.MapGet("/cloud/fps/signature", async (HttpRequest req, ICloudApiClient api, CancellationToken ct) =>
             await ForwardGetAsync(api, "/fps/signature" + req.QueryString.Value, ct).ConfigureAwait(false))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         app.MapGet("/cloud/fps/table/{sigKey}", async (string sigKey, ICloudApiClient api, CancellationToken ct) =>
             await ForwardGetAsync(api, "/fps/table/" + Uri.EscapeDataString(sigKey), ct).ConfigureAwait(false))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         // Thin forwarders for the dashboard's device-management UI: same raw
         // passthrough shape as /cloud/benchmarks/submit, no local DTO, bearer
@@ -400,7 +400,7 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return RawPassthrough(result.Value!, result.StatusCode);
-        }).SupportNever();
+        });
 
         app.MapPut("/cloud/account/devices/{installId}", async (string installId, HttpRequest req, CloudAccountService accounts, ICloudApiClient api, CancellationToken ct) =>
         {
@@ -418,7 +418,7 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return RawPassthrough(result.Value!, result.StatusCode);
-        }).SupportNever();
+        });
 
         app.MapDelete("/cloud/account/devices/{installId}", async (string installId, CloudAccountService accounts, ICloudApiClient api, CancellationToken ct) =>
         {
@@ -429,7 +429,7 @@ public static class CloudRoutes
                 return CloudApiFailure(result.StatusCode, result.ErrorCode, result.ErrorMessage, result.Offline);
             }
             return RawPassthrough(result.Value!, result.StatusCode);
-        }).SupportNever();
+        });
     }
 
     /// <summary>Attaches the active account's bearer when signed in; forwards anonymously otherwise, leaving upstream to reject with its own status.</summary>

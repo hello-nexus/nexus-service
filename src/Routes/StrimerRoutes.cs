@@ -21,7 +21,7 @@ public static partial class DevicesRoutes
             StrimerLightingResponse? response = null;
             store.Read(s => response = BuildStrimerLightingResponse(s));
             return Results.Json(response!, AppJsonContext.Default.StrimerLightingResponse);
-        }).SupportView();
+        });
 
         // PUT /devices/strimer/lighting - patch mode/speed/direction/brightness/colors.
         app.MapPut("/devices/strimer/lighting", (
@@ -73,7 +73,7 @@ public static partial class DevicesRoutes
             if (body.ArgbSync.HasValue) lighting.OnHubStateUpdated();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(mux);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).SupportChange();
+        });
     }
 }
 

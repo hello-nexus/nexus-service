@@ -26,20 +26,20 @@ public static class WebcamRoutes
                 ? Results.Json(status, AppJsonContext.Default.WebcamStatusResponse)
                 : Results.Json(ApiResponse.Fail(error), AppJsonContext.Default.ApiResponse,
                     statusCode: StatusCodes.Status400BadRequest);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/webcam/stop", async (HttpContext ctx, WebcamSessionManager manager) =>
         {
             if (WebcamRelayGuard.Refuse(ctx) is { } refused)
                 return refused;
             return Results.Json(await manager.StopAsync(), AppJsonContext.Default.WebcamStatusResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/webcam/status", (HttpContext ctx, WebcamSessionManager manager) =>
         {
             if (WebcamRelayGuard.Refuse(ctx) is { } refused)
                 return refused;
             return Results.Json(manager.GetStatus(), AppJsonContext.Default.WebcamStatusResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 }

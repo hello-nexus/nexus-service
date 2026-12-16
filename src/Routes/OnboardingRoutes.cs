@@ -42,7 +42,7 @@ internal static partial class OnboardingRoutes
             initial.OnboardingCompleted && initial.LightingOnboardingCompleted);
 
         app.MapGet("/onboarding", (IConfigStore store) =>
-            Results.Ok(Status(store))).LocalhostOnly().SupportNever();
+            Results.Ok(Status(store))).LocalhostOnly();
 
         app.MapPost("/onboarding/complete", (IConfigStore store, Nexus.Service.Telemetry.ITelemetry telemetry) =>
         {
@@ -59,7 +59,7 @@ internal static partial class OnboardingRoutes
                 _ = Nexus.Service.Notifications.NotificationGate.ReleaseAsync(Nexus.Service.Notifications.NotificationGate.ReasonOnboarding);
             }
             return Results.Ok(Status(store));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/onboarding/features-complete", (IConfigStore store, Nexus.Service.Lifecycle.FeatureReconciler reconciler) =>
         {
@@ -70,7 +70,7 @@ internal static partial class OnboardingRoutes
                 s.FeaturesReplayPending = false;
             });
             return Results.Ok(Status(store));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/onboarding/lighting-complete", (IConfigStore store) =>
         {
@@ -79,7 +79,7 @@ internal static partial class OnboardingRoutes
             // display goes out now.
             _ = Nexus.Service.Notifications.NotificationGate.ReleaseAsync(Nexus.Service.Notifications.NotificationGate.ReasonOnboarding);
             return Results.Ok(Status(store));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Log-only, so a support bundle tells a Resolve all from a Skip. Each
         // app it ended, whitelisted or took off startup logs from its own route.
@@ -88,26 +88,26 @@ internal static partial class OnboardingRoutes
             if (!ConflictStepActions.Contains(body?.Action ?? "")) return Results.BadRequest();
             ServiceLog.Info(ConflictStepLine(body!));
             return Results.Ok(Status(store));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapGet("/onboarding/panel-swipe", (IConfigStore store) =>
-            Results.Ok(PanelSwipeStatus(store))).AllowPanel().SupportNever();
+            Results.Ok(PanelSwipeStatus(store))).AllowPanel();
 
         app.MapPost("/onboarding/panel-swipe/complete", (IConfigStore store) =>
         {
             store.Update(s => s.PanelSwipeOnboardingCompleted = true);
             return Results.Ok(PanelSwipeStatus(store));
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Under the panel-swipe prefix so the relay allowlist already admits it.
         app.MapPost("/onboarding/panel-swipe/immersive/complete", (IConfigStore store) =>
         {
             store.Update(s => s.ImmersiveSwipeOnboardingCompleted = true);
             return Results.Ok(PanelSwipeStatus(store));
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/onboarding/banner", (IConfigStore store) =>
-            Results.Ok(new DashboardBannerDto { DismissedKey = store.Load().DashboardBannerDismissed })).LocalhostOnly().SupportNever();
+            Results.Ok(new DashboardBannerDto { DismissedKey = store.Load().DashboardBannerDismissed })).LocalhostOnly();
 
         app.MapPost("/onboarding/banner/dismiss/{key}", (string key, IConfigStore store) =>
         {
@@ -115,7 +115,7 @@ internal static partial class OnboardingRoutes
             if (key.Length == 0 || key.Length > 64) return Results.BadRequest();
             store.Update(s => s.DashboardBannerDismissed = key);
             return Results.Ok(new DashboardBannerDto { DismissedKey = key });
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/onboarding/hints/dismiss", ([Microsoft.AspNetCore.Mvc.FromBody] OnboardingHintDismissBody? body, IConfigStore store) =>
         {
@@ -133,7 +133,7 @@ internal static partial class OnboardingRoutes
                 s.DismissedOnboardingHints = new List<string>(s.DismissedOnboardingHints) { id };
             });
             return full ? Results.Conflict() : Results.Ok(Status(store));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Replays the whole sequence, except the features decision: that flag
         // stays set so fans and lighting keep running through the replay.
@@ -161,7 +161,7 @@ internal static partial class OnboardingRoutes
             // A live kiosk re-reads its swipe-hint flag on this topic.
             PanelTopics.BroadcastPrefs(hub);
             return Results.Ok(Status(store));
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
     }
 
     private const int MaxDismissedHints = 100;

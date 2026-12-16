@@ -17,7 +17,7 @@ public static class ReminderRoutes
             reminders.Read() is { Value: { } store }
                 ? Results.Json(store, AppJsonContext.Default.ReminderStoreResponse)
                 : Error(ReminderErrors.Unavailable))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         app.MapPost("/api/reminders/lists", async (HttpRequest req, ReminderService reminders, CancellationToken ct) =>
         {
@@ -30,7 +30,7 @@ public static class ReminderRoutes
             return r.Value is { } list
                 ? Results.Json(list, AppJsonContext.Default.ReminderListDto, statusCode: StatusCodes.Status201Created)
                 : Error(r.Error!);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPut("/api/reminders/lists/{id}", async (string id, HttpRequest req, ReminderService reminders, CancellationToken ct) =>
         {
@@ -41,11 +41,11 @@ public static class ReminderRoutes
             }
             var r = reminders.PatchList(id, b);
             return r.Value is { } list ? Results.Json(list, AppJsonContext.Default.ReminderListDto) : Error(r.Error!);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapDelete("/api/reminders/lists/{id}", (string id, ReminderService reminders) =>
             reminders.DeleteList(id) is { Error: { } error } ? Error(error) : Results.NoContent())
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         app.MapPost("/api/reminders/items", async (HttpRequest req, ReminderService reminders, CancellationToken ct) =>
         {
@@ -58,7 +58,7 @@ public static class ReminderRoutes
             return r.Value is { } item
                 ? Results.Json(item, AppJsonContext.Default.ReminderDto, statusCode: StatusCodes.Status201Created)
                 : Error(r.Error!);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPut("/api/reminders/items/{id}", async (string id, HttpRequest req, ReminderService reminders, CancellationToken ct) =>
         {
@@ -69,11 +69,11 @@ public static class ReminderRoutes
             }
             var r = reminders.PatchItem(id, b);
             return r.Value is { } item ? Results.Json(item, AppJsonContext.Default.ReminderDto) : Error(r.Error!);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapDelete("/api/reminders/items/{id}", (string id, ReminderService reminders) =>
             reminders.DeleteItem(id) is { Error: { } error } ? Error(error) : Results.NoContent())
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         app.MapPost("/api/reminders/items/clear-completed", async (HttpRequest req, ReminderService reminders, CancellationToken ct) =>
         {
@@ -98,7 +98,7 @@ public static class ReminderRoutes
             return r.Error is { } error
                 ? Error(error)
                 : Results.Json(new ReminderClearResponse { Removed = r.Value }, AppJsonContext.Default.ReminderClearResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/api/reminders/reorder", async (HttpRequest req, ReminderService reminders, CancellationToken ct) =>
         {
@@ -127,7 +127,7 @@ public static class ReminderRoutes
                 return Error(ReminderErrors.Invalid);
             }
             return reminders.Reorder(reorderListId, ids) is { Error: { } error } ? Error(error) : Results.NoContent();
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     /// <summary>GetString throws on an unpaired surrogate escape; that is a bad request, not a 500.</summary>

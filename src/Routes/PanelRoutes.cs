@@ -40,10 +40,10 @@ public static class PanelRoutes
                 PhoneConnected = phoneSubscribers > 0,
                 PhoneSubscribers = phoneSubscribers,
             };
-        }).AllowPanel().SupportView();
+        }).AllowPanel();
 
         app.MapGet("/panel/phone/pair-qr", (PanelPhonePairingService pairing) =>
-            pairing.CreatePairQr()).SupportNever();
+            pairing.CreatePairQr());
 
         app.MapPost("/panel/phone/claim", (HttpContext ctx, PanelPhoneClaimBody body, PanelPhonePairingService pairing) =>
         {
@@ -68,13 +68,13 @@ public static class PanelRoutes
                 return Results.Ok(result);
             }
             return Results.BadRequest(result);
-        }).AllowPublic().SupportNever();
+        }).AllowPublic();
 
         app.MapGet("/panel/phone/service-info", (PanelPhonePairingService pairing) =>
             Results.Json(
                 pairing.GetServiceInfo(),
                 AppJsonContext.Default.PanelPhoneServiceInfoResponse))
-            .AllowPanel().SupportNever();
+            .AllowPanel();
 
         // User-overridable host PC display name. Reads pass through the
         // pairing service's settings-backed resolver, so a write here is
@@ -88,7 +88,7 @@ public static class PanelRoutes
             return Results.Json(
                 new PanelHostNameResponse { MachineName = resolved },
                 AppJsonContext.Default.PanelHostNameResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/panel/phone/sessions", (HttpContext ctx, PanelPhonePairingService pairing, MultiplexHub hub, TokenService tokens) =>
         {
@@ -99,7 +99,7 @@ public static class PanelRoutes
             return Results.Json(
                 pairing.GetSessions(phoneSubscribers),
                 AppJsonContext.Default.PanelPhoneSessionsResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/panel/phone/sessions", async (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -108,7 +108,7 @@ public static class PanelRoutes
 
             var removed = await pairing.RevokeAllSessionsAsync();
             return Results.Ok(ApiResponse.Ok($"revoked {removed} sessions"));
-        }).SupportNever();
+        });
 
         app.MapPost("/panel/phone/sessions/{id}/name", (string id, PanelPhoneSessionNameBody body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -121,7 +121,7 @@ public static class PanelRoutes
             return pairing.RenameSession(id, body.Name)
                 ? Results.Ok(ApiResponse.Ok("renamed"))
                 : Results.NotFound(ApiResponse.Fail("session not found"));
-        }).SupportNever();
+        });
 
         app.MapPost("/panel/phone/sessions/{id}/permissions", (string id, PanelPhoneSessionPermissionsBody body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -131,7 +131,7 @@ public static class PanelRoutes
             return pairing.SetSessionPermissions(id, body.AllowPower, body.AllowScreenCapture)
                 ? Results.Ok(ApiResponse.Ok("updated"))
                 : Results.NotFound(ApiResponse.Fail("session not found"));
-        }).SupportNever();
+        });
 
         app.MapDelete("/panel/phone/sessions/{id}", async (string id, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -141,7 +141,7 @@ public static class PanelRoutes
             return await pairing.RevokeSessionAsync(id)
                 ? Results.Ok(ApiResponse.Ok("revoked"))
                 : Results.NotFound(ApiResponse.Fail("session not found"));
-        }).SupportNever();
+        });
 
         // Pair Remote killswitch. GET is public (the auth middleware whitelists
         // the path) so a locked-out phone can poll for re-enable instead of
@@ -154,7 +154,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RemoteControlStateResponse { Enabled = pairing.GetRemoteControlEnabled() },
                 AppJsonContext.Default.RemoteControlStateResponse);
-        }).AllowPublic().SupportNever();
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/remote-control", async (RemoteControlToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -165,7 +165,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RemoteControlStateResponse { Enabled = pairing.GetRemoteControlEnabled() },
                 AppJsonContext.Default.RemoteControlStateResponse);
-        }).SupportNever();
+        });
 
         // Cloud-relay transport opt-in. GET is public (same rationale as the
         // killswitch GET: a relay client / panel can read the state without a
@@ -178,7 +178,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RelayStateResponse { Enabled = pairing.GetRelayEnabled() },
                 AppJsonContext.Default.RelayStateResponse);
-        }).AllowPublic().SupportNever();
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/relay", (RelayToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -189,7 +189,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RelayStateResponse { Enabled = pairing.GetRelayEnabled() },
                 AppJsonContext.Default.RelayStateResponse);
-        }).SupportNever();
+        });
 
         // Windows Public-network firewall toggle (LocalSubnet-scoped when on,
         // blocked on Public when off; Private and Domain always stay allowed).
@@ -209,7 +209,7 @@ public static class PanelRoutes
                     Applied = true,
                 },
                 AppJsonContext.Default.PublicNetworkStateResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/panel/phone/public-network", (PublicNetworkToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -226,7 +226,7 @@ public static class PanelRoutes
                 result,
                 AppJsonContext.Default.PublicNetworkStateResponse,
                 statusCode: statusCode);
-        }).LocalhostOnly().RequireAdmin().SupportNever();
+        }).LocalhostOnly().RequireAdmin();
 
         // Wi-Fi (mDNS) discoverability preference. Public read; desktop-token write.
         app.MapGet("/panel/phone/pair-broadcast", (PanelPhonePairingService pairing) =>
@@ -235,7 +235,7 @@ public static class PanelRoutes
             return Results.Json(
                 new PairBroadcastStateResponse { Mode = mode, UntilUnixSeconds = until },
                 AppJsonContext.Default.PairBroadcastStateResponse);
-        }).AllowPublic(requireLoopbackOrHttps: true).SupportNever();
+        }).AllowPublic(requireLoopbackOrHttps: true);
 
         app.MapPost("/panel/phone/pair-broadcast", (PairBroadcastSetRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -247,7 +247,7 @@ public static class PanelRoutes
             return Results.Json(
                 new PairBroadcastStateResponse { Mode = mode, UntilUnixSeconds = until },
                 AppJsonContext.Default.PairBroadcastStateResponse);
-        }).SupportNever();
+        });
 
         // Explicit pairing arm/disarm endpoints for the desktop UI. Opening QR
         // or manual code pairing already arms Wi-Fi pairing automatically; these
@@ -259,7 +259,7 @@ public static class PanelRoutes
 
             var state = pairing.ArmWifiPairing(body?.TtlSeconds);
             return Results.Json(state, AppJsonContext.Default.PanelPhonePairArmResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/panel/phone/pair-arm", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -268,7 +268,7 @@ public static class PanelRoutes
 
             pairing.DisarmWifiPairing();
             return Results.Json(new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
-        }).SupportNever();
+        });
 
         // iOS/Android Wi-Fi discovery → tap → initiate. Requires pairing to be
         // actively armed on the PC so LAN hosts cannot raise unsolicited prompts.
@@ -284,7 +284,7 @@ public static class PanelRoutes
                 _ => 400,
             };
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: statusCode);
-        }).AllowPublic().SupportNever();
+        }).AllowPublic();
 
         // Manual pair-code flow. /start + /host-decision require the desktop
         // token (only a user at the PC can mint / approve a code). /submit
@@ -295,7 +295,7 @@ public static class PanelRoutes
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
             return Results.Json(pairing.StartPairCode(), AppJsonContext.Default.PanelPhonePairCodeStartResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/panel/phone/pair-code/submit", (HttpContext ctx, PanelPhonePairCodeSubmitBody body, PanelPhonePairingService pairing) =>
         {
@@ -303,7 +303,7 @@ public static class PanelRoutes
             return result.Accepted
                 ? Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse)
                 : Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: result.Error == "rate-limited" ? 429 : 400);
-        }).AllowPublic().SupportNever();
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/pair-code/confirm", (HttpContext ctx, PanelPhonePairCodeConfirmBody body, PanelPhonePairingService pairing) =>
         {
@@ -323,7 +323,7 @@ public static class PanelRoutes
                     });
             }
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeConfirmResponse);
-        }).AllowPublic().SupportNever();
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/pair-code/host-decision", (HttpContext ctx, PanelPhonePairCodeHostDecisionBody body, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -331,7 +331,7 @@ public static class PanelRoutes
                 return Results.Unauthorized();
             var result = pairing.HostDecisionPairCode(body?.RequestId ?? "", body?.Approved ?? false);
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeHostDecisionResponse);
-        }).SupportNever();
+        });
 
         // The console user's current wallpaper, cropped to the requesting
         // panel monitor's resolution when the shell has that crop cached.
@@ -355,7 +355,7 @@ public static class PanelRoutes
             }
             ctx.Response.Headers.CacheControl = "no-cache";
             return Results.File(stream, WallpaperContentTypeFor(path), lastModified: File.GetLastWriteTimeUtc(path));
-        }).AllowPanel().AllowQueryToken().SupportNever();
+        }).AllowPanel().AllowQueryToken();
 
         app.MapGet("/panel/devices", (
             PanelDeviceRegistry registry,
@@ -394,7 +394,7 @@ public static class PanelRoutes
             return Results.Json(
                 new PanelDeviceListResponse { Devices = devices },
                 AppJsonContext.Default.PanelDeviceListResponse);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/panel/devices", (PanelDeviceCreateBody? body, HttpContext ctx, IServiceProvider sp, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
@@ -402,7 +402,7 @@ public static class PanelRoutes
             Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordServed(ctx, sp);
             BroadcastDeviceChanged(hub, record.Id);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/panel/devices/{id}", (string id, HttpContext ctx, PanelDeviceRegistry registry, IServiceProvider sp, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams) =>
         {
@@ -431,7 +431,7 @@ public static class PanelRoutes
             if (streams.SecondaryMonitorStates().TryGetValue(id, out var monitorState))
                 ApplyMonitorState(record, monitorState, streams);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Live slider step: puts the level on the backlight with no record write or broadcast, so a
         // drag stays cheap. The record POST commits the final value; a drag nobody finishes is
@@ -445,7 +445,7 @@ public static class PanelRoutes
                 return Results.Json(ApiResponse.Fail("backlight_not_supported"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             streams.PreviewBrightness(id, body.LcdBrightness.Value);
             return Results.Ok(ApiResponse.Ok("previewed"));
-        }).AllowPanel().SupportChange();
+        }).AllowPanel();
 
         app.MapPost("/panel/devices/{id}", (string id, PanelDevicePatch body, HttpContext ctx, PanelDeviceRegistry registry, MultiplexHub hub, TokenService tokens, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams, Nexus.Service.Deck.ListedAppIds listed, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
@@ -527,7 +527,7 @@ public static class PanelRoutes
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, slotBefore, updated.Layout);
             }
             return Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         // Named personalization snapshots per panel. Dashboard-only, like the
         // lighting preset routes; PanelPresetSwitcher loads them on app focus.
@@ -537,7 +537,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/panel/devices/{id}/presets", (string id, PanelPresetNameBody body, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
@@ -552,7 +552,7 @@ public static class PanelRoutes
             if (body.Fresh)
                 BroadcastDeviceChanged(hub, id);
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapPut("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelPresetNameBody body, PanelDeviceRegistry registry) =>
         {
@@ -563,7 +563,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapDelete("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelDeviceRegistry registry) =>
         {
@@ -571,7 +571,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapPost("/panel/devices/{id}/presets/{presetId}/activate", (string id, string presetId, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
@@ -580,7 +580,7 @@ public static class PanelRoutes
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             BroadcastDeviceChanged(hub, id);
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportNever();
+        });
 
         app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary) =>
         {
@@ -590,7 +590,7 @@ public static class PanelRoutes
             var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(preset, id, surface, bgLibrary);
             var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub) =>
         {
@@ -620,7 +620,7 @@ public static class PanelRoutes
 
             BroadcastDeviceChanged(hub, id);
             return Results.Json(result, AppJsonContext.Default.PanelPresetsResponse);
-        }).LocalhostOnly().SupportNever();
+        }).LocalhostOnly();
 
         // Mirrors PUT /devices/lighting-devices/layout-presets/{id}/apps, scoped
         // to one panel: the same app may also drive a lighting preset, a deck
@@ -676,7 +676,7 @@ public static class PanelRoutes
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
-        }).SupportNever();
+        });
 
         // Personalization reset: the record's layout/theme/background/widget
         // fields return to their just-allocated state (defaults reseed on the
@@ -693,7 +693,7 @@ public static class PanelRoutes
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             BroadcastDeviceChanged(hub, id);
             return Results.Json(reset, AppJsonContext.Default.PanelDeviceRecord);
-        }).SupportNever();
+        });
 
         // Hardware-settings reset: everything the device's Settings tab
         // drives returns to defaults and is APPLIED to the hardware - Y70
@@ -747,7 +747,7 @@ public static class PanelRoutes
             }
             BroadcastDeviceChanged(hub, id);
             return Results.Accepted(value: ApiResponse.Ok());
-        }).SupportNever();
+        });
 
         app.MapPost("/panel/devices/{id}/reset-hardware", async (string id, HttpContext ctx, PanelDeviceRegistry registry, IConfigStore store, IServiceProvider sp, MultiplexHub hub, TokenService tokens, CancellationToken ct) =>
         {
@@ -842,7 +842,7 @@ public static class PanelRoutes
             return updated is null
                 ? Results.NotFound(ApiResponse.Fail("device not found"))
                 : Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
-        }).SupportNever();
+        });
 
         app.MapDelete("/panel/devices/{id}", (string id, HttpContext ctx, PanelDeviceRemover remover, TokenService tokens, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams) =>
         {
@@ -852,7 +852,7 @@ public static class PanelRoutes
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             streams.ClearBrightnessPreview(id);
             return Results.Ok(ApiResponse.Ok("removed"));
-        }).SupportNever();
+        });
     }
 
     private static void ApplyMonitorState(PanelDeviceRecord device, string state, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams)

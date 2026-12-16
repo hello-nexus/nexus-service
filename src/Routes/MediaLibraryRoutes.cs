@@ -16,7 +16,7 @@ public static class MediaLibraryRoutes
     public static void MapMediaLibraryEndpoints(this WebApplication app)
     {
         app.MapGet("/media/library", (MediaLibrary lib) =>
-            new MediaLibraryResponse { Items = lib.ListItems() }).AllowPanel().SupportNever();
+            new MediaLibraryResponse { Items = lib.ListItems() }).AllowPanel();
 
         app.MapPost("/media/import", async (HttpContext ctx, MediaLibrary lib, MultiplexHub hub) =>
         {
@@ -60,7 +60,7 @@ public static class MediaLibraryRoutes
                 { File.Delete(tempPath); }
                 catch { }
             }
-        }).DisableAntiforgery().SupportNever();
+        }).DisableAntiforgery();
 
         app.MapPost("/media/stage", async (HttpContext ctx, MediaLibrary lib) =>
         {
@@ -109,7 +109,7 @@ public static class MediaLibraryRoutes
                 try { File.Delete(tempPath); }
                 catch { }
             }
-        }).AllowPanel().DisableAntiforgery().SupportNever();
+        }).AllowPanel().DisableAntiforgery();
 
         app.MapGet("/media/stage/{stageId}/preview", (string stageId, MediaLibrary lib) =>
         {
@@ -125,7 +125,7 @@ public static class MediaLibraryRoutes
             }
 
             return Results.File(previewPath, "image/jpeg");
-        }).AllowPanel().AllowQueryToken().SupportNever();
+        }).AllowPanel().AllowQueryToken();
 
         // The staged source itself, so the cropper can play it; range requests let a <video> seek.
         app.MapGet("/media/stage/{stageId}/raw", (string stageId, HttpContext ctx, MediaLibrary lib) =>
@@ -143,7 +143,7 @@ public static class MediaLibraryRoutes
 
             ctx.Response.Headers.CacheControl = "no-store";
             return Results.File(rawPath, MediaKinds.ContentTypeFor(rawPath), enableRangeProcessing: true);
-        }).AllowPanel().AllowQueryToken().SupportNever();
+        }).AllowPanel().AllowQueryToken();
 
         app.MapPost("/media/commit", async (HttpContext ctx, MediaLibrary lib, MultiplexHub hub) =>
         {
@@ -184,7 +184,7 @@ public static class MediaLibraryRoutes
 
             PanelTopics.BroadcastMediaLibrary(hub);
             return Results.Ok(new MediaImportResponse { Item = result.Item });
-        }).AllowPanel().DisableAntiforgery().SupportNever();
+        }).AllowPanel().DisableAntiforgery();
 
         // A Klipy pick lands in staging like an upload, so the cropper runs on
         // it and the ordinary /media/commit finishes the import.
@@ -229,7 +229,7 @@ public static class MediaLibraryRoutes
                     catch { }
                 }
             }
-        }).AllowPanel().DisableAntiforgery().SupportNever();
+        }).AllowPanel().DisableAntiforgery();
 
         app.MapDelete("/media/stage/{stageId}", (string stageId, MediaLibrary lib) =>
         {
@@ -240,7 +240,7 @@ public static class MediaLibraryRoutes
 
             lib.DeleteStage(stageId);
             return Results.Ok(new MediaPlayResponse());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapDelete("/media/{id}", (string id, MediaLibrary lib, MultiplexHub hub, Nexus.Service.Persistence.IConfigStore store) =>
         {
@@ -282,7 +282,7 @@ public static class MediaLibraryRoutes
             return deleted
                 ? Results.Ok(new MediaPlayResponse())
                 : Results.NotFound();
-        }).SupportNever();
+        });
 
         app.MapPost("/media/library/open", async (MediaLibrary lib, IServiceProvider sp) =>
         {
@@ -334,7 +334,7 @@ public static class MediaLibraryRoutes
                 Console.Error.WriteLine($"[media-library] open folder failed: {ex.Message}");
                 return Results.Problem(ex.Message);
             }
-        }).SupportNever();
+        });
 
         app.MapGet("/media/{id}/thumbnail", (string id, MediaLibrary lib) =>
         {
@@ -348,7 +348,7 @@ public static class MediaLibraryRoutes
             }
 
             return Results.File(thumbPath, "image/jpeg");
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/media/{id}/play", (string id, [Microsoft.AspNetCore.Mvc.FromBody] Nexus.Service.Models.Media.MediaPlayBody? body, ILightingProvider lighting, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -370,7 +370,7 @@ public static class MediaLibraryRoutes
             return ok
                 ? Results.Ok(new MediaPlayResponse())
                 : Results.NotFound();
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapPost("/media/idle", (ILightingProvider lighting, MultiplexHub hub, FeatureGates gates) =>
         {
@@ -381,7 +381,7 @@ public static class MediaLibraryRoutes
             lighting.StartMediaIdle();
             PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
 
         app.MapGet("/media/current", (Nexus.Service.Persistence.IConfigStore store, MediaLibrary lib) =>
         {
@@ -391,6 +391,6 @@ public static class MediaLibraryRoutes
                 MediaId = lastId,
                 Item = string.IsNullOrEmpty(lastId) ? null : lib.GetItem(lastId),
             };
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 }

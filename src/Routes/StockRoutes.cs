@@ -27,7 +27,7 @@ public static partial class StockRoutes
             var effectiveRange = ResolveRange(range);
             var effectiveSymbols = ResolveSymbols(symbols);
             return await provider.GetQuotesAsync(effectiveSymbols, effectiveRange);
-        }).AllowPanel().SupportNever();
+        }).AllowPanel();
     }
 
     internal static string ResolveRange(string? range) =>

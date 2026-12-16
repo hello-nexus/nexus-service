@@ -114,15 +114,11 @@ internal static class PathAuthMiddleware
 
                 var supportState = ctx.RequestServices.GetService<ISupportSessionState>()
                     ?? InactiveSupportSessionState.Instance;
-                var authResult = SupportAuthPolicy.EvaluateWithDetails(ctx, supportPrincipal, supportState);
+                var authResult = SupportAuthPolicy.Evaluate(ctx, supportPrincipal, supportState);
                 if (authResult.Decision != SupportAuthDecision.Allow)
                 {
                     var (status, code, message) = authResult.Decision switch
                     {
-                        SupportAuthDecision.DenyDownloadCapExceeded =>
-                            (StatusCodes.Status429TooManyRequests, "DownloadCapExceeded", "Diagnostics download limit reached for this support session."),
-                        SupportAuthDecision.DenyWriteGrantRequired =>
-                            (StatusCodes.Status403Forbidden, "WriteGrantRequired", "Customer write approval is required for this action."),
                         SupportAuthDecision.DenySessionInactive =>
                             (StatusCodes.Status403Forbidden, "SupportSessionInactive", "No active support session."),
                         _ =>
@@ -132,7 +128,6 @@ internal static class PathAuthMiddleware
                     return;
                 }
 
-                ctx.Items[SupportSessionContext.GrantEpochItem] = authResult.GrantEpoch;
                 if (authResult.RequestCancellationToken.CanBeCanceled)
                 {
                     var originalAborted = ctx.RequestAborted;
