@@ -107,6 +107,8 @@ public sealed class DevSimEvents : IDisposable
         Interlocked.CompareExchange(ref _current, null, this);
     }
 
+    internal static void RestoreCurrentForTest(DevSimEvents? previous) => Volatile.Write(ref _current, previous);
+
     public static bool IsKnown(string id) => Ids.Contains(id);
 
     public IReadOnlyList<(string Id, long StartedAtUtcMs)> Active()

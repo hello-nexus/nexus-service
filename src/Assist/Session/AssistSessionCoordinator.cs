@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Channels;
@@ -419,6 +420,30 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     }
 
     /// <summary>
+    /// Fixed format for consentVersion: YYYY-MM-DD-vN (e.g. "2026-12-15-v1"), max 32 ASCII chars,
+    /// with a real calendar date validated via DateOnly.TryParseExact.
+    /// </summary>
+    internal static bool IsValidConsentVersion(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length < 13 || value.Length > 32)
+            return false;
+
+        if (value[10] != '-' || value[11] != 'v')
+            return false;
+        if (value[12] < '1' || value[12] > '9')
+            return false;
+        for (int i = 13; i < value.Length; i++)
+            if (value[i] < '0' || value[i] > '9') return false;
+
+        return DateOnly.TryParseExact(
+            value.AsSpan(0, 10),
+            "yyyy-MM-dd",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out _);
+    }
+
+    /// <summary>
     /// Creates a new support offer at nexus-api, verifies the host ticket and relay URL against
     /// the K_dir brand directory, parks the host socket on rid_rest, and publishes code display data
     /// (Spec Sections 2.1, 2.2, 6.1, 6.3).
@@ -432,6 +457,14 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(appId))
             return StartOfferResult.Fail("appId is required.");
+        string? normalizedConsentVersion = null;
+        if (consentVersion is not null)
+        {
+            var trimmed = consentVersion.Trim();
+            if (!IsValidConsentVersion(trimmed))
+                return StartOfferResult.Fail("Invalid consentVersion format.");
+            normalizedConsentVersion = trimmed;
+        }
 
         CancellationTokenSource startCts;
         lock (_gate)
@@ -617,9 +650,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     return StartOfferResult.Fail(finalAppErr ?? "Calling app is no longer eligible for Remote Assist.");
                 }
 
-                var offerSummary = string.IsNullOrWhiteSpace(consentVersion)
+                var offerSummary = normalizedConsentVersion is null
                     ? $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4}"
-                    : $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4};consent={consentVersion.Trim()}";
+                    : $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4};consent={normalizedConsentVersion}";
                 _auditStore.StartSession(
                     localSessionId,
                     new AuditEntryInput(
@@ -978,7 +1011,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 Mode: isActive ? "view_only" : "none",
                 CanExtend: canExtend,
                 Extended: _extensionState == ExtensionState.Confirmed,
-                ExtensionPending: _pendingExtensionApprovalId is not null || _pendingExtensionInFlight,
+                ExtensionPending: (!string.IsNullOrEmpty(_pendingExtensionApprovalId) && nowMono < _extensionPromptDeadlineMono) || _pendingExtensionInFlight,
                 ActiveExport: isActive ? _activeExport : null,
                 CompletedExports: isActive && _completedExports.Count > 0 ? _completedExports.ToArray() : null);
         }
@@ -1101,12 +1134,19 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 return ExtendSessionResult.Fail("Extension approval prompt expired.");
             if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
                 return ExtendSessionResult.Fail("Session or lease has already expired.");
+
+            if (!allowed)
+                return ExtendSessionResult.Fail("Customer declined session extension.");
+
+            if (_pendingExtensionInFlight)
+                return ExtendSessionResult.Fail("A session extension request is already in flight.");
+
+            // Hold _pendingExtensionInFlight across the hand-off into ExtendSessionByCustomerCoreAsync
+            // so GET /assist/status never observes a false extensionPending gap between approval and commit.
+            _pendingExtensionInFlight = true;
         }
 
-        if (!allowed)
-            return ExtendSessionResult.Fail("Customer declined session extension.");
-
-        return await ExtendSessionByCustomerAsync(ct).ConfigureAwait(false);
+        return await ExtendSessionByCustomerCoreAsync(alreadyMarkedInFlight: true, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1114,229 +1154,244 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     /// Stages PENDING_COMMIT without extending local deadlines until confirmed by /extend 200 OK
     /// or a reordered K_api-signed lease renewal carrying new_max_session_exp.
     /// </summary>
-    public async Task<ExtendSessionResult> ExtendSessionByCustomerAsync(CancellationToken ct = default)
+    public Task<ExtendSessionResult> ExtendSessionByCustomerAsync(CancellationToken ct = default)
+        => ExtendSessionByCustomerCoreAsync(alreadyMarkedInFlight: false, ct);
+
+    private async Task<ExtendSessionResult> ExtendSessionByCustomerCoreAsync(bool alreadyMarkedInFlight, CancellationToken ct)
     {
-        string sessionId;
+        string? sessionId = null;
         string localSessionId;
         string brandId;
         long oldMaxExp;
         long newMaxExp;
         long pendingLocalMaxMono;
-        string extNonce;
+        string? extNonce = null;
         long iatUnix;
         byte[]? transcriptHash;
-
-        lock (_gate)
-        {
-            if (_state != AssistProtocolState.ActiveConnected)
-                return ExtendSessionResult.Fail($"Session cannot be extended in state {_state}.");
-            if (_extensionState == ExtensionState.Confirmed)
-                return ExtendSessionResult.Fail("Session has already been extended.");
-            if (_brand is null || _activeLease is null || _clockAnchor is null || _sessionId is null || _localSessionId is null)
-                return ExtendSessionResult.Fail("Session state is incomplete.");
-
-            var nowMono = _clock.MonotonicNowSeconds;
-            if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
-            {
-                ClearPendingExtensionLocked();
-                return ExtendSessionResult.Fail("Session or lease has already expired.");
-            }
-
-            if (_extensionState == ExtensionState.PendingCommit)
-            {
-                if (_pendingExtensionInFlight)
-                    return ExtendSessionResult.Fail("A session extension request is already in flight.");
-
-                // Spec Section 5.2: idempotent retry after ambiguous failure reuses the exact staged
-                // (old_max_session_exp, new_max_session_exp, ext_nonce, iat) tuple.
-                oldMaxExp = _pendingExtensionOldMaxExpUnix;
-                newMaxExp = _pendingExtensionMaxExpUnix;
-                pendingLocalMaxMono = _pendingLocalMaxSessionMono;
-                extNonce = _pendingExtensionNonce!;
-                iatUnix = _pendingExtensionIatUnix;
-                sessionId = _sessionId;
-                localSessionId = _localSessionId;
-                brandId = _brand.BrandId;
-                transcriptHash = _transcriptHash?.ToArray();
-                _pendingExtensionInFlight = true;
-            }
-            else
-            {
-                var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
-                long hardCeilingUnix;
-                try
-                {
-                    hardCeilingUnix = checked(_sessionStartExpBaseUnix + brandMaxSec);
-                    oldMaxExp = _activeLease.MaxSessionExpUnixSeconds;
-                    newMaxExp = Math.Min(checked(oldMaxExp + 1800L), hardCeilingUnix);
-                    if (newMaxExp <= oldMaxExp)
-                        return ExtendSessionResult.Fail("Brand session policy leaves no headroom for an extension.");
-
-                    var deltaFromInitial = checked(newMaxExp - _initialMaxSessionExpUnix);
-                    pendingLocalMaxMono = checked(_localMaxSessionMono + (newMaxExp - oldMaxExp));
-                    if (deltaFromInitial <= 0)
-                        return ExtendSessionResult.Fail("Invalid extension ceiling computation.");
-                }
-                catch (OverflowException)
-                {
-                    return ExtendSessionResult.Fail("Extension timestamp overflow.");
-                }
-
-                extNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-                iatUnix = _clockAnchor.EstimateServerNow(nowMono);
-                sessionId = _sessionId;
-                localSessionId = _localSessionId;
-                brandId = _brand.BrandId;
-                transcriptHash = _transcriptHash?.ToArray();
-
-                // Stage PENDING_COMMIT without advancing _localMaxSessionMono or _leaseDeadlineMono yet.
-                _extensionState = ExtensionState.PendingCommit;
-                _pendingExtensionOldMaxExpUnix = oldMaxExp;
-                _pendingExtensionMaxExpUnix = newMaxExp;
-                _pendingLocalMaxSessionMono = pendingLocalMaxMono;
-                _pendingExtensionNonce = extNonce;
-                _pendingExtensionIatUnix = iatUnix;
-                _pendingExtensionInFlight = true;
-            }
-        }
-
-        if (!_deviceKeyProvider.TryGetOrCreateKey(out var deviceKey, out _) || deviceKey is null)
-        {
-            ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
-            return ExtendSessionResult.Fail("Device identity key is unavailable.");
-        }
-
-        var payloadBytes = SerializeExtensionPayload(
-            sessionId,
-            brandId,
-            deviceKey.FingerprintHex,
-            oldMaxExp,
-            newMaxExp,
-            extNonce,
-            iatUnix);
-        var envelopeBytes = SignedEnvelope.Create(
-            AssistDomainSeparators.SessionExtend,
-            deviceKey.FingerprintHex,
-            payloadBytes,
-            input => deviceKey.SignData(input.Span));
+        bool holdsInFlight = alreadyMarkedInFlight;
 
         try
         {
-            var resp = await _apiClient.ExtendSessionAsync(sessionId, envelopeBytes, ct).ConfigureAwait(false);
-            if (resp.MaxSessionExpUnixSeconds != newMaxExp)
-            {
-                ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
-                return ExtendSessionResult.Fail("API returned unexpected max_session_exp for extension.");
-            }
-        }
-        catch (AssistApiException apiEx) when (apiEx.StatusCode is >= 400 and < 500)
-        {
-            // Definitive 4xx from nexus-api proves the extension was not committed.
-            ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
-            return ExtendSessionResult.Fail($"Session extension rejected (HTTP {apiEx.StatusCode}): {apiEx.Message}");
-        }
-        catch (Exception ex)
-        {
-            // Spec Sections 5.2, 5.3, 7.3: ambiguous failure (transport error, timeout, 5xx) MUST keep
-            // PENDING_COMMIT staged so either an idempotent retry with the same ext_nonce OR a
-            // reordered K_api-signed lease carrying new_max_session_exp can confirm it.
             lock (_gate)
             {
-                if (string.Equals(_sessionId, sessionId, StringComparison.Ordinal)
-                    && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
-                {
-                    _pendingExtensionInFlight = false;
-                }
-            }
-            return ExtendSessionResult.Fail($"Session extension request failed (pending commit retained for retry): {ex.Message}");
-        }
-        finally
-        {
-            lock (_gate)
-            {
-                if (string.Equals(_sessionId, sessionId, StringComparison.Ordinal)
-                    && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
-                {
-                    _pendingExtensionInFlight = false;
-                }
-            }
-        }
+                if (_state != AssistProtocolState.ActiveConnected)
+                    return ExtendSessionResult.Fail($"Session cannot be extended in state {_state}.");
+                if (_extensionState == ExtensionState.Confirmed)
+                    return ExtendSessionResult.Fail("Session has already been extended.");
+                if (_brand is null || _activeLease is null || _clockAnchor is null || _sessionId is null || _localSessionId is null)
+                    return ExtendSessionResult.Fail("Session state is incomplete.");
 
-        long remainingAfterConfirm = 0;
-        bool committedNow = false;
-        bool alreadyConfirmed = false;
-        lock (_gate)
-        {
-            // Ignore delayed /extend 200 OK if session ended or switched (Spec Section 5.2).
-            if (_state is not (AssistProtocolState.ActiveConnected or AssistProtocolState.FrozenForResumption)
-                || !string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
-            {
-                return ExtendSessionResult.Fail("Session ended before extension could be confirmed.");
-            }
-
-            if (_extensionState == ExtensionState.Confirmed && _confirmedExtensionMaxExpUnix == newMaxExp)
-            {
-                alreadyConfirmed = true;
-                remainingAfterConfirm = Math.Max(0L, _localMaxSessionMono - _clock.MonotonicNowSeconds);
-            }
-            else if (_extensionState == ExtensionState.PendingCommit && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
-            {
                 var nowMono = _clock.MonotonicNowSeconds;
                 if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
                 {
-                    return ExtendSessionResult.Fail("Session expired before extension was confirmed.");
+                    ClearPendingExtensionLocked();
+                    holdsInFlight = false;
+                    return ExtendSessionResult.Fail("Session or lease has already expired.");
                 }
 
-                _extensionState = ExtensionState.Confirmed;
-                _confirmedExtensionMaxExpUnix = newMaxExp;
-                _localMaxSessionMono = _pendingLocalMaxSessionMono;
-                _pendingExtensionOldMaxExpUnix = 0;
-                _pendingExtensionMaxExpUnix = 0;
-                _pendingLocalMaxSessionMono = 0;
-                _pendingExtensionNonce = null;
-                _pendingExtensionIatUnix = 0;
-                _pendingExtensionInFlight = false;
-                remainingAfterConfirm = Math.Max(0L, _localMaxSessionMono - nowMono);
-
-                if (_state == AssistProtocolState.ActiveConnected)
+                if (_extensionState == ExtensionState.PendingCommit)
                 {
-                    EnqueueOutboundLocked(AssistControlMessages.SerializeExtensionApproved(newMaxExp));
-                }
-                committedNow = true;
-            }
-            else
-            {
-                return ExtendSessionResult.Fail("Extension state was invalidated before confirmation.");
-            }
-        }
+                    if (!alreadyMarkedInFlight && _pendingExtensionInFlight)
+                        return ExtendSessionResult.Fail("A session extension request is already in flight.");
 
-        if (committedNow)
-        {
+                    // Spec Section 5.2: idempotent retry after ambiguous failure reuses the exact staged
+                    // (old_max_session_exp, new_max_session_exp, ext_nonce, iat) tuple.
+                    oldMaxExp = _pendingExtensionOldMaxExpUnix;
+                    newMaxExp = _pendingExtensionMaxExpUnix;
+                    pendingLocalMaxMono = _pendingLocalMaxSessionMono;
+                    extNonce = _pendingExtensionNonce!;
+                    iatUnix = _pendingExtensionIatUnix;
+                    sessionId = _sessionId;
+                    localSessionId = _localSessionId;
+                    brandId = _brand.BrandId;
+                    transcriptHash = _transcriptHash?.ToArray();
+                    _pendingExtensionInFlight = true;
+                    holdsInFlight = true;
+                }
+                else
+                {
+                    var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+                    long hardCeilingUnix;
+                    try
+                    {
+                        hardCeilingUnix = checked(_sessionStartExpBaseUnix + brandMaxSec);
+                        oldMaxExp = _activeLease.MaxSessionExpUnixSeconds;
+                        newMaxExp = Math.Min(checked(oldMaxExp + 1800L), hardCeilingUnix);
+                        if (newMaxExp <= oldMaxExp)
+                            return ExtendSessionResult.Fail("Brand session policy leaves no headroom for an extension.");
+
+                        var deltaFromInitial = checked(newMaxExp - _initialMaxSessionExpUnix);
+                        pendingLocalMaxMono = checked(_localMaxSessionMono + (newMaxExp - oldMaxExp));
+                        if (deltaFromInitial <= 0)
+                            return ExtendSessionResult.Fail("Invalid extension ceiling computation.");
+                    }
+                    catch (OverflowException)
+                    {
+                        return ExtendSessionResult.Fail("Extension timestamp overflow.");
+                    }
+
+                    extNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                    iatUnix = _clockAnchor.EstimateServerNow(nowMono);
+                    sessionId = _sessionId;
+                    localSessionId = _localSessionId;
+                    brandId = _brand.BrandId;
+                    transcriptHash = _transcriptHash?.ToArray();
+
+                    // Stage PENDING_COMMIT without advancing _localMaxSessionMono or _leaseDeadlineMono yet.
+                    _extensionState = ExtensionState.PendingCommit;
+                    _pendingExtensionOldMaxExpUnix = oldMaxExp;
+                    _pendingExtensionMaxExpUnix = newMaxExp;
+                    _pendingLocalMaxSessionMono = pendingLocalMaxMono;
+                    _pendingExtensionNonce = extNonce;
+                    _pendingExtensionIatUnix = iatUnix;
+                    _pendingExtensionInFlight = true;
+                    holdsInFlight = true;
+                }
+            }
+
+            if (!_deviceKeyProvider.TryGetOrCreateKey(out var deviceKey, out _) || deviceKey is null)
+            {
+                ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
+                holdsInFlight = false;
+                return ExtendSessionResult.Fail("Device identity key is unavailable.");
+            }
+
+            var payloadBytes = SerializeExtensionPayload(
+                sessionId,
+                brandId,
+                deviceKey.FingerprintHex,
+                oldMaxExp,
+                newMaxExp,
+                extNonce,
+                iatUnix);
+            var envelopeBytes = SignedEnvelope.Create(
+                AssistDomainSeparators.SessionExtend,
+                deviceKey.FingerprintHex,
+                payloadBytes,
+                input => deviceKey.SignData(input.Span));
+
             try
             {
-                lock (_auditLifecycleLock)
+                var resp = await _apiClient.ExtendSessionAsync(sessionId, envelopeBytes, ct).ConfigureAwait(false);
+                if (resp.MaxSessionExpUnixSeconds != newMaxExp)
                 {
-                    _auditStore.Append(
-                        localSessionId,
-                        new AuditEntryInput(
-                            EventType: AuditEventTypes.SessionExtended,
-                            TimestampMonoMs: _clock.MonotonicNowMs,
-                            TimestampUtcMs: _clock.UtcNowUnixMs,
-                            SessionId: sessionId,
-                            TranscriptHash: transcriptHash,
-                            RedactedSummary: $"new_max_session_exp={newMaxExp}"),
-                        forceCheckpoint: true);
+                    ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
+                    holdsInFlight = false;
+                    return ExtendSessionResult.Fail("API returned unexpected max_session_exp for extension.");
                 }
             }
-            catch
+            catch (AssistApiException apiEx) when (apiEx.StatusCode is >= 400 and < 500)
             {
-                // Best-effort audit append after confirmed commit; next checkpoint covers it.
+                // Definitive 4xx from nexus-api proves the extension was not committed.
+                ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
+                holdsInFlight = false;
+                return ExtendSessionResult.Fail($"Session extension rejected (HTTP {apiEx.StatusCode}): {apiEx.Message}");
+            }
+            catch (Exception ex)
+            {
+                // Spec Sections 5.2, 5.3, 7.3: ambiguous failure (transport error, timeout, 5xx) MUST keep
+                // PENDING_COMMIT staged so either an idempotent retry with the same ext_nonce OR a
+                // reordered K_api-signed lease carrying new_max_session_exp can confirm it.
+                return ExtendSessionResult.Fail($"Session extension request failed (pending commit retained for retry): {ex.Message}");
+            }
+
+            long remainingAfterConfirm = 0;
+            bool committedNow = false;
+            bool alreadyConfirmed = false;
+            lock (_gate)
+            {
+                // Ignore delayed /extend 200 OK if session ended or switched (Spec Section 5.2).
+                if (_state is not (AssistProtocolState.ActiveConnected or AssistProtocolState.FrozenForResumption)
+                    || !string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
+                {
+                    return ExtendSessionResult.Fail("Session ended before extension could be confirmed.");
+                }
+
+                if (_extensionState == ExtensionState.Confirmed && _confirmedExtensionMaxExpUnix == newMaxExp)
+                {
+                    _pendingExtensionInFlight = false;
+                    holdsInFlight = false;
+                    alreadyConfirmed = true;
+                    remainingAfterConfirm = Math.Max(0L, _localMaxSessionMono - _clock.MonotonicNowSeconds);
+                }
+                else if (_extensionState == ExtensionState.PendingCommit && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
+                {
+                    var nowMono = _clock.MonotonicNowSeconds;
+                    if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+                    {
+                        _pendingExtensionInFlight = false;
+                        holdsInFlight = false;
+                        return ExtendSessionResult.Fail("Session expired before extension was confirmed.");
+                    }
+
+                    // Clear _pendingExtensionInFlight in the SAME critical section that commits Confirmed.
+                    _extensionState = ExtensionState.Confirmed;
+                    _confirmedExtensionMaxExpUnix = newMaxExp;
+                    _localMaxSessionMono = _pendingLocalMaxSessionMono;
+                    _pendingExtensionOldMaxExpUnix = 0;
+                    _pendingExtensionMaxExpUnix = 0;
+                    _pendingLocalMaxSessionMono = 0;
+                    _pendingExtensionNonce = null;
+                    _pendingExtensionIatUnix = 0;
+                    _pendingExtensionInFlight = false;
+                    holdsInFlight = false;
+                    remainingAfterConfirm = Math.Max(0L, _localMaxSessionMono - nowMono);
+
+                    if (_state == AssistProtocolState.ActiveConnected)
+                    {
+                        EnqueueOutboundLocked(AssistControlMessages.SerializeExtensionApproved(newMaxExp));
+                    }
+                    committedNow = true;
+                }
+                else
+                {
+                    return ExtendSessionResult.Fail("Extension state was invalidated before confirmation.");
+                }
+            }
+
+            if (committedNow)
+            {
+                try
+                {
+                    lock (_auditLifecycleLock)
+                    {
+                        _auditStore.Append(
+                            localSessionId,
+                            new AuditEntryInput(
+                                EventType: AuditEventTypes.SessionExtended,
+                                TimestampMonoMs: _clock.MonotonicNowMs,
+                                TimestampUtcMs: _clock.UtcNowUnixMs,
+                                SessionId: sessionId,
+                                TranscriptHash: transcriptHash,
+                                RedactedSummary: $"new_max_session_exp={newMaxExp}"),
+                            forceCheckpoint: true);
+                    }
+                }
+                catch
+                {
+                    // Best-effort audit append after confirmed commit; next checkpoint covers it.
+                }
+            }
+
+            return committedNow || alreadyConfirmed
+                ? ExtendSessionResult.Ok(newMaxExp, remainingAfterConfirm)
+                : ExtendSessionResult.Fail("Extension was not confirmed.");
+        }
+        finally
+        {
+            if (holdsInFlight)
+            {
+                lock (_gate)
+                {
+                    if (extNonce is null
+                        || (string.Equals(_sessionId, sessionId, StringComparison.Ordinal)
+                            && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal)))
+                    {
+                        _pendingExtensionInFlight = false;
+                    }
+                }
             }
         }
-
-        return committedNow || alreadyConfirmed
-            ? ExtendSessionResult.Ok(newMaxExp, remainingAfterConfirm)
-            : ExtendSessionResult.Fail("Extension was not confirmed.");
     }
 
     private void ClearPendingExtensionIfUnconfirmed(string sessionId, string extNonce)

@@ -358,10 +358,13 @@ public static class AssistRoutes
             HttpContext ctx,
             IBrandDirectoryService directory,
             IAssistClock clock,
-            ILocalAuditChainStore auditStore) =>
+            ILocalAuditChainStore auditStore,
+            AssistSessionCoordinator coordinator) =>
         {
             if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
                 return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
 
             _ = directory.TryGetActiveDirectory(clock.UtcNowUnixSeconds, out var activeDir, out _);
 
@@ -397,10 +400,13 @@ public static class AssistRoutes
             string localSessionId,
             HttpContext ctx,
             IBrandDirectoryService directory,
-            ILocalAuditChainStore auditStore) =>
+            ILocalAuditChainStore auditStore,
+            AssistSessionCoordinator coordinator) =>
         {
             if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
                 return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
 
             if (!StrictJsonReader.IsCanonicalUuid(localSessionId))
             {
@@ -771,30 +777,8 @@ public static class AssistRoutes
         _ => "off",
     };
 
-    /// <summary>
-    /// Fixed format for consentVersion: YYYY-MM-DD-vN (e.g. "2026-12-15-v1"), max 32 ASCII chars.
-    /// </summary>
     internal static bool IsValidConsentVersion(string? value)
-    {
-        if (string.IsNullOrEmpty(value) || value.Length < 13 || value.Length > 32)
-            return false;
-
-        // YYYY-MM-DD-v<digits>
-        for (int i = 0; i < 4; i++)
-            if (value[i] < '0' || value[i] > '9') return false;
-        if (value[4] != '-') return false;
-        if (value[5] < '0' || value[5] > '9' || value[6] < '0' || value[6] > '9') return false;
-        if (value[7] != '-') return false;
-        if (value[8] < '0' || value[8] > '9' || value[9] < '0' || value[9] > '9') return false;
-        if (value[10] != '-' || value[11] != 'v') return false;
-        if (value[12] < '1' || value[12] > '9') return false;
-        for (int i = 13; i < value.Length; i++)
-            if (value[i] < '0' || value[i] > '9') return false;
-
-        int month = (value[5] - '0') * 10 + (value[6] - '0');
-        int day = (value[8] - '0') * 10 + (value[9] - '0');
-        return month >= 1 && month <= 12 && day >= 1 && day <= 31;
-    }
+        => AssistSessionCoordinator.IsValidConsentVersion(value);
 
     private static void ExtractReceiptMetadata(
         IReadOnlyList<AuditEntry> entries,
