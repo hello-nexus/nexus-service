@@ -26,16 +26,21 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
     private long _lastToken = -1;
     private readonly Action<bool>? _savePaused;
     private volatile bool _paused;
+    private bool _awaitingPausedValue;
     private bool _started;
 
     public LocalClipboardHistory(IClipboardSurface surface, ClipboardHistoryStore? store = null, Func<string, bool>? pathExists = null,
-        Func<bool>? loadPaused = null, Action<bool>? savePaused = null)
+        Func<bool>? loadPaused = null, Action<bool>? savePaused = null, bool awaitPausedValue = false)
     {
         _surface = surface;
         _store = store ?? new ClipboardHistoryStore();
         _pathExists = pathExists ?? (p => File.Exists(p) || Directory.Exists(p));
         // Only the paused flag outlives the process; the history itself stays in memory.
         _paused = loadPaused?.Invoke() ?? false;
+        // A process that does not own the persisted flag (the Windows helper) captures nothing, not even the
+        // initial read, until its owner sends the value.
+        _awaitingPausedValue = awaitPausedValue;
+        _paused |= awaitPausedValue;
         _savePaused = savePaused;
     }
 
@@ -58,7 +63,10 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
         try
         {
             _surface.Start(OnSurfaceChanged);
-            OnSurfaceChanged();
+            if (!_awaitingPausedValue)
+            {
+                OnSurfaceChanged();
+            }
         }
         catch (Exception ex)
         {
@@ -172,10 +180,31 @@ internal sealed class LocalClipboardHistory : IClipboardHistory, IDisposable
 
     public Task<ClipboardHistoryOutcome> SetPausedAsync(bool paused)
     {
-        if (_paused != paused)
+        var seed = false;
+        var changed = false;
+        lock (_gate)
         {
-            _paused = paused;
-            _savePaused?.Invoke(paused);
+            if (_awaitingPausedValue)
+            {
+                _awaitingPausedValue = false;
+                _paused = paused;
+                seed = !paused && _started;
+                changed = true;
+            }
+            else if (_paused != paused)
+            {
+                _paused = paused;
+                _savePaused?.Invoke(paused);
+                changed = true;
+            }
+        }
+        if (seed)
+        {
+            // The deferred initial read: only now is the history allowed to look at the clipboard.
+            OnSurfaceChanged();
+        }
+        if (changed)
+        {
             Changed?.Invoke();
         }
         return Task.FromResult(new ClipboardHistoryOutcome(BuildPayload()));

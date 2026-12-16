@@ -125,6 +125,41 @@ public sealed class LocalClipboardHistoryTests
         Assert.False(saved);
     }
 
+    [Fact]
+    public async Task AwaitingPausedValue_CapturesNothingUntilTheOwnerSendsIt()
+    {
+        var surface = new FakeClipboardSurface { Current = Content.Text("before") };
+        var history = new LocalClipboardHistory(surface, awaitPausedValue: true);
+        history.Start();
+        surface.CopyExternally(Content.Text("during"));
+
+        Assert.Equal(0, surface.ReadCount);
+        Assert.Empty((await history.GetAsync()).Items);
+
+        await history.SetPausedAsync(false);
+
+        var items = (await history.GetAsync()).Items;
+        Assert.Equal(new[] { "during" }, items.Select(i => i.Text).ToArray());
+        surface.CopyExternally(Content.Text("after"));
+        Assert.Equal(2, (await history.GetAsync()).Items.Count);
+    }
+
+    [Fact]
+    public async Task AwaitingPausedValue_StaysPausedWhenTheOwnerSaysPaused()
+    {
+        var surface = new FakeClipboardSurface { Current = Content.Text("x") };
+        var history = new LocalClipboardHistory(surface, awaitPausedValue: true);
+        history.Start();
+
+        await history.SetPausedAsync(true);
+        surface.CopyExternally(Content.Text("y"));
+
+        var payload = await history.GetAsync();
+        Assert.True(payload.Paused);
+        Assert.Empty(payload.Items);
+        Assert.Equal(0, surface.ReadCount);
+    }
+
     private sealed class ThrowingReadSurface : IClipboardSurface
     {
         public bool IsSupported => true;
