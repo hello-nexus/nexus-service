@@ -121,39 +121,71 @@ public sealed class StoreProvenanceStore
         bool isDeveloperMode = false)
     {
         bool revoked = false;
+        Exception? saveError = null;
         lock (_gate)
         {
-            var hadPreviousApproval = _records.TryGetValue(appId, out var prev)
+            var hadPrevious = _records.TryGetValue(appId, out var prev);
+            var hadPreviousApproval = hadPrevious
+                && prev is not null
                 && !prev.IsDeveloperMode
                 && prev.DeclaredSupportAssist
                 && prev.SupportAssistApproved;
 
-            // If a previously approved app drops support.assist or becomes dev mode, treat as revoked.
-            var nextApproved = !isDeveloperMode
-                && declaredSupportAssist
-                && (hadPreviousApproval || explicitUserInstallApproval);
-
-            if (hadPreviousApproval && !nextApproved)
-                revoked = true;
-
-            _records[appId] = new StoreInstallProvenance
+            // Persist provenance records only for apps that declare support.assist.
+            // Non-assist apps perform zero disk I/O; if an update drops support.assist,
+            // remove any existing record and notify if previously approved.
+            if (!declaredSupportAssist)
             {
-                AppId = appId,
-                Version = version,
-                ArchiveSha256 = archiveSha256.ToLowerInvariant(),
-                Signature = signature,
-                ManifestSha256 = manifestSha256.ToLowerInvariant(),
-                IsDeveloperMode = isDeveloperMode,
-                DeclaredSupportAssist = declaredSupportAssist,
-                SupportAssistApproved = nextApproved,
-                InstalledAtUtc = DateTimeOffset.UtcNow.ToString("O"),
-            };
-
-            SaveLocked();
+                if (hadPrevious)
+                {
+                    revoked = hadPreviousApproval;
+                    _records.Remove(appId);
+                    try
+                    {
+                        SaveLocked();
+                    }
+                    catch (Exception ex)
+                    {
+                        // Keep in-memory removal (fail-closed) and still fire revocation event below.
+                        saveError = ex;
+                    }
+                }
+            }
+            else
+            {
+                var nextApproved = !isDeveloperMode && (hadPreviousApproval || explicitUserInstallApproval);
+                if (hadPreviousApproval && !nextApproved)
+                    revoked = true;
+                var record = new StoreInstallProvenance
+                {
+                    AppId = appId,
+                    Version = version,
+                    ArchiveSha256 = archiveSha256.ToLowerInvariant(),
+                    Signature = signature,
+                    ManifestSha256 = manifestSha256.ToLowerInvariant(),
+                    IsDeveloperMode = isDeveloperMode,
+                    DeclaredSupportAssist = true,
+                    SupportAssistApproved = nextApproved,
+                    InstalledAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+                };
+                _records[appId] = record;
+                try
+                {
+                    SaveLocked();
+                }
+                catch
+                {
+                    // Fail closed for assist if provenance cannot be persisted.
+                    _records.Remove(appId);
+                    throw;
+                }
+            }
         }
 
         if (revoked)
             CapabilityRevokedOrRemoved?.Invoke(appId, "capability_revoked");
+        if (saveError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(saveError).Throw();
     }
 
     public bool SetSupportAssistApproved(string appId, bool approved)
@@ -181,18 +213,29 @@ public sealed class StoreProvenanceStore
     public void Remove(string appId, string reason = "app_removed")
     {
         bool notify = false;
+        Exception? saveError = null;
         lock (_gate)
         {
             if (_records.TryGetValue(appId, out var existing))
             {
                 notify = existing.SupportAssistApproved;
                 _records.Remove(appId);
-                SaveLocked();
+                try
+                {
+                    SaveLocked();
+                }
+                catch (Exception ex)
+                {
+                    // Keep in-memory removal (fail-closed) and still fire revocation event below.
+                    saveError = ex;
+                }
             }
         }
 
         if (notify)
             CapabilityRevokedOrRemoved?.Invoke(appId, reason);
+        if (saveError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(saveError).Throw();
     }
 
     public static string ComputeFileSha256Hex(string filePath)

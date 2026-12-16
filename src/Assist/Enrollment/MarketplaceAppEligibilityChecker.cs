@@ -73,8 +73,35 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         return false;
     }
 
+    public bool IsLocallyEligible(string appId, out string? failureReason)
+        => IsLocallyApprovedMarketplaceApp(appId, out failureReason);
+
     internal bool IsLocallyApprovedMarketplaceApp(string appId, out string? failureReason)
     {
+        if (!VerifyLocalMarketplaceIntegrity(appId, out var prov, out failureReason) || prov is null)
+            return false;
+
+        if (!prov.SupportAssistApproved)
+        {
+            failureReason = $"App '{appId}' support.assist capability has not been approved by the user.";
+            return false;
+        }
+
+        failureReason = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies all local Marketplace integrity checks (installed in user root, not symlink/reparse point,
+    /// non-dev provenance, version match, valid StoreSignature, on-disk manifest.json SHA-256 matches provenance,
+    /// and manifest declares support.assist) without requiring prior user approval.
+    /// </summary>
+    public bool VerifyLocalMarketplaceIntegrity(string appId, out string? failureReason)
+        => VerifyLocalMarketplaceIntegrity(appId, out _, out failureReason);
+
+    private bool VerifyLocalMarketplaceIntegrity(string appId, out StoreInstallProvenance? provenanceRecord, out string? failureReason)
+    {
+        provenanceRecord = null;
         if (!AppIds.IsValid(appId))
         {
             failureReason = "Invalid app id.";
@@ -103,6 +130,12 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         if (!File.Exists(manifestPath) || IsReparsePointOrSymlink(manifestPath))
         {
             failureReason = $"App '{appId}' manifest is missing or a symlink.";
+            return false;
+        }
+
+        if (!entry.Manifest.Capabilities.SupportAssist)
+        {
+            failureReason = $"App '{appId}' manifest does not declare the support.assist capability.";
             return false;
         }
 
@@ -150,18 +183,7 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
             return false;
         }
 
-        if (!entry.Manifest.Capabilities.SupportAssist)
-        {
-            failureReason = $"App '{appId}' manifest does not declare the support.assist capability.";
-            return false;
-        }
-
-        if (!prov.SupportAssistApproved)
-        {
-            failureReason = $"App '{appId}' support.assist capability has not been approved by the user.";
-            return false;
-        }
-
+        provenanceRecord = prov;
         failureReason = null;
         return true;
     }

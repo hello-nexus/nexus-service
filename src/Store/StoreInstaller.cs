@@ -166,7 +166,18 @@ public sealed class StoreInstaller
             }
 
             if (!ManifestAgrees(staging, appId, version, out var declaredSupportAssist)) return fail("manifest_mismatch");
-            var manifestSha256 = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(staging, "manifest.json"));
+            string? manifestSha256 = null;
+            if (_provenance is not null && declaredSupportAssist)
+            {
+                try
+                {
+                    manifestSha256 = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(staging, "manifest.json"));
+                }
+                catch (Exception ex)
+                {
+                    Nexus.Service.Platform.ServiceLog.Warn($"[store] failed to hash manifest for assist provenance ({appId}@{version}): {ex.GetType().Name}: {ex.Message}");
+                }
+            }
 
             var dest = Path.Combine(userRoot, appId);
             if (replaceOnly && !Directory.Exists(dest)) return fail("not_installed");
@@ -191,15 +202,44 @@ public sealed class StoreInstaller
             installedOver = previous;
             // Record verified Marketplace provenance. Auto-updates (replaceOnly or ReasonAuto)
             // never auto-approve a newly added support.assist capability (approve-on-update flow).
-            _provenance?.RecordMarketplaceInstall(
-                appId: appId,
-                version: version,
-                archiveSha256: req.Sha256!,
-                signature: req.Signature!,
-                manifestSha256: manifestSha256,
-                declaredSupportAssist: declaredSupportAssist,
-                explicitUserInstallApproval: false,
-                isDeveloperMode: false);
+            // Provenance I/O failures must never alter the outcome of a normal install/update;
+            // they fail closed for assist eligibility only.
+            if (_provenance is not null)
+            {
+                try
+                {
+                    if (declaredSupportAssist && manifestSha256 is not null)
+                    {
+                        _provenance.RecordMarketplaceInstall(
+                            appId: appId,
+                            version: version,
+                            archiveSha256: req.Sha256!,
+                            signature: req.Signature!,
+                            manifestSha256: manifestSha256,
+                            declaredSupportAssist: true,
+                            explicitUserInstallApproval: false,
+                            isDeveloperMode: false);
+                    }
+                    else
+                    {
+                        // Non-assist app (or manifest hash failed): remove any prior record if an
+                        // update dropped support.assist; otherwise performs zero disk I/O.
+                        _provenance.RecordMarketplaceInstall(
+                            appId: appId,
+                            version: version,
+                            archiveSha256: req.Sha256!,
+                            signature: req.Signature!,
+                            manifestSha256: manifestSha256 ?? string.Empty,
+                            declaredSupportAssist: false,
+                            explicitUserInstallApproval: false,
+                            isDeveloperMode: false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Nexus.Service.Platform.ServiceLog.Warn($"[store] provenance update failed for {appId}@{version} (assist fail-closed): {ex.GetType().Name}: {ex.Message}");
+                }
+            }
         }
         catch (OperationCanceledException)
         {

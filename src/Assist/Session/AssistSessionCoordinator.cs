@@ -123,7 +123,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private static readonly TimeSpan TeardownDrainTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PostAbortDrainTimeout = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan TerminalSessionEndSendTimeout = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan DeviceEndNotificationTimeout = TimeSpan.FromSeconds(3);
     private int _deadlineTaskWaitCountForTest;
+    private Nexus.Service.Store.StoreProvenanceStore? _provenanceStore;
+    private Action<string, string>? _provenanceRevokedHandler;
 
     private readonly AssistCoordinatorOptions _options;
 
@@ -135,6 +138,14 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private AssistProtocolState _state = AssistProtocolState.Off;
     private RestWirePhase _restPhase = RestWirePhase.None;
     private bool _startingOffer;
+    private string? _startingOfferAppId;
+    private bool _startingOfferAborted;
+    private string? _startingOfferAbortReason;
+    private CancellationTokenSource? _startingOfferCts;
+    private string? _startingOfferOwnerUserId;
+    private int? _startingOfferOwnerSessionId;
+    private string? _ownerUserId;
+    private int? _ownerSessionId;
     private string? _localSessionId;
     private string? _sessionId;
     private string? _appId;
@@ -167,11 +178,17 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private long _activeStartedAtMono;
 
     // Single customer-approved extension state (Spec Sections 5.2, 5.3, 7.3)
+    private const int ExtensionPromptTimeoutSeconds = 60;
     private ExtensionState _extensionState = ExtensionState.None;
+    private long _pendingExtensionOldMaxExpUnix;
     private long _pendingExtensionMaxExpUnix;
     private long _pendingLocalMaxSessionMono;
     private string? _pendingExtensionNonce;
+    private long _pendingExtensionIatUnix;
+    private bool _pendingExtensionInFlight;
     private long _confirmedExtensionMaxExpUnix;
+    private string? _pendingExtensionApprovalId;
+    private long _extensionPromptDeadlineMono;
 
     // Epoch & resumption state
     private uint _currentEpoch;
@@ -331,7 +348,64 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        await TerminateSessionAsync("service_stop", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+        await TerminateSessionAsync("service_stop", sendSealedEnd: true, notifyApiDeviceEnd: true, apiEndCancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    internal void AttachProvenanceStore(Nexus.Service.Store.StoreProvenanceStore provenance)
+    {
+        ArgumentNullException.ThrowIfNull(provenance);
+        lock (_gate)
+        {
+            if (_provenanceStore is not null && _provenanceRevokedHandler is not null)
+            {
+                _provenanceStore.CapabilityRevokedOrRemoved -= _provenanceRevokedHandler;
+            }
+            _provenanceStore = provenance;
+            _provenanceRevokedHandler = (appId, reason) =>
+                NotifyAppCapabilityRevokedOrRemoved(appId, string.Equals(reason, "app_removed", StringComparison.Ordinal));
+            _provenanceStore.CapabilityRevokedOrRemoved += _provenanceRevokedHandler;
+        }
+    }
+
+    /// <summary>
+    /// Returns true if the given OS caller identity matches the desktop caller that opened
+    /// the current offer/session, or if no owner-bound offer/session is active.
+    /// </summary>
+    public bool IsCallerAuthorizedForActiveSession(string? callerUserId, int callerSessionId)
+    {
+        lock (_gate)
+        {
+            string? ownerUser;
+            int? ownerSession;
+            if (_startingOffer && !string.IsNullOrEmpty(_startingOfferOwnerUserId))
+            {
+                ownerUser = _startingOfferOwnerUserId;
+                ownerSession = _startingOfferOwnerSessionId;
+            }
+            else if (_state is not (AssistProtocolState.Off or AssistProtocolState.Ended)
+                && !string.IsNullOrEmpty(_ownerUserId))
+            {
+                ownerUser = _ownerUserId;
+                ownerSession = _ownerSessionId;
+            }
+            else
+            {
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(callerUserId)
+                || !string.Equals(ownerUser, callerUserId, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (ownerSession.HasValue && ownerSession.Value >= 0 && callerSessionId != ownerSession.Value)
+            {
+                return false;
+            }
+
+            return true;
+        }
     }
 
     /// <summary>
@@ -339,19 +413,32 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     /// the K_dir brand directory, parks the host socket on rid_rest, and publishes code display data
     /// (Spec Sections 2.1, 2.2, 6.1, 6.3).
     /// </summary>
-    public async Task<StartOfferResult> StartOfferAsync(string appId, CancellationToken ct = default)
+    public async Task<StartOfferResult> StartOfferAsync(
+        string appId,
+        CancellationToken ct = default,
+        string? ownerUserId = null,
+        int? ownerSessionId = null)
     {
         if (string.IsNullOrWhiteSpace(appId))
             return StartOfferResult.Fail("appId is required.");
 
+        CancellationTokenSource startCts;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (_startingOffer || _state is not (AssistProtocolState.Off or AssistProtocolState.Ended))
                 return StartOfferResult.Fail($"A support offer or session is already active (state: {_state}).");
             _startingOffer = true;
+            _startingOfferAppId = appId;
+            _startingOfferAborted = false;
+            _startingOfferAbortReason = null;
+            _startingOfferOwnerUserId = ownerUserId;
+            _startingOfferOwnerSessionId = ownerSessionId;
+            startCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _startingOfferCts = startCts;
         }
 
+        var startCt = startCts.Token;
         byte[]? prsBytes = null;
         ISupportRelayConnection? parkedConn = null;
 
@@ -393,7 +480,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             prsBytes = SupportCodeGenerator.GenerateSecretPrsBytes();
 
             // 6. Request one-time offer challenge from nexus-api and sign offer registration.
-            var challengeResp = await _apiClient.RequestOfferChallengeAsync(brand.BrandId, deviceKey.FingerprintHex, ct).ConfigureAwait(false);
+            var challengeResp = await _apiClient.RequestOfferChallengeAsync(brand.BrandId, deviceKey.FingerprintHex, startCt).ConfigureAwait(false);
             var mfg = proof.ReportedManufacturer ?? string.Empty;
             var model = proof.ReportedModel ?? "Unknown";
 
@@ -420,7 +507,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     DeviceKeyFp: deviceKey.FingerprintHex,
                     Challenge: challengeResp.Challenge,
                     OfferSignature: offerSig),
-                ct).ConfigureAwait(false);
+                startCt).ConfigureAwait(false);
             var monoReqEnd = _clock.MonotonicNowSeconds;
 
             // 7. Conservative monotonic clock anchor (rtt_sec <= 15).
@@ -487,7 +574,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     LeaseEnvelope: null,
                     DeviceKey: null,
                     TrustedNowUnixSeconds: estimatedNow),
-                ct).ConfigureAwait(false);
+                startCt).ConfigureAwait(false);
 
             var displayCode = SupportCodeGenerator.FormatDisplayCode(offerResp.Locator4, prsBytes);
             var effectiveTtl = (int)Math.Clamp(offerDeadlineMono - monoReqStart, 0L, OfferTtlSeconds);
@@ -508,6 +595,17 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     return StartOfferResult.Fail("Another support session became active concurrently or coordinator was disposed.");
                 }
 
+                if (_startingOfferAborted || startCt.IsCancellationRequested)
+                {
+                    return StartOfferResult.Fail($"Support offer was aborted while starting ({_startingOfferAbortReason ?? "cancelled"}).");
+                }
+
+                // Re-check app eligibility under _gate immediately before committing OfferOpen (TOCTOU guard).
+                if (!_appEligibility.IsAppEligible(appId, out var finalAppErr))
+                {
+                    return StartOfferResult.Fail(finalAppErr ?? "Calling app is no longer eligible for Remote Assist.");
+                }
+
                 _auditStore.StartSession(
                     localSessionId,
                     new AuditEntryInput(
@@ -523,6 +621,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 _localSessionId = localSessionId;
                 _sessionId = offerResp.SessionId;
                 _appId = appId;
+                _ownerUserId = ownerUserId;
+                _ownerSessionId = ownerSessionId;
                 _brand = verifiedBrand;
                 _locator4 = offerResp.Locator4;
                 _ridRest = offerResp.RidRest;
@@ -562,7 +662,14 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             lock (_gate)
             {
                 _startingOffer = false;
+                _startingOfferAppId = null;
+                _startingOfferAborted = false;
+                _startingOfferAbortReason = null;
+                _startingOfferOwnerUserId = null;
+                _startingOfferOwnerSessionId = null;
+                _startingOfferCts = null;
             }
+            startCts.Dispose();
         }
     }
 
@@ -573,17 +680,39 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     /// </summary>
     public async Task CancelOfferAsync(CancellationToken ct = default)
     {
-        string? sessionId;
+        string? sessionId = null;
+        CancellationTokenSource? inFlightStartCts = null;
         lock (_gate)
         {
-            if (_state != AssistProtocolState.OfferOpen)
+            if (_startingOffer)
+            {
+                _startingOfferAborted = true;
+                _startingOfferAbortReason = "offer_cancelled";
+                inFlightStartCts = _startingOfferCts;
+            }
+            else if (_state == AssistProtocolState.OfferOpen)
+            {
+                sessionId = _sessionId;
+            }
+            else
+            {
                 return;
-            sessionId = _sessionId;
+            }
         }
 
-        await TerminateSessionAsync("offer_cancelled", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+        if (inFlightStartCts is not null)
+        {
+            try { inFlightStartCts.Cancel(); } catch { }
+            return;
+        }
 
-        if (!string.IsNullOrEmpty(sessionId))
+        var terminated = await TerminateSessionAsync(
+            "offer_cancelled",
+            sendSealedEnd: false,
+            notifyApiDeviceEnd: false,
+            expectedState: AssistProtocolState.OfferOpen).ConfigureAwait(false);
+
+        if (terminated && !string.IsNullOrEmpty(sessionId))
         {
             try
             {
@@ -686,10 +815,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             return false;
         }
 
-        // Re-verify directory and deadlines after HTTP round-trip, then flush durable audit checkpoint BEFORE entering ACTIVE_CONNECTED.
+        // Re-verify app eligibility, directory, and deadlines after HTTP round-trip, then flush durable audit checkpoint BEFORE entering ACTIVE_CONNECTED.
         var monoAfterActivate = _clock.MonotonicNowSeconds;
         var estNow = clockAnchor!.EstimateServerNow(monoAfterActivate);
         if (monoAfterActivate >= Math.Min(leaseDeadlineMono, localMaxSessionMono) ||
+            !_appEligibility.IsAppEligible(appId!, out _) ||
             !_directoryService.TryFindActiveBrandForApp(appId!, estNow, out var activeBrand, out _) ||
             activeBrand is null ||
             !string.Equals(activeBrand.BrandId, brand!.BrandId, StringComparison.Ordinal))
@@ -726,7 +856,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             // Ignore delayed /activate 200 OK if local state already ended (Spec Section 5.1).
             if (_state == AssistProtocolState.AwaitingIdentityApproval &&
                 string.Equals(_sessionId, sessionId, StringComparison.Ordinal) &&
-                !_revokedSessionIds.Contains(sessionId!))
+                !_revokedSessionIds.Contains(sessionId!) &&
+                _appEligibility.IsAppEligible(appId!, out _))
             {
                 var nowMono = _clock.MonotonicNowSeconds;
                 if (nowMono < Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
@@ -791,7 +922,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
             bool canExtend = false;
             if (_state == AssistProtocolState.ActiveConnected
-                && _extensionState == ExtensionState.None
+                && (_extensionState == ExtensionState.None
+                    || (_extensionState == ExtensionState.PendingCommit && !_pendingExtensionInFlight))
                 && _brand is not null
                 && _activeLease is not null
                 && nowMono < Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
@@ -820,6 +952,131 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     }
 
     /// <summary>
+    /// Initiates a customer-requested session extension by prompting through <see cref="INativeApprovalService"/>
+    /// with a single-use 128-bit CSPRNG approval_id (Spec Sections 5.2, 7.3, 7.4).
+    /// Fails closed when native approval is not wired (e.g. FailClosedNativeApprovalService on Windows).
+    /// </summary>
+    public RequestExtensionResult RequestSessionExtensionApproval()
+    {
+        NativeExtensionPromptRequest promptRequest;
+        string approvalId;
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected)
+                return RequestExtensionResult.Fail($"Session cannot be extended in state {_state}.");
+            if (_extensionState == ExtensionState.Confirmed)
+                return RequestExtensionResult.Fail("Session has already been extended.");
+            if (_extensionState == ExtensionState.PendingCommit && _pendingExtensionInFlight)
+                return RequestExtensionResult.Fail("A session extension request is already in flight.");
+            if (_brand is null || _activeLease is null || _clockAnchor is null || _sessionId is null || _repCredential is null)
+                return RequestExtensionResult.Fail("Session state is incomplete.");
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+            {
+                ClearPendingExtensionLocked();
+                return RequestExtensionResult.Fail("Session or lease has already expired.");
+            }
+
+            if (_nativeApproval is FailClosedNativeApprovalService)
+                return RequestExtensionResult.Forbidden("Native approval service is not configured (fail closed).");
+
+            if (!string.IsNullOrEmpty(_pendingExtensionApprovalId) && nowMono < _extensionPromptDeadlineMono)
+                return RequestExtensionResult.Fail("An extension approval prompt is already pending.");
+
+            long newMaxExp;
+            long deltaSec;
+            if (_extensionState == ExtensionState.PendingCommit)
+            {
+                newMaxExp = _pendingExtensionMaxExpUnix;
+                deltaSec = newMaxExp - _pendingExtensionOldMaxExpUnix;
+            }
+            else
+            {
+                var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+                try
+                {
+                    var hardCeilingUnix = checked(_sessionStartExpBaseUnix + brandMaxSec);
+                    var oldMaxExp = _activeLease.MaxSessionExpUnixSeconds;
+                    newMaxExp = Math.Min(checked(oldMaxExp + 1800L), hardCeilingUnix);
+                    deltaSec = newMaxExp - oldMaxExp;
+                    if (deltaSec <= 0)
+                        return RequestExtensionResult.Fail("Brand session policy leaves no headroom for an extension.");
+                }
+                catch (OverflowException)
+                {
+                    return RequestExtensionResult.Fail("Extension timestamp overflow.");
+                }
+            }
+
+            approvalId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+            _pendingExtensionApprovalId = approvalId;
+            _extensionPromptDeadlineMono = checked(nowMono + ExtensionPromptTimeoutSeconds);
+            promptRequest = new NativeExtensionPromptRequest(
+                ApprovalId: approvalId,
+                SessionId: _sessionId,
+                BrandName: _brand.SanitizedDisplayName,
+                RepDisplayName: _repCredential.SanitizedRepDisplayName,
+                RepId: _repCredential.RepId,
+                ExtensionMinutes: (int)Math.Max(1L, (deltaSec + 59) / 60),
+                NewMaxSessionExpUnixSeconds: newMaxExp,
+                TimeoutSeconds: ExtensionPromptTimeoutSeconds);
+        }
+
+        if (!_nativeApproval.ShowExtensionPrompt(promptRequest))
+        {
+            lock (_gate)
+            {
+                if (string.Equals(_pendingExtensionApprovalId, approvalId, StringComparison.Ordinal))
+                {
+                    _pendingExtensionApprovalId = null;
+                    _extensionPromptDeadlineMono = 0;
+                }
+            }
+            return RequestExtensionResult.Forbidden("Native approval service refused extension prompt (fail closed).");
+        }
+
+        return RequestExtensionResult.PendingApproval();
+    }
+
+    /// <summary>
+    /// Completes a pending native extension approval prompt using its single-use <paramref name="approvalId"/>
+    /// (Spec Sections 5.2, 7.3, 7.4).
+    /// </summary>
+    public async Task<ExtendSessionResult> SubmitExtensionDecisionAsync(string approvalId, bool allowed, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(approvalId))
+            return ExtendSessionResult.Fail("Invalid or missing extension approvalId.");
+
+        lock (_gate)
+        {
+            if (_state != AssistProtocolState.ActiveConnected || string.IsNullOrEmpty(_pendingExtensionApprovalId))
+                return ExtendSessionResult.Fail("No pending extension approval prompt.");
+
+            var providedBytes = System.Text.Encoding.UTF8.GetBytes(approvalId);
+            var expectedBytes = System.Text.Encoding.UTF8.GetBytes(_pendingExtensionApprovalId);
+            if (!CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes))
+                return ExtendSessionResult.Fail("Extension approvalId mismatch.");
+
+            // Single-use: consume immediately.
+            var deadline = _extensionPromptDeadlineMono;
+            _pendingExtensionApprovalId = null;
+            _extensionPromptDeadlineMono = 0;
+
+            var nowMono = _clock.MonotonicNowSeconds;
+            if (nowMono >= deadline)
+                return ExtendSessionResult.Fail("Extension approval prompt expired.");
+            if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+                return ExtendSessionResult.Fail("Session or lease has already expired.");
+        }
+
+        if (!allowed)
+            return ExtendSessionResult.Fail("Customer declined session extension.");
+
+        return await ExtendSessionByCustomerAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Approves the single customer-initiated 30-minute session extension (Spec Sections 5.2, 5.3, 7.3).
     /// Stages PENDING_COMMIT without extending local deadlines until confirmed by /extend 200 OK
     /// or a reordered K_api-signed lease renewal carrying new_max_session_exp.
@@ -840,47 +1097,74 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         {
             if (_state != AssistProtocolState.ActiveConnected)
                 return ExtendSessionResult.Fail($"Session cannot be extended in state {_state}.");
-            if (_extensionState != ExtensionState.None)
-                return ExtendSessionResult.Fail("Session has already been extended or has an extension pending.");
+            if (_extensionState == ExtensionState.Confirmed)
+                return ExtendSessionResult.Fail("Session has already been extended.");
             if (_brand is null || _activeLease is null || _clockAnchor is null || _sessionId is null || _localSessionId is null)
                 return ExtendSessionResult.Fail("Session state is incomplete.");
 
             var nowMono = _clock.MonotonicNowSeconds;
             if (nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
+            {
+                ClearPendingExtensionLocked();
                 return ExtendSessionResult.Fail("Session or lease has already expired.");
-
-            var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
-            long hardCeilingUnix;
-            try
-            {
-                hardCeilingUnix = checked(_sessionStartExpBaseUnix + brandMaxSec);
-                oldMaxExp = _activeLease.MaxSessionExpUnixSeconds;
-                newMaxExp = Math.Min(checked(oldMaxExp + 1800L), hardCeilingUnix);
-                if (newMaxExp <= oldMaxExp)
-                    return ExtendSessionResult.Fail("Brand session policy leaves no headroom for an extension.");
-
-                var deltaFromInitial = checked(newMaxExp - _initialMaxSessionExpUnix);
-                pendingLocalMaxMono = checked(_localMaxSessionMono + (newMaxExp - oldMaxExp));
-                if (deltaFromInitial <= 0)
-                    return ExtendSessionResult.Fail("Invalid extension ceiling computation.");
-            }
-            catch (OverflowException)
-            {
-                return ExtendSessionResult.Fail("Extension timestamp overflow.");
             }
 
-            extNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-            iatUnix = _clockAnchor.EstimateServerNow(nowMono);
-            sessionId = _sessionId;
-            localSessionId = _localSessionId;
-            brandId = _brand.BrandId;
-            transcriptHash = _transcriptHash?.ToArray();
+            if (_extensionState == ExtensionState.PendingCommit)
+            {
+                if (_pendingExtensionInFlight)
+                    return ExtendSessionResult.Fail("A session extension request is already in flight.");
 
-            // Stage PENDING_COMMIT without advancing _localMaxSessionMono or _leaseDeadlineMono yet.
-            _extensionState = ExtensionState.PendingCommit;
-            _pendingExtensionMaxExpUnix = newMaxExp;
-            _pendingLocalMaxSessionMono = pendingLocalMaxMono;
-            _pendingExtensionNonce = extNonce;
+                // Spec Section 5.2: idempotent retry after ambiguous failure reuses the exact staged
+                // (old_max_session_exp, new_max_session_exp, ext_nonce, iat) tuple.
+                oldMaxExp = _pendingExtensionOldMaxExpUnix;
+                newMaxExp = _pendingExtensionMaxExpUnix;
+                pendingLocalMaxMono = _pendingLocalMaxSessionMono;
+                extNonce = _pendingExtensionNonce!;
+                iatUnix = _pendingExtensionIatUnix;
+                sessionId = _sessionId;
+                localSessionId = _localSessionId;
+                brandId = _brand.BrandId;
+                transcriptHash = _transcriptHash?.ToArray();
+                _pendingExtensionInFlight = true;
+            }
+            else
+            {
+                var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+                long hardCeilingUnix;
+                try
+                {
+                    hardCeilingUnix = checked(_sessionStartExpBaseUnix + brandMaxSec);
+                    oldMaxExp = _activeLease.MaxSessionExpUnixSeconds;
+                    newMaxExp = Math.Min(checked(oldMaxExp + 1800L), hardCeilingUnix);
+                    if (newMaxExp <= oldMaxExp)
+                        return ExtendSessionResult.Fail("Brand session policy leaves no headroom for an extension.");
+
+                    var deltaFromInitial = checked(newMaxExp - _initialMaxSessionExpUnix);
+                    pendingLocalMaxMono = checked(_localMaxSessionMono + (newMaxExp - oldMaxExp));
+                    if (deltaFromInitial <= 0)
+                        return ExtendSessionResult.Fail("Invalid extension ceiling computation.");
+                }
+                catch (OverflowException)
+                {
+                    return ExtendSessionResult.Fail("Extension timestamp overflow.");
+                }
+
+                extNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                iatUnix = _clockAnchor.EstimateServerNow(nowMono);
+                sessionId = _sessionId;
+                localSessionId = _localSessionId;
+                brandId = _brand.BrandId;
+                transcriptHash = _transcriptHash?.ToArray();
+
+                // Stage PENDING_COMMIT without advancing _localMaxSessionMono or _leaseDeadlineMono yet.
+                _extensionState = ExtensionState.PendingCommit;
+                _pendingExtensionOldMaxExpUnix = oldMaxExp;
+                _pendingExtensionMaxExpUnix = newMaxExp;
+                _pendingLocalMaxSessionMono = pendingLocalMaxMono;
+                _pendingExtensionNonce = extNonce;
+                _pendingExtensionIatUnix = iatUnix;
+                _pendingExtensionInFlight = true;
+            }
         }
 
         if (!_deviceKeyProvider.TryGetOrCreateKey(out var deviceKey, out _) || deviceKey is null)
@@ -912,10 +1196,37 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 return ExtendSessionResult.Fail("API returned unexpected max_session_exp for extension.");
             }
         }
+        catch (AssistApiException apiEx) when (apiEx.StatusCode is >= 400 and < 500)
+        {
+            // Definitive 4xx from nexus-api proves the extension was not committed.
+            ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
+            return ExtendSessionResult.Fail($"Session extension rejected (HTTP {apiEx.StatusCode}): {apiEx.Message}");
+        }
         catch (Exception ex)
         {
-            ClearPendingExtensionIfUnconfirmed(sessionId, extNonce);
-            return ExtendSessionResult.Fail($"Session extension request failed: {ex.Message}");
+            // Spec Sections 5.2, 5.3, 7.3: ambiguous failure (transport error, timeout, 5xx) MUST keep
+            // PENDING_COMMIT staged so either an idempotent retry with the same ext_nonce OR a
+            // reordered K_api-signed lease carrying new_max_session_exp can confirm it.
+            lock (_gate)
+            {
+                if (string.Equals(_sessionId, sessionId, StringComparison.Ordinal)
+                    && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
+                {
+                    _pendingExtensionInFlight = false;
+                }
+            }
+            return ExtendSessionResult.Fail($"Session extension request failed (pending commit retained for retry): {ex.Message}");
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (string.Equals(_sessionId, sessionId, StringComparison.Ordinal)
+                    && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
+                {
+                    _pendingExtensionInFlight = false;
+                }
+            }
         }
 
         long remainingAfterConfirm = 0;
@@ -946,9 +1257,12 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 _extensionState = ExtensionState.Confirmed;
                 _confirmedExtensionMaxExpUnix = newMaxExp;
                 _localMaxSessionMono = _pendingLocalMaxSessionMono;
+                _pendingExtensionOldMaxExpUnix = 0;
                 _pendingExtensionMaxExpUnix = 0;
                 _pendingLocalMaxSessionMono = 0;
                 _pendingExtensionNonce = null;
+                _pendingExtensionIatUnix = 0;
+                _pendingExtensionInFlight = false;
                 remainingAfterConfirm = Math.Max(0L, _localMaxSessionMono - nowMono);
 
                 if (_state == AssistProtocolState.ActiveConnected)
@@ -997,12 +1311,20 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 && _extensionState == ExtensionState.PendingCommit
                 && string.Equals(_pendingExtensionNonce, extNonce, StringComparison.Ordinal))
             {
-                _extensionState = ExtensionState.None;
-                _pendingExtensionMaxExpUnix = 0;
-                _pendingLocalMaxSessionMono = 0;
-                _pendingExtensionNonce = null;
+                ClearPendingExtensionLocked();
             }
         }
+    }
+
+    private void ClearPendingExtensionLocked()
+    {
+        _extensionState = ExtensionState.None;
+        _pendingExtensionOldMaxExpUnix = 0;
+        _pendingExtensionMaxExpUnix = 0;
+        _pendingLocalMaxSessionMono = 0;
+        _pendingExtensionNonce = null;
+        _pendingExtensionIatUnix = 0;
+        _pendingExtensionInFlight = false;
     }
 
     private static byte[] SerializeExtensionPayload(
@@ -1218,6 +1540,14 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                         {
                             IssueLivenessChallengeLocked(nowMono, isInitialOrPostResume: false);
                         }
+
+                        if (!string.IsNullOrEmpty(_pendingExtensionApprovalId) && nowMono >= _extensionPromptDeadlineMono)
+                        {
+                            var expiredExtApprovalId = _pendingExtensionApprovalId;
+                            _pendingExtensionApprovalId = null;
+                            _extensionPromptDeadlineMono = 0;
+                            _nativeApproval.CancelPrompt(expiredExtApprovalId, "extension_prompt_timeout");
+                        }
                     }
                     break;
 
@@ -1268,16 +1598,38 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             return;
 
         _environmentMonitor.EnvironmentTriggered -= OnEnvironmentTriggered;
+        lock (_gate)
+        {
+            if (_provenanceStore is not null && _provenanceRevokedHandler is not null)
+            {
+                _provenanceStore.CapabilityRevokedOrRemoved -= _provenanceRevokedHandler;
+                _provenanceStore = null;
+                _provenanceRevokedHandler = null;
+            }
+        }
         await TerminateSessionAsync("disposed", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
     }
 
     internal void NotifyAppCapabilityRevokedOrRemoved(string appId, bool removed)
     {
         bool matchesActive;
+        CancellationTokenSource? inFlightStartCts = null;
         lock (_gate)
         {
+            if (_startingOffer && string.Equals(_startingOfferAppId, appId, StringComparison.Ordinal))
+            {
+                _startingOfferAborted = true;
+                _startingOfferAbortReason = removed ? "app_removed" : "app_capability_revoked";
+                inFlightStartCts = _startingOfferCts;
+            }
+
             matchesActive = _state is not (AssistProtocolState.Off or AssistProtocolState.Ended)
                 && string.Equals(_appId, appId, StringComparison.Ordinal);
+        }
+
+        if (inFlightStartCts is not null)
+        {
+            try { inFlightStartCts.Cancel(); } catch { }
         }
 
         if (matchesActive)
@@ -1301,6 +1653,20 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             SessionEnvironmentEvent.AppRemoved => "app_removed",
             _ => "environment_trigger",
         };
+        CancellationTokenSource? inFlightStartCts = null;
+        lock (_gate)
+        {
+            if (_startingOffer)
+            {
+                _startingOfferAborted = true;
+                _startingOfferAbortReason = reason;
+                inFlightStartCts = _startingOfferCts;
+            }
+        }
+        if (inFlightStartCts is not null)
+        {
+            try { inFlightStartCts.Cancel(); } catch { }
+        }
         _ = TerminateSessionAsync(reason, sendSealedEnd: true, notifyApiDeviceEnd: true);
     }
 
@@ -2194,10 +2560,22 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                                     _extensionState = ExtensionState.Confirmed;
                                     _confirmedExtensionMaxExpUnix = newLease.MaxSessionExpUnixSeconds;
                                     _localMaxSessionMono = val.LocalMaxSessionMonoSeconds;
+                                    _pendingExtensionOldMaxExpUnix = 0;
                                     _pendingExtensionMaxExpUnix = 0;
                                     _pendingLocalMaxSessionMono = 0;
                                     _pendingExtensionNonce = null;
+                                    _pendingExtensionIatUnix = 0;
+                                    _pendingExtensionInFlight = false;
                                     AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={newLease.MaxSessionExpUnixSeconds}");
+                                }
+                                else if (_extensionState == ExtensionState.PendingCommit
+                                    && !_pendingExtensionInFlight
+                                    && newLease.IssuedAtUnixSeconds > _pendingExtensionIatUnix
+                                    && newLease.MaxSessionExpUnixSeconds == _pendingExtensionOldMaxExpUnix)
+                                {
+                                    // A newer lease minted strictly after the failed /extend attempt still
+                                    // carries the old max_session_exp, proving the extension was not committed.
+                                    ClearPendingExtensionLocked();
                                 }
                                 _activeLease = newLease;
                                 _leaseDeadlineMono = val.LeaseDeadlineMonoSeconds;
@@ -2354,6 +2732,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         SupportAeadChannel? oldLiveAead;
         Task? oldWriterTask;
         CancellationTokenSource? oldEpochCts;
+        string? cancelledExtApprovalId = null;
         ulong newGen;
         bool shouldReconnect = false;
 
@@ -2375,6 +2754,9 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             _livenessOutstanding = false;
             _pendingLivenessChallengeId = null;
             _pendingLivenessNonce = null;
+            cancelledExtApprovalId = _pendingExtensionApprovalId;
+            _pendingExtensionApprovalId = null;
+            _extensionPromptDeadlineMono = 0;
 
             _stagedResumption?.Dispose();
             _stagedResumption = null;
@@ -2402,6 +2784,11 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             _liveAdapter = null;
 
             shouldReconnect = nowMono < ComputeCombinedResumptionDeadlineLocked() && _currentEpoch < MaxReconnectEpochs;
+        }
+
+        if (!string.IsNullOrEmpty(cancelledExtApprovalId))
+        {
+            _nativeApproval.CancelPrompt(cancelledExtApprovalId, "frozen_for_resumption");
         }
 
         // Cancel epoch IO and wait for serialized senders to drain within a fixed bound BEFORE disposing AEAD keys (C1, H1).
@@ -2792,10 +3179,20 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                         _extensionState = ExtensionState.Confirmed;
                         _confirmedExtensionMaxExpUnix = staged.Lease.MaxSessionExpUnixSeconds;
                         _localMaxSessionMono = staged.LeaseValidation.LocalMaxSessionMonoSeconds;
+                        _pendingExtensionOldMaxExpUnix = 0;
                         _pendingExtensionMaxExpUnix = 0;
                         _pendingLocalMaxSessionMono = 0;
                         _pendingExtensionNonce = null;
+                        _pendingExtensionIatUnix = 0;
+                        _pendingExtensionInFlight = false;
                         AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={staged.Lease.MaxSessionExpUnixSeconds};via=resumption");
+                    }
+                    else if (_extensionState == ExtensionState.PendingCommit
+                        && !_pendingExtensionInFlight
+                        && staged.Lease.IssuedAtUnixSeconds > _pendingExtensionIatUnix
+                        && staged.Lease.MaxSessionExpUnixSeconds == _pendingExtensionOldMaxExpUnix)
+                    {
+                        ClearPendingExtensionLocked();
                     }
                     _activeLease = staged.Lease;
                     _leaseDeadlineMono = staged.LeaseValidation.LeaseDeadlineMonoSeconds;
@@ -3224,7 +3621,13 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         }
     }
 
-    private async Task TerminateSessionAsync(string reason, bool sendSealedEnd, bool notifyApiDeviceEnd, bool fromDeadlineWatcher = false)
+    private async Task<bool> TerminateSessionAsync(
+        string reason,
+        bool sendSealedEnd,
+        bool notifyApiDeviceEnd,
+        bool fromDeadlineWatcher = false,
+        AssistProtocolState? expectedState = null,
+        CancellationToken apiEndCancellationToken = default)
     {
         ISupportRelayConnection? restConn;
         ISupportRelayConnection? liveConn;
@@ -3239,12 +3642,18 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         string? localSessionId;
         byte[]? transcriptHash;
         string? pendingApprovalId;
+        string? pendingExtApprovalId = null;
         bool drainWriterForEnd = false;
         TaskCompletionSource? terminationTcs = null;
         Task? existingTermination = null;
 
         lock (_gate)
         {
+            if (expectedState.HasValue && _state != expectedState.Value)
+            {
+                return false;
+            }
+
             if (_state is AssistProtocolState.Off or AssistProtocolState.Ended)
             {
                 existingTermination = _activeTerminationTask;
@@ -3272,6 +3681,12 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 transcriptHash = _transcriptHash?.ToArray();
                 pendingApprovalId = _pendingApprovalId;
                 _pendingApprovalId = null;
+                pendingExtApprovalId = _pendingExtensionApprovalId;
+                _pendingExtensionApprovalId = null;
+                _extensionPromptDeadlineMono = 0;
+                _ownerUserId = null;
+                _ownerSessionId = null;
+                ClearPendingExtensionLocked();
 
                 // C1: Route best-effort sealed session_end through the single serialized outbound writer
                 // so no two tasks ever call Seal + SendBinaryAsync concurrently.
@@ -3334,7 +3749,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         {
             if (existingTermination is not null)
                 await existingTermination.ConfigureAwait(false);
-            return;
+            return false;
         }
 
         try
@@ -3342,6 +3757,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             if (!string.IsNullOrEmpty(pendingApprovalId))
             {
                 _nativeApproval.CancelPrompt(pendingApprovalId, reason);
+            }
+            if (!string.IsNullOrEmpty(pendingExtApprovalId))
+            {
+                _nativeApproval.CancelPrompt(pendingExtApprovalId, reason);
             }
 
             // Wait for sole outbound writer to drain queued frames including terminal session_end BEFORE cancelling epochCts (C1, M1).
@@ -3408,10 +3827,12 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 var apiReason = DeviceSignatureContracts.IsValidDeviceEndReason(reason) ? reason : "local_error";
                 try
                 {
+                    using var endCts = CancellationTokenSource.CreateLinkedTokenSource(apiEndCancellationToken);
+                    endCts.CancelAfter(DeviceEndNotificationTimeout);
                     var deviceKey = _deviceKeyProvider.GetOrCreateKey();
-                    var ch = await _apiClient.RequestDeviceEndChallengeAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+                    var ch = await _apiClient.RequestDeviceEndChallengeAsync(sessionId, endCts.Token).ConfigureAwait(false);
                     var sig = DeviceSignatureContracts.SignDeviceEnd(deviceKey, sessionId, apiReason, ch.Challenge);
-                    await _apiClient.EndSessionByDeviceAsync(sessionId, apiReason, ch.Challenge, sig, CancellationToken.None).ConfigureAwait(false);
+                    await _apiClient.EndSessionByDeviceAsync(sessionId, apiReason, ch.Challenge, sig, endCts.Token).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -3431,6 +3852,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                     _activeTerminationTask = null;
             }
         }
+        return true;
     }
 
     private void IssueLivenessChallengeLocked(long nowMono, bool isInitialOrPostResume)
@@ -3563,6 +3985,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         _localSessionId = null;
         _sessionId = null;
         _appId = null;
+        _ownerUserId = null;
+        _ownerSessionId = null;
         _brand = null;
         _locator4 = null;
         _ridRest = null;
@@ -3586,11 +4010,10 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         _identityPromptDeadlineMono = 0;
         _pendingApprovalId = null;
         _activeStartedAtMono = 0;
-        _extensionState = ExtensionState.None;
-        _pendingExtensionMaxExpUnix = 0;
-        _pendingLocalMaxSessionMono = 0;
-        _pendingExtensionNonce = null;
+        ClearPendingExtensionLocked();
         _confirmedExtensionMaxExpUnix = 0;
+        _pendingExtensionApprovalId = null;
+        _extensionPromptDeadlineMono = 0;
         _currentEpoch = 0;
         _reconnectDeadlineMono = 0;
         _resumeReadyDeadlineMono = 0;

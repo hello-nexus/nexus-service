@@ -61,6 +61,20 @@ public sealed record NativeIdentityPromptRequest(
     int TimeoutSeconds);
 
 /// <summary>
+/// Native session extension approval prompt payload (Spec Sections 5.2, 7.3, 7.4).
+/// BrandName MUST be directory-owned (from K_dir), never taken from untrusted inputs.
+/// </summary>
+public sealed record NativeExtensionPromptRequest(
+    string ApprovalId,
+    string SessionId,
+    string BrandName,
+    string RepDisplayName,
+    string RepId,
+    int ExtensionMinutes,
+    long NewMaxSessionExpUnixSeconds,
+    int TimeoutSeconds);
+
+/// <summary>
 /// Interface to the native Windows helper/tray approval service (Spec Section 7.4).
 /// Real Windows named-pipe integration lands in a later track; this track defines the interface
 /// and tests against a fake.
@@ -69,6 +83,7 @@ public interface INativeApprovalService
 {
     void ShowIdentityPrompt(NativeIdentityPromptRequest request);
     void CancelPrompt(string approvalId, string reason);
+    bool ShowExtensionPrompt(NativeExtensionPromptRequest request) => false;
 }
 
 public sealed class FailClosedNativeApprovalService : INativeApprovalService
@@ -76,6 +91,7 @@ public sealed class FailClosedNativeApprovalService : INativeApprovalService
     public static readonly FailClosedNativeApprovalService Instance = new();
     public void ShowIdentityPrompt(NativeIdentityPromptRequest request) { }
     public void CancelPrompt(string approvalId, string reason) { }
+    public bool ShowExtensionPrompt(NativeExtensionPromptRequest request) => false;
 }
 
 /// <summary>
@@ -118,6 +134,12 @@ public sealed class NullSessionEnvironmentMonitor : ISessionEnvironmentMonitor
 public interface IAppEligibilityChecker
 {
     bool IsAppEligible(string appId, out string? failureReason);
+
+    /// <summary>
+    /// Performs local app eligibility checks (Marketplace provenance, signature, manifest, user approval)
+    /// without requiring a remote brand directory fetch first.
+    /// </summary>
+    bool IsLocallyEligible(string appId, out string? failureReason) => IsAppEligible(appId, out failureReason);
 }
 
 public sealed class FailClosedAppEligibilityChecker : IAppEligibilityChecker
@@ -160,6 +182,22 @@ public sealed record ExtendSessionResult(
 
     public static ExtendSessionResult Fail(string reason) =>
         new(false, 0, 0, reason);
+}
+
+public sealed record RequestExtensionResult(
+    bool Succeeded,
+    bool Pending,
+    bool IsForbidden,
+    string? FailureReason)
+{
+    public static RequestExtensionResult PendingApproval() =>
+        new(true, true, false, null);
+
+    public static RequestExtensionResult Forbidden(string reason) =>
+        new(false, false, true, reason);
+
+    public static RequestExtensionResult Fail(string reason) =>
+        new(false, false, false, reason);
 }
 
 /// <summary>

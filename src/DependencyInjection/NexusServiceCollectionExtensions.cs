@@ -2887,6 +2887,7 @@ public static class NexusServiceCollectionExtensions
         // our own API host, so the widget receives the 3xx instead.
         services.AddHttpClient(Nexus.Service.Widgets.AppProxyService.ClientName)
             .ConfigurePrimaryHttpMessageHandler(static () => Nexus.Service.Widgets.AppProxyService.CreateHandler());
+#if OFFICIAL_BUILD || DEV_TOOLS
         services.AddSingleton<Nexus.Service.Store.StoreProvenanceStore>();
         services.AddSingleton<Nexus.Service.Widgets.AppInstaller>(sp => new Nexus.Service.Widgets.AppInstaller(
             sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
@@ -2898,6 +2899,18 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
             sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
             sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>()));
+#else
+        services.AddSingleton<Nexus.Service.Widgets.AppInstaller>(sp => new Nexus.Service.Widgets.AppInstaller(
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<OemInfo>(),
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            provenance: null));
+        services.AddSingleton<Nexus.Service.Store.StoreInstaller>(sp => new Nexus.Service.Store.StoreInstaller(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("StoreInstall"),
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            provenance: null));
+#endif
         services.AddSingleton<Nexus.Service.Telemetry.AppUsageTracker>(sp => new Nexus.Service.Telemetry.AppUsageTracker(
             sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>()));
         services.AddSingleton<Nexus.Service.Store.StoreCatalogProxy>(sp => new Nexus.Service.Store.StoreCatalogProxy(
@@ -3579,8 +3592,7 @@ public static class NexusServiceCollectionExtensions
                 clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>());
 
             var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
-            provenance.CapabilityRevokedOrRemoved += (appId, reason) =>
-                coordinator.NotifyAppCapabilityRevokedOrRemoved(appId, string.Equals(reason, "app_removed", StringComparison.Ordinal));
+            coordinator.AttachProvenanceStore(provenance);
 
             return coordinator;
         });

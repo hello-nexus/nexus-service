@@ -135,7 +135,18 @@ public sealed class AppInstaller
 
         _registry.Refresh();
         // Local/bundled copy is not a Marketplace-signed install: clear any Marketplace provenance.
-        _provenance?.Remove(id, "sideload_replaced");
+        // Provenance I/O failures must never break normal side-load installs.
+        if (_provenance is not null)
+        {
+            try
+            {
+                _provenance.Remove(id, "sideload_replaced");
+            }
+            catch (Exception ex)
+            {
+                Nexus.Service.Platform.ServiceLog.Warn($"[apps] provenance removal failed on install of {id} (assist fail-closed): {ex.GetType().Name}: {ex.Message}");
+            }
+        }
         if (_registry.TryGet(id, out var installed) && installed.Manifest.Version != previousVersion)
             Nexus.Service.Telemetry.AppLifecycleTelemetry.Installed(_telemetry, id, installed.Manifest.Version, Nexus.Service.Telemetry.AppLifecycleTelemetry.ReasonUser);
         return new AppInstallResponse { Id = id, Installed = true };
@@ -167,7 +178,17 @@ public sealed class AppInstaller
             return new AppInstallResponse { Id = id, Installed = false, Error = ex.Message };
         }
         _registry.Refresh();
-        _provenance?.Remove(id, "app_removed");
+        if (_provenance is not null)
+        {
+            try
+            {
+                _provenance.Remove(id, "app_removed");
+            }
+            catch (Exception ex)
+            {
+                Nexus.Service.Platform.ServiceLog.Warn($"[apps] provenance removal failed on uninstall of {id} (assist fail-closed): {ex.GetType().Name}: {ex.Message}");
+            }
+        }
         if (removedVersion is not null)
             Nexus.Service.Telemetry.AppLifecycleTelemetry.Uninstalled(_telemetry, id, removedVersion, reason);
         // Bundled widgets remain visible after uninstall (the user copy
