@@ -439,10 +439,16 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         }
         if (found is null && !string.IsNullOrEmpty(reference.Name))
         {
+            var hasParent = !string.IsNullOrEmpty(reference.ParentName);
             for (var i = 0; i < list.Count; i++)
             {
                 var s = list[i];
                 if (s.Name != reference.Name || !string.Equals(s.Type, reference.Type, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                // When the rule records its device, never cross-match or heal onto a different device's same-named sensor.
+                if (hasParent && s.Parent.Name != reference.ParentName)
                 {
                     continue;
                 }
