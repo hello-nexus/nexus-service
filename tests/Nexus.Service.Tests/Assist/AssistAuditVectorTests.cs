@@ -307,9 +307,7 @@ public sealed class AssistAuditVectorTests
         Assert.Equal("session_end", frameDoc.RootElement.GetProperty("t").GetString());
         Assert.Equal("audit_flush_failed", frameDoc.RootElement.GetProperty("reason").GetString());
 
-        var deadline = DateTime.UtcNow.AddSeconds(3);
-        while (DateTime.UtcNow < deadline && (env.Coordinator.State != AssistProtocolState.Ended || env.UiSink.LastEndedReason is null))
-            await Task.Delay(10);
+        await env.WaitForEndedAsync("audit_flush_failed");
 
         Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
         Assert.Equal("audit_flush_failed", env.UiSink.LastEndedReason);

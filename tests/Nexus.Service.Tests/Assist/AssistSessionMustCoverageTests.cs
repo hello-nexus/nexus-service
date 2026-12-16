@@ -60,7 +60,8 @@ public sealed class AssistSessionMustCoverageTests
             env.Coordinator.EndSessionByCustomerAsync(),
             env.Coordinator.EndSessionByCustomerAsync(),
         };
-        await Task.Delay(30);
+        Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
+        Assert.All(termTasks, t => Assert.False(t.IsCompleted));
         releaseWriter.TrySetResult();
         await Task.WhenAll(termTasks);
         Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
@@ -237,7 +238,7 @@ public sealed class AssistSessionMustCoverageTests
             env.Clock.AdvanceSeconds(601);
             var abort3 = await console.FinishFailingCPaceAttemptAsync(realPrs, cNonce3, init3, sc3);
             Assert.Equal(HandshakeAbortCode.OfferExpiredOrBurned, abort3);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.False(env.Api.BurnOfferCalled);
             Assert.Equal("offer_expired", env.UiSink.LastEndedReason);
         }
@@ -264,7 +265,7 @@ public sealed class AssistSessionMustCoverageTests
 
             // Drop parked offer socket from relay -> OfferOpen fails closed, PRS wiped (H4).
             await env.Relay.CloseRestHostFromRelayAsync(env.Api.LastRidRest!);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
             Assert.False(env.Coordinator.IsPrsPresentInMemory);
         }
     }
@@ -356,7 +357,7 @@ public sealed class AssistSessionMustCoverageTests
             var lowResp = await console.ReceiveRawHandshakeAsync();
             Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(lowResp, out var lowCode));
             Assert.Equal(HandshakeAbortCode.InvalidPeerShareOrCryptoAbort, lowCode);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.Api.BurnOfferCalled);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.Api.BurnOfferCalled, "burned offer ended");
             Assert.True(env.Api.BurnOfferCalled);
         }
 
@@ -368,11 +369,11 @@ public sealed class AssistSessionMustCoverageTests
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await env.WaitForIdentityPromptAsync();
 
             // Disconnect during AwaitingIdentityApproval MUST transition to ENDED (never FrozenForResumption).
             await console.RestConn!.CloseAsync(1001, "drop_during_prompt");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
 
         // 4. Customer Identity Decline -> sealed session_end(identity_declined), NEVER plaintext HandshakeAbort.
@@ -382,7 +383,7 @@ public sealed class AssistSessionMustCoverageTests
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await env.WaitForIdentityPromptAsync();
 
             var declined = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: false);
             Assert.True(declined);
@@ -400,7 +401,7 @@ public sealed class AssistSessionMustCoverageTests
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await env.WaitForIdentityPromptAsync();
 
             env.Clock.AdvanceSeconds(61);
             await env.Coordinator.CheckDeadlinesOnceAsync();
@@ -457,8 +458,8 @@ public sealed class AssistSessionMustCoverageTests
                 validFrame[0] = (byte)SupportDirection.HostToClient; // wrong dir
 
             await console.RestConn!.SendBinaryAsync(validFrame, CancellationToken.None);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
-            await WaitUntilAsync(() => !env.Relay.IsLiveHostOpen(env.Api.LastRidLive!));
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen on corrupt nonce/dir");
+            await env.WaitForAsync(() => !env.Relay.IsLiveHostOpen(env.Api.LastRidLive!), "rid_live closed on freeze");
         }
 
         // 3. rid_live AEAD error freezes BOTH legs, and synchronous lease expiry on rid_live receive terminates immediately (H6).
@@ -473,21 +474,21 @@ public sealed class AssistSessionMustCoverageTests
             var badLive = new byte[40];
             badLive[0] = (byte)SupportDirection.ClientToHost;
             await console.LiveConn!.SendBinaryAsync(badLive, CancellationToken.None);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption &&
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption &&
                                        env.Relay.HostConnectAttempts > prevConnects &&
-                                       env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+                                       env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen and rest host reconnected");
 
             // Resume to epoch 1, re-attach rid_live, then advance past lease expiry WITHOUT calling CheckDeadlinesOnceAsync:
             // sending a frame on rid_live MUST synchronously terminate the session (H6)!
             await console.ReconnectRestAsync(env.Relay);
             await console.CompleteResumptionAsync(epoch: 1);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1, "active epoch 1");
             _ = await console.ReadNextSealedJsonAsync();
             await console.AttachLiveAsync();
 
             env.Clock.AdvanceSeconds(181);
             await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\"]}");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.Equal("lease_expired", env.UiSink.LastEndedReason);
         }
     }
@@ -512,11 +513,11 @@ public sealed class AssistSessionMustCoverageTests
             var prevRestHost = env.Relay.GetHostConnection(env.Api.LastRidRest!);
             env.Relay.FailNextHostConnects = 2;
             await console.RestConn!.CloseAsync(1001, "relay_restart");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen on relay restart");
             // Backoff loop must recover and connect a new host socket!
-            await WaitUntilAsync(() =>
+            await env.WaitForAsync(() =>
                 !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevRestHost) &&
-                env.Relay.IsRestHostOpen(env.Api.LastRidRest!), timeoutMs: 5000);
+                env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "reconnected rest host after backoff");
 
             await console.ReconnectRestAsync(env.Relay);
 
@@ -562,7 +563,7 @@ public sealed class AssistSessionMustCoverageTests
             // Drop socket before R3!
             var prevConnects = env.Relay.HostConnectAttempts;
             await console.RestConn.CloseAsync(1001, "drop_before_r3");
-            await WaitUntilAsync(() => env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), timeoutMs: 5000);
+            await env.WaitForAsync(() => env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "rest host reconnect after R1 drop");
             await console.ReconnectRestAsync(env.Relay);
 
             // Replayed c_nonce (retryNonce) -> 0x07!
@@ -574,7 +575,7 @@ public sealed class AssistSessionMustCoverageTests
             env.Clock.AdvanceSeconds(10);
             var lease2 = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 2, env.Clock.UtcNowUnixSeconds);
             await console.CompleteResumptionAsync(epoch: 1, customLeaseEnv: lease2);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1, "active epoch 1");
             _ = await console.ReadNextSealedJsonAsync();
 
             var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
@@ -584,7 +585,7 @@ public sealed class AssistSessionMustCoverageTests
             // Now freeze again and verify R1 with lease.seq < active (seq 1 < seq 2) returns 0x07!
             var prevConnects2 = env.Relay.HostConnectAttempts;
             await console.RestConn.CloseAsync(1001, "drop_for_rollback_check");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen and reconnected for rollback check");
             await console.ReconnectRestAsync(env.Relay);
             var oldLease1 = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds);
             var rbNonce = RandomNumberGenerator.GetBytes(16);
@@ -604,7 +605,7 @@ public sealed class AssistSessionMustCoverageTests
 
             var prevConnects3 = env.Relay.HostConnectAttempts;
             await console.RestConn!.CloseAsync(1001, "drop_post_r3");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects3 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects3 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen for post-R3 test");
             await console.ReconnectRestAsync(env.Relay);
 
             // Complete R1/R2/R3, read resume_ack, then disconnect BEFORE sending resume_client_ready -> terminal ENDED!
@@ -621,7 +622,7 @@ public sealed class AssistSessionMustCoverageTests
             _ = await console.ReceiveRawHandshakeAsync(); // sealed resume_ack
 
             await console.RestConn.CloseAsync(1001, "drop_after_r3");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
 
         // 2. R3 bad KC_B_N -> terminal ENDED.
@@ -632,7 +633,7 @@ public sealed class AssistSessionMustCoverageTests
 
             var prevConnects4 = env.Relay.HostConnectAttempts;
             await console.RestConn!.CloseAsync(1001, "drop");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects4 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects4 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen for bad R3 test");
             await console.ReconnectRestAsync(env.Relay);
 
             var cNonce = RandomNumberGenerator.GetBytes(16);
@@ -643,7 +644,7 @@ public sealed class AssistSessionMustCoverageTests
 
             // Send bad KC_B_N in R3 -> terminal ENDED!
             await console.SendRawHandshakeAsync(AssistHandshakeWire.EncodeResumptionFinish(RandomNumberGenerator.GetBytes(32)));
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
 
         // 3. MAX_RECONNECTS = 20 cap: epochs 1..20 succeed, epoch 21 freezes and terminates reconnect_impossible!
@@ -656,16 +657,16 @@ public sealed class AssistSessionMustCoverageTests
             {
                 var prevConnects = env.Relay.HostConnectAttempts;
                 await console.RestConn!.CloseAsync(1001, $"drop-{ep}");
-                await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+                await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), $"frozen epoch {ep}");
                 await console.ReconnectRestAsync(env.Relay);
                 await console.CompleteResumptionAsync(epoch: ep);
-                await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == ep);
+                await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == ep, $"active epoch {ep}");
                 _ = await console.ReadNextSealedJsonAsync();
             }
 
             // 21st disconnect cannot resume past MAX_RECONNECTS = 20 -> terminal ENDED!
             await console.RestConn!.CloseAsync(1001, "drop-21");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
     }
 
@@ -693,7 +694,7 @@ public sealed class AssistSessionMustCoverageTests
             // Send an invalid lease_update (bad base64url) -> audited as rejected (H9)
             await console.SendSealedAsync(Encoding.UTF8.GetBytes("{\"t\":\"lease_update\",\"lease\":\"!!!invalid!!!\"}"));
             // Wait for liveness_response and invalid lease_update to be processed before advancing the clock by 100s.
-            await WaitUntilAsync(() => env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Entries.Any(e => e.EventType == AuditEventTypes.LeaseUpdate));
+            await env.WaitForAsync(() => env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Entries.Any(e => e.EventType == AuditEventTypes.LeaseUpdate), "rejected lease_update audited");
 
             // Renew lease periodically so lease does NOT expire before 10-minute idle timeout
             for (ulong seq = 2; seq <= 6; seq++)
@@ -702,15 +703,16 @@ public sealed class AssistSessionMustCoverageTests
                 env.Clock.AdvanceSeconds(100);
                 var nextLease = env.Api.MintLease(offerRes.Code!.SessionId, console.ConsoleKeyFpHex, seq: seq, env.Clock.UtcNowUnixSeconds);
                 await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(nextLease));
-                await WaitUntilAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline);
+                await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline, $"lease_update seq={seq}");
+                var prevLiveFrames = env.Coordinator.LiveFramesReceivedForTest;
                 await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\"]}");
-                await Task.Delay(20);
+                await env.WaitForAsync(() => env.Coordinator.LiveFramesReceivedForTest > prevLiveFrames, $"live sub frame seq={seq}");
             }
 
             // Total elapsed = 510s (< 600s idle); advance 91s more => 601s (> 600s idle) -> idle_timeout!
             env.Clock.AdvanceSeconds(91);
             await env.Coordinator.CheckDeadlinesOnceAsync();
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.Equal("idle_timeout", env.UiSink.LastEndedReason);
 
             var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
@@ -731,14 +733,14 @@ public sealed class AssistSessionMustCoverageTests
                 var nextLease = env.Api.MintLease(offerRes.Code!.SessionId, console.ConsoleKeyFpHex, seq: seq, env.Clock.UtcNowUnixSeconds);
                 await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(nextLease));
                 if (seq < 36)
-                    await WaitUntilAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline);
+                    await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline, $"lease_update ceiling seq={seq}");
                 var resp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = (int)seq, Method = "GET", Path = "/e2e/view" });
                 Assert.Equal(200, resp.Status);
             }
             // Total elapsed = 3500s; advance 105s => 3605s (> 3598s local_max_session_mono) -> session_limit_reached!
             env.Clock.AdvanceSeconds(105);
             await env.Coordinator.CheckDeadlinesOnceAsync();
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.Equal("session_limit_reached", env.UiSink.LastEndedReason);
         }
 
@@ -757,7 +759,7 @@ public sealed class AssistSessionMustCoverageTests
             var resp = await console.ReceiveRawHandshakeAsync();
             Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(resp, out var code));
             Assert.Equal(HandshakeAbortCode.OfferExpiredOrBurned, code);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
 
         await using (var env = await TestHarness.CreateAsync())
@@ -797,7 +799,7 @@ public sealed class AssistSessionMustCoverageTests
             var (_, console) = await env.StartActiveSessionAsync();
             _ = await console.ReadNextSealedJsonAsync();
             env.EnvironmentMonitor.Trigger(ev);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
 
         // 4. nexus-api /activate outage fails closed to ENDED + sends best-effort device End.
@@ -808,7 +810,7 @@ public sealed class AssistSessionMustCoverageTests
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await env.WaitForIdentityPromptAsync();
 
             var activated = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true);
             Assert.False(activated);
@@ -824,7 +826,7 @@ public sealed class AssistSessionMustCoverageTests
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+            await env.WaitForIdentityPromptAsync();
 
             var activated = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true);
             Assert.False(activated);
@@ -864,9 +866,7 @@ public sealed class AssistSessionMustCoverageTests
             await console.AttachLiveAsync();
 
             await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\"]}");
-            await WaitUntilAsync(() => env.Relay.IsLiveHostOpen(env.Api.LastRidLive!));
-            // Give MultiplexHub subscribe loop a moment to register the "cpu" subscription.
-            await Task.Delay(50);
+            await env.WaitForTopicSubscriberAsync("cpu");
 
             var liveHostConn = env.Relay.GetHostConnection(env.Api.LastRidLive!);
             Assert.NotNull(liveHostConn);
@@ -942,7 +942,7 @@ public sealed class AssistSessionMustCoverageTests
             var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
             Assert.True(offerRes.Succeeded);
 
-            await WaitUntilAsync(() => env.Clock.HasPendingDelays);
+            await env.WaitForAsync(() => env.Clock.HasPendingDelays, "deadline watcher delay registered");
 
             var endedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             env.UiSink.OnEndedCallback = (_, reason) => endedTcs.TrySetResult(reason);
@@ -999,7 +999,7 @@ public sealed class AssistSessionMustCoverageTests
         var (_, console) = await env.StartActiveSessionAsync();
         _ = await console.ReadNextSealedJsonAsync();
 
-        await WaitUntilAsync(() => env.Clock.HasPendingDelays);
+        await env.WaitForAsync(() => env.Clock.HasPendingDelays, "deadline watcher delay registered");
 
         var prevConnects = env.Relay.HostConnectAttempts;
         var deadlineLoopReentered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1019,14 +1019,14 @@ public sealed class AssistSessionMustCoverageTests
             env.Clock.AdvanceSeconds(20);
             env.Clock.ReleasePendingDelays();
 
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption &&
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption &&
                                        env.Relay.HostConnectAttempts > prevConnects &&
-                                       env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+                                       env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen and reconnected after liveness timeout");
             await deadlineLoopReentered.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
             await console.ReconnectRestAsync(env.Relay);
             await console.CompleteResumptionAsync(epoch: 1);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1, "active epoch 1");
             _ = await console.ReadNextSealedJsonAsync();
 
             env.Coordinator.OnDeadlineTaskWaitForTest = () => releaseDeadlineTask.TrySetResult();
@@ -1034,7 +1034,7 @@ public sealed class AssistSessionMustCoverageTests
             // Drive termination from RunRestReceiveLoopAsync (spawned during the liveness-timeout freeze).
             await console.SendSealedAsync(AssistControlMessages.SerializeSessionEnd("remote_end"));
             await releaseDeadlineTask.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            await WaitUntilAsync(() => env.UiSink.LastEndedReason == "remote_end");
+            await env.WaitForEndedAsync("remote_end");
 
             Assert.Equal(1, env.Coordinator.DeadlineTaskWaitCountForTest);
         }
@@ -1075,7 +1075,7 @@ public sealed class AssistSessionMustCoverageTests
             await console.CompleteInitialHandshakeAsync(prs, sendClientReady: false);
 
             await console.RestConn!.CloseAsync(1001, "drop_before_client_ready");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.Equal("disconnect_before_active", env.UiSink.LastEndedReason);
         }
 
@@ -1091,7 +1091,7 @@ public sealed class AssistSessionMustCoverageTests
             _ = console.RestAead!.Seal(AssistControlMessages.SerializeClientReady(0));
             var counter1Ready = console.RestAead.Seal(AssistControlMessages.SerializeClientReady(0));
             await console.RestConn!.SendBinaryAsync(counter1Ready, CancellationToken.None);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
             Assert.Null(env.NativeApproval.LastPrompt);
         }
 
@@ -1104,7 +1104,7 @@ public sealed class AssistSessionMustCoverageTests
             await console.CompleteInitialHandshakeAsync(prs, sendClientReady: false);
 
             await console.SendSealedAsync(AssistControlMessages.SerializeClientReady(1));
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
             Assert.Null(env.NativeApproval.LastPrompt);
         }
     }
@@ -1120,7 +1120,7 @@ public sealed class AssistSessionMustCoverageTests
 
             var prevConnects = env.Relay.HostConnectAttempts;
             await console.RestConn!.CloseAsync(1001, "drop_for_resume_timeout");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen for resume timeout");
             await console.ReconnectRestAsync(env.Relay);
 
             // Complete R1/R2/R3 and read resume_ack, then let 10s resume_client_ready stage timeout expire.
@@ -1150,7 +1150,7 @@ public sealed class AssistSessionMustCoverageTests
 
             var prevConnects = env.Relay.HostConnectAttempts;
             await console.RestConn!.CloseAsync(1001, "drop_for_sec61");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen for sec61");
             await console.ReconnectRestAsync(env.Relay);
 
             // Advance to second 55 (inside 60s window), complete R1/R2/R3, then advance 6 more seconds to second 61 before sending resume_client_ready.
@@ -1173,7 +1173,7 @@ public sealed class AssistSessionMustCoverageTests
             var readyFrame = nextRestAead.Seal(AssistControlMessages.SerializeResumeClientReady(1));
             await console.RestConn.SendBinaryAsync(readyFrame, CancellationToken.None);
 
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.Equal("resume_ready_failed", env.UiSink.LastEndedReason);
         }
 
@@ -1185,7 +1185,7 @@ public sealed class AssistSessionMustCoverageTests
 
             var prevConnects = env.Relay.HostConnectAttempts;
             await console.RestConn!.CloseAsync(1001, "freeze_for_r1_cap");
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption && env.Relay.HostConnectAttempts > prevConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "frozen for R1 cap");
 
             for (var attempt = 1; attempt <= 3; attempt++)
             {
@@ -1201,12 +1201,12 @@ public sealed class AssistSessionMustCoverageTests
                 await console.RestConn.CloseAsync(1001, $"uncommitted_r1_drop_{attempt}");
                 if (attempt < 3)
                 {
-                    await WaitUntilAsync(() => env.Relay.HostConnectAttempts > beforeDropConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), timeoutMs: 5000);
+                    await env.WaitForAsync(() => env.Relay.HostConnectAttempts > beforeDropConnects && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), $"reconnect after R1 drop {attempt}");
                     Assert.Equal(AssistProtocolState.FrozenForResumption, env.Coordinator.State);
                 }
             }
 
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.Equal("reconnect_exhausted", env.UiSink.LastEndedReason);
         }
     }
@@ -1231,7 +1231,7 @@ public sealed class AssistSessionMustCoverageTests
             var resp = await console.ReceiveRawHandshakeAsync();
             Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(resp, out var code));
             Assert.Equal(HandshakeAbortCode.OfferExpiredOrBurned, code);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.UiSink.LastEndedReason is not null);
+            await env.WaitForEndedAsync();
             Assert.Equal("offer_expired", env.UiSink.LastEndedReason);
         }
 
@@ -1247,7 +1247,7 @@ public sealed class AssistSessionMustCoverageTests
             var strayClientInit = console.BuildSignedClientInitWithSameNonce(RandomNumberGenerator.GetBytes(16), lease);
             await console.SendRawHandshakeAsync(strayClientInit);
 
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
             Assert.Null(env.NativeApproval.LastPrompt);
         }
 
@@ -1270,7 +1270,7 @@ public sealed class AssistSessionMustCoverageTests
             Assert.Equal("rekey_required", rekeyDoc.RootElement.GetProperty("t").GetString());
             Assert.Equal("key_limit", rekeyDoc.RootElement.GetProperty("reason").GetString());
 
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen after auto rekey_required");
         }
     }
 

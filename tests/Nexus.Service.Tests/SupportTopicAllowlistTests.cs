@@ -81,10 +81,16 @@ public sealed class SupportTopicAllowlistTests
             + PanelTopics.PairCodeRequest + "\",\"" + PanelTopics.Hotkeys + "\",\"unknown-topic\"]}";
         var supportSocket = new ScriptedWebSocket(subPayload);
 
+        var bothSubscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hub.OnTopicFirstSubscriber += _ =>
+        {
+            if (hub.TopicHasSubscribers("cpu") && hub.TopicHasSubscribers("cooling-realtime"))
+                bothSubscribed.TrySetResult();
+        };
+
         var loop = hub.HandleSupportClientAsync(supportSocket, "support-sess-1", cts.Token);
-        await WaitUntilAsync(() => hub.TopicHasSubscribers("cpu") && hub.TopicHasSubscribers("cooling-realtime"),
-            TimeSpan.FromSeconds(5),
-            "allowlisted support subscriptions never registered");
+        if (!(hub.TopicHasSubscribers("cpu") && hub.TopicHasSubscribers("cooling-realtime")))
+            await bothSubscribed.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.False(hub.TopicHasSubscribers("monitoring"));
         Assert.False(hub.TopicHasSubscribers("processes"));
@@ -105,17 +111,6 @@ public sealed class SupportTopicAllowlistTests
         supportSocket.Unblock();
         await loop;
         Assert.False(hub.TopicHasSubscribers("cpu"));
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string failure)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-                throw new Xunit.Sdk.XunitException(failure);
-            await Task.Delay(10);
-        }
     }
 
     private sealed class ScriptedWebSocket : WebSocket

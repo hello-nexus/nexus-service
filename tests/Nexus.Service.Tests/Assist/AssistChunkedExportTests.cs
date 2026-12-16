@@ -409,11 +409,11 @@ public sealed class AssistChunkedExportTests
         Assert.Equal(bundleBytes, decoded);
 
         // Wait for coordinator to finish recording completed export + audit entry
-        await WaitUntilAsync(() =>
+        await env.WaitForAsync(() =>
         {
             var snap = env.Coordinator.GetHostStatusSnapshot();
             return snap.ActiveExport is null && snap.CompletedExports is { Count: 1 };
-        });
+        }, "export #1 completed");
 
         var statusAfter1 = env.Coordinator.GetHostStatusSnapshot();
         Assert.Null(statusAfter1.ActiveExport);
@@ -459,7 +459,7 @@ public sealed class AssistChunkedExportTests
         _ = await console.ReadNextSealedBytesAsync();
         _ = await console.ReadNextSealedBytesAsync();
 
-        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 2 });
+        await env.WaitForAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 2 }, "export #2 completed");
 
         // Pull bundle #3 -> refused with sealed 429 download_cap_exceeded
         await console.SendSealedAsync(AssistControlMessages.SerializeRelayHttpRequest(new RelayHttpRequest
@@ -524,7 +524,7 @@ public sealed class AssistChunkedExportTests
         env.Clock.AdvanceSeconds(300);
         secondFrameGate.TrySetResult();
 
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         // Verify status=started + status=aborted exist (M1: AsyncLocal did not bypass barrier) and NO status=completed
         var receipt = env.AuditStore.LoadSession(localSessionId);
@@ -579,8 +579,9 @@ public sealed class AssistChunkedExportTests
         // Push signed revocation notice from relay mid-export and wait for host to enter Ended before unblocking writer
         var revokeNotice = env.Api.MintRevocationNotice(sessionId, "rep_suspended", env.Clock.UtcNowUnixSeconds);
         await env.Relay.PushRevocationToHostAsync(sessionId, revokeNotice);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.Ended, "entered Ended on mid-export revocation");
         secondFrameGate.TrySetResult();
+        await env.WaitForEndedAsync();
 
         var receipt = env.AuditStore.LoadSession(localSessionId);
         Assert.NotNull(receipt);
@@ -623,8 +624,10 @@ public sealed class AssistChunkedExportTests
 
         // Pause export right between last chunk and completion audit append, then customer ends session
         await enteredAuditHook.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var barrierReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        env.Coordinator.OnExportAuditBarrierWaitForTest = () => barrierReached.TrySetResult();
         var endTask = env.Coordinator.EndSessionByCustomerAsync();
-        await Task.Delay(50); // Give TerminateSessionAsync time to reach the export audit barrier
+        await barrierReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
         releaseAuditHook.TrySetResult();
         await endTask;
 
@@ -677,7 +680,7 @@ public sealed class AssistChunkedExportTests
             Path = "/diagnostics/support-bundle/download",
         }));
 
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         // Only possible frame sent is terminal session_end(audit_flush_failed); NEVER export_start or export_chunk
         var endDoc = await console.ReadNextSealedJsonAsync();
@@ -730,7 +733,7 @@ public sealed class AssistChunkedExportTests
             env.ApplyDirectoryUpdate(version: 2, revokedApiKids: ["api-1"]);
             chunkGate1.TrySetResult();
 
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
             var receipt = env.AuditStore.LoadSession(localSessionId);
             Assert.NotNull(receipt);
             var dlEntries1 = receipt!.Entries.Where(e => e.EventType == AuditEventTypes.Download).ToList();
@@ -776,7 +779,7 @@ public sealed class AssistChunkedExportTests
             env.Clock.AdvanceSeconds(35);
             chunkGate2.TrySetResult();
 
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen on liveness deadline mid-export");
             Assert.Null(env.Coordinator.GetHostStatusSnapshot().ActiveExport);
             var receipt = env.AuditStore.LoadSession(localSessionId);
             Assert.NotNull(receipt);
@@ -825,15 +828,15 @@ public sealed class AssistChunkedExportTests
 
         await env.Relay.CloseRestHostFromRelayAsync(env.Api.LastRidRest!);
         chunkGate.TrySetResult();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen on relay drop mid-export");
         Assert.Null(env.Coordinator.GetHostStatusSnapshot().ActiveExport);
 
         // Resume into epoch 1 once host has reconnected on rid_rest
         Volatile.Write(ref pauseFirstExport, false);
-        await WaitUntilAsync(() => env.Relay.HostConnectAttempts >= 2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+        await env.WaitForAsync(() => env.Relay.HostConnectAttempts >= 2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "rest host reconnect");
         await console.ReconnectRestAsync(env.Relay);
         await console.CompleteResumptionAsync(epoch: 1);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active after resume");
         using var postResumeLiveness = await console.ReadNextSealedJsonAsync();
         Assert.Equal("liveness_challenge", postResumeLiveness.RootElement.GetProperty("t").GetString());
 
@@ -1030,17 +1033,17 @@ public sealed class AssistChunkedExportTests
 
             // Relay drops while bundle is building -> FrozenForResumption
             await env.Relay.CloseRestHostFromRelayAsync(env.Api.LastRidRest!);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen while bundle building");
             buildRelease.TrySetResult();
-            await Task.Delay(50);
+            await env.WaitForAsync(() => !env.Coordinator.HasActiveExportTasksForTest, "export task exited after freeze");
 
             // Must still be FrozenForResumption (NOT terminated with audit_flush_failed) and resumable
             Assert.Equal(AssistProtocolState.FrozenForResumption, env.Coordinator.State);
             Volatile.Write(ref pauseBuild, false);
-            await WaitUntilAsync(() => env.Relay.HostConnectAttempts >= 2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Relay.HostConnectAttempts >= 2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "rest host reconnect");
             await console.ReconnectRestAsync(env.Relay);
             await console.CompleteResumptionAsync(epoch: 1);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active after resume");
         }
 
         // Part 2: Freeze during onExportStartAsync leaves session FrozenForResumption (NOT Ended)
@@ -1073,16 +1076,16 @@ public sealed class AssistChunkedExportTests
             await startAuditEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             await env.Relay.CloseRestHostFromRelayAsync(env.Api.LastRidRest!);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen during export start audit");
             startAuditRelease.TrySetResult();
-            await Task.Delay(50);
+            await env.WaitForAsync(() => !env.Coordinator.HasActiveExportTasksForTest, "export task exited after freeze");
 
             Assert.Equal(AssistProtocolState.FrozenForResumption, env.Coordinator.State);
             Volatile.Write(ref pauseStartAudit, false);
-            await WaitUntilAsync(() => env.Relay.HostConnectAttempts >= 2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            await env.WaitForAsync(() => env.Relay.HostConnectAttempts >= 2 && env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "rest host reconnect");
             await console.ReconnectRestAsync(env.Relay);
             await console.CompleteResumptionAsync(epoch: 1);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+            await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active after resume");
         }
     }
 
@@ -1124,7 +1127,7 @@ public sealed class AssistChunkedExportTests
         env.ApplyDirectoryUpdate(version: 2, globalKillSwitch: true);
         chunkGate.TrySetResult();
 
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
         var receipt = env.AuditStore.LoadSession(localSessionId);
         Assert.NotNull(receipt);
         var dlEntries = receipt!.Entries.Where(e => e.EventType == AuditEventTypes.Download).ToList();
@@ -1180,7 +1183,7 @@ public sealed class AssistChunkedExportTests
         var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
 
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+        await env.WaitForIdentityPromptAsync();
         Assert.NotNull(env.NativeApproval.LastPrompt);
 
         var approved = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true);
@@ -1192,10 +1195,12 @@ public sealed class AssistChunkedExportTests
         Assert.Equal("identity_decision", idDoc.RootElement.GetProperty("t").GetString());
         using var liveDoc = await console.ReadNextSealedJsonAsync();
         Assert.Equal("liveness_challenge", liveDoc.RootElement.GetProperty("t").GetString());
+        var prevLivenessDeadline = env.Coordinator.LivenessDeadlineMonoSeconds;
         await console.SendLivenessResponseAsync(
             liveDoc.RootElement.GetProperty("epoch").GetUInt32(),
             liveDoc.RootElement.GetProperty("challenge_id").GetString()!,
             liveDoc.RootElement.GetProperty("nonce").GetString()!);
+        await env.WaitForAsync(() => env.Coordinator.LivenessDeadlineMonoSeconds > prevLivenessDeadline, "initial liveness_response processed");
 
         return (console, offerRes.LocalSessionId!, offerRes.Code.SessionId);
     }
@@ -1539,14 +1544,14 @@ public sealed class AssistChunkedExportTests
         Assert.Equal(bundleBytes, decoded);
         Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
 
-        await WaitUntilAsync(() =>
+        await env.WaitForAsync(() =>
         {
             var snap = env.Coordinator.GetHostStatusSnapshot();
             return snap.ActiveExport is null && snap.CompletedExports is { Count: 1 };
-        });
+        }, "export completed");
 
         await env.Coordinator.EndSessionByCustomerAsync();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         var receipt = env.AuditStore.LoadSession(localSessionId);
         Assert.NotNull(receipt);
@@ -1698,18 +1703,6 @@ public sealed class AssistChunkedExportTests
         Assert.NotNull(entry);
         using var reader = new StreamReader(entry!.Open(), Encoding.UTF8);
         return reader.ReadToEnd();
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 5000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (predicate())
-                return;
-            await Task.Delay(15);
-        }
-        Assert.True(predicate(), $"Timed out after {timeoutMs}ms waiting for condition.");
     }
 
     private sealed class ExportDispatcherHost : IAsyncDisposable

@@ -48,7 +48,7 @@ public sealed class AssistSessionEndToEndTests
 
         // Complete CPace handshake + sealed ClientFinishAck
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval);
+        await env.WaitForIdentityPromptAsync();
         Assert.False(env.Coordinator.IsPrsPresentInMemory);
         Assert.NotNull(env.NativeApproval.LastPrompt);
         Assert.Equal("iBUYPOWER", env.NativeApproval.LastPrompt!.BrandName);
@@ -81,7 +81,7 @@ public sealed class AssistSessionEndToEndTests
         // rid_live + MultiplexHub + SupportTopicAllowlist: allowed topic ("cpu") delivered, disallowed ("monitoring") blocked
         await console.AttachLiveAsync();
         await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\",\"monitoring\"]}");
-        await Task.Delay(60);
+        await env.WaitForTopicSubscriberAsync("cpu");
         await env.LiveHub!.BroadcastTopicAsync("monitoring", Encoding.UTF8.GetBytes("{\"topic\":\"monitoring\",\"secret\":1}"));
         await env.LiveHub.BroadcastTopicAsync("cpu", Encoding.UTF8.GetBytes("{\"topic\":\"cpu\",\"temp\":42}"));
         var liveMsg = await console.ReadNextLiveSealedTextAsync();
@@ -107,7 +107,7 @@ public sealed class AssistSessionEndToEndTests
         env.Clock.AdvanceSeconds(10);
         var lease2 = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 2, iat: env.Clock.UtcNowUnixSeconds);
         await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(lease2));
-        await WaitUntilAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > oldDeadline);
+        await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > oldDeadline, "lease deadline advance");
 
         // Customer ends session -> sealed session_end + API device_end + verified audit chain
         await env.Coordinator.EndSessionByCustomerAsync();
@@ -192,7 +192,7 @@ public sealed class AssistSessionEndToEndTests
         var abort3 = await console.FinishFailingCPaceAttemptAsync(wrongPrs, cNonce3, clientInit3, serverCPace3a);
         Assert.Equal(HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed, abort3);
 
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.Api.BurnOfferCalled);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.Ended && env.Api.BurnOfferCalled, "burned offer ended");
         Assert.False(env.Coordinator.IsPrsPresentInMemory);
         Assert.True(env.Api.BurnOfferCalled);
         Assert.Equal(AssistSessionCoordinator.OfferBurnedUiMessage, env.UiSink.BurnMessage);
@@ -218,13 +218,13 @@ public sealed class AssistSessionEndToEndTests
         await console.RestConn!.SendBinaryAsync(frame0, CancellationToken.None);
         await console.RestConn.SendBinaryAsync(frame0, CancellationToken.None);
 
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen after replay");
         // Verify rid_live was also frozen/closed on rid_rest AEAD error (weak test #4 fix).
-        await WaitUntilAsync(() => !env.Relay.IsLiveHostOpen(env.Api.LastRidLive!));
+        await env.WaitForAsync(() => !env.Relay.IsLiveHostOpen(env.Api.LastRidLive!), "rid_live closed on freeze");
         // Wait until coordinator has replaced oldRest with a fresh open host socket before client reconnects.
-        await WaitUntilAsync(() =>
+        await env.WaitForAsync(() =>
             !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevRestHost1) &&
-            env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "fresh rid_rest host open");
 
         // Bad MAC_R1 must return HandshakeAbort(0x07) WITHOUT wiping epoch 0 resumption secrets
         await console.ReconnectRestAsync(env.Relay);
@@ -236,7 +236,7 @@ public sealed class AssistSessionEndToEndTests
 
         // Valid resumption to epoch 1 succeeds!
         await console.CompleteResumptionAsync(epoch: 1);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1, "active epoch 1");
 
         // Drain initial post-resume liveness_challenge
         var postResumeLive = await console.ReadNextSealedJsonAsync();
@@ -250,17 +250,17 @@ public sealed class AssistSessionEndToEndTests
         Assert.NotEmpty(skippedFrame);
         await console.RestConn!.SendBinaryAsync(nextFrame, CancellationToken.None);
 
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen after counter skip");
         // Assert skipped frame's HTTP request (Id = 77) was NOT executed (weak test #4 fix).
         Assert.Equal(0, env.ViewRouteCallCount);
-        await WaitUntilAsync(() =>
+        await env.WaitForAsync(() =>
             !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevRestHost2) &&
-            env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "fresh rid_rest host open epoch 2");
 
         // Resume to epoch 2 and verify View REST works on epoch 2
         await console.ReconnectRestAsync(env.Relay);
         await console.CompleteResumptionAsync(epoch: 2);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 2);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 2, "active epoch 2");
         _ = await console.ReadNextSealedJsonAsync(); // post-resume liveness_challenge
 
         var viewResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 88, Method = "GET", Path = "/e2e/view" });
@@ -277,7 +277,7 @@ public sealed class AssistSessionEndToEndTests
 
         // Drop rid_rest -> FrozenForResumption
         await console.RestConn!.CloseAsync(1001, "network_drop");
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen after network drop");
 
         // Advance past 60s reconnect window -> terminal Ended
         env.Clock.AdvanceSeconds(61);
@@ -331,7 +331,7 @@ public sealed class AssistSessionEndToEndTests
 
             var noticeEnv = env.Api.MintRevocationNotice(offerRes.Code!.SessionId, "supervisor_ended", env.Clock.UtcNowUnixSeconds);
             await env.Relay.PushRevocationToHostAsync(offerRes.Code.SessionId, noticeEnv);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
 
         // 2. Global kill switch in updated K_dir directory terminates active session
@@ -352,7 +352,7 @@ public sealed class AssistSessionEndToEndTests
             _ = await console.ReadNextSealedJsonAsync();
 
             env.EnvironmentMonitor.Trigger(SessionEnvironmentEvent.Lock);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
         }
 
         // 4. Customer cancel wipes PRS and calls DELETE /assist/offers/:id
@@ -385,14 +385,61 @@ public sealed class AssistSessionEndToEndTests
         return parts[1] + parts[2];
     }
 
-    internal static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 4000)
+    internal sealed class SignalBus
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!predicate())
+        private readonly Lock _lock = new();
+        private readonly List<Action> _listeners = new();
+
+        public void Notify()
         {
-            if (DateTime.UtcNow >= deadline)
-                throw new TimeoutException("Condition was not met within timeout.");
-            await Task.Delay(15);
+            Action[] snapshot;
+            lock (_lock)
+            {
+                if (_listeners.Count == 0)
+                    return;
+                snapshot = _listeners.ToArray();
+            }
+            foreach (var listener in snapshot)
+                listener();
+        }
+
+        public async Task WaitForAsync(Func<bool> predicate, TimeSpan? timeout = null, string? description = null)
+        {
+            if (predicate())
+                return;
+
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Check()
+            {
+                if (predicate())
+                    tcs.TrySetResult();
+            }
+
+            lock (_lock)
+            {
+                _listeners.Add(Check);
+            }
+
+            try
+            {
+                if (predicate())
+                    return;
+
+                await tcs.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (TimeoutException ex)
+            {
+                throw new TimeoutException(
+                    description is not null ? $"Timed out waiting for: {description}" : "Condition was not met within timeout.",
+                    ex);
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _listeners.Remove(Check);
+                }
+            }
         }
     }
 
@@ -421,8 +468,32 @@ public sealed class AssistSessionEndToEndTests
         public FakeEnvironmentMonitor EnvironmentMonitor { get; }
         public SupportSessionManager AuthSessionManager { get; }
         public AssistSessionCoordinator Coordinator { get; }
+        public SignalBus Signals { get; }
         public int ViewRouteCallCount => Volatile.Read(ref _viewRouteCalls);
         public string TempRoot => _tempRoot;
+
+        public Task WaitForAsync(Func<bool> predicate, string? description = null, TimeSpan? timeout = null) =>
+            Signals.WaitForAsync(predicate, timeout, description);
+
+        public Task WaitForEndedAsync(string? expectedReason = null, TimeSpan? timeout = null) =>
+            Signals.WaitForAsync(
+                () => Coordinator.State == AssistProtocolState.Ended &&
+                      (expectedReason is null ? UiSink.LastEndedReason is not null : UiSink.LastEndedReason == expectedReason),
+                timeout,
+                expectedReason is null ? "session ended" : $"session ended ({expectedReason})");
+
+        public Task WaitForIdentityPromptAsync(Func<bool>? promptPresent = null, TimeSpan? timeout = null) =>
+            Signals.WaitForAsync(
+                () => Coordinator.State == AssistProtocolState.AwaitingIdentityApproval &&
+                      (promptPresent is not null ? promptPresent() : NativeApproval.LastPrompt is not null),
+                timeout,
+                "identity approval prompt");
+
+        public Task WaitForTopicSubscriberAsync(string topic, TimeSpan? timeout = null) =>
+            Signals.WaitForAsync(
+                () => LiveHub is not null && LiveHub.TopicHasSubscribers(topic),
+                timeout,
+                $"topic subscriber '{topic}'");
 
         private TestHarness(
             string tempRoot,
@@ -441,7 +512,8 @@ public sealed class AssistSessionEndToEndTests
             FakeNativeApprovalService nativeApproval,
             FakeEnvironmentMonitor envMonitor,
             SupportSessionManager authMgr,
-            AssistSessionCoordinator coordinator)
+            AssistSessionCoordinator coordinator,
+            SignalBus signals)
         {
             _tempRoot = tempRoot;
             _app = app;
@@ -460,6 +532,7 @@ public sealed class AssistSessionEndToEndTests
             EnvironmentMonitor = envMonitor;
             AuthSessionManager = authMgr;
             Coordinator = coordinator;
+            Signals = signals;
         }
 
         public static async Task<TestHarness> CreateAsync(
@@ -527,15 +600,27 @@ public sealed class AssistSessionEndToEndTests
             SupportSessionContext.AttachPrincipal(primeCtx, new SupportSessionPrincipal("prime", "prime", "prime"));
             await ((IApplicationBuilder)app).Build()(primeCtx);
 
+            var signals = new SignalBus();
+            clock.OnDelayRegistered += signals.Notify;
+
             var smbios = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70-Test"));
             var auditStore = auditStoreFactory?.Invoke(keyProvider, tempRoot) ?? new LocalAuditChainStore(keyProvider, protectedDataRoot: tempRoot);
-            var api = new FakeAssistApiClient(apiKey, "api-1", devKey, clock);
-            var relay = new InMemorySupportRelay(dirService, clock);
+            var api = new FakeAssistApiClient(apiKey, "api-1", devKey, clock, signals);
+            var relay = new InMemorySupportRelay(dirService, clock, signals);
             var liveHub = enableLiveHub ? new MultiplexHub() : null;
-            var uiSink = new FakeUiSink();
-            var nativeApproval = new FakeNativeApprovalService();
+            if (liveHub is not null)
+                liveHub.OnTopicFirstSubscriber += _ => signals.Notify();
+            var uiSink = new FakeUiSink(signals);
+            var nativeApproval = new FakeNativeApprovalService(signals);
             var envMonitor = new FakeEnvironmentMonitor();
             var eligibility = eligibilityOverride ?? new AlwaysEligibleChecker();
+
+            ISupportHostUiSink effectiveUiSink = uiSinkOverride is not null
+                ? new SignalingUiSinkProxy(uiSinkOverride, signals)
+                : uiSink;
+            INativeApprovalService effectiveNativeApproval = nativeApprovalOverride is not null
+                ? new SignalingNativeApprovalProxy(nativeApprovalOverride, signals)
+                : nativeApproval;
 
             var coordinator = new AssistSessionCoordinator(
                 dirService,
@@ -548,15 +633,16 @@ public sealed class AssistSessionEndToEndTests
                 authMgr,
                 new AssistCoordinatorOptions("2.4.0", ValidWebCommit, "test-build-cred", ReconnectBackoffBaseMs: 15),
                 multiplexHub: liveHub,
-                uiSink: uiSinkOverride ?? uiSink,
-                nativeApproval: nativeApprovalOverride ?? nativeApproval,
+                uiSink: effectiveUiSink,
+                nativeApproval: effectiveNativeApproval,
                 environmentMonitor: environmentMonitorOverride ?? envMonitor,
                 appEligibility: eligibility,
                 clock: clock);
+            coordinator.ProgressChangedForTest += signals.Notify;
 
             harnessRef = new TestHarness(
                 tempRoot, app, dirKey, apiKey, devEcdsa, clock, dirService, devKey,
-                auditStore, api, relay, liveHub, uiSink, nativeApproval, envMonitor, authMgr, coordinator);
+                auditStore, api, relay, liveHub, uiSink, nativeApproval, envMonitor, authMgr, coordinator, signals);
             return harnessRef;
         }
 
@@ -581,7 +667,7 @@ public sealed class AssistSessionEndToEndTests
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && NativeApproval.LastPrompt is not null);
+            await WaitForIdentityPromptAsync();
             var ok = await Coordinator.SubmitIdentityDecisionAsync(NativeApproval.LastPrompt!.ApprovalId, allowed: true);
             Assert.True(ok);
             var idDec = await console.ReadNextSealedJsonAsync();
@@ -843,7 +929,7 @@ public sealed class AssistSessionEndToEndTests
         public async Task AttachLiveAsync()
         {
             LiveConn = await _relay.ConnectClientLiveAsync(_api.LastRidLive!);
-            await WaitUntilAsync(() => _relay.IsLiveHostOpen(_api.LastRidLive!));
+            await _relay.WaitForLiveHostOpenAsync(_api.LastRidLive!);
             LiveAead?.Dispose();
             LiveAead = _epochKeys!.CreateChannel(_sessionId, SupportLeg.Live, SupportDirection.ClientToHost);
         }
@@ -972,6 +1058,7 @@ public sealed class AssistSessionEndToEndTests
         }
 
         public Func<TimeSpan, CancellationToken, Task>? CustomDelayHandler { get; set; }
+        public event Action? OnDelayRegistered;
 
         public Task DelayAsync(TimeSpan delay, CancellationToken ct)
         {
@@ -983,6 +1070,7 @@ public sealed class AssistSessionEndToEndTests
                 ct.Register(() => tcs.TrySetCanceled(ct));
             lock (_delayLock)
                 _pendingDelays.Add(tcs);
+            OnDelayRegistered?.Invoke();
             return tcs.Task;
         }
 
@@ -1014,6 +1102,7 @@ public sealed class AssistSessionEndToEndTests
         private readonly string _apiKid;
         private readonly TestDeviceKey _deviceKey;
         private readonly FakeAssistClock _clock;
+        private readonly SignalBus? _signals;
 
         public string? LastRidRest { get; private set; }
         public string? LastRidLive { get; private set; }
@@ -1034,12 +1123,13 @@ public sealed class AssistSessionEndToEndTests
         public bool BurnOfferCalled { get; private set; }
         public bool DeviceEndCalled { get; private set; }
 
-        public FakeAssistApiClient(ECDsa apiKey, string apiKid, TestDeviceKey deviceKey, FakeAssistClock clock)
+        public FakeAssistApiClient(ECDsa apiKey, string apiKid, TestDeviceKey deviceKey, FakeAssistClock clock, SignalBus? signals = null)
         {
             _apiKey = apiKey;
             _apiKid = apiKid;
             _deviceKey = deviceKey;
             _clock = clock;
+            _signals = signals;
         }
 
         public Task<AssistChallengeResponse> RequestOfferChallengeAsync(string brandId, string deviceKeyFp, CancellationToken ct) =>
@@ -1106,6 +1196,7 @@ public sealed class AssistSessionEndToEndTests
             var msg = DeviceSignatureContracts.BuildOfferBurnMessage(sessionId, _deviceKey.Fingerprint.Span, challenge);
             Assert.True(_deviceKey.VerifyData(msg, burnSig));
             BurnOfferCalled = true;
+            _signals?.Notify();
             return Task.CompletedTask;
         }
 
@@ -1241,6 +1332,7 @@ public sealed class AssistSessionEndToEndTests
         private readonly Lock _lock = new();
         private readonly IBrandDirectoryService _dir;
         private readonly FakeAssistClock _clock;
+        private readonly SignalBus _signals;
         private readonly Dictionary<string, (InMemoryRelayPeerConnection? Host, InMemoryRelayPeerConnection? Client)> _rooms = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _sessionToRestRid = new(StringComparer.Ordinal);
         private int _failNextHostConnects;
@@ -1255,11 +1347,15 @@ public sealed class AssistSessionEndToEndTests
         public int HostConnectAttempts => Volatile.Read(ref _hostConnectAttempts);
         public Func<Task>? OnHostRestSendAsync { get; set; }
 
-        public InMemorySupportRelay(IBrandDirectoryService dir, FakeAssistClock clock)
+        public InMemorySupportRelay(IBrandDirectoryService dir, FakeAssistClock clock, SignalBus? signals = null)
         {
             _dir = dir;
             _clock = clock;
+            _signals = signals ?? new SignalBus();
         }
+
+        public Task WaitForLiveHostOpenAsync(string ridLive, TimeSpan? timeout = null) =>
+            _signals.WaitForAsync(() => IsLiveHostOpen(ridLive), timeout, "rid_live host open");
 
         public Task<ISupportRelayConnection> ConnectHostAsync(string relayUrl, SupportRelayHostAuth auth, CancellationToken ct)
         {
@@ -1288,6 +1384,7 @@ public sealed class AssistSessionEndToEndTests
                     InMemoryRelayPeerConnection.Pair(hostConn, existing.Client);
             }
             Interlocked.Increment(ref _hostConnectAttempts);
+            _signals.Notify();
 
             return Task.FromResult<ISupportRelayConnection>(hostConn);
         }
@@ -1301,6 +1398,7 @@ public sealed class AssistSessionEndToEndTests
                     _rooms[rid] = (null, pair.Client);
                 }
             }
+            _signals.Notify();
         }
 
         public Task<InMemoryRelayPeerConnection> ConnectClientAsync(string rid) =>
@@ -1481,31 +1579,83 @@ public sealed class AssistSessionEndToEndTests
 
     internal sealed class FakeUiSink : ISupportHostUiSink
     {
+        private readonly SignalBus? _signals;
+        public FakeUiSink(SignalBus? signals = null) => _signals = signals;
         public string? BurnMessage { get; private set; }
         public string? LastEndedReason { get; private set; }
         public Action<string?, string>? OnEndedCallback { get; set; }
-        public void OnOfferCodeShown(SupportCodeDisplayData code) { }
-        public void OnOfferBurned(string sessionId, string message) => BurnMessage = message;
-        public void OnSessionStateChanged(AssistProtocolState state, string? sessionId) { }
+        public void OnOfferCodeShown(SupportCodeDisplayData code) => _signals?.Notify();
+        public void OnOfferBurned(string sessionId, string message)
+        {
+            BurnMessage = message;
+            _signals?.Notify();
+        }
+        public void OnSessionStateChanged(AssistProtocolState state, string? sessionId) => _signals?.Notify();
         public void OnSessionEnded(string? sessionId, string reason)
         {
             LastEndedReason = reason;
             OnEndedCallback?.Invoke(sessionId, reason);
+            _signals?.Notify();
         }
+    }
+
+    internal sealed class SignalingUiSinkProxy : ISupportHostUiSink
+    {
+        private readonly ISupportHostUiSink _inner;
+        private readonly SignalBus _signals;
+        public SignalingUiSinkProxy(ISupportHostUiSink inner, SignalBus signals)
+        {
+            _inner = inner;
+            _signals = signals;
+        }
+        public void OnOfferCodeShown(SupportCodeDisplayData code) { _inner.OnOfferCodeShown(code); _signals.Notify(); }
+        public void OnOfferBurned(string sessionId, string message) { _inner.OnOfferBurned(sessionId, message); _signals.Notify(); }
+        public void OnSessionStateChanged(AssistProtocolState state, string? sessionId) { _inner.OnSessionStateChanged(state, sessionId); _signals.Notify(); }
+        public void OnSessionEnded(string? sessionId, string reason) { _inner.OnSessionEnded(sessionId, reason); _signals.Notify(); }
     }
 
     internal sealed class FakeNativeApprovalService : INativeApprovalService
     {
+        private readonly SignalBus? _signals;
+        public FakeNativeApprovalService(SignalBus? signals = null) => _signals = signals;
         public NativeIdentityPromptRequest? LastPrompt { get; private set; }
         public NativeExtensionPromptRequest? LastExtensionPrompt { get; private set; }
         public List<(string ApprovalId, string Reason)> CancelledPrompts { get; } = new();
-        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastPrompt = request;
+        public void ShowIdentityPrompt(NativeIdentityPromptRequest request)
+        {
+            LastPrompt = request;
+            _signals?.Notify();
+        }
         public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
         {
             LastExtensionPrompt = request;
+            _signals?.Notify();
             return true;
         }
-        public void CancelPrompt(string approvalId, string reason) => CancelledPrompts.Add((approvalId, reason));
+        public void CancelPrompt(string approvalId, string reason)
+        {
+            CancelledPrompts.Add((approvalId, reason));
+            _signals?.Notify();
+        }
+    }
+
+    internal sealed class SignalingNativeApprovalProxy : INativeApprovalService
+    {
+        private readonly INativeApprovalService _inner;
+        private readonly SignalBus _signals;
+        public SignalingNativeApprovalProxy(INativeApprovalService inner, SignalBus signals)
+        {
+            _inner = inner;
+            _signals = signals;
+        }
+        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) { _inner.ShowIdentityPrompt(request); _signals.Notify(); }
+        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
+        {
+            var result = _inner.ShowExtensionPrompt(request);
+            _signals.Notify();
+            return result;
+        }
+        public void CancelPrompt(string approvalId, string reason) { _inner.CancelPrompt(approvalId, reason); _signals.Notify(); }
     }
 
     internal sealed class FakeEnvironmentMonitor : ISessionEnvironmentMonitor

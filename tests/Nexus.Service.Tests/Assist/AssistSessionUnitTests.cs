@@ -654,7 +654,7 @@ public sealed class AssistSessionUnitTests : IDisposable
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync(acceptedSubprotocol);
             if (mode == "no_subprotocol")
             {
-                await Task.Delay(200);
+                try { await ws.ReceiveAsync(new byte[16], ctx.RequestAborted); } catch { }
                 return;
             }
 

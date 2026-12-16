@@ -217,8 +217,14 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
     private AssistExportActivitySnapshot? _activeExport;
     private readonly List<AssistExportActivitySnapshot> _completedExports = new();
     private readonly HashSet<Task> _activeExportTasks = new();
+    private int _activeExportCount;
+    private int _liveFramesReceivedForTest;
     internal Func<Task>? OnBeforeExportStartAuditForTest { get; set; }
     internal Func<Task>? OnBeforeExportCompletionAuditForTest { get; set; }
+    internal Action? OnExportAuditBarrierWaitForTest { get; set; }
+    internal event Action? ProgressChangedForTest;
+    internal int LiveFramesReceivedForTest => Volatile.Read(ref _liveFramesReceivedForTest);
+    internal bool HasActiveExportTasksForTest => Volatile.Read(ref _activeExportCount) > 0;
 
     // Transport & background loops
     private ISupportRelayConnection? _restConn;
@@ -2634,6 +2640,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 {
                     await FreezeForResumptionAsync("liveness_timeout", checked(missedDeadline + ReconnectWindowSeconds)).ConfigureAwait(false);
                 }
+                ProgressChangedForTest?.Invoke();
                 break;
 
             case "lease_update":
@@ -2712,6 +2719,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                 {
                     await TerminateSessionAsync("lease_expired", sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
                 }
+                ProgressChangedForTest?.Invoke();
                 break;
 
             case "session_end":
@@ -2797,6 +2805,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
         // use the bounded export_start/export_chunk sender with per-chunk lease/revocation/freeze/end gating (Spec Section 7.1).
         if (SupportHttpDispatcher.TryGetChunkedExportKind(request.Method, request.Path, out _, out _))
         {
+            Interlocked.Increment(ref _activeExportCount);
             Task? exportTask = null;
             exportTask = Task.Run(async () =>
             {
@@ -2813,6 +2822,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
                         if (exportTask is not null)
                             _activeExportTasks.Remove(exportTask);
                     }
+                    Interlocked.Decrement(ref _activeExportCount);
+                    ProgressChangedForTest?.Invoke();
                 }
             }, CancellationToken.None);
             lock (_gate)
@@ -4267,6 +4278,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
 
                 var plaintext = aead.Open(incoming.Payload);
                 await adapter.EnqueueInboundPlaintextAsync(plaintext, ct).ConfigureAwait(false);
+                Interlocked.Increment(ref _liveFramesReceivedForTest);
+                ProgressChangedForTest?.Invoke();
             }
         }
         catch (OperationCanceledException)
@@ -4451,6 +4464,8 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             return false;
         }
 
+        ProgressChangedForTest?.Invoke();
+
         try
         {
             if (!string.IsNullOrEmpty(pendingApprovalId))
@@ -4513,6 +4528,7 @@ public sealed class AssistSessionCoordinator : IHostedService, IAsyncDisposable
             }
             if (exportTasksToAwait is not null && exportTasksToAwait.Length > 0)
             {
+                OnExportAuditBarrierWaitForTest?.Invoke();
                 using var exportWaitCts = new CancellationTokenSource(TeardownDrainTimeout);
                 try { await Task.WhenAll(exportTasksToAwait).WaitAsync(exportWaitCts.Token).ConfigureAwait(false); } catch { }
             }

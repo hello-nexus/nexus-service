@@ -370,7 +370,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 
             // Revoking approval (the exact action DELETE /assist/apps/{appId}/approve performs) ends the live session.
             Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", approved: false));
-            await WaitUntilAsync(() => env.UiSink.LastEndedReason == "app_capability_revoked");
+            await env.WaitForEndedAsync("app_capability_revoked");
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
         }
         finally
@@ -422,7 +422,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
         var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+        await env.WaitForIdentityPromptAsync();
 
         var enteredActivate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseActivate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -441,7 +441,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 
         var accepted = await decisionTask.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.False(accepted);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
     }
 
     // =========================================================================
@@ -481,7 +481,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             maxSessionExpOverride: expectedNewMax);
         await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(confirmingLease));
 
-        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().Extended);
+        await env.WaitForAsync(() => env.Coordinator.GetHostStatusSnapshot().Extended, "extension confirmed");
         Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
 
         // Second extension MUST be refused.
@@ -582,10 +582,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         // Trigger disconnect/freeze, then resume via R1 carrying expectedNewMax -> confirms PENDING_COMMIT!
         var prevHost = env.Relay.GetHostConnection(env.Api.LastRidRest!);
         await console.RestConn!.CloseAsync();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption);
-        await WaitUntilAsync(() =>
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen for resumption");
+        await env.WaitForAsync(() =>
             !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevHost) &&
-            env.Relay.IsRestHostOpen(env.Api.LastRidRest!));
+            env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "fresh rest host open");
 
         env.Clock.AdvanceSeconds(5);
         var r1Lease = env.Api.MintLease(
@@ -597,7 +597,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 
         await console.ReconnectRestAsync(env.Relay);
         await console.CompleteResumptionAsync(epoch: 1, customLeaseEnv: r1Lease);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1, "active epoch 1");
         Assert.True(env.Coordinator.GetHostStatusSnapshot().Extended);
     }
 
@@ -768,9 +768,9 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(startRes.Code!.DisplayCode);
         var console = env.CreateConsole(startRes.Code.SessionId, startRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+        await env.WaitForIdentityPromptAsync();
         Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active connected");
 
         // Drain identity_decision and initial liveness_challenge from the console stream.
         _ = await console.ReadNextSealedJsonAsync();
@@ -864,11 +864,11 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         _ = await console.ReadNextSealedJsonAsync();
         _ = await console.ReadNextSealedJsonAsync();
 
-        await WaitUntilAsync(() =>
+        await env.WaitForAsync(() =>
         {
             var snap = env.Coordinator.GetHostStatusSnapshot();
             return snap.ActiveExport is null && snap.CompletedExports is { Count: 1 };
-        });
+        }, "export completed");
 
         // 3. Post-export: Owner (User A) sees completedExports in GET /assist/status JSON; User B still gets 403.
         peerResolver.CurrentPeer = userAPeer;
@@ -1148,9 +1148,9 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(startRes.Code!.DisplayCode);
         var console = env.CreateConsole(startRes.Code.SessionId, startRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+        await env.WaitForIdentityPromptAsync();
         Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active connected");
 
         // Drain identity_decision + initial liveness_challenge, then perform one support_bundle export.
         _ = await console.ReadNextSealedJsonAsync();
@@ -1163,10 +1163,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         }));
         _ = await console.ReadNextSealedJsonAsync(); // export_start
         _ = await console.ReadNextSealedJsonAsync(); // export_chunk 0
-        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 1 });
+        await env.WaitForAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 1 }, "export completed");
 
         await env.Coordinator.EndSessionByCustomerAsync();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         using var factory = _factory.WithWebHostBuilder(b =>
         {
@@ -1419,7 +1419,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         Assert.True(consentOffer.Succeeded, consentOffer.FailureReason);
         var consentLocalId = consentOffer.LocalSessionId!;
         await env.Coordinator.CancelOfferAsync();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         var consentReceipt = env.AuditStore.LoadSession(consentLocalId);
         Assert.NotNull(consentReceipt);
@@ -1438,7 +1438,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         Assert.True(legacyOffer.Succeeded, legacyOffer.FailureReason);
         var legacyLocalId = legacyOffer.LocalSessionId!;
         await env.Coordinator.CancelOfferAsync();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         var legacyReceipt = env.AuditStore.LoadSession(legacyLocalId);
         Assert.NotNull(legacyReceipt);
@@ -1481,9 +1481,9 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(displayCode);
         var console = env.CreateConsole(startRes.Code.SessionId, locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+        await env.WaitForIdentityPromptAsync();
         Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected);
+        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active connected");
 
         _ = await console.ReadNextSealedJsonAsync(); // identity_decision
         _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
@@ -1497,7 +1497,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         }));
         _ = await console.ReadNextSealedJsonAsync(); // export_start
         _ = await console.ReadNextSealedJsonAsync(); // export_chunk 0
-        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 1 });
+        await env.WaitForAsync(() => env.Coordinator.GetHostStatusSnapshot().CompletedExports is { Count: 1 }, "report export completed");
 
         // 2. Append a second aborted export in the audit chain to verify aborted export merging.
         env.AuditStore.Append(
@@ -1519,13 +1519,13 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 RedactedSummary: "status=aborted;kind=support_bundle;export_id=exp-abort-1;total_bytes=4096;sha256=deadbeef;reason=lease_expired"));
 
         await env.Coordinator.EndSessionByCustomerAsync();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         // 3. Also create a legacy receipt without consent= or rep_name=, AND a receipt with a >64-char hostile rep_name in audit.
         var legacyStart = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: null);
         Assert.True(legacyStart.Succeeded, legacyStart.FailureReason);
         await env.Coordinator.CancelOfferAsync();
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+        await env.WaitForEndedAsync();
 
         var overlongLocalId = Guid.NewGuid().ToString("D");
         var overlongSessionId = Guid.NewGuid().ToString("D");
@@ -1732,7 +1732,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.True(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
 
             await env.Coordinator.EndSessionByCustomerAsync();
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.Ended);
+            await env.WaitForEndedAsync();
             Assert.False(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
         }
     }
@@ -1750,7 +1750,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = envFailClosed.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => envFailClosed.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && failClosedExtApproval.LastPrompt is not null);
+            await envFailClosed.WaitForIdentityPromptAsync(() => failClosedExtApproval.LastPrompt is not null);
 
             var idApproval = failClosedExtApproval.LastPrompt!.ApprovalId;
             Assert.True(await envFailClosed.Coordinator.SubmitIdentityDecisionAsync(idApproval, allowed: true));
@@ -1828,7 +1828,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
-            await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && env.NativeApproval.LastPrompt is not null);
+            await env.WaitForIdentityPromptAsync();
 
             await env.Coordinator.CancelOfferAsync();
 
@@ -2163,17 +2163,19 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
         var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && probeApproval.LastIdentityPrompt is not null);
+        await env.WaitForIdentityPromptAsync(() => probeApproval.LastIdentityPrompt is not null);
 
         Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(probeApproval.LastIdentityPrompt!.ApprovalId, allowed: true));
         _ = await console.ReadNextSealedJsonAsync(); // identity_decision
         var liveness = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
 
         // Respond to liveness so advancing clock for extension prompt timeout does not trip liveness first.
+        var prevLivenessDeadline = env.Coordinator.LivenessDeadlineMonoSeconds;
         await console.SendSealedAsync(AssistControlMessages.SerializeLivenessResponse(
             liveness.RootElement.GetProperty("epoch").GetUInt32(),
             liveness.RootElement.GetProperty("challenge_id").GetString()!,
             liveness.RootElement.GetProperty("nonce").GetString()!));
+        await env.WaitForAsync(() => env.Coordinator.LivenessDeadlineMonoSeconds > prevLivenessDeadline, "liveness_response processed");
 
         var reqRes = env.Coordinator.RequestSessionExtensionApproval();
         Assert.True(reqRes.Succeeded && reqRes.Pending);
@@ -2273,7 +2275,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             maxSessionExpOverride: expectedNewMax);
         await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(confirmingNewMaxLease));
 
-        await WaitUntilAsync(() => env.Coordinator.GetHostStatusSnapshot().Extended);
+        await env.WaitForAsync(() => env.Coordinator.GetHostStatusSnapshot().Extended, "extension confirmed after delayed old-max lease");
         Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
     }
 
@@ -2337,7 +2339,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
         var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
-        await WaitUntilAsync(() => env.Coordinator.State == AssistProtocolState.AwaitingIdentityApproval && devApproval.PendingPrompt is not null);
+        await env.WaitForIdentityPromptAsync(() => devApproval.PendingPrompt is not null);
 
         using var factory = _factory.WithWebHostBuilder(b =>
         {
@@ -2510,17 +2512,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             dirKid,
             Encoding.UTF8.GetBytes(payloadJson),
             input => dirKey.SignData(input.Span, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 4000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!predicate())
-        {
-            if (DateTime.UtcNow >= deadline)
-                throw new TimeoutException("Timed out waiting for condition.");
-            await Task.Delay(10);
-        }
     }
 
     private static string CreateTempDir()
