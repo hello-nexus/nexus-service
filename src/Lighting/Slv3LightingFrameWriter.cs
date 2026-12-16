@@ -89,7 +89,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _provider = provider;
         _nowTicks = nowTicks ?? (() => DateTime.UtcNow.Ticks);
         _gates = gates ?? FeatureGates.AllEnabled;
+        _hub.ShouldSuspendBlackout = IsSuspendBlackoutActive;
         _hub.SuspendBlackout = UploadBlackForSuspend;
+        _hub.OnSuspendBlackSaved = RecordSavedBlack;
         _hub.BeforeUnbind = RestoreChainBeforeUnbind;
         _store.OnChanged += OnStoreChangedRestoreBlack;
         _provider.DevicesChanged += OnDevicesChangedRestoreBlack;
@@ -141,7 +143,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     {
         _store.OnChanged -= OnStoreChangedRestoreBlack;
         _provider.DevicesChanged -= OnDevicesChangedRestoreBlack;
+        if (_hub.ShouldSuspendBlackout == IsSuspendBlackoutActive) _hub.ShouldSuspendBlackout = null;
         if (_hub.SuspendBlackout == UploadBlackForSuspend) _hub.SuspendBlackout = null;
+        if (_hub.OnSuspendBlackSaved == RecordSavedBlack) _hub.OnSuspendBlackSaved = null;
         if (_hub.BeforeUnbind == RestoreChainBeforeUnbind) _hub.BeforeUnbind = null;
         if (Interlocked.Exchange(ref _shutdownHoldActive, 0) != 0) _hub.EndRgbSaveHold();
         StopAsync(default).GetAwaiter().GetResult();
@@ -2081,15 +2085,18 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
-    internal const int SuspendBlackoutPerChainMs = 400;
-    internal const int SuspendBlackoutOverheadMs = 150;
-    internal const int SuspendBlackoutMinMs = 450;
-    internal const int SuspendBlackoutCapMs = 2000;
+    internal const int SuspendBlackoutPerChainMs = 250;
+    internal const int SuspendBlackoutOverheadMs = 100;
+    internal const int SuspendBlackoutMinMs = 350;
+    internal const int SuspendBlackoutCapMs = 850;
 
     internal static int ComputeSuspendBlackoutBudgetMs(int pendingChains) =>
         pendingChains <= 0
             ? 0
             : Math.Clamp(pendingChains * SuspendBlackoutPerChainMs + SuspendBlackoutOverheadMs, SuspendBlackoutMinMs, SuspendBlackoutCapMs);
+
+    private bool IsSuspendBlackoutActive() =>
+        _gates.Lighting && _hub.IsConnected && _store.Load().Lighting.SleepBlackout;
 
     private List<string>? UploadBlackForSuspend(DateTime maxDeadline)
     {
@@ -2153,16 +2160,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 if (uploaded.Count > 0)
                 {
                     Interlocked.Exchange(ref _lastSentInvalidated, 1);
+                    // Persist newly uploaded black ahead of SaveCfg so an abrupt power cut cannot leave flash black unflagged.
+                    RecordSavedBlack(uploaded);
                 }
-                var blackMacs = new List<string>(alreadyBlack.Count + uploaded.Count);
-                blackMacs.AddRange(alreadyBlack);
-                blackMacs.AddRange(uploaded);
-                if (blackMacs.Count > 0)
-                {
-                    // Persist flag and restore frame ahead of the suspend SaveCfg sends.
-                    RecordSavedBlack(blackMacs);
-                }
-                return blackMacs;
+                // Return skipped already-black chains so the hub records them only once a SaveCfg succeeds.
+                return alreadyBlack.Count > 0 ? alreadyBlack : null;
             }
             finally
             {

@@ -634,6 +634,72 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
+    public async Task Suspend_sends_savecfg_first_when_inline_cap_cannot_fit_black_plus_savecfg()
+    {
+        var (hub, _, tx, _, _, engine, writer, _, frames) = CreateSetup(suspendFirstSendCapMs: 400);
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        FillAll(frames, 200, 100, 50);
+        writer.Tick();
+        tx.SentFrames.Clear();
+
+        await hub.OnSystemSuspending();
+
+        Assert.NotEmpty(RgbSyncFramesFor(tx, FanMac1));
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        Assert.True(FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg) < FirstIndexOfCmd(tx, Slv3Protocol.RfRgbSync));
+        Assert.True(LastIndexOfCmd(tx, Slv3Protocol.RfRgbSync) < LastIndexOfCmd(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+    [Fact]
+    public async Task Suspend_does_not_take_rgb_save_hold_when_sleep_blackout_is_off()
+    {
+        var (hub, _, tx, store, _, engine, writer, _, frames) = CreateSetup();
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+        store.Update(s => s.Lighting.SleepBlackout = false);
+        FillAll(frames, 255, 0, 0);
+        writer.Tick();
+        tx.SentFrames.Clear();
+
+        var sawHold = false;
+        tx.OnSend = () =>
+        {
+            if (hub.IsRgbSaveHeld) sawHold = true;
+        };
+
+        await hub.OnSystemSuspending();
+        tx.OnSend = null;
+
+        Assert.False(sawHold);
+        Assert.False(hub.IsRgbSaveHeld);
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+    }
+
+    [Fact]
+    public async Task Suspend_does_not_flag_skipped_already_black_chain_when_all_savecfg_fail()
+    {
+        var (hub, _, tx, store, _, engine, writer, _, frames) = CreateSetup();
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        FillAll(frames, 0, 0, 0);
+        writer.Tick();
+        Assert.True(hub.IsLastUploadedBlack(Convert.ToHexString(FanMac1)));
+        tx.SentFrames.Clear();
+        tx.FailSends = true;
+
+        await hub.OnSystemSuspending();
+
+        Assert.Empty(RgbSyncFramesFor(tx, FanMac1));
+        Assert.Empty(store.Load().Devices.OffSavedLightingDevices);
+    }
+
+    [Fact]
     public async Task Shutdown_with_slow_or_dead_tx_does_not_delay_coordinator()
     {
         var (hub, _, tx, _, _, engine, writer, coordinator, frames) = CreateSetup(
