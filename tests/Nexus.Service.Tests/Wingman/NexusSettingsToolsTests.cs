@@ -716,9 +716,22 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
         new object[] { "app.updateMode", "{\"on\":true}", "send it as option" },
         new object[] { "app.updateChannel", "{\"value\":\"beta\"}", "send it as option" },
         new object[] { "app.updateMode", "{\"option\":\"always\",\"on\":true}", "Send only 'option'" },
+        new object[] { "app.startAtStartup", "{\"on\":false,\"value\":null}", "Send only 'on'" },
+        new object[] { "app.startAtStartup", "{\"on\":false,\"option\":null}", "Send only 'on'" },
         new object[] { "sound.volume", "{\"on\":true}", "send it as number" },
         new object[] { "sound.volume", "{\"value\":10}", "send it as number" },
     };
+
+    [Fact]
+    public async Task An_unknown_key_is_echoed_capped_and_without_control_characters()
+    {
+        var result = await SetAsync("bad\nkey\u202E" + new string('k', 80), true);
+
+        Assert.True(result.IsError);
+        Assert.DoesNotContain('\n', result.Text);
+        Assert.DoesNotContain('\u202E', result.Text);
+        Assert.DoesNotContain(new string('k', 60), result.Text);
+    }
 
     [Fact]
     public async Task A_refusal_echoes_a_received_value_capped_and_without_control_characters()
@@ -819,7 +832,7 @@ public sealed class NexusSettingsToolsTests : IClassFixture<NexusSettingsHostFac
                 var alone = await SendAsync(key, new Dictionary<string, object?> { [field] = disabling });
                 Assert.True(alone.IsError, $"{key} accepted {field}={disabling}");
                 Assert.Empty(_prompts);
-                var both = await SendAsync(key, new Dictionary<string, object?> { [field] = disabling, [right] = entry.Type == SettingType.Bool ? false : "notify" });
+                var both = await SendAsync(key, new Dictionary<string, object?> { [field] = disabling, [right] = entry.Type == SettingType.Bool ? false : entry.Choices!.First() });
                 Assert.True(both.IsError, $"{key} accepted {field}={disabling} with {right}");
                 Assert.Empty(_prompts);
                 Assert.Equal(before, (await ReadAsync(key)).GetRawText());

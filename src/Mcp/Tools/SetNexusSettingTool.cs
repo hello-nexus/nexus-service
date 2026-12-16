@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp.Settings;
 using Nexus.Service.Persistence;
+using Nexus.Service.Widgets.AppActions;
 using Nexus.Service.Wingman;
 
 namespace Nexus.Service.Mcp.Tools;
@@ -67,7 +68,7 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
         var key = McpArgs.StringArg(args, "key");
         if (string.IsNullOrEmpty(key) || !NexusSettingsCatalog.TryGet(key, out var entry))
         {
-            var shown = key is null ? "" : key.Length > MaxKeyEchoChars ? key[..MaxKeyEchoChars] + "..." : key;
+            var shown = AppActionHelpers.DisplayName(key ?? "", MaxKeyEchoChars);
             return Fail($"'{shown}' is not a setting Wingman can change. Call list_nexus_settings for the keys.");
         }
 
@@ -142,15 +143,18 @@ public sealed class SetNexusSettingTool : IWingmanOnlyTool
             SettingType.Choice => ("option", $"a choice setting: send it as option, one of: {string.Join(", ", entry.Choices!)}."),
             _ => ("option", $"a text setting: send it as option, text of at most {MaxTextChars} characters."),
         };
-        var ok = args is { ValueKind: JsonValueKind.Object } given;
         var found = false;
         foreach (var name in new[] { "on", "number", "option", "value" })
         {
-            if (ok && args!.Value.TryGetProperty(name, out var el) && el.ValueKind != JsonValueKind.Null)
+            if (args is { ValueKind: JsonValueKind.Object } given && given.TryGetProperty(name, out var el))
             {
                 if (name != field || found)
                 {
                     return $"{entry.Key} is {hint} Send only '{field}'.";
+                }
+                if (el.ValueKind == JsonValueKind.Null)
+                {
+                    return $"{entry.Key} is {hint}";
                 }
                 found = true;
                 raw = el;

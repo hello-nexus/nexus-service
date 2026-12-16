@@ -547,6 +547,31 @@ public sealed class NexusActionToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Home_assistant_a_bad_rgb_beside_a_valid_on_stops_the_prompt_the_old_order_would_have_shown()
+    {
+        Record("homeAssistant.setEntity");
+
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", new { id = "switch.heater", on = true, rgb = "x" }, approve: true);
+
+        Assert.Null(prompt);
+        Assert.True(result.IsError);
+        Assert.Contains("rgb must be three whole numbers", result.Text);
+        Assert.Empty(_stubCalls);
+    }
+
+    [Fact]
+    public async Task Home_assistant_a_bad_action_lists_only_what_wingman_allows()
+    {
+        Record("homeAssistant.setEntity");
+
+        var (result, prompt) = await RunAnswering("homeAssistant.setEntity", new { id = "cover.blind", action = "dance" }, approve: true);
+
+        Assert.Null(prompt);
+        Assert.Contains("run, close, stop, lock", result.Text);
+        Assert.DoesNotContain("unlock", result.Text);
+    }
+
+    [Fact]
     public async Task Fan_speed_percent_as_text_is_refused_naming_both_kinds()
     {
         var result = await Run("cooling.setFanSpeed", new { channel = "f2", percent = "30" });

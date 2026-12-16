@@ -323,7 +323,8 @@ public sealed class NexusActionTool : IWingmanOnlyTool
         // The handler's own argument checks run first, so a wrong kind or range is refused here and never shown as a prompt.
         if (!HomeAssistantActions.TryBuild(args, out _, out var invalid))
         {
-            refusal = $"homeAssistant.setEntity: {invalid}.";
+            // Unlock and open are refused for Wingman, so its list leaves them out.
+            refusal = $"homeAssistant.setEntity: {(invalid.StartsWith("action must be", StringComparison.Ordinal) ? "action must be one of run, close, stop, lock" : invalid)}.";
             return HomeAssistantDecision.Refuse;
         }
         var snapshot = _services.GetRequiredService<HomeAssistantHub>().GetEntitiesResponse();
