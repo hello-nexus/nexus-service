@@ -46,6 +46,9 @@ public static class RemoteAssistDenylist
         "/home-assistant/config", "/api/obs/config", "/api/obs/connect", "/api/calendar/calendars", "/api/calendar/probe",
         "/smart-lights/pair", "/devices/openrgb/manual-devices/e131",
 
+        // Publishing, editing and deleting under the customer's Nexus account.
+        "/lighting/effect-market", "/devices/lighting-devices/{id}/mappings/publish",
+
         // Settings and files from outside Nexus, which can carry any of the actions above.
         "/profiles/import", "/devices/openrgb/manual-devices/import", "/streamdeck/elgato",
 

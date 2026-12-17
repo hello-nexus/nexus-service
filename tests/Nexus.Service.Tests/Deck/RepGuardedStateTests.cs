@@ -70,6 +70,14 @@ public sealed class RepGuardedStateTests : IDisposable
             s => s.Keeb.KeyOverrides.Add(new KeebKeyOverride { Function = "Macro", Input = 3 }),
             s => s.Ui.AutoKillConflictsAtStartup = true,
             s => s.Ui.EndConflictsOnLaunch = true,
+            s => s.Panel.DashboardLayout = WebViewLayout("https://dashboard.example/"),
+            s => s.Panel.DashboardPresets = [new DashboardPreset { Id = "d", Layout = WebViewLayout("https://preset.example/") }],
+            s => s.PanelDevices["wide"] = new PanelDeviceRecord { Layout = WebViewLayout("https://panel.example/") },
+            s => s.PanelDevices["tall"] = new PanelDeviceRecord { PortraitLayout = WebViewLayout("https://portrait.example/") },
+            s => s.PanelDevices["single"] = new PanelDeviceRecord
+            {
+                Layout = new PanelLayoutDto { SingleWidgetConfigs = new() { ["web-view"] = WebViewConfig("https://single.example/") } },
+            },
         ];
 
         using (RepWriteScope.Begin())
@@ -116,6 +124,13 @@ public sealed class RepGuardedStateTests : IDisposable
     private static Dictionary<string, JsonElement> OsDeckWidgetConfig() => new()
     {
         ["deck"] = JsonDocument.Parse("""{"pages":[{"slots":[{"action":{"type":"launchApp","appId":"planted"}}]}]}""").RootElement,
+    };
+
+    private static Dictionary<string, JsonElement> WebViewConfig(string url) => new() { ["url"] = JsonSerializer.SerializeToElement(url) };
+
+    private static PanelLayoutDto WebViewLayout(string url) => new()
+    {
+        Pages = { new PanelPageDto { Widgets = { new PanelWidgetDto { Type = "web-view", Config = WebViewConfig(url) } } } },
     };
 
     private static PanelLayoutDto LayoutWith(JsonElement deck) => new()

@@ -17,6 +17,8 @@ public static class DeckActionPolicy
 {
     private const int MaxDepth = 16;
 
+    private const string WebViewWidgetType = "web-view";
+
     private static readonly HashSet<string> OsTypes = new(StringComparer.Ordinal)
     {
         "launchApp", "openFile", "openFolder", "openUrl", "hotkey", "hotkeySwitch", "text", "power", "playAudio", "soundpad",
@@ -101,20 +103,8 @@ public static class DeckActionPolicy
             foreach (var action in OsTouchingActions(deck.LegacyDeck).Concat(OsTouchingActions(deck.LegacyPresets)))
                 yield return action;
         }
-        foreach (var action in OsTouchingActions(settings.Panel.DashboardLayout))
+        foreach (var action in StoredLayouts(settings).SelectMany(OsTouchingActions))
             yield return action;
-        foreach (var action in OsTouchingActions(settings.Panel.DashboardPresets))
-            yield return action;
-        foreach (var device in settings.PanelDevices.Values)
-        {
-            foreach (var action in OsTouchingActions(device.Layout).Concat(OsTouchingActions(device.PortraitLayout)))
-                yield return action;
-            foreach (var preset in device.Presets ?? [])
-            {
-                foreach (var action in OsTouchingActions(preset.Layout).Concat(OsTouchingActions(preset.PortraitLayout)))
-                    yield return action;
-            }
-        }
         foreach (var binding in settings.Hotkeys.Bindings)
         {
             foreach (var action in OsTouchingActions(binding))
@@ -122,13 +112,42 @@ public static class DeckActionPolicy
         }
     }
 
+    private static IEnumerable<PanelLayoutDto?> StoredLayouts(NexusSettings settings)
+    {
+        yield return settings.Panel.DashboardLayout;
+        foreach (var preset in settings.Panel.DashboardPresets ?? [])
+            yield return preset.Layout;
+        foreach (var device in settings.PanelDevices.Values)
+        {
+            yield return device.Layout;
+            yield return device.PortraitLayout;
+            foreach (var preset in device.Presets ?? [])
+            {
+                yield return preset.Layout;
+                yield return preset.PortraitLayout;
+            }
+        }
+    }
+
+    /// <summary>The address of every Web View widget in a layout; the PC opens it.</summary>
+    private static IEnumerable<string> WebViewAddresses(PanelLayoutDto? layout)
+    {
+        if (layout is null)
+            return [];
+        var configs = layout.Pages.SelectMany(page => page.Widgets).Where(w => w.Type == WebViewWidgetType).Select(w => w.Config)
+            .Concat((layout.SingleWidgetConfigs ?? []).Where(single => single.Key == WebViewWidgetType).Select(single => single.Value));
+        return configs.Select(config => config is not null && config.TryGetValue("url", out var url) ? url.ToString() : "").Where(url => url.Length > 0);
+    }
+
     private static IEnumerable<DeckAction> OsTouchingActions(IEnumerable<DeckPreset>? presets)
         => (presets ?? []).SelectMany(preset => OsTouchingActions(preset.Deck));
 
-    /// <summary>Everything in a settings document a rep may not add: OS-touching actions, keyboard macros and remaps, and ending conflicting programs.</summary>
+    /// <summary>Everything in a settings document a rep may not add: OS-touching actions, Web View addresses, keyboard macros and remaps, and ending conflicting programs.</summary>
     public static HashSet<string> RepGuardedState(NexusSettings settings)
     {
         var state = new HashSet<string>(OsTouchingActions(settings).Select(Serialize), StringComparer.Ordinal);
+        foreach (var address in StoredLayouts(settings).SelectMany(WebViewAddresses))
+            state.Add($"webview:{address}");
         foreach (var (slot, macro) in settings.Keeb.Macros)
             state.Add($"macro:{slot}:{string.Join(',', macro.Keys.Select(k => $"{k.Type} {k.Key} {k.Duration}"))}");
         foreach (var key in settings.Keeb.KeyOverrides)

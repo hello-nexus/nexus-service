@@ -206,11 +206,9 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/devices/lighting-devices/{id}/mappings/apply"] = "Nexus API and its download host",
         ["/devices/lighting-devices/{id}/mappings/assign"] = "Nexus API and its download host",
         ["/devices/lighting-devices/{id}/mappings/import"] = "Nexus API and its download host",
-        ["/devices/lighting-devices/{id}/mappings/publish"] = "Nexus API and its download host",
         ["/lighting/effect-market"] = "Nexus API and its download host",
         ["/lighting/effect-market/downloads"] = "Nexus API and its download host",
         ["/lighting/effect-market/{id}"] = "Nexus API and its download host",
-        ["/lighting/effect-market/{id}/download"] = "Nexus API and its download host",
         ["/system/preview"] = "Nexus API and its download host",
         ["/system/report"] = "Nexus API and its download host",
         ["/update/channel-target"] = "Nexus API and its download host",
@@ -550,6 +548,8 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
 
     [Theory]
     [InlineData("/lighting/global-brightness")]
+    [InlineData("/lighting/custom-effects/{id}")]
+    [InlineData("/devices/lighting-devices/{id}/mappings/apply")]
     [InlineData("/apps-api/installed/{id}/asset/{**path}")]
     [InlineData("/apps-api/store/install")]
     [InlineData("/apps-api/installed")]

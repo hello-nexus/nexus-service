@@ -135,6 +135,10 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     [InlineData("POST", "/streamdeck/elgato/profiles/one/import")]
     [InlineData("POST", "/panel/devices/one/factory-reset")]
     [InlineData("POST", "/panel/devices/one/reset-hardware")]
+    [InlineData("POST", "/lighting/effect-market")]
+    [InlineData("PUT", "/lighting/effect-market/11111111-1111-1111-1111-111111111111")]
+    [InlineData("DELETE", "/lighting/effect-market/11111111-1111-1111-1111-111111111111")]
+    [InlineData("POST", "/devices/lighting-devices/one/mappings/publish")]
     public async Task Rep_marked_write_to_a_denylisted_route_is_refused_during_a_session(string method, string path)
     {
         _session.Activate(SessionId);
@@ -478,6 +482,24 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
 
         var unchanged = await rep.PostAsync("/preferences", Json(body));
         Assert.Equal(HttpStatusCode.OK, unchanged.StatusCode);
+    }
+
+    [Fact]
+    public async Task Rep_marked_preferences_save_that_sets_or_changes_a_web_view_address_is_refused_and_one_that_keeps_it_saves()
+    {
+        _session.Activate(SessionId);
+        static string Body(string url, int zoom) =>
+            "{\"panel\":{\"dashboardLayout\":{\"pages\":[{\"id\":\"p1\",\"widgets\":[{\"id\":\"w1\",\"type\":\"web-view\",\"size\":\"4x4\",\"config\":{\"url\":\""
+            + url + "\",\"zoom\":" + zoom + "}}]}]}}}";
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 1)))).StatusCode);
+
+        using var customer = Client(rep: false);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json(Body("https://one.example/", 1)))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://two.example/", 1)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 2)))).StatusCode);
     }
 
     [Fact]
