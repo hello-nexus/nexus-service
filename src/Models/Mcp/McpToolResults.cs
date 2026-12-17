@@ -56,6 +56,17 @@ public sealed class McpLightingStateResult
     public List<McpLightingPreset> Presets { get; set; } = new();
     /// <summary>Every lighting device; its id is the one nexus_action takes in 'devices'.</summary>
     public List<McpLightingDevice> Devices { get; set; } = new();
+    /// <summary>Custom effects whose current source the effect preview could not compile.</summary>
+    public List<McpLightingPreviewProblem> PreviewProblems { get; set; } = new();
+}
+
+public sealed class McpLightingPreviewProblem
+{
+    public string Effect { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Error { get; set; } = "";
+    /// <summary>True for an effect Wingman made, which create_lighting_effect can replace under the same name.</summary>
+    public bool ByWingman { get; set; }
 }
 
 public sealed class McpLightingPreset

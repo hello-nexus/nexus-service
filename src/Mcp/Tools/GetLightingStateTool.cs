@@ -4,7 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Devices;
 using Nexus.Service.Lighting;
+using Nexus.Service.Lighting.CustomEffects;
 using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Lighting.Engine.Gpu;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Routes;
@@ -21,10 +23,12 @@ public sealed class GetLightingStateTool : IMcpTool
     private readonly IConfigStore _store;
     private readonly ILightingDeviceProvider? _devices;
     private readonly AppDeviceIds? _ids;
+    private readonly CustomEffectStore? _custom;
 
     public GetLightingStateTool(ILightingProvider lighting, LightingEngine engine, IConfigStore store,
-        ILightingDeviceProvider? devices = null, AppDeviceIds? ids = null)
+        ILightingDeviceProvider? devices = null, AppDeviceIds? ids = null, CustomEffectStore? custom = null)
     {
+        _custom = custom;
         _lighting = lighting;
         _engine = engine;
         _store = store;
@@ -39,7 +43,9 @@ public sealed class GetLightingStateTool : IMcpTool
         "Returns the current lighting sync mode, active effect, global brightness, static color, saved presets " +
         "with the active one, and every lighting device (id, name, brightness, and its own pin when it has one). " +
         "Call this before proposing or explaining any lighting change so the change is grounded in " +
-        "what is actually running.";
+        "what is actually running. previewProblems lists custom effects whose code the effect preview could not compile; " +
+        "fix one with byWingman true by saving corrected code under the same name with create_lighting_effect; " +
+        "for the user's own effects, tell the user what fails and offer a corrected copy.";
 
     public McpCapability Capability => McpCapability.Telemetry;
     public bool ReadOnly => true;
@@ -62,6 +68,14 @@ public sealed class GetLightingStateTool : IMcpTool
         if (lighting.LayoutPresets.Find(p => p.Id == lighting.ActiveLayoutPresetId) is { } active)
         {
             result.ActivePreset = new McpLightingPreset { Id = active.Id, Name = active.Name };
+        }
+        foreach (var e in _custom?.List() ?? [])
+        {
+            if (_custom!.PreviewError(e.Id) is { } error)
+            {
+                result.PreviewProblems.Add(new McpLightingPreviewProblem { Effect = ShaderLibrary.CustomPrefix + e.Id, Name = e.Name, Error = error,
+                    ByWingman = e.Id.StartsWith(CreateLightingEffectTool.IdPrefix, System.StringComparison.Ordinal) });
+            }
         }
         if (_devices is not null && _ids is not null)
         {

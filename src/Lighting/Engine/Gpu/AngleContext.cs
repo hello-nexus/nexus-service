@@ -371,7 +371,8 @@ internal static unsafe partial class AngleContext
     public static int PendingEglError() => _loaded ? _eglGetError() : 0x3000;
 
     /// <summary>Release the context. Runs on the GL thread that created it.</summary>
-    public static void Destroy(AngleHandles h)
+    /// <param name="terminate">False for a context on a display another context may share (ANGLE returns one display per attribute set), so eglTerminate does not end that context.</param>
+    public static void Destroy(AngleHandles h, bool terminate = true)
     {
         if (!_loaded || h.Display == IntPtr.Zero)
         {
@@ -388,7 +389,10 @@ internal static unsafe partial class AngleContext
             {
                 _eglDestroyContext((void*)h.Display, (void*)h.Context);
             }
-            _eglTerminate((void*)h.Display);
+            if (terminate)
+            {
+                _eglTerminate((void*)h.Display);
+            }
         }
         catch (Exception)
         {

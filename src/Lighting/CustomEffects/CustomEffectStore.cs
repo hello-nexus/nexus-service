@@ -500,6 +500,32 @@ public sealed class CustomEffectStore
         return sb.ToString();
     }
 
+    // id -> (hash of the source the preview could not compile, its error). Memory only: a stale hash reads as no error.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Hash, string Error)> _previewErrors = new(StringComparer.Ordinal);
+
+    /// <summary>Most characters kept of a preview compile error.</summary>
+    public const int MaxPreviewErrorChars = 500;
+
+    /// <summary>Records that the effect preview could not compile <paramref name="frag"/>. Null when no such effect exists, false when that source is no longer the stored one.</summary>
+    public bool? SetPreviewError(string id, string frag, string error)
+    {
+        if (Get(id) is not { } entry)
+        {
+            return null;
+        }
+        if (!string.Equals(entry.Frag, frag, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        var text = error.Trim();
+        _previewErrors[id] = (HashFrag(entry.Frag), text.Length > MaxPreviewErrorChars ? text[..MaxPreviewErrorChars] : text);
+        return true;
+    }
+
+    /// <summary>The preview compile error for the effect's current source, or null once the source changed or none was reported.</summary>
+    public string? PreviewError(string id) =>
+        _previewErrors.TryGetValue(id, out var e) && Get(id) is { } entry && HashFrag(entry.Frag) == e.Hash ? e.Error : null;
+
     /// <summary>Short SHA-256 hex digest of a fragment shader, used by clients to distinguish shader edits from name-only renames.</summary>
     public static string HashFrag(string frag) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(frag)))[..16].ToLowerInvariant();

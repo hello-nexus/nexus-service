@@ -50,6 +50,8 @@ public sealed class WingmanWidgetLimits
     public IReadOnlyList<string> SensorFamilies { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> SettingTypes { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> DispatchAllowed { get; private init; } = Array.Empty<string>();
+    /// <summary>The actions in <see cref="DispatchAllowed"/> that only read state, so a widget calls them for their result.</summary>
+    public IReadOnlyList<string> DispatchReads { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> Components { get; private init; } = Array.Empty<string>();
     public WingmanRenderLimits Render { get; private init; } = null!;
 
@@ -72,6 +74,7 @@ public sealed class WingmanWidgetLimits
             SensorFamilies = List(r, "sensorFamilies"),
             SettingTypes = List(r, "settingTypes"),
             DispatchAllowed = List(r, "dispatchAllowed"),
+            DispatchReads = List(r, "dispatchReads"),
             Components = List(r, "components"),
             Render = WingmanRenderLimits.Parse(r.GetProperty("render")),
             GuideCoreMaxBytes = r.GetProperty("guide").GetProperty("coreMaxBytes").GetInt32(),

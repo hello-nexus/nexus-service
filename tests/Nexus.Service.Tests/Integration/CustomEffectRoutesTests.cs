@@ -270,8 +270,10 @@ public sealed class CustomEffectRoutesTests : IClassFixture<CustomEffectAppFacto
         }
         if (!gpu.Available)
         {
-            // No GL on this box: ValidateFragment accepts without checking, which is the contract.
-            Assert.Null(ShaderEffect.ValidateFragment(gpu, "#version 330 core\nnot glsl"));
+            // No GL on this box: only the preview compiler check (bundled ANGLE on WARP, desktop GL PCs) can refuse it.
+            var unchecked_ = ShaderEffect.ValidateFragment(gpu, "#version 330 core\nnot glsl");
+            if (GpuBackend.AngleAvailable() && gpu.ResolvedBackend != GpuBackend.Angle) Assert.False(string.IsNullOrWhiteSpace(unchecked_));
+            else Assert.Null(unchecked_);
             return;
         }
 
@@ -472,6 +474,26 @@ public sealed class CustomEffectRoutesTests : IClassFixture<CustomEffectAppFacto
         var entry = list.EnumerateArray().First(e => e.GetProperty("id").GetString() == id);
         Assert.False(entry.TryGetProperty("marketId", out var d) && d.ValueKind != JsonValueKind.Null);
         Assert.False(entry.TryGetProperty("downloaded", out var e2) && e2.ValueKind != JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task A_preview_error_is_recorded_for_the_stored_source_and_refused_without_text_effect_or_current_source()
+    {
+        var id = CustomFrags.NewId();
+        var http = Desktop();
+        await http.PutAsync(Url(id), Body("Preview " + id, "", CustomFrags.Frag()));
+        StringContent Error(string? error, string? frag = null) =>
+            new(JsonSerializer.Serialize(new { error, frag = frag ?? CustomFrags.Frag() }), Encoding.UTF8, "application/json");
+
+        Assert.Equal(HttpStatusCode.OK, (await http.PostAsync(Url(id) + "/preview-error", Error("ERROR: 0:3: 'patch' : Illegal use of reserved word"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsync(Url(id) + "/preview-error", Error(" "))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync(Url(CustomFrags.NewId()) + "/preview-error", Error("x"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsync(Url(id) + "/preview-error", Error("stale", CustomFrags.Frag(gainDefault: 1.0f)))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsync(Url(id) + "/preview-error",
+            new StringContent(JsonSerializer.Serialize(new { error = "x" }), Encoding.UTF8, "application/json"))).StatusCode);
+
+        var store = _factory.Services.GetRequiredService<CustomEffectStore>();
+        Assert.Equal("ERROR: 0:3: 'patch' : Illegal use of reserved word", store.PreviewError(id));
     }
 
     private static StringContent RenameBody(string? name) =>

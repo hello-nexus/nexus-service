@@ -25,6 +25,116 @@ public partial class WingmanWidgetValidatorTests
         Code = GoodCode,
     };
 
+    // The shape of the widget Wingman wrote for the alpha.23 tries: its counts read the envelope and always showed 0.
+    private const string AwaitedReadCode = """
+        const { SDK, UI, React } = globalThis.__nexusRuntime;
+        const h = React.createElement;
+        const { useState } = React;
+        const { Stack, Text, Button } = UI;
+        function show(v) { try { return JSON.stringify(v); } catch (e) { return String(v); } }
+        function App() {
+          const preview = SDK.usePreview();
+          const dispatch = SDK.useDispatch();
+          const topic = SDK.useTopic('fps.current');
+          const [res, setRes] = useState({});
+          const run = (key, action, args, post) => async () => {
+            let out = await dispatch(action, args);
+            if (post) out = post(out);
+            setRes((r) => Object.assign({}, r, { [key]: show(out) }));
+          };
+          const items = [
+            ['sessions', 'Recent FPS sessions', 'fps.sessions', null, (o) => ({ count: o && o.sessions ? o.sessions.length : 0 })],
+            ['obs', 'OBS status', 'obs.status', undefined],
+            ['ha', 'Home Assistant entities', 'homeAssistant.entities', undefined, (o) => ({ count: o && o.entities ? o.entities.length : 0 })],
+          ];
+          const fps = preview ? '60.0' : topic.data && topic.data.active ? String(topic.data.fps) : '--';
+          return h(Stack, { grow: true }, h(Text, { value: fps }),
+            ...items.map((it) => h(Button, { label: it[1], onPress: preview ? undefined : run(it[0], it[2], it[3], it[4]) })),
+            ...items.map((it) => h(Text, { value: preview ? '{"sample":true}' : res[it[0]] || '' })));
+        }
+        SDK.mount(App);
+        """;
+
+    private static WingmanWidgetSpec AwaitedRead(string code) => new()
+    {
+        Name = "A23 test",
+        Sizes = new List<string> { "4x4" },
+        Dispatch = new List<string> { "fps.current", "fps.sessions", "obs.status", "homeAssistant.entities" },
+        Code = code,
+    };
+
+    [Fact]
+    public void Rejects_awaited_reads_that_never_open_the_envelope_and_names_them()
+    {
+        var v = WingmanWidgetValidator.Validate(AwaitedRead(AwaitedReadCode));
+
+        var error = Assert.Single(v.Errors, e => e.Contains("never reads 'result'"));
+        Assert.Contains("fps.sessions, obs.status, homeAssistant.entities", error);
+        Assert.DoesNotContain("fps.current", error);
+        Assert.Contains("res.result", error);
+    }
+
+    [Fact]
+    public void Accepts_the_same_widget_once_it_reads_result()
+    {
+        var code = AwaitedReadCode
+            .Replace("o && o.sessions ? o.sessions.length", "o && o.ok && o.result.sessions ? o.result.sessions.length")
+            .Replace("o && o.entities ? o.entities.length", "o && o.ok && o.result.entities ? o.result.entities.length");
+
+        var v = WingmanWidgetValidator.Validate(AwaitedRead(code));
+        Assert.True(v.Ok, string.Join("; ", v.Errors));
+    }
+
+    [Theory]
+    [InlineData("const { ok, result } = await dispatch('fps.sessions'); n = ok ? result.sessions.length : 0;")]
+    [InlineData("dispatch('obs.toggleRecording').then((r) => setOk(!!(r && r.result)));")]
+    [InlineData("const { result = {} } = await dispatch('fps.sessions'); n = (result.sessions || []).length;")]
+    [InlineData("const r = await dispatch('fps.sessions'); n = r && r['result'] ? r['result'].sessions.length : 0;")]
+    [InlineData("dispatch('fps.sessions').then(({ result }) => setN(result ? result.sessions.length : 0));")]
+    public void Accepts_awaited_dispatches_that_read_result(string line)
+    {
+        var code = AwaitedReadCode.Replace("let out = await dispatch(action, args);", "let out = null; " + line);
+        Assert.True(WingmanWidgetValidator.Validate(AwaitedRead(code)).Ok);
+    }
+
+    [Fact]
+    public void A_state_variable_named_result_does_not_count_as_reading_the_envelope()
+    {
+        var code = AwaitedReadCode.Replace("const [res, setRes] = useState({});", "const [res, setRes] = useState({}); const [result, setResult] = useState(null);");
+        Assert.Contains(WingmanWidgetValidator.Validate(AwaitedRead(code)).Errors, e => e.Contains("never reads 'result'"));
+    }
+
+    [Fact]
+    public void Accepts_reads_through_useHostAction_or_useTopic_and_writes_awaited_for_ok()
+    {
+        const string code = """
+            const { SDK, UI, React } = globalThis.__nexusRuntime;
+            const h = React.createElement;
+            function App() {
+              const preview = SDK.usePreview();
+              const dispatch = SDK.useDispatch();
+              const s = SDK.useHostAction('fps.sessions', { refreshMs: 60000 });
+              const obs = SDK.useTopic("obs.status");
+              const toggle = async () => { const res = await dispatch('obs.toggleRecording'); if (!res?.ok) return; };
+              const n = preview ? 2 : s.data ? s.data.sessions.length : 0;
+              return h(UI.Stack, { grow: true }, h(UI.Text, { value: String(n) }), h(UI.Button, { label: 'Rec', onPress: toggle }));
+            }
+            SDK.mount(App);
+            """;
+        var spec = AwaitedRead(code);
+        spec.Dispatch = new List<string> { "fps.sessions", "obs.status", "obs.toggleRecording" };
+
+        var v = WingmanWidgetValidator.Validate(spec);
+        Assert.True(v.Ok, string.Join("; ", v.Errors));
+    }
+
+    [Fact]
+    public void An_update_that_leaves_old_code_alone_is_not_blocked_by_the_envelope_rule()
+    {
+        var v = WingmanWidgetValidator.Validate(AwaitedRead(AwaitedReadCode), requireSamplePreview: false);
+        Assert.DoesNotContain(v.Errors, e => e.Contains("never reads 'result'"));
+    }
+
     [Fact]
     public void Accepts_a_minimal_widget()
     {

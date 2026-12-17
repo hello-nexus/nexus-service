@@ -88,6 +88,13 @@ public static partial class WingmanWidgetValidator
     [GeneratedRegex(@"\b(?:useDispatch|useHostAction|useTopic)\s*\(")]
     private static partial Regex UsesDispatch();
 
+    [GeneratedRegex(@"([A-Za-z_$][\w$]*)\s*=\s*(?:SDK\s*\.\s*)?useDispatch\s*\(\s*\)")]
+    private static partial Regex DispatchBinding();
+
+    // r.result, r['result'], or result named in a destructuring pattern ({ ok, result } = ..., ({ result }) => ...).
+    [GeneratedRegex(@"\.\s*result\b|\[\s*['""]result['""]\s*\]|\{(?:[^{}]|\{\})*\bresult\b(?:[^{}]|\{\})*\}\s*\)?\s*=")]
+    private static partial Regex ReadsResult();
+
     [GeneratedRegex(@"\buseAppData\s*\(")]
     private static partial Regex UsesAppData();
 
@@ -229,10 +236,26 @@ public static partial class WingmanWidgetValidator
             v.Errors.Add("The source calls useFetch or request but 'capabilities.net.fetch' is empty. Declare the hosts it needs.");
         if (UsesDispatch().IsMatch(code) && spec.Dispatch is not { Count: > 0 })
             v.Errors.Add("The source calls useDispatch, useHostAction or useTopic but 'capabilities.dispatch' is empty. Declare the actions it needs.");
+        if (requireSamplePreview) CheckDispatchReads(spec, code, v);
         if (UsesAppData().IsMatch(code) && spec.AppData != true)
             v.Warnings.Add("The source calls useAppData but 'capabilities.appData' is not true, so the data is not saved.");
         if (SandboxEscape().IsMatch(code))
             v.Warnings.Add("The source mentions fetch, document, window, localStorage, XMLHttpRequest, WebSocket, importScripts or eval. None work in the sandbox: use useFetch for network and useLocalState or useAppData to store data.");
+    }
+
+    // A read action awaited through useDispatch answers { ok, result }; code that never reads result shows nothing.
+    private static void CheckDispatchReads(WingmanWidgetSpec spec, string code, WingmanWidgetValidation v)
+    {
+        if (spec.Dispatch is not { Count: > 0 } || ReadsResult().IsMatch(code)) return;
+        var awaited = DispatchBinding().Matches(code).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal)
+            .Any(name => Regex.IsMatch(code, $@"\bawait\s+{Regex.Escape(name)}\s*\(|(?<![\w$.]){Regex.Escape(name)}\s*\([^;]*?\)\s*\.\s*then\s*\("));
+        if (!awaited) return;
+        var reads = spec.Dispatch
+            .Where(a => WingmanWidgetLimits.Current.DispatchReads.Contains(a))
+            .Where(a => !Regex.IsMatch(code, $@"\b(?:useHostAction|useTopic)\s*\(\s*['""`]{Regex.Escape(a)}['""`]"))
+            .ToList();
+        if (reads.Count == 0) return;
+        v.Errors.Add($"The source awaits dispatch(...) for {string.Join(", ", reads)} but never reads 'result'. An awaited dispatch gives the envelope {{ ok, result }}, not the action's result: check res?.ok, then read res.result (for example res.result.sessions). Or read the action with useHostAction or useTopic, which give the result itself.");
     }
 
     private static void CheckUiNames(string code, WingmanWidgetValidation v)

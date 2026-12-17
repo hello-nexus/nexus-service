@@ -778,6 +778,27 @@ public static class LightingRoutes
             PanelTopics.BroadcastLighting(hub);
             return Results.Json(ToResponse(entry), AppJsonContext.Default.CustomEffectResponse);
         });
+        // The effect preview compiles with the browser's GLSL ES compiler, which macOS and Linux cannot check
+        // at save; the preview reports a failure here so Wingman reads it in get_lighting_state.
+        app.MapPost("/lighting/custom-effects/{id}/preview-error", (string id, Nexus.Service.Models.Lighting.CustomEffectPreviewErrorBody? body,
+            Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
+        {
+            if (string.IsNullOrWhiteSpace(body?.Error) || string.IsNullOrEmpty(body.Frag))
+            {
+                return CustomEffectError("error and frag are required");
+            }
+            if (!custom.EnsureAvailable())
+            {
+                return CustomEffectUnavailable();
+            }
+            return custom.SetPreviewError(id, body.Frag, body.Error) switch
+            {
+                null => Results.NotFound(),
+                false => Results.Conflict(),
+                true => Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse),
+            };
+        });
+
         app.MapDelete("/lighting/custom-effects/{id}", (string id,
             Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom,
             ILightingProvider l, MultiplexHub hub, Nexus.Service.Persistence.IConfigStore config, IServiceProvider sp) =>

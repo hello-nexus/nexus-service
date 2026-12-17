@@ -17,6 +17,7 @@ using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Engine.Gpu;
 using Nexus.Service.Mcp;
+using Nexus.Service.Lighting.CustomEffects;
 using Nexus.Service.Mcp.Tools;
 using Nexus.Service.Media;
 using Nexus.Service.Models.Cooling;
@@ -27,6 +28,7 @@ using Nexus.Service.Sockets;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.AppActions;
 using Nexus.Service.Wingman;
+using Nexus.Service.Tests.Lighting.CustomEffects;
 using Xunit;
 
 namespace Nexus.Service.Tests.Mcp;
@@ -191,6 +193,38 @@ public sealed class NexusActionToolTests : IDisposable
         var result = await state.ExecuteAsync(null, CancellationToken.None);
         using var doc = JsonDocument.Parse(result.Text);
         return doc.RootElement.GetProperty("devices").EnumerateArray().First(d => d.GetProperty("name").GetString() == name).GetProperty("id").GetString()!;
+    }
+
+    [Fact]
+    public async Task Lighting_state_lists_custom_effects_the_preview_could_not_compile()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nexus-preview-err-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var custom = new CustomEffectStore(dir);
+            var id = CustomFrags.NewId();
+            custom.Put(id, "Koi", "{}", CustomFrags.Frag());
+            custom.Put(CustomFrags.NewId(), "Fine", "{}", CustomFrags.Frag());
+            var mine = CreateLightingEffectTool.IdPrefix + CustomFrags.NewId();
+            custom.Put(mine, "Wingman koi", "{}", CustomFrags.Frag());
+            custom.SetPreviewError(id, CustomFrags.Frag(), "ERROR: 0:6: '*' : wrong operand types");
+            custom.SetPreviewError(mine, CustomFrags.Frag(), "ERROR: 0:6: '*' : wrong operand types");
+
+            var state = new GetLightingStateTool(_provider, _engine, _store, custom: custom);
+            using var doc = JsonDocument.Parse((await state.ExecuteAsync(null, CancellationToken.None)).Text);
+
+            var problems = doc.RootElement.GetProperty("previewProblems").EnumerateArray().ToList();
+            Assert.Equal(2, problems.Count);
+            var problem = problems.Single(p => p.GetProperty("effect").GetString() == "custom:" + id);
+            Assert.Equal("Koi", problem.GetProperty("name").GetString());
+            Assert.Contains("wrong operand types", problem.GetProperty("error").GetString());
+            Assert.False(problem.GetProperty("byWingman").GetBoolean());
+            Assert.True(problems.Single(p => p.GetProperty("effect").GetString() == "custom:" + mine).GetProperty("byWingman").GetBoolean());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
     }
 
     [Fact]

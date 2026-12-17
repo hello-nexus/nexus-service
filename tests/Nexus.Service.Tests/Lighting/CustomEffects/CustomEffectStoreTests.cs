@@ -15,6 +15,38 @@ public sealed class CustomEffectStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_preview_error_holds_for_the_source_it_was_reported_for_and_lapses_when_the_source_changes()
+    {
+        var store = new CustomEffectStore(_dir);
+        var id = CustomFrags.NewId();
+        store.Put(id, "Koi", "{}", CustomFrags.Frag());
+
+        Assert.Null(store.SetPreviewError("missing", CustomFrags.Frag(), "x"));
+        Assert.False(store.SetPreviewError(id, CustomFrags.Frag(gainDefault: 1.0f), "from an older save"));
+        Assert.Null(store.PreviewError(id));
+        Assert.True(store.SetPreviewError(id, CustomFrags.Frag(), "  ERROR: 0:6: '*' : wrong operand types  "));
+        Assert.Equal("ERROR: 0:6: '*' : wrong operand types", store.PreviewError(id));
+
+        store.Rename(id, "Koi 2");
+        Assert.NotNull(store.PreviewError(id));
+
+        store.Put(id, "Koi 2", "{}", CustomFrags.Frag(gainDefault: 1.0f));
+        Assert.Null(store.PreviewError(id));
+    }
+
+    [Fact]
+    public void A_long_preview_error_is_capped()
+    {
+        var store = new CustomEffectStore(_dir);
+        var id = CustomFrags.NewId();
+        store.Put(id, "Long", "{}", CustomFrags.Frag());
+
+        store.SetPreviewError(id, CustomFrags.Frag(), new string('x', CustomEffectStore.MaxPreviewErrorChars + 50));
+
+        Assert.Equal(CustomEffectStore.MaxPreviewErrorChars, store.PreviewError(id)!.Length);
+    }
+
+    [Fact]
     public void Put_then_Get_round_trips_and_trims_the_name()
     {
         var store = new CustomEffectStore(_dir);

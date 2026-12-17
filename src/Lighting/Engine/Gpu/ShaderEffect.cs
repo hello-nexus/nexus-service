@@ -550,6 +550,11 @@ public sealed partial class ShaderEffect : IEffect
         {
             return incompatible;
         }
+        // Skipped where the renderer is ANGLE (its own compile below is the preview's), which also keeps the check off a WARP display the renderer may be using.
+        if (!ctx.IsEs && (ctx.Available || ctx.ResolvedBackend != GpuBackend.Angle) && PreviewCompilerCheck(fragSource) is { } previewError)
+        {
+            return previewError;
+        }
         if (!ctx.Available)
         {
             return null;
@@ -576,22 +581,37 @@ public sealed partial class ShaderEffect : IEffect
         }
         ctx.Invoke(() =>
         {
-            var gl = ctx.Gl;
-            error = BuildOnce(gl, ctx.IsEs, fragSource);
-            if (error is not null && ctx.IsEs)
-            {
-                var fixedSrc = GlslDialect.FixIntLiteralsForEs(fragSource);
-                if (fixedSrc != fragSource && BuildOnce(gl, true, fixedSrc) is null)
-                {
-                    error = null;
-                }
-            }
+            error = ctx.IsEs ? BuildEs(ctx.Gl, fragSource) : BuildOnce(ctx.Gl, false, fragSource);
         });
         if (error is not null && string.IsNullOrWhiteSpace(error))
         {
             error = "shader failed to compile";
         }
         return error;
+    }
+
+    // The effect preview compiles with ANGLE's GLSL ES front end on every OS. A PC that renders through
+    // desktop GL accepts more, so on Windows x64 a save also compiles on a throwaway WARP ANGLE context.
+    // macOS, Linux and Windows arm64 ship no ANGLE and are not checked this way.
+    private static string? PreviewCompilerCheck(string fragSource)
+    {
+#if WINDOWS
+        return GpuBackend.AngleAvailable() ? AngleShaderCheck.Check(fragSource) : null;
+#else
+        return null;
+#endif
+    }
+
+    /// <summary>Compile and link for ES as the ANGLE renderer and the preview do: one retry with integer literals made floats. Null when it links.</summary>
+    internal static string? BuildEs(GL gl, string fragSource)
+    {
+        var error = BuildOnce(gl, true, fragSource);
+        if (error is null)
+        {
+            return null;
+        }
+        var fixedSrc = GlslDialect.FixIntLiteralsForEs(fragSource);
+        return fixedSrc != fragSource && BuildOnce(gl, true, fixedSrc) is null ? null : error;
     }
 
     private static string? BuildOnce(GL gl, bool es, string fragSource)

@@ -21,6 +21,14 @@ public sealed class CustomEffectRenameBody
     public string? Name { get; set; }
 }
 
+/// <summary>POST body for /lighting/custom-effects/{id}/preview-error: the effect preview's compile error for the stored source.</summary>
+public sealed class CustomEffectPreviewErrorBody
+{
+    public string? Error { get; set; }
+    /// <summary>The source the preview compiled; a report for source no longer stored is dropped.</summary>
+    public string? Frag { get; set; }
+}
+
 /// <summary>PUT body for /lighting/custom-effects/{id}.</summary>
 public sealed class CustomEffectPutBody
 {
