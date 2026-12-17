@@ -1347,14 +1347,7 @@ static void OpenInAppMode(string url)
     {
         string? browser = null;
         string[] candidates = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
-            ? new[]
-            {
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-                "/Applications/Chromium.app/Contents/MacOS/Chromium",
-                "/Applications/Arc.app/Contents/MacOS/Arc",
-                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            }
+            ? Nexus.Service.Platform.DesktopBrowserCatalog.MacAppModeBrowserPaths
             : Array.Empty<string>();
 
         foreach (var path in candidates)
