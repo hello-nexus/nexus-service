@@ -41,6 +41,9 @@ swiftc -O -target arm64-apple-macos13.0 \
     -Xlinker "$SCRIPT_DIR/Info.plist" \
     "${SRC[@]}" -o "$OUT/nexus-overlay-helper"
 
+# Strip local symbol and string tables before signing.
+strip "$OUT/nexus-overlay-helper"
+
 # Re-sign ad-hoc so the embedded Info.plist is hashed into the code-signing
 # directory.
 codesign -s - --force "$OUT/nexus-overlay-helper"
