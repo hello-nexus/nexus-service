@@ -555,7 +555,7 @@ public static class DeckRoutes
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
             }
-            if (isPhysical && (mode == "pageSwitcher" || body.PageSwitcherDeck is not null))
+            if (isPhysical && (mode == "pageSwitcher" || body.ShowPageNumbers.HasValue))
             {
                 return Results.Json(ApiResponse.Fail("pageSwitcher mode is only supported on panel Deck widgets"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
@@ -578,22 +578,7 @@ public static class DeckRoutes
                     return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
                 }
             }
-            if (body.PageSwitcherDeck is not null)
-            {
-                var storedDeck = store.Load().StreamDeck.Instances.TryGetValue(id, out var existingInstance)
-                    ? existingInstance.PageSwitcherDeck
-                    : null;
-                if (!isDesktop && DeckLayoutPolicy.IntroducesPrivilegedActions(body.PageSwitcherDeck, storedDeck, listed.Snapshot()))
-                {
-                    return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
-                }
-                if (RemoteAssistRequest.IsRepMarked(ctx) && DeckActionPolicy.IntroducesOsTouching(body.PageSwitcherDeck, storedDeck))
-                {
-                    return RemoteAssistRequest.RefuseOsAction();
-                }
-            }
-
-            var result = activator.Activate(id, body.ActivePresetId, mode, body.PageSwitcherDeck);
+            var result = activator.Activate(id, body.ActivePresetId, mode, body.ShowPageNumbers);
             return Results.Json(new DeckInstanceResponse { Instance = result }, AppJsonContext.Default.DeckInstanceResponse);
         }).AllowPanel();
 

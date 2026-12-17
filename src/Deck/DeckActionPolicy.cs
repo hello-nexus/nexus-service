@@ -89,11 +89,6 @@ public static class DeckActionPolicy
             foreach (var action in OsTouchingActions(preset.Deck))
                 yield return action;
         }
-        foreach (var instance in settings.StreamDeck.Instances.Values)
-        {
-            foreach (var action in OsTouchingActions(instance.PageSwitcherDeck))
-                yield return action;
-        }
         foreach (var action in OsTouchingActions(settings.Panel.DashboardLayout))
             yield return action;
         foreach (var action in OsTouchingActions(settings.Panel.DashboardPresets))

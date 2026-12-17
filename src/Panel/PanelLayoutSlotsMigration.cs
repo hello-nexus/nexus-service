@@ -75,7 +75,7 @@ public static class PanelLayoutSlotsMigration
                 {
                     Mode = row.Mode,
                     ActivePresetId = row.ActivePresetId,
-                    PageSwitcherDeck = row.PageSwitcherDeck is null ? null : Deck.DeckConfigNavigation.DeepCopyConfig(row.PageSwitcherDeck),
+                    ShowPageNumbers = row.ShowPageNumbers,
                     ExtensionData = UnknownFields.Clone(row.ExtensionData),
                 };
             }

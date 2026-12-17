@@ -127,7 +127,7 @@ public sealed class PanelDockAndPagesTests
     }
 
     [Fact]
-    public void PanelDeckRoutes_ResolvesDockedDeckWidgetAndPageSwitcherExtraSlots()
+    public void PanelDeckRoutes_ResolvesDockedDeckWidgetAndBlocksPageSwitcherDispatch()
     {
         var layout = new PanelLayoutDto
         {
@@ -137,7 +137,7 @@ public sealed class PanelDockAndPagesTests
                 new PanelWidgetDto { Id = "dock-deck", Type = "deck", Size = "4x1", Col = 2, Row = 2 },
             },
         };
-        var extraDeck = new DeckConfig
+        var presetDeck = new DeckConfig
         {
             Pages =
             {
@@ -146,46 +146,44 @@ public sealed class PanelDockAndPagesTests
                     Slots =
                     {
                         new DeckSlot { Action = new DeckAction { Type = "openUrl", Url = "https://hyte.com" } },
-                        new DeckSlot
-                        {
-                            Folder = new DeckFolder
-                            {
-                                Slots = { new DeckSlot { Action = new DeckAction { Type = "text", Text = "hi" } } },
-                            },
-                        },
                     },
                 },
             },
         };
         var settings = new StreamDeckSettings();
+        settings.Presets.Add(new DeckPreset { Id = "p-custom", Name = "Custom", Cols = 4, Rows = 1, Deck = presetDeck });
+        settings.Instances[DeckInstanceResolver.WidgetInstanceId("dock-deck")] = new DeckInstance
+        {
+            Mode = "custom",
+            ActivePresetId = "p-custom",
+        };
+
+        var customAction = PanelDeckRoutes.ResolveAction(layout, settings, new PanelDeckDispatchBody
+        {
+            DeviceId = "dev1",
+            WidgetId = "dock-deck",
+            Page = 0,
+            Slot = 0,
+        });
+        Assert.Equal("https://hyte.com", customAction?.Url);
+
         settings.Instances[DeckInstanceResolver.WidgetInstanceId("dock-deck")] = new DeckInstance
         {
             Mode = "pageSwitcher",
-            PageSwitcherDeck = extraDeck,
+            ActivePresetId = "p-custom",
         };
-
-        var rootAction = PanelDeckRoutes.ResolveAction(layout, settings, new PanelDeckDispatchBody
+        var switcherAction = PanelDeckRoutes.ResolveAction(layout, settings, new PanelDeckDispatchBody
         {
             DeviceId = "dev1",
             WidgetId = "dock-deck",
             Page = 0,
             Slot = 0,
         });
-        Assert.Equal("https://hyte.com", rootAction?.Url);
-
-        var nestedAction = PanelDeckRoutes.ResolveAction(layout, settings, new PanelDeckDispatchBody
-        {
-            DeviceId = "dev1",
-            WidgetId = "dock-deck",
-            Page = 0,
-            FolderPath = new List<int> { 1 },
-            Slot = 0,
-        });
-        Assert.Equal("hi", nestedAction?.Text);
+        Assert.Null(switcherAction);
     }
 
     [Fact]
-    public void DeckPolicies_ScanDockedWidgetsAndPageSwitcherDeck()
+    public void DeckPolicies_ScanDockedWidgets()
     {
         var privilegedDeck = new DeckConfig
         {
@@ -211,14 +209,6 @@ public sealed class PanelDockAndPagesTests
 
         Assert.Single(DeckLayoutPolicy.PrivilegedActions(layout));
         Assert.Single(DeckActionPolicy.OsTouchingActions(layout));
-
-        var settings = new NexusSettings();
-        settings.StreamDeck.Instances["widget:d1"] = new DeckInstance
-        {
-            Mode = "pageSwitcher",
-            PageSwitcherDeck = privilegedDeck,
-        };
-        Assert.Single(DeckActionPolicy.OsTouchingActions(settings));
     }
 
     [Fact]
@@ -295,31 +285,33 @@ public sealed class PanelDockAndPagesTests
         Assert.Equal(HttpStatusCode.OK, pageRes.StatusCode);
         Assert.Equal("page-3", registry.Get(panelRec.Id)?.Layout?.ActivePageId);
 
-        // PUT /deck/instances/{id}: widget accepts pageSwitcher + pageSwitcherDeck; physical streamdeck rejects it.
+        // PUT /deck/instances/{id}: widget accepts pageSwitcher + showPageNumbers; physical streamdeck rejects both.
         var putWidget = await desktop.PutAsync(
             "/deck/instances/widget:dock-1",
             new StringContent(
-                """{"mode":"pageSwitcher","pageSwitcherDeck":{"pages":[{"slots":[{"action":{"type":"hotkey","keys":"ctrl+alt+h"}}]}]}}""",
+                """{"mode":"pageSwitcher","showPageNumbers":false}""",
                 Encoding.UTF8,
                 "application/json"));
         Assert.Equal(HttpStatusCode.OK, putWidget.StatusCode);
         var savedInstance = store.Load().StreamDeck.Instances["widget:dock-1"];
         Assert.Equal("pageSwitcher", savedInstance.Mode);
-        Assert.Equal("ctrl+alt+h", savedInstance.PageSwitcherDeck?.Pages[0].Slots[0].Action?.Keys);
+        Assert.False(savedInstance.ShowPageNumbers);
+
+        var putPanelToggle = await panelClient.PutAsync(
+            "/deck/instances/widget:dock-1",
+            new StringContent("""{"showPageNumbers":true}""", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, putPanelToggle.StatusCode);
+        Assert.True(store.Load().StreamDeck.Instances["widget:dock-1"].ShowPageNumbers);
 
         var putPhysical = await desktop.PutAsync(
             "/deck/instances/streamdeck:SERIAL-1",
             new StringContent("""{"mode":"pageSwitcher"}""", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.BadRequest, putPhysical.StatusCode);
 
-        // Panel caller (no desktop service token) cannot write privileged actions into pageSwitcherDeck.
-        var putPanelPrivileged = await panelClient.PutAsync(
-            "/deck/instances/widget:dock-2",
-            new StringContent(
-                """{"mode":"pageSwitcher","pageSwitcherDeck":{"pages":[{"slots":[{"action":{"type":"hotkey","keys":"ctrl+shift+p"}}]}]}}""",
-                Encoding.UTF8,
-                "application/json"));
-        Assert.Equal(HttpStatusCode.Forbidden, putPanelPrivileged.StatusCode);
+        var putPhysicalNumbers = await desktop.PutAsync(
+            "/deck/instances/streamdeck:SERIAL-1",
+            new StringContent("""{"showPageNumbers":false}""", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, putPhysicalNumbers.StatusCode);
     }
 
     private sealed class FixedFocusScreenTime(string focused) : Nexus.Service.Activity.IScreenTimeProvider

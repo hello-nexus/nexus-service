@@ -2709,8 +2709,8 @@ public sealed class DeckInstance
     public string Mode { get; set; } = "custom";
     /// <summary>The preset this instance shows in Custom/App Aware mode. Null only transiently, before the first preset is assigned.</summary>
     public string? ActivePresetId { get; set; }
-    /// <summary>Extra user-configured keys filling free slots when <see cref="Mode"/> is "pageSwitcher". Null when unused.</summary>
-    public DeckConfig? PageSwitcherDeck { get; set; }
+    /// <summary>Whether keys in "pageSwitcher" mode display page numbers. Null defaults to true on clients.</summary>
+    public bool? ShowPageNumbers { get; set; }
 }
 
 /// <summary>One entry of the host-wide Recent Apps MRU ring.</summary>

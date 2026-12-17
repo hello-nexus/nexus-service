@@ -111,19 +111,13 @@ public static class PanelDeckRoutes
             return null;
         }
         var instanceId = DeckInstanceResolver.WidgetInstanceId(body.WidgetId);
-        DeckConfig config;
         if (DeckInstanceResolver.ResolveMode(settings, instanceId) == "pageSwitcher")
         {
-            config = settings.Instances.TryGetValue(instanceId, out var inst) && inst.PageSwitcherDeck is not null
-                ? inst.PageSwitcherDeck
-                : new DeckConfig();
+            return null;
         }
-        else
-        {
-            var grid = DeckConfigNavigation.InnerGridForSize(widget.Size);
-            config = DeckInstanceResolver.ResolveFittedConfig(
-                settings, instanceId, grid.Cols, grid.Rows, DeckTargetKind.Widget);
-        }
+        var grid = DeckConfigNavigation.InnerGridForSize(widget.Size);
+        var config = DeckInstanceResolver.ResolveFittedConfig(
+            settings, instanceId, grid.Cols, grid.Rows, DeckTargetKind.Widget);
 
         var indices = new List<int>(body.FolderPath ?? new List<int>()) { body.Slot };
         var action = DeckConfigNavigation.ResolveSlot(config, body.Page, indices)?.Action;
