@@ -63,6 +63,7 @@ public sealed class DesktopCallerAuthority
     internal Func<uint?>? LinuxSessionUidOverride { get; set; }
     internal Func<int?>? QSeriesTunnelPortOverride { get; set; }
     internal Func<string?, bool>? IsOwnBinaryOverride { get; set; }
+    internal Func<LoopbackPeerInfo, bool>? IsVerifiedMacOverlayHelperOverride { get; set; }
 
     public DesktopCallerAuthority(
         TokenService tokens,
@@ -349,6 +350,9 @@ public sealed class DesktopCallerAuthority
         if (IsOwnBinary(exe))
             return true;
 
+        if (IsMacOs() && IsVerifiedMacOverlayHelper(peer))
+            return true;
+
         // Refuse executables running out of temp/scratch directories so a rogue tool
         // cannot spoof a browser binary name from /tmp or %TEMP%.
         if (IsTempOrUntrustedDirectory(exe))
@@ -392,6 +396,14 @@ public sealed class DesktopCallerAuthority
             return IsOwnBinaryOverride(executablePath);
 
         return IsInstalledNexusBinary(executablePath);
+    }
+
+    internal bool IsVerifiedMacOverlayHelper(LoopbackPeerInfo peer)
+    {
+        if (IsVerifiedMacOverlayHelperOverride is not null)
+            return IsVerifiedMacOverlayHelperOverride(peer);
+
+        return MacCodeSignatureVerifier.IsVerifiedOverlayHelper(peer);
     }
 
     /// <summary>
