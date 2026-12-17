@@ -431,7 +431,7 @@ internal static class OpenRgbOrphanCleanup
                 if (pid <= 0 || pid == selfPid)
                     continue;
                 var exePath = TryGetWindowsProcessPath((uint)pid);
-                if (IsNexusOwnedOpenRgbProcess(exePath, args: null, expectedExePath, expectedConfigDir, ignoreCase: true))
+                if (IsNexusOwnedOpenRgbProcess(exePath, candidateArgs: null, expectedExePath, expectedConfigDir, ignoreCase: true))
                     matches.Add(pid);
             }
             catch { }
