@@ -83,11 +83,6 @@ public class Detected
     public int Type { get; set; }
 }
 
-public class KillAppResponse : ApiResponse
-{
-    public bool Success { get; set; }
-}
-
 // ----- Media -----
 
 public class MediaSession

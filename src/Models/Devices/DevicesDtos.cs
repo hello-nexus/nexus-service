@@ -168,9 +168,6 @@ public sealed class UsbDeviceDetail
 
 // ----- /devices endpoints -----
 
-public class IsDeviceConnectedResponse : ApiResponse { public bool Connected { get; set; } }
-public class FirmwareVersionResponse : ApiResponse { public string Version { get; set; } = ""; }
-
 public class GetCnvsSettingsResponse : ApiResponse
 {
     public bool PlayAnimation { get; set; }
@@ -194,34 +191,11 @@ public class SetCnvsSettingsBody
     public bool PlayWhenPCOff { get; set; }
 }
 
-public class UpdateBody { public string Id { get; set; } = ""; }
-
-public class CheckForUpdateResponse : ApiResponse
-{
-    public bool IsUpdateAvailable { get; set; }
-}
-
-public class UpdateResponse : ApiResponse
-{
-    public bool Success { get; set; }
-    public string Message { get; set; } = "";
-}
-
 public class MoboChannel
 {
     public string Name { get; set; } = "";
     public int Max { get; set; }
     public int Count { get; set; }
-}
-
-public class GetMotherboardLEDsResponse : ApiResponse
-{
-    public List<MoboChannel> Channels { get; set; } = new();
-}
-
-public class SetMotherboardLEDsBody
-{
-    public List<SetChannel> Channels { get; set; } = new();
 }
 
 public class SetChannel
@@ -235,11 +209,6 @@ public class CheckFirmwareFunctionBody
     public string Type { get; set; } = "";
     public string Version { get; set; } = "";
     public string FirmwareFunction { get; set; } = "";
-}
-
-public class CheckFirmwareFunctionResponse : ApiResponse
-{
-    public bool IsFunctionAvailable { get; set; }
 }
 
 // ----- /devices/lighting-devices -----
@@ -380,7 +349,6 @@ public class SetDeviceStacksBody
     public List<Nexus.Service.Persistence.DeviceGroup> Stacks { get; set; } = new();
 }
 
-public class SetDisabledLedsBody { public List<string> Devices { get; set; } = new(); }
 public class SetLightingDevicePowerBody { public string Id { get; set; } = ""; public bool On { get; set; } }
 public class SetLightingDeviceControlledBody { public string Id { get; set; } = ""; public bool Controlled { get; set; } }
 /// <summary>POST /devices/lighting-devices/save-to-device. <see cref="Id"/> is the owning device id (the card's <c>deviceId</c>).</summary>
@@ -388,8 +356,6 @@ public class SetLightingDeviceSaveToDeviceBody { public string Id { get; set; } 
 /// <summary>Rename one lighting card. An empty name clears the rename and the card falls back to its hardware name.</summary>
 public class SetLightingDeviceNameBody { public string Id { get; set; } = ""; public string Name { get; set; } = ""; }
 public class SetLightingDeviceBrightness { public string Id { get; set; } = ""; public int Brightness { get; set; } }
-public class SetLightingDeviceHue { public string Id { get; set; } = ""; public float Hue { get; set; } }
-public class SetLightingDeviceSaturation { public string Id { get; set; } = ""; public float Saturation { get; set; } }
 public class SetLightingDeviceColor
 {
     public string Id { get; set; } = "";
