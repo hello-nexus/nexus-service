@@ -678,10 +678,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
         Assert.Equal(0, env.Api.BrandRequests);
 
-        // Valid appId and consentVersion but not locally eligible -> 403 and no API request
+        // Valid appId but not locally eligible -> 403 and no API request
         using var ineligibleResp = await client.PostAsync(
             "/assist/offers",
-            new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json"));
+            new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.Forbidden, ineligibleResp.StatusCode);
         Assert.Equal(0, env.Api.BrandRequests);
     }
@@ -1019,7 +1019,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task HostElement_PostOffers_ConsentVersion_RequiredAndValidated()
+    public async Task HostElement_PostOffers_StartsAnOffer_AndReportsAnApiOutage()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -1040,24 +1040,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var token = await PairDesktopTokenAsync(client);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        // 1. Missing consentVersion -> 400 and no API request
-        using (var missingResp = await client.PostAsync(
-            "/assist/offers",
-            new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json")))
-        {
-            Assert.Equal(HttpStatusCode.BadRequest, missingResp.StatusCode);
-        }
-
-        // 2. Invalid consentVersion formats -> 400 and no API request
-        foreach (var bad in new[] { "", "v1", "2026-12-15", "2026-13-01-v1", "2026-12-15-v0", "2026-12-15-v1;evil=1", "2026-12-15-v1234567890123456789012345" })
-        {
-            var json = JsonSerializer.Serialize(new { appId = "com.ibuypower.control", consentVersion = bad });
-            using var badResp = await client.PostAsync("/assist/offers", new StringContent(json, Encoding.UTF8, "application/json"));
-            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
-        }
-        Assert.Equal(0, env.Api.BrandRequests);
-
-        // 3. Valid consentVersion -> 200
+        // 1. An offer starts; a consentVersion an older page still sends is ignored.
         using (var okResp = await client.PostAsync(
             "/assist/offers",
             new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json")))
@@ -1069,10 +1052,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.False(string.IsNullOrEmpty(localSessionId));
         }
 
-        // 4. nexus-api down -> 503 with a fixed error the page turns into plain words; a 404 refuses the offer
+        // 2. nexus-api down -> 503 with a fixed error the page turns into plain words; a 404 refuses the offer
         await env.Coordinator.CancelOfferAsync();
         await env.WaitForEndedAsync();
-        const string valid = "{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}";
+        const string valid = "{\"appId\":\"com.ibuypower.control\"}";
         env.Api.FailBrand = true;
         using (var downResp = await client.PostAsync("/assist/offers", new StringContent(valid, Encoding.UTF8, "application/json")))
         {
@@ -1301,41 +1284,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         {
             TryDeleteDir(tempRoot);
         }
-    }
-
-    [Fact]
-    public async Task HostElement_ConsentVersion_BoundaryDates_AndStartOfferValidation()
-    {
-        if (!ShouldAssistBeRegisteredInCurrentBuild())
-            return;
-
-        // Boundary validation unit checks (L2: DateOnly.TryParseExact)
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-00-15-v1")); // month 00
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-12-00-v1")); // day 00
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-12-32-v1")); // day 32
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-02-31-v1")); // impossible date
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2025-02-29-v1")); // non-leap year
-        Assert.True(AssistSessionCoordinator.IsValidConsentVersion("2024-02-29-v1"));  // leap year
-        var exact32 = "2026-12-15-v12345678901234567890";
-        Assert.Equal(32, exact32.Length);
-        Assert.True(AssistSessionCoordinator.IsValidConsentVersion(exact32));
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion(exact32 + "1")); // length 33
-
-        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
-
-        // Direct StartOfferAsync rejects invalid non-null consentVersion (defense in depth, L2).
-        var badDirect = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-02-31-v1");
-        Assert.False(badDirect.Succeeded);
-        var badInject = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-12-15-v1;evil=1");
-        Assert.False(badInject.Succeeded);
-
-        // A whitespace-padded consentVersion is trimmed and accepted; none is accepted too.
-        var consentOffer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: " 2026-12-15-v1 ");
-        Assert.True(consentOffer.Succeeded, consentOffer.FailureReason);
-        await env.Coordinator.CancelOfferAsync();
-        await env.WaitForEndedAsync();
-        var legacyOffer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: null);
-        Assert.True(legacyOffer.Succeeded, legacyOffer.FailureReason);
     }
 
     [Fact]

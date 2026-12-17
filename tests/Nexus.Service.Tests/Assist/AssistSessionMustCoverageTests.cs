@@ -679,15 +679,19 @@ public sealed class AssistSessionMustCoverageTests
 
             // Advance 5 minutes and send liveness_response, lease_update, and /ws subscribe (none may reset idle timer!)
             env.Clock.AdvanceSeconds(10);
+            var leaseDeadlineBefore = env.Coordinator.LeaseDeadlineMonoSeconds;
+            var livenessDeadlineBefore = env.Coordinator.LivenessDeadlineMonoSeconds;
+
+            // An invalid lease_update (bad base64url) is rejected (H9). Frames are handled in order, so once the
+            // liveness_response sent after it has moved the liveness deadline, the lease_update was handled too.
+            await console.SendSealedAsync(Encoding.UTF8.GetBytes("{\"t\":\"lease_update\",\"lease\":\"!!!invalid!!!\"}"));
             await console.SendLivenessResponseAsync(
                 liv.RootElement.GetProperty("epoch").GetUInt32(),
                 liv.RootElement.GetProperty("challenge_id").GetString()!,
                 liv.RootElement.GetProperty("nonce").GetString()!);
-
-            // Send an invalid lease_update (bad base64url) -> rejected (H9)
-            await console.SendSealedAsync(Encoding.UTF8.GetBytes("{\"t\":\"lease_update\",\"lease\":\"!!!invalid!!!\"}"));
-            // Wait for liveness_response and invalid lease_update to be processed before advancing the clock by 100s.
-            await env.WaitForAsync(() => env.Coordinator.RejectedLeaseUpdatesForTest == 1, "rejected lease_update processed");
+            await env.WaitForAsync(() => env.Coordinator.LivenessDeadlineMonoSeconds != livenessDeadlineBefore, "liveness_response processed");
+            Assert.Equal(leaseDeadlineBefore, env.Coordinator.LeaseDeadlineMonoSeconds);
+            Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
 
             // Renew lease periodically so lease does NOT expire before 10-minute idle timeout
             for (ulong seq = 2; seq <= 6; seq++)
@@ -707,7 +711,6 @@ public sealed class AssistSessionMustCoverageTests
             await env.Coordinator.CheckDeadlinesOnceAsync();
             await env.WaitForEndedAsync();
             Assert.Equal("idle_timeout", env.UiSink.LastEndedReason);
-            Assert.Equal(1, env.Coordinator.RejectedLeaseUpdatesForTest);
         }
 
         // 1b. local_max_session_mono hard cap termination (60-minute default ceiling).

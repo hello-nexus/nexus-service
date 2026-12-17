@@ -21,8 +21,7 @@ using Nexus.Service.Assist.Dev;
 namespace Nexus.Service.Routes;
 
 public sealed record AssistStartOfferRequest(
-    [property: JsonPropertyName("appId")] string? AppId,
-    [property: JsonPropertyName("consentVersion")] string? ConsentVersion = null);
+    [property: JsonPropertyName("appId")] string? AppId);
 
 public sealed record AssistAppEligibilityResponse(
     [property: JsonPropertyName("appId")] string AppId,
@@ -157,25 +156,8 @@ public static class AssistRoutes
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
-            if (string.IsNullOrWhiteSpace(body.ConsentVersion))
-            {
-                return Results.Json(
-                    new AssistStartOfferResponse(Ok: false, Error: "consentVersion is required."),
-                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
-                    statusCode: StatusCodes.Status400BadRequest);
-            }
-
-            var consentVersion = body.ConsentVersion.Trim();
-            if (!IsValidConsentVersion(consentVersion))
-            {
-                return Results.Json(
-                    new AssistStartOfferResponse(Ok: false, Error: "Invalid consentVersion format."),
-                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
-                    statusCode: StatusCodes.Status400BadRequest);
-            }
-
             var caller = PathAuthMiddleware.GetDesktopCaller(ctx)!;
-            var result = await coordinator.StartOfferAsync(appId, ct, caller.UserId, caller.SessionId, consentVersion).ConfigureAwait(false);
+            var result = await coordinator.StartOfferAsync(appId, ct, caller.UserId, caller.SessionId).ConfigureAwait(false);
             if (!result.Succeeded || result.Code is null)
             {
                 return Results.Json(
@@ -550,8 +532,5 @@ public static class AssistRoutes
         AssistProtocolState.Ended => "ended",
         _ => "off",
     };
-
-    internal static bool IsValidConsentVersion(string? value)
-        => AssistSessionCoordinator.IsValidConsentVersion(value);
 }
 #endif

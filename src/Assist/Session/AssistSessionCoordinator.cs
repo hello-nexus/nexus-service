@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -217,8 +216,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private long _nextLivenessProbeMono;
 
     private int _liveFramesReceivedForTest;
-    private int _rejectedLeaseUpdatesForTest;
-    internal int RejectedLeaseUpdatesForTest => Volatile.Read(ref _rejectedLeaseUpdatesForTest);
     internal event Action? ProgressChangedForTest;
     internal int LiveFramesReceivedForTest => Volatile.Read(ref _liveFramesReceivedForTest);
 
@@ -444,30 +441,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     }
 
     /// <summary>
-    /// Fixed format for consentVersion: YYYY-MM-DD-vN (e.g. "2026-12-15-v1"), max 32 ASCII chars,
-    /// with a real calendar date validated via DateOnly.TryParseExact.
-    /// </summary>
-    internal static bool IsValidConsentVersion(string? value)
-    {
-        if (string.IsNullOrEmpty(value) || value.Length < 13 || value.Length > 32)
-            return false;
-
-        if (value[10] != '-' || value[11] != 'v')
-            return false;
-        if (value[12] < '1' || value[12] > '9')
-            return false;
-        for (int i = 13; i < value.Length; i++)
-            if (value[i] < '0' || value[i] > '9') return false;
-
-        return DateOnly.TryParseExact(
-            value.AsSpan(0, 10),
-            "yyyy-MM-dd",
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.None,
-            out _);
-    }
-
-    /// <summary>
     /// Creates a new support offer at nexus-api, verifies the host ticket against the API key and the relay URL, parks the host socket on rid_rest, and publishes code display data
     /// (Spec Sections 2.1, 2.2, 6.1, 6.3).
     /// </summary>
@@ -475,13 +448,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         string appId,
         CancellationToken ct = default,
         string? ownerUserId = null,
-        int? ownerSessionId = null,
-        string? consentVersion = null)
+        int? ownerSessionId = null)
     {
         if (string.IsNullOrWhiteSpace(appId))
             return StartOfferResult.Fail("appId is required.");
-        if (consentVersion is not null && !IsValidConsentVersion(consentVersion.Trim()))
-            return StartOfferResult.Fail("Invalid consentVersion format.");
 
         CancellationTokenSource startCts;
         lock (_gate)
@@ -2562,19 +2532,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     {
                         expired = true;
                     }
-                    else if (!AssistControlMessages.TryBase64UrlDecode(msg.LeaseBase64Url, out var leaseBytes))
-                    {
-                        Interlocked.Increment(ref _rejectedLeaseUpdatesForTest);
-                    }
-                    else
+                    else if (AssistControlMessages.TryBase64UrlDecode(msg.LeaseBase64Url, out var leaseBytes))
                     {
                         var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                        if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(leaseBytes, _brand.ApiKey, estNow, out var newLease, out var parseErr) ||
-                            newLease is null)
-                        {
-                            Interlocked.Increment(ref _rejectedLeaseUpdatesForTest);
-                        }
-                        else
+                        if (AssistProtocolPayloadParser.TryVerifyAndParseLease(leaseBytes, _brand.ApiKey, estNow, out var newLease, out _) &&
+                            newLease is not null)
                         {
                             var val = AssistLeaseValidator.ValidateSubsequentLease(
                                 newLease,
@@ -2590,11 +2552,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                 pendingLocalMaxSessionMonoSeconds: _extensionState == ExtensionState.PendingCommit ? _pendingLocalMaxSessionMono : null,
                                 confirmedExtensionMaxExpUnixSeconds: _extensionState == ExtensionState.Confirmed ? _confirmedExtensionMaxExpUnix : null);
 
-                            if (!val.IsValid)
-                            {
-                                Interlocked.Increment(ref _rejectedLeaseUpdatesForTest);
-                            }
-                            else if (!val.IsDuplicateIdentical)
+                            if (val.IsValid && !val.IsDuplicateIdentical)
                             {
                                 if (val.ConfirmedPendingExtension)
                                 {
