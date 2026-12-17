@@ -41,7 +41,7 @@ internal static class StrixLc3Protocol
     public const byte ModePlayImage = 0x11;
     public const byte ModeDefault = 0x14;
 
-    /// <summary>Reply to <c>EC DC</c>: 17 non-zero bytes <c>EC 5C 00 [rot] 00 b1 00 00 00 b2 14 00 00 00 00 b3 14</c>.</summary>
+    /// <summary>Reply to <c>EC DC</c>: 17 non-zero bytes <c>EC 5C 00 [rotLo] [rotHi] b1 00 00 00 b2 14 00 00 00 00 b3 14</c> (bytes 3-4 are rotation degrees as u16 LE).</summary>
     public static bool TryParseDisplayStatus(ReadOnlySpan<byte> report, out byte[] status)
     {
         if (report.Length < StatusLength || report[0] != Id || report[1] != 0x5C || report[2] != 0x00)

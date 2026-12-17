@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Cooling;
@@ -13,6 +14,7 @@ using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Ryujin;
 using Nexus.Service.Persistence;
 using Nexus.Service.Routes;
+using Nexus.Service.Serialization;
 using Nexus.Service.Tests.Integration;
 using Xunit;
 
@@ -167,9 +169,9 @@ public class StrixLc3DisplayTests
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 0 }, RyujinDisplayProfile.White));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 0 }, RyujinDisplayProfile.Ryujin2));
 
-        // Stored 270 survives for STRIX and normalizes to 0 if the user swaps to Extreme.
+        // Stored 270 survives when disconnected on STRIX and normalizes to 0 if the user swaps to Extreme.
         var stored270 = new RyujinDisplaySettings { Rotation = 270 };
-        Assert.Equal(270, DevicesRoutes.BuildRyujinDisplayState(stored270, connected: true, profile: lc3, productId: RyujinCoolingProtocol.ProductIdStrixLc3).Rotation);
+        Assert.Equal(270, DevicesRoutes.BuildRyujinDisplayState(stored270, connected: false, profile: lc3, productId: RyujinCoolingProtocol.ProductIdStrixLc3).Rotation);
         Assert.Equal(0, DevicesRoutes.BuildRyujinDisplayState(stored270, connected: true, profile: extreme, productId: RyujinCoolingProtocol.ProductId).Rotation);
 
         var state = DevicesRoutes.BuildRyujinDisplayState(new RyujinDisplaySettings(), connected: true, profile: lc3, productId: RyujinCoolingProtocol.ProductIdStrixLc3);
@@ -329,6 +331,239 @@ public class StrixLc3DisplayTests
         Assert.Equal(Report("EC 5C 01 0E 01 1F 00 00 00 1F 14 00 00 00 00 1F 14"), writes[0]);
         Assert.Equal(Report("EC 5C 01 0E 01 1F 00 00 00 1F 14 00 00 00 00 32 14"), writes[1]);
         Assert.Equal(Report("EC 5C 01 0E 01 32 00 00 00 32 14 00 00 00 00 32 14"), writes[2]);
+    }
+
+    public enum Write5cMode { Normal, Mismatch, NonZeroAck, DropAck }
+
+    [Theory]
+    [InlineData(Write5cMode.Mismatch)]
+    [InlineData(Write5cMode.NonZeroAck)]
+    [InlineData(Write5cMode.DropAck)]
+    public async Task Worker_attempts_each_brightness_and_rotation_request_once_on_mismatch_nonzero_ack_or_timeout(Write5cMode mode)
+    {
+        var hidDevice = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 0, write5cMode: mode);
+        var hid = new StrixEnumerator(hidDevice);
+        var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductIdStrixLc3);
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            var d = s.Devices.RyujinDisplay;
+            d.ScreenMode = RyujinCoolingWorker.ModeDefault;
+            d.Brightness = 30;
+            d.Rotation = 0;
+        });
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(usb), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+            ReconnectDelayMs = 20,
+            // Only the dropped ack waits this out; the others keep the real timeout so a slow box cannot fail a read.
+            DisplayReplyTimeoutMs = mode == Write5cMode.DropAck ? 500 : 3000,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        // Brightness writes 3 EC 5C frames on Mismatch, 1 on NonZeroAck/DropAck (fails on step 1).
+        int expectedBrightnessWrites = mode == Write5cMode.Mismatch ? 3 : 1;
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 1, 5000));
+
+            // One rotation request -> exactly 1 EC 5C write across several cycles.
+            store.Update(s => s.Devices.RyujinDisplay.Rotation = 90);
+            hub.NoteRotationRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C) >= 1, 5000));
+            int c1 = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= c1 + 4, 5000));
+            Assert.Equal(1, hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C));
+
+            // A new rotation request tries again once.
+            hub.NoteRotationRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C) >= 2, 5000));
+            int c2 = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= c2 + 4, 5000));
+            Assert.Equal(2, hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C));
+
+            // One brightness request -> exactly one attempt across several cycles.
+            int beforeBrightness = hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C);
+            store.Update(s => s.Devices.RyujinDisplay.Brightness = 80);
+            hub.NoteBrightnessRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C) >= beforeBrightness + expectedBrightnessWrites, 5000));
+            int c3 = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= c3 + 4, 5000));
+            Assert.Equal(beforeBrightness + expectedBrightnessWrites, hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C));
+
+            // A new brightness request tries again once.
+            hub.NoteBrightnessRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C) >= beforeBrightness + expectedBrightnessWrites * 2, 5000));
+            int c4 = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= c4 + 4, 5000));
+            Assert.Equal(beforeBrightness + expectedBrightnessWrites * 2, hidDevice.SnapshotWrites().Count(w => w[1] == 0x5C));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task Worker_retries_once_after_link_failure_then_stops_on_mismatch()
+    {
+        var firstHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 0);
+        var secondHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 0, write5cMode: Write5cMode.Mismatch);
+        var handles = new Queue<IHidDevice>(new IHidDevice[] { firstHandle, secondHandle });
+        int openCount = 0;
+        var hid = new SequentialStrixEnumerator(() =>
+        {
+            Interlocked.Increment(ref openCount);
+            return handles.Count > 0 ? handles.Dequeue() : secondHandle;
+        });
+        var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductIdStrixLc3);
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            var d = s.Devices.RyujinDisplay;
+            d.ScreenMode = RyujinCoolingWorker.ModeDefault;
+            d.Brightness = 30;
+            d.Rotation = 0;
+        });
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(usb), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+            ReconnectDelayMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 1, 5000));
+
+            firstHandle.FailWrites = true;
+            store.Update(s => s.Devices.RyujinDisplay.Rotation = 270);
+            hub.NoteRotationRequest();
+            hub.Wake.Release();
+
+            // Reopens after link failure and makes exactly one attempt on the new handle.
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 2
+                && secondHandle.SnapshotWrites().Count(w => w[1] == 0x5C) >= 1, 5000));
+            int c = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= c + 4, 5000));
+            Assert.Equal(1, secondHandle.SnapshotWrites().Count(w => w[1] == 0x5C));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public void Connected_strix_with_out_of_range_rotation_reports_null_while_disconnected_and_extreme_use_stored()
+    {
+        var stored270 = new RyujinDisplaySettings { Rotation = 270 };
+        var stored90 = new RyujinDisplaySettings { Rotation = 90 };
+
+        // Connected STRIX with null read-back (e.g. screen at 256 degrees) reports null and serializes "rotation":null.
+        var connectedUnknown = DevicesRoutes.BuildRyujinDisplayState(
+            stored270, connected: true, profile: RyujinDisplayProfile.StrixLc3,
+            productId: RyujinCoolingProtocol.ProductIdStrixLc3, readBackRotation: null);
+        Assert.Null(connectedUnknown.Rotation);
+        var json = JsonSerializer.Serialize(connectedUnknown, AppJsonContext.Default.RyujinDisplayStateResponse);
+        Assert.Contains("\"rotation\":null", json);
+
+        // Connected STRIX with a valid read-back reports that angle.
+        var connected270 = DevicesRoutes.BuildRyujinDisplayState(
+            stored90, connected: true, profile: RyujinDisplayProfile.StrixLc3,
+            productId: RyujinCoolingProtocol.ProductIdStrixLc3, readBackRotation: 270);
+        Assert.Equal(270, connected270.Rotation);
+
+        // Disconnected STRIX and Extreme return the stored normalized value.
+        var disconnectedStrix = DevicesRoutes.BuildRyujinDisplayState(
+            stored270, connected: false, profile: RyujinDisplayProfile.StrixLc3,
+            productId: RyujinCoolingProtocol.ProductIdStrixLc3, readBackRotation: null);
+        Assert.Equal(270, disconnectedStrix.Rotation);
+
+        var extremeStored90 = DevicesRoutes.BuildRyujinDisplayState(
+            stored90, connected: true, profile: RyujinDisplayProfile.Extreme,
+            productId: RyujinCoolingProtocol.ProductId, readBackRotation: null);
+        Assert.Equal(90, extremeStored90.Rotation);
+
+        var extremeStored270 = DevicesRoutes.BuildRyujinDisplayState(
+            stored270, connected: true, profile: RyujinDisplayProfile.Extreme,
+            productId: RyujinCoolingProtocol.ProductId, readBackRotation: null);
+        Assert.Equal(0, extremeStored270.Rotation);
+    }
+
+    [Fact]
+    public async Task Extreme_worker_with_stored_270_sends_same_startup_bytes_as_0()
+    {
+        static async Task<(List<byte[]> Startup, int DisplayWrites)> CaptureExtremeStartupAsync(int storedRotation)
+        {
+            var device = new ExtremeRecordingHidDevice();
+            var hid = new ExtremeEnumerator(device);
+            var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductId);
+            var store = new InMemoryConfigStore();
+            store.Update(s =>
+            {
+                var d = s.Devices.RyujinDisplay;
+                d.ScreenMode = RyujinCoolingWorker.ModeMonitor;
+                d.Brightness = 40;
+                d.Rotation = storedRotation;
+            });
+            var gate = new DeviceControlGate(store);
+            var hub = new RyujinCoolingHub();
+            var fixedNow = new DateTime(2026, 12, 17, 10, 0, 0);
+            var worker = new RyujinCoolingWorker(
+                hid, hub, new RyujinCoolingProvider(hub), gate,
+                new HardwarePresence(usb), store, new StubSensorProvider())
+            {
+                KeepaliveIntervalMs = 20,
+                ReconnectDelayMs = 20,
+                Now = () => fixedNow,
+            };
+            gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+            try
+            {
+                await worker.StartAsync(CancellationToken.None);
+                // Startup sequence is 12 reports ending with EC 82 firmware query.
+                Assert.True(SpinWait.SpinUntil(() => device.SnapshotWrites().Any(w => w[1] == 0x82), 5000));
+                // The first cycles must not follow up with a rotation change.
+                Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= 4, 5000));
+                var writes = device.SnapshotWrites();
+                return (writes.Take(12).ToList(), writes.Count(w => w[1] == 0x5C));
+            }
+            finally
+            {
+                await worker.StopAsync(CancellationToken.None);
+                hub.Detach();
+            }
+        }
+
+        var (startup0, displayWrites0) = await CaptureExtremeStartupAsync(0);
+        var (startup270, displayWrites270) = await CaptureExtremeStartupAsync(270);
+
+        Assert.Equal(12, startup0.Count);
+        Assert.Equal(startup0.Count, startup270.Count);
+        for (int i = 0; i < startup0.Count; i++)
+        {
+            Assert.Equal(startup0[i], startup270[i]);
+        }
+        Assert.Equal(1, displayWrites0);
+        Assert.Equal(1, displayWrites270);
     }
 
     [Fact]
@@ -1300,18 +1535,20 @@ public class StrixLc3DisplayTests
         private readonly object _lock = new();
         private readonly bool _rejectPlaySlot0;
         private readonly bool _rejectPlaySlot1;
+        private readonly Write5cMode _write5cMode;
         private readonly byte[] _status;
         private byte _mode;
         private byte _modeArg1;
 
         public volatile bool FailWrites;
 
-        public StrixResponderHidDevice(byte initialMode = StrixLc3Protocol.ModeDefault, byte initialModeArg1 = 0x00, bool rejectPlaySlot0 = false, int initialBrightness = 30, int initialRotation = 0, bool rejectPlaySlot1 = false)
+        public StrixResponderHidDevice(byte initialMode = StrixLc3Protocol.ModeDefault, byte initialModeArg1 = 0x00, bool rejectPlaySlot0 = false, int initialBrightness = 30, int initialRotation = 0, bool rejectPlaySlot1 = false, Write5cMode write5cMode = Write5cMode.Normal)
         {
             _mode = initialMode;
             _modeArg1 = initialModeArg1;
             _rejectPlaySlot0 = rejectPlaySlot0;
             _rejectPlaySlot1 = rejectPlaySlot1;
+            _write5cMode = write5cMode;
             _status = Report("EC 5C 00 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14");
             _status[3] = (byte)(initialRotation & 0xFF);
             _status[4] = (byte)((initialRotation >> 8) & 0xFF);
@@ -1358,8 +1595,19 @@ public class StrixLc3DisplayTests
                         _replies.Enqueue(_status.ToArray());
                         break;
                     case 0x5C:
-                        Array.Copy(copy, 3, _status, 3, StrixLc3Protocol.StatusLength - 3);
-                        _replies.Enqueue(Report("EC 5C 00"));
+                        if (_write5cMode == Write5cMode.Normal)
+                        {
+                            Array.Copy(copy, 3, _status, 3, StrixLc3Protocol.StatusLength - 3);
+                            _replies.Enqueue(Report("EC 5C 00"));
+                        }
+                        else if (_write5cMode == Write5cMode.Mismatch)
+                        {
+                            _replies.Enqueue(Report("EC 5C 00"));
+                        }
+                        else if (_write5cMode == Write5cMode.NonZeroAck)
+                        {
+                            _replies.Enqueue(Report("EC 5C 01"));
+                        }
                         break;
                     case 0xD0:
                         _replies.Enqueue(Report($"EC 50 00 01 31 {_mode:X2} {_modeArg1:X2} 00 01 30 31 30 33"));
@@ -1416,6 +1664,48 @@ public class StrixLc3DisplayTests
             }
         }
 
+        public bool SetFeature(ReadOnlySpan<byte> report) => true;
+        public bool GetFeature(Span<byte> buffer) => false;
+        public bool GetInputReport(Span<byte> buffer) => false;
+        public bool SetOutputReport(ReadOnlySpan<byte> report) => true;
+        public void Dispose() { }
+    }
+
+    private sealed class ExtremeEnumerator : IHidEnumerator
+    {
+        private readonly IHidDevice _device;
+        public ExtremeEnumerator(IHidDevice device) => _device = device;
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => productId != RyujinCoolingProtocol.ProductId
+            ? Array.Empty<HidDeviceInfo>()
+            : new[]
+            {
+                new HidDeviceInfo
+                {
+                    VendorId = vendorId,
+                    ProductId = productId,
+                    Path = @"\\?\hid#vid_0b05&pid_1bcb#fake",
+                    InputReportByteLength = 65,
+                    OutputReportByteLength = 65,
+                },
+            };
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId);
+        public IHidDevice? Open(string path, bool forInput = false) => _device;
+    }
+
+    private sealed class ExtremeRecordingHidDevice : IHidDevice
+    {
+        private readonly List<byte[]> _writes = new();
+        private readonly object _lock = new();
+        public List<byte[]> SnapshotWrites() { lock (_lock) { return new List<byte[]>(_writes); } }
+        public string Path => "fake://extreme";
+        public string? Serial => "EXTREME0001";
+        public int VendorId => RyujinCoolingProtocol.VendorId;
+        public int ProductId => RyujinCoolingProtocol.ProductId;
+        public int UsagePage => 0xFF72;
+        public int Usage => 0x0001;
+        public int LastWriteError => 0;
+        public bool Write(ReadOnlySpan<byte> report) { lock (_lock) { _writes.Add(report.ToArray()); } return true; }
+        public int Read(Span<byte> buffer, int timeoutMs) => 0;
         public bool SetFeature(ReadOnlySpan<byte> report) => true;
         public bool GetFeature(Span<byte> buffer) => false;
         public bool GetInputReport(Span<byte> buffer) => false;

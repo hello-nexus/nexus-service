@@ -186,8 +186,7 @@ public sealed class RyujinCoolingHub : IDisposable
 
     /// <summary>
     /// Host resumed from sleep: for non-cooling profiles (which skip periodic HID polls), wake the worker so it
-    /// reopens a fresh HID handle and re-asserts stored media and display settings. No-op when disconnected or for
-    /// cooling-capable Ryujin models.
+    /// reopens a fresh HID handle and re-asserts stored media. No-op when disconnected or for cooling-capable Ryujin models.
     /// </summary>
     public void OnSystemResumed()
     {

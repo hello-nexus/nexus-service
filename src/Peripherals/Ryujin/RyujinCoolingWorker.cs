@@ -79,6 +79,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// <summary>Overrides <see cref="ConnectPollMs"/> after a session ends; a test shortens it to exercise reopen.</summary>
     internal int ReconnectDelayMs { get; set; } = ConnectPollMs;
 
+    /// <summary>Overrides <see cref="RyujinWhiteDisplay.ReplyTimeoutMs"/>; a test shortens it to exercise reply timeouts quickly.</summary>
+    internal int DisplayReplyTimeoutMs { get; set; } = 3000;
+
     internal Func<DateTime> Now { get; set; } = () => DateTime.Now;
 
     public RyujinCoolingWorker(
@@ -340,7 +343,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             _brightnessPending = false;
             _rotationPending = false;
         }
-        var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn, profile) { NowClock = Now };
+        var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn, profile) { NowClock = Now, ReplyTimeoutMs = DisplayReplyTimeoutMs };
         var status = white.ReadStatus();
         if (status is null)
         {
@@ -489,9 +492,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
     }
 
     /// <summary>
-    /// White Edition: one user request is one attempt, a read, a write of the changed bytes and a read-back. The
-    /// write is skipped when the screen already reports the wanted value, and a failed attempt waits for the next request.
-    /// STRIX LC III (!HasCooling): keeps the request pending until acknowledged so a stale-handle reopen re-applies it.
+    /// One user request is one attempt: a read, a write of the changed bytes and a read-back. The write is skipped
+    /// when the screen already reports the wanted value. On STRIX LC III (!HasCooling), a link failure leaves the
+    /// request pending so it runs once more after the handle reopens; every other outcome clears it.
     /// </summary>
     private void ApplyWhiteBrightness(RyujinDisplaySettings wanted, bool requested, RyujinDisplayProfile profile)
     {
@@ -512,18 +515,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
             _brightnessPending = false;
             return;
         }
-        if (profile.HasCooling)
-        {
-            _brightnessPending = false;
-        }
-        var writeResult = white.SetBrightness(wanted.Brightness, out int? actual);
+        _brightnessPending = false;
+        _ = white.SetBrightness(wanted.Brightness, out int? actual);
         if (actual is { } reported)
         {
             _hub.ReadBackBrightness = reported;
         }
-        if (!profile.HasCooling && (writeResult == RyujinWhiteWrite.Ok || (!white.LinkFailed && actual == wanted.Brightness)))
+        if (!profile.HasCooling && white.LinkFailed)
         {
-            _brightnessPending = false;
+            _brightnessPending = true;
         }
     }
 
@@ -547,6 +547,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             _rotationPending = false;
             return;
         }
+        _rotationPending = false;
         var writeResult = white.SetRotation(wantedRotation, out int? actual);
         if (actual is { } reported)
         {
@@ -556,9 +557,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             _hub.ReadBackRotation = null;
         }
-        if (writeResult == RyujinWhiteWrite.Ok || (!white.LinkFailed && actual == wantedRotation))
+        if (white.LinkFailed)
         {
-            _rotationPending = false;
+            _rotationPending = true;
         }
     }
 

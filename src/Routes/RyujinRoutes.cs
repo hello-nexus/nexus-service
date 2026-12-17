@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -192,7 +193,9 @@ public static partial class DevicesRoutes
         IsConnected = connected,
         Model = profile.Key,
         Brightness = readBackBrightness ?? settings.Brightness,
-        Rotation = readBackRotation ?? profile.NormalizeRotation(settings.Rotation),
+        Rotation = profile.IsStrixLc3 && connected
+            ? readBackRotation
+            : readBackRotation ?? profile.NormalizeRotation(settings.Rotation),
         SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
         Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
         AvailableSensors = new List<string>(RyujinMonitorSensors.Available),
@@ -307,7 +310,8 @@ public sealed class RyujinDisplayStateResponse
     public string Model { get; set; } = "extreme";
     public int Brightness { get; set; }
 
-    public int Rotation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public int? Rotation { get; set; }
     public int SensorCount { get; set; }
     public List<string> Slots { get; set; } = new();
     public List<string> AvailableSensors { get; set; } = new();
