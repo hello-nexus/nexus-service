@@ -13,6 +13,10 @@ namespace Nexus.Service.Routes;
 
 public static class PanelRoutes
 {
+    /// <summary>User-facing error text shown by shipped mobile apps when Wi-Fi pairing is not armed.</summary>
+    internal const string PairingNotArmedUserMessage =
+        "Open Pair remote in Nexus on your PC, then tap to connect again.";
+
     /// <summary>
     /// Stamps displayAttached on display-bound records. The virtual monitor a USB device owns reads as
     /// detached, so a leftover panel record on it never gets a sidebar entry next to the device's own.
@@ -270,7 +274,7 @@ public static class PanelRoutes
             return Results.Json(new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
         });
 
-        // iOS/Android Wi-Fi discovery → tap → initiate. Requires pairing to be
+        // iOS/Android Wi-Fi discovery -> tap -> initiate. Requires pairing to be
         // actively armed on the PC so LAN hosts cannot raise unsolicited prompts.
         app.MapPost("/panel/phone/pair-wifi/initiate", (HttpContext ctx, PairWifiInitiateRequest body, PanelPhonePairingService pairing) =>
         {
@@ -283,6 +287,15 @@ public static class PanelRoutes
                 "pairing-not-armed" => 403,
                 _ => 400,
             };
+            if (result.Error == "pairing-not-armed")
+            {
+                result = new PanelPhonePairCodeSubmitResponse
+                {
+                    Accepted = false,
+                    Error = PairingNotArmedUserMessage,
+                    ErrorCode = "pairing-not-armed",
+                };
+            }
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: statusCode);
         }).AllowPublic();
 
