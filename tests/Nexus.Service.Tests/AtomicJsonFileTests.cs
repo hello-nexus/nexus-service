@@ -194,21 +194,45 @@ public class AtomicJsonFileTests : IDisposable
         Assert.False(File.Exists(AtomicJsonFile.TempPathFor(path)));
     }
 
-    [Fact]
-    public void The_rename_without_posix_semantics_also_replaces_a_target_held_open_with_delete_sharing()
+    /// <summary>Runs the Windows rename order with recording steps; <paramref name="move"/> stands in for MoveFileEx.</summary>
+    private string RenameSteps(bool posix, Action move, bool keepTmp = true)
     {
-        var path = Path.Combine(_tempDir, "fallback.json");
+        var path = Path.Combine(_tempDir, "steps.json");
         var tmp = AtomicJsonFile.TempPathFor(path);
         File.WriteAllText(path, "old");
-        File.WriteAllText(tmp, "new");
-
-        // On Windows MoveFileEx refuses this holder and File.Replace gets past it.
-        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        if (keepTmp) File.WriteAllText(tmp, "new"); else File.Delete(tmp);
+        var steps = "";
+        try
         {
-            AtomicJsonFile.MoveOver(tmp, path);
+            AtomicJsonFile.RenameOverOnWindows(tmp, path,
+                (_, _) => { steps += "posix "; return posix; },
+                (_, _) => { steps += "move "; move(); },
+                (_, _) => steps += "replace ");
         }
+        catch (Exception ex)
+        {
+            steps += ex.GetType().Name;
+        }
+        return steps.Trim();
+    }
 
-        Assert.Equal("new", File.ReadAllText(path));
-        Assert.False(File.Exists(tmp));
+    [Fact]
+    public void The_windows_rename_stops_at_a_posix_rename_that_worked()
+    {
+        Assert.Equal("posix", RenameSteps(posix: true, move: () => { }));
+    }
+
+    [Fact]
+    public void The_windows_rename_falls_back_to_MoveFileEx_without_posix_semantics()
+    {
+        Assert.Equal("posix move", RenameSteps(posix: false, move: () => { }));
+    }
+
+    [Fact]
+    public void The_windows_rename_uses_File_Replace_only_when_MoveFileEx_is_refused_with_both_files_present()
+    {
+        Assert.Equal("posix move replace", RenameSteps(posix: false, move: () => throw new UnauthorizedAccessException()));
+        Assert.Equal("posix move UnauthorizedAccessException", RenameSteps(posix: false, move: () => throw new UnauthorizedAccessException(), keepTmp: false));
+        Assert.Equal("posix move IOException", RenameSteps(posix: false, move: () => throw new IOException()));
     }
 }

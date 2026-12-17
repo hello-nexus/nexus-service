@@ -120,22 +120,32 @@ public static partial class AtomicJsonFile
             File.Move(tmp, path, overwrite: true);
             return;
         }
-        if (!TryPosixRename(tmp, path))
-        {
-            MoveOver(tmp, path);
-        }
+        RenameOverOnWindows(tmp, path, TryPosixRename, static (t, p) => File.Move(t, p, overwrite: true), static (t, p) => File.Replace(t, p, null));
     }
 
-    /// <summary>The rename where POSIX semantics are missing. File.Replace can leave no target if stopped midway, so it runs only where MoveFileEx is refused by a handle open with delete sharing, which it gets past.</summary>
-    internal static void MoveOver(string tmp, string path)
+    /// <summary>
+    /// POSIX rename first; where the file system lacks it, MoveFileEx. File.Replace can leave no target if stopped midway, so
+    /// it runs only where MoveFileEx is refused by a handle open with delete sharing, which it gets past. The steps are
+    /// parameters so the order is testable on any OS.
+    /// </summary>
+    internal static void RenameOverOnWindows(
+        string tmp,
+        string path,
+        Func<string, string, bool> posixRename,
+        Action<string, string> moveFileEx,
+        Action<string, string> replaceFile)
     {
+        if (posixRename(tmp, path))
+        {
+            return;
+        }
         try
         {
-            File.Move(tmp, path, overwrite: true);
+            moveFileEx(tmp, path);
         }
-        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && File.Exists(path) && File.Exists(tmp))
+        catch (UnauthorizedAccessException) when (File.Exists(path) && File.Exists(tmp))
         {
-            File.Replace(tmp, path, null);
+            replaceFile(tmp, path);
         }
     }
 
