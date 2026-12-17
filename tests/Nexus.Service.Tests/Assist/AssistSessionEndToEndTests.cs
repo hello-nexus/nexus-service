@@ -892,6 +892,11 @@ public sealed class AssistSessionEndToEndTests
         {
             RestConn = await _relay.ConnectClientAsync(_api.LastRidRest!);
             var (clientInit, serverCPace, cNonce) = await SendClientInitAndReceiveServerCPaceAsync();
+            await CompleteHandshakeFromServerCPaceAsync(prs, clientInit, serverCPace, cNonce, sendClientReady);
+        }
+
+        public async Task CompleteHandshakeFromServerCPaceAsync(string prs, byte[] clientInit, byte[] serverCPace, byte[] cNonce, bool sendClientReady = true)
+        {
             Assert.True(AssistHandshakeWire.TryDecodeServerCPace(serverCPace, out var sc, out _));
             Assert.True(AssistHandshakeWire.TryParseInitiatorAd(sc!.AdA, out var adA, out _));
             Assert.Equal(_sessionId, adA!.SessionId);
@@ -918,7 +923,7 @@ public sealed class AssistSessionEndToEndTests
                 HashAlgorithmName.SHA256,
                 DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
 
-            await RestConn.SendBinaryAsync(AssistHandshakeWire.EncodeClientCPace(yb, adB, kcB, consoleSig), CancellationToken.None);
+            await RestConn!.SendBinaryAsync(AssistHandshakeWire.EncodeClientCPace(yb, adB, kcB, consoleSig), CancellationToken.None);
 
             var sfBytes = await ReceiveRawHandshakeAsync();
             Assert.True(AssistHandshakeWire.TryDecodeServerFinish(sfBytes, out var sf, out _));
@@ -1144,10 +1149,14 @@ public sealed class AssistSessionEndToEndTests
             return new System.Net.WebSockets.WebSocketReceiveResult(message.Length, System.Net.WebSockets.WebSocketMessageType.Binary, true);
         }
 
-        public override Task SendAsync(ArraySegment<byte> buffer, System.Net.WebSockets.WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+        /// <summary>When set, every send to the page waits on it first (a page that is not keeping up).</summary>
+        public Task? SendGate { get; set; }
+
+        public override async Task SendAsync(ArraySegment<byte> buffer, System.Net.WebSockets.WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
         {
+            if (SendGate is { } gate)
+                await gate;
             _onSend(buffer.ToArray());
-            return Task.CompletedTask;
         }
 
         public override Task CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)

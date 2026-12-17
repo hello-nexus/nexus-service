@@ -341,10 +341,11 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         auditStore.StartSession(localSessionId, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
         auditStore.Append(localSessionId, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200, RedactedSummary: "allowed"));
 
-        // Tamper with the persisted file on disk before next Append.
+        // Tamper with the persisted journal on disk before next Append (open-session entries live there).
         var filePath = Path.Combine(auditStore.AuditDirectoryPath, localSessionId + ".json");
-        var text = File.ReadAllText(filePath).Replace("\"allowed\"", "\"tampered\"", StringComparison.Ordinal);
-        File.WriteAllText(filePath, text);
+        var journalPath = Path.Combine(auditStore.AuditDirectoryPath, localSessionId + ".journal");
+        var text = File.ReadAllText(journalPath).Replace("\"allowed\"", "\"tampered\"", StringComparison.Ordinal);
+        File.WriteAllText(journalPath, text);
 
         Assert.Throws<InvalidOperationException>(() =>
             auditStore.Append(localSessionId, new AuditEntryInput(AuditEventTypes.Download, 300, 1_790_000_000_300)));
@@ -389,15 +390,16 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         auditStore.Append(tamperedSid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200, RedactedSummary: "allowed"));
         auditStore.Append(tamperedSid, new AuditEntryInput(AuditEventTypes.Download, 300, 1_790_000_000_300, RedactedSummary: "support_bundle"));
         var tamperedFile = Path.Combine(auditStore.AuditDirectoryPath, tamperedSid + ".json");
-        var tamperedContent = File.ReadAllText(tamperedFile).Replace("support_bundle", "laundered_tail", StringComparison.Ordinal);
-        File.WriteAllText(tamperedFile, tamperedContent);
+        var tamperedJournal = Path.Combine(auditStore.AuditDirectoryPath, tamperedSid + ".journal");
+        var tamperedContent = File.ReadAllText(tamperedJournal).Replace("support_bundle", "laundered_tail", StringComparison.Ordinal);
+        File.WriteAllText(tamperedJournal, tamperedContent);
 
         var tamperedRecovered = auditStore.RecoverUnclosedSessions(timestampMonoMs: 550, timestampUtcMs: 1_790_000_005_500);
         Assert.Empty(tamperedRecovered);
         Assert.True(auditStore.IsChainIntegrityCompromised);
         Assert.Contains(tamperedFile, auditStore.CompromisedSessionFiles);
         // Tampered file must not be overwritten with a clean closed session_abrupted receipt.
-        Assert.Equal(tamperedContent, File.ReadAllText(tamperedFile));
+        Assert.Equal(tamperedContent, File.ReadAllText(tamperedJournal));
 
         // 3. Corrupt JSON file in audit directory is NOT silently skipped; marks store compromised and blocks new sessions.
         var corruptFile = Path.Combine(auditStore.AuditDirectoryPath, "88888888-4444-5555-6666-777777777777.json");
@@ -452,7 +454,7 @@ public sealed class AssistLocalAuditChainTests : IDisposable
     }
 
     [Fact]
-    public void AuditChain_RecoverRefusesDeviceKeyMismatch()
+    public void AuditChain_DeviceKeyChangeArchivesIntactReceiptsAndStartsAFreshChain()
     {
         var keyRoot1 = Path.Combine(_tempRoot, "key1");
         var keyRoot2 = Path.Combine(_tempRoot, "key2");
@@ -462,12 +464,133 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         var store1 = new LocalAuditChainStore(keyStore1, _tempRoot);
         var sid = "12121212-4444-5555-6666-777777777777";
         store1.StartSession(sid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        store1.Append(sid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200, RedactedSummary: "allowed"));
+        var closedSid = "13131313-4444-5555-6666-777777777777";
+        store1.StartSession(closedSid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        store1.FinalizeSession(closedSid, 200, 1_790_000_000_200, string.Empty, null, "customer_end");
 
-        // Second store with a different device key must refuse to recover/overwrite and mark compromised.
-        var store2 = new LocalAuditChainStore(keyStore2, _tempRoot);
-        var recovered = store2.RecoverUnclosedSessions(200, 1_790_000_000_200);
+        // A new device key: intact receipts signed by the old key are archived, recorded, and never silently accepted.
+        var logs = new List<string>();
+        var store2 = new LocalAuditChainStore(keyStore2, _tempRoot, log: logs.Add);
+        var recovered = store2.RecoverUnclosedSessions(300, 1_790_000_000_300);
         Assert.Empty(recovered);
+        Assert.False(store2.IsChainIntegrityCompromised);
+        Assert.Equal(2, store2.ArchivedUnverifiableFiles.Count);
+        Assert.All(store2.ArchivedUnverifiableFiles, f => Assert.True(File.Exists(f)));
+        Assert.Contains(logs, l => l.Contains("device identity key changed", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(store2.ListSessions());
+        Assert.Null(store2.LoadSession(sid));
+
+        // A fresh chain starts under the new key.
+        var receipt = store2.StartSession("14141414-4444-5555-6666-777777777777",
+            new AuditEntryInput(AuditEventTypes.OfferCreated, 400, 1_790_000_000_400));
+        Assert.Equal(keyStore2.GetOrCreateKey().FingerprintHex, receipt.DeviceKeyFingerprintHex);
+    }
+
+    [Fact]
+    public void AuditChain_DeviceKeyChangeWithTamperedReceiptStillFailsClosed()
+    {
+        using var keyStore1 = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "key1"));
+        using var keyStore2 = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "key2"));
+
+        var store1 = new LocalAuditChainStore(keyStore1, _tempRoot);
+        var sid = "15151515-4444-5555-6666-777777777777";
+        store1.StartSession(sid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        store1.Append(sid, new AuditEntryInput(AuditEventTypes.IdentityDecision, 200, 1_790_000_000_200, RedactedSummary: "allowed"));
+        var journal = Path.Combine(store1.AuditDirectoryPath, sid + ".journal");
+        File.WriteAllText(journal, File.ReadAllText(journal).Replace("\"allowed\"", "\"tampered\"", StringComparison.Ordinal));
+
+        var store2 = new LocalAuditChainStore(keyStore2, _tempRoot);
+        _ = store2.RecoverUnclosedSessions(300, 1_790_000_000_300);
         Assert.True(store2.IsChainIntegrityCompromised);
+        Assert.Empty(store2.ArchivedUnverifiableFiles);
+    }
+
+    [Fact]
+    public void AuditChain_RecoverDoesNotThrowWhenTheDeviceKeyIsUnavailable()
+    {
+        using var keyStore = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "key1"));
+        var store = new LocalAuditChainStore(keyStore, _tempRoot);
+        var sid = "16161616-4444-5555-6666-777777777777";
+        store.StartSession(sid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+
+        var logs = new List<string>();
+        var unavailable = new LocalAuditChainStore(new ThrowingKeyProvider(new PlatformNotSupportedException("no store")), _tempRoot, log: logs.Add);
+        Assert.Empty(unavailable.RecoverUnclosedSessions(200, 1_790_000_000_200));
+        Assert.False(unavailable.IsChainIntegrityCompromised);
+        Assert.Contains(logs, l => l.Contains("unavailable", StringComparison.OrdinalIgnoreCase));
+
+        var cryptoUnavailable = new LocalAuditChainStore(new ThrowingKeyProvider(new CryptographicException("tpm cleared")), _tempRoot);
+        Assert.Empty(cryptoUnavailable.RecoverUnclosedSessions(200, 1_790_000_000_200));
+
+        // The untouched receipt is still recoverable once the key is back.
+        Assert.Single(store.RecoverUnclosedSessions(300, 1_790_000_000_300));
+    }
+
+    [Fact]
+    public void AuditChain_AppendsAreAppendOnlyAndSurviveRestartAndATornTail()
+    {
+        using var keyStore = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
+        var deviceKey = keyStore.GetOrCreateKey();
+        var store = new LocalAuditChainStore(keyStore, _tempRoot);
+        var sid = "17171717-4444-5555-6666-777777777777";
+        store.StartSession(sid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        var baseFile = Path.Combine(store.AuditDirectoryPath, sid + ".json");
+        var journal = Path.Combine(store.AuditDirectoryPath, sid + ".journal");
+        var baseStamp = (new FileInfo(baseFile).Length, File.GetLastWriteTimeUtc(baseFile));
+
+        ulong mono = 200;
+        for (var i = 0; i < 300; i++)
+        {
+            var type = i % 50 == 0 ? AuditEventTypes.IdentityDecision : AuditEventTypes.RouteRequest;
+            store.Append(sid, new AuditEntryInput(type, mono++, 1_790_000_000_000 + mono, RedactedSummary: "n" + i));
+        }
+
+        // The receipt file is not rewritten per append; only the journal grows.
+        Assert.Equal(baseStamp, (new FileInfo(baseFile).Length, File.GetLastWriteTimeUtc(baseFile)));
+        Assert.True(new FileInfo(journal).Length > 300 * 100);
+
+        // A crash mid-write leaves a final line without its newline; it never entered the chain.
+        File.AppendAllText(journal, "{\"event_seq\":301,\"loc");
+
+        var restarted = new LocalAuditChainStore(keyStore, _tempRoot);
+        var loaded = restarted.LoadSession(sid)!;
+        Assert.Equal(301, loaded.Entries.Count);
+        Assert.True(AuditChainVerifier.VerifyChain(
+            loaded.Entries, loaded.Checkpoints, deviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: false, requireTerminalEvent: false).IsValid);
+
+        // Appending after a restart trims the torn tail and continues the same chain.
+        restarted.Append(sid, new AuditEntryInput(AuditEventTypes.RouteRequest, mono++, 1_790_000_100_000));
+        var closed = restarted.FinalizeSession(sid, mono, 1_790_000_200_000, string.Empty, null, "customer_end");
+        Assert.Equal(303, closed.Entries.Count);
+        Assert.False(File.Exists(journal));
+        Assert.True(AuditChainVerifier.VerifyChain(
+            closed.Entries, closed.Checkpoints, deviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
+    }
+
+    private sealed class ThrowingKeyProvider : IDeviceIdentityKeyProvider
+    {
+        private readonly Exception _ex;
+
+        public ThrowingKeyProvider(Exception ex) => _ex = ex;
+
+        public IDeviceIdentityKey GetOrCreateKey() => throw _ex;
+
+        public bool TryGetOrCreateKey(out IDeviceIdentityKey? key, out DeviceKeyCapabilityStatus status)
+        {
+            key = null;
+            status = GetCapabilityStatus();
+            return false;
+        }
+
+        public DeviceKeyCapabilityStatus GetCapabilityStatus() => new(
+            DeviceKeyCapabilityState.UnavailableKeyStoreError, null, null, false, false, _ex.Message);
+
+        public void Dispose()
+        {
+        }
     }
 
     [Fact]

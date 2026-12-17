@@ -432,16 +432,34 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
             Assert.Equal(BrandDirectoryFailure.GlobalKillSwitchActive, killFail);
             Assert.False(svcReloaded.VerifyApiEnvelope(validLeaseEnv, AssistDomainSeparators.Lease, AssistKeyPurposes.Lease, BaseNow).IsValid);
 
-            // Corrupt brand-directory-state.json fails closed instead of resetting anti-rollback to 0!
+            // A corrupt brand-directory-state.json is moved aside and the directory refetched; it does not disable Remote Assist for good.
             var statePath = Path.Combine(_tempRoot, "assist", "brand-directory-state.json");
             File.WriteAllText(statePath, "{corrupt-state");
             var svcCorrupt = new BrandDirectoryService(dirKeySet, pinnedMinVersion: 1, protectedDataRoot: _tempRoot);
-            Assert.True(svcCorrupt.IsPersistedStateCorrupt);
+            Assert.False(svcCorrupt.IsPersistedStateCorrupt);
+            Assert.False(File.Exists(statePath));
+            Assert.True(File.Exists(Path.Combine(_tempRoot, "assist", "brand-directory-state.corrupt")));
             Assert.False(svcCorrupt.TryGetActiveDirectory(BaseNow, out _, out var corruptGetFail));
-            Assert.Equal(BrandDirectoryFailure.PersistenceFailed, corruptGetFail);
+            Assert.Equal(BrandDirectoryFailure.MissingDirectory, corruptGetFail);
             var v5Payload = Encoding.UTF8.GetBytes(BuildDirectoryPayloadJson(5, BaseNow, BaseNow + 3600, false, apiEntry.Kid, apiEntry.SpkiDer.ToArray()));
             var v5Env = SignedEnvelope.Create(AssistDomainSeparators.BrandDirectory, dirEntry.Kid, v5Payload, dirKey);
-            Assert.Equal(BrandDirectoryFailure.PersistenceFailed, svcCorrupt.ApplySignedDirectory(v5Env, BaseNow).Failure);
+            Assert.True(svcCorrupt.ApplySignedDirectory(v5Env, BaseNow).IsValid);
+            Assert.True(svcCorrupt.TryGetActiveDirectory(BaseNow, out _, out _));
+
+            // The last verified directory is reloaded at boot without a fetch.
+            var svcBoot = new BrandDirectoryService(dirKeySet, pinnedMinVersion: 1, protectedDataRoot: _tempRoot, bootNowUnixSeconds: () => BaseNow);
+            Assert.Equal(5UL, svcBoot.HighWaterVersion);
+            Assert.True(svcBoot.TryGetActiveDirectory(BaseNow, out var bootDir, out _));
+            Assert.Equal(5UL, bootDir!.Version);
+            Assert.False(svcBoot.TryGetActiveDirectory(BaseNow + 3600, out _, out var bootExpired));
+            Assert.Equal(BrandDirectoryFailure.Expired, bootExpired);
+
+            // A tampered persisted envelope is ignored (the version floor stays) instead of trusted.
+            File.WriteAllText(statePath, File.ReadAllText(statePath).Replace("\"envelope_b64\":\"", "\"envelope_b64\":\"AAAA", StringComparison.Ordinal));
+            var svcTampered = new BrandDirectoryService(dirKeySet, pinnedMinVersion: 1, protectedDataRoot: _tempRoot, bootNowUnixSeconds: () => BaseNow);
+            Assert.Equal(5UL, svcTampered.HighWaterVersion);
+            Assert.False(svcTampered.TryGetActiveDirectory(BaseNow, out _, out var tamperedFail));
+            Assert.Equal(BrandDirectoryFailure.MissingDirectory, tamperedFail);
         }
     }
 

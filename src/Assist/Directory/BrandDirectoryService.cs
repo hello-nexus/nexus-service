@@ -45,6 +45,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
     private readonly IReadOnlyList<PinnedKeyEntry> _bootstrapApiKeys;
     private readonly string _stateFilePath;
     private readonly Action<string> _log;
+    private readonly Func<long> _bootNowUnixSeconds;
 
     private ulong _persistedVersion;
     private byte[]? _persistedPayloadSha256;
@@ -86,8 +87,10 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         ulong pinnedMinVersion = 1,
         IReadOnlyList<PinnedKeyEntry>? bootstrapApiKeys = null,
         string? protectedDataRoot = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Func<long>? bootNowUnixSeconds = null)
     {
+        _bootNowUnixSeconds = bootNowUnixSeconds ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         if (pinnedMinVersion == 0)
             throw new ArgumentOutOfRangeException(nameof(pinnedMinVersion), "pinnedMinVersion must be >= 1.");
 
@@ -425,6 +428,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
 
             ulong? version = null;
             string? digestHex = null;
+            string? envelopeB64 = null;
 
             while (reader.Read())
             {
@@ -462,6 +466,14 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
                         }
                         digestHex = reader.GetString();
                         break;
+                    case "envelope_b64":
+                        if (reader.TokenType != JsonTokenType.String)
+                        {
+                            MarkPersistedStateCorrupt("Persisted envelope_b64 must be a string.");
+                            return;
+                        }
+                        envelopeB64 = reader.GetString();
+                        break;
                     default:
                         reader.Skip();
                         break;
@@ -472,6 +484,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
             {
                 _persistedVersion = version.Value;
                 _persistedPayloadSha256 = Convert.FromHexString(digestHex!);
+                TryReloadPersistedDirectory(envelopeB64);
             }
             else
             {
@@ -484,10 +497,63 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         }
     }
 
+    /// <summary>
+    /// Restores the last verified directory at boot so Remote Assist does not wait for a fetch. The envelope is verified
+    /// again against the pinned K_dir keys and must match the persisted version and digest; anything else is ignored
+    /// (the version floor stays and the next fetch replaces it). Expiry and freshness are enforced at use with the trusted clock.
+    /// </summary>
+    private void TryReloadPersistedDirectory(string? envelopeB64)
+    {
+        if (string.IsNullOrEmpty(envelopeB64) || _persistedPayloadSha256 is null)
+            return;
+        try
+        {
+            var envelope = Convert.FromBase64String(envelopeB64);
+            var verified = SignedEnvelope.Verify(
+                envelope,
+                AssistDomainSeparators.BrandDirectory,
+                AssistKeyPurposes.BrandDirectory,
+                _directoryRootKeys,
+                _bootNowUnixSeconds());
+            if (!verified.IsValid || verified.Envelope is not { } ok
+                || !CryptographicOperations.FixedTimeEquals(ok.PayloadSha256, _persistedPayloadSha256)
+                || !BrandDirectoryParser.TryParse(ok.Payload.Span, ok.PayloadSha256, ok.Kid, out var parsed, out _, out _)
+                || parsed is null
+                || parsed.Version != _persistedVersion)
+            {
+                _log("[assist-directory] Persisted directory envelope did not verify at boot; waiting for a fresh fetch.");
+                return;
+            }
+            _current = parsed;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            _log("[assist-directory] Persisted directory envelope is unreadable; waiting for a fresh fetch.");
+        }
+    }
+
+    /// <summary>
+    /// A corrupt state file is moved aside and forgotten so one bad write cannot disable Remote Assist for good: the
+    /// version floor falls back to the pinned minimum and the next fetch re-establishes it. Only when the file cannot be
+    /// moved does the store stay corrupt and fail closed.
+    /// </summary>
     private void MarkPersistedStateCorrupt(string reason)
     {
-        _persistedStateCorrupt = true;
-        _log($"[assist-directory] SECURITY ERROR: Persisted anti-rollback state '{_stateFilePath}' is corrupt ({reason}); failing closed.");
+        try
+        {
+            var aside = Path.ChangeExtension(_stateFilePath, ".corrupt");
+            File.Move(_stateFilePath, aside, overwrite: true);
+            _persistedVersion = 0;
+            _persistedPayloadSha256 = null;
+            _current = null;
+            _log($"[assist-directory] Persisted directory state '{_stateFilePath}' was corrupt ({reason}); moved aside to '{aside}', refetching.");
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _persistedStateCorrupt = true;
+            _log($"[assist-directory] SECURITY ERROR: Persisted anti-rollback state '{_stateFilePath}' is corrupt ({reason}) and could not be moved aside ({ex.Message}); failing closed.");
+        }
     }
 
     private bool TryPersistState(ulong version, byte[] payloadSha256, ReadOnlySpan<byte> envelopeBytes, out string? error)

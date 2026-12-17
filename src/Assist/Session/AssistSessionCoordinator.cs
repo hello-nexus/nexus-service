@@ -59,7 +59,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     {
         public required byte[] ClientNonce { get; init; }
         public required byte[] ClientInitBytes { get; init; }
-        public required byte[] ServerCPaceBytes { get; init; }
+        /// <summary>Null until the device key has signed it; the signature runs outside the state gate.</summary>
+        public byte[]? ServerCPaceBytes { get; set; }
         public required byte[] ServerNonce { get; init; }
         public required byte[] Sid { get; init; }
         public required byte[] Ci { get; init; }
@@ -95,7 +96,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         }
     }
 
-    private readonly record struct OutboundRestRecord(
+    internal readonly record struct OutboundRestRecord(
         byte[] PlaintextUtf8,
         bool IsRekeySignal = false,
         bool IsTerminalEnd = false,
@@ -346,7 +347,16 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _auditStore.RecoverUnclosedSessions(_clock.MonotonicNowMs, _clock.UtcNowUnixMs);
+        // Boot must never depend on audit recovery. When recovery cannot run (device key unavailable, unreadable
+        // audit folder) Remote Assist reports the cause when an offer is started instead.
+        try
+        {
+            _auditStore.RecoverUnclosedSessions(_clock.MonotonicNowMs, _clock.UtcNowUnixMs);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Console.Error.WriteLine($"[assist] audit recovery skipped at startup: {ex.GetType().Name}: {ex.Message}");
+        }
         return Task.CompletedTask;
     }
 
@@ -721,7 +731,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         }
         catch (Exception ex)
         {
-            return StartOfferResult.Fail(ex.Message);
+            Console.Error.WriteLine($"[assist] start offer failed: {ex.GetType().Name}: {ex.Message}");
+            return StartOfferResult.Fail("offer_failed");
         }
         finally
         {
@@ -2019,6 +2030,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         bool closeRelay = false;
         bool shouldBurn = false;
         string? terminateReason = null;
+        InFlightHandshakeAttempt? attemptToSign = null;
+        byte[]? serverInitSigInput = null;
+        IDeviceIdentityKey? signingKey = null;
 
         lock (_gate)
         {
@@ -2174,15 +2188,12 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                             var party = CPaceX25519Sha512.Party.CreateInitiator(_prsBytes, ci, sid, adA);
                             var ya = party.PublicShare.ToArray();
                             var tInitHash = AssistTranscript.ComputeInitTranscriptHash(ci, sid, ya, adA, frame);
-                            var serverInitSigInput = AssistTranscript.BuildServerCPaceSigInput(tInitHash);
-                            var serverInitSig = deviceKey.SignData(serverInitSigInput);
-                            var serverCPaceBytes = AssistHandshakeWire.EncodeServerCPace(sNonce, ya, adA, serverInitSig);
+                            serverInitSigInput = AssistTranscript.BuildServerCPaceSigInput(tInitHash);
 
                             _inFlightAttempt = new InFlightHandshakeAttempt
                             {
                                 ClientNonce = msg.ClientNonce,
                                 ClientInitBytes = frame.ToArray(),
-                                ServerCPaceBytes = serverCPaceBytes,
                                 ServerNonce = sNonce,
                                 Sid = sid,
                                 Ci = ci,
@@ -2195,9 +2206,40 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                 Party = party,
                                 AttemptDeadlineMono = checked(nowMono + AttemptTimeoutSeconds),
                             };
-                            responseToSend = serverCPaceBytes;
+                            attemptToSign = _inFlightAttempt;
+                            signingKey = deviceKey;
                         }
                     }
+                }
+            }
+        }
+
+        if (attemptToSign is not null && signingKey is not null && serverInitSigInput is not null)
+        {
+            // The device key may be a TPM round trip: sign outside the state gate, then publish only if this attempt is still current.
+            byte[]? serverInitSig = null;
+            try
+            {
+                serverInitSig = signingKey.SignData(serverInitSigInput);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Console.Error.WriteLine($"[assist] device key signing failed during handshake: {ex.GetType().Name}");
+            }
+
+            if (serverInitSig is null)
+            {
+                await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_state == AssistProtocolState.OfferOpen && ReferenceEquals(_inFlightAttempt, attemptToSign))
+                {
+                    attemptToSign.ServerCPaceBytes = AssistHandshakeWire.EncodeServerCPace(
+                        attemptToSign.ServerNonce, attemptToSign.Ya, attemptToSign.AdA, serverInitSig);
+                    responseToSend = attemptToSign.ServerCPaceBytes;
                 }
             }
         }
@@ -2236,6 +2278,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         RestOutbox? outboundQueue = null;
         SupportAeadChannel? restAead = null;
         ulong writerGen = 0;
+        byte[]? kcAToSend = null;
+        byte[]? deviceSigInput = null;
+        IDeviceIdentityKey? finishKey = null;
 
         lock (_gate)
         {
@@ -2251,7 +2296,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             else
             {
                 var attempt = _inFlightAttempt;
-                attempt.ClientCPaceReceived = true;
                 var nowMono = _clock.MonotonicNowSeconds;
 
                 if (nowMono >= _offerDeadlineMono)
@@ -2267,12 +2311,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 }
                 else if (!AssistHandshakeWire.TryDecodeClientCPace(frame, out var msg, out _) || msg is null)
                 {
-                    FailInFlightAttemptLocked("malformed_client_cpace", out shouldBurn);
+                    // Unauthenticated junk from the relay never consumes an attempt or the single ClientCPace slot.
                     abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
                 }
                 else if (!AssistHandshakeWire.TryParseResponderAd(msg.AdB, out var adB, out _) || adB is null)
                 {
-                    FailInFlightAttemptLocked("malformed_adb", out shouldBurn);
                     abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
                 }
                 else
@@ -2292,7 +2335,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
                     if (!adBValid)
                     {
-                        FailInFlightAttemptLocked("adb_mismatch", out shouldBurn);
                         abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
                     }
                     else
@@ -2308,11 +2350,13 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         var consoleSigInput = AssistTranscript.BuildConsoleSigInput(tHash, msg.KcB);
                         if (!AssistProtocolPayloadParser.VerifyP256Signature(attempt.ConsoleKeySpkiDer, consoleSigInput, msg.ConsoleSignature))
                         {
-                            FailInFlightAttemptLocked("console_sig_invalid", out shouldBurn);
                             abortToSend = HandshakeAbortCode.AuthenticationOrKeyConfirmationFailed;
                         }
                         else
                         {
+                            // Only a frame signed by the rep's console key reaches the password check; from here a
+                            // failure counts against the attempt budget (the 6-digit secret's brute-force limit).
+                            attempt.ClientCPaceReceived = true;
                             byte[]? isk = null;
                             AssistEpochKeys? epoch0Keys = null;
                             try
@@ -2378,8 +2422,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                             var kcA = epoch0Keys.ComputeKcA(tHash);
                                             epoch0Keys.ClearKeyConfirmationKeys();
 
-                                            var devSig = deviceKey.SignData(AssistTranscript.BuildDeviceSigInput(tHash));
-                                            serverFinishToSend = AssistHandshakeWire.EncodeServerFinish(kcA, devSig);
+                                            // The device signature (a TPM round trip) is produced after the gate is released.
+                                            kcAToSend = kcA;
+                                            deviceSigInput = AssistTranscript.BuildDeviceSigInput(tHash);
+                                            finishKey = deviceKey;
 
                                             _repCredential = attempt.RepCredential;
                                             _consoleKeySpkiDer = attempt.ConsoleKeySpkiDer;
@@ -2422,6 +2468,20 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         }
                     }
                 }
+            }
+        }
+
+        if (kcAToSend is not null && deviceSigInput is not null && finishKey is not null)
+        {
+            try
+            {
+                serverFinishToSend = AssistHandshakeWire.EncodeServerFinish(kcAToSend, finishKey.SignData(deviceSigInput));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Console.Error.WriteLine($"[assist] device key signing failed during handshake: {ex.GetType().Name}");
+                await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                return;
             }
         }
 
@@ -3345,10 +3405,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         finally
         {
             currentSentTcs?.TrySetResult(false);
-            while (queue.TryRead(out var leftover))
-            {
-                leftover.SentCompletion?.TrySetResult(false);
-            }
+            // Refuse later writes and fail what is queued, so no sender waits on a writer that is gone.
+            queue.CompleteAndFailPending();
         }
 
         if (freezeReason is not null)

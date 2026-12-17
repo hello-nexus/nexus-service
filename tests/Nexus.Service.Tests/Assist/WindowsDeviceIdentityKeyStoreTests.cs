@@ -71,6 +71,25 @@ public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
         Assert.Equal(DeviceKeyStorageBackend.WindowsTpm, status2.Backend);
     }
 
+    [Fact]
+    public void ReprovisionsTpmKeyAfterTpmClear()
+    {
+        var backend = new FakeCngKeyStoreBackend();
+        string firstFingerprint;
+        using (var first = new WindowsDeviceIdentityKeyStore(backend, protectedDataRoot: _tempRoot))
+        {
+            Assert.True(first.TryGetOrCreateKey(out var key1, out _));
+            firstFingerprint = key1!.FingerprintHex;
+        }
+
+        backend.RemoveStoredKey(WindowsDeviceIdentityKeyStore.PlatformCryptoProviderName);
+        using var second = new WindowsDeviceIdentityKeyStore(backend, protectedDataRoot: _tempRoot);
+        Assert.True(second.TryGetOrCreateKey(out var key2, out var status));
+        Assert.Equal(DeviceKeyStorageBackend.WindowsTpm, status.Backend);
+        Assert.NotEqual(firstFingerprint, key2!.FingerprintHex);
+        Assert.DoesNotContain(WindowsDeviceIdentityKeyStore.SoftwareKeyStorageProviderName, backend.CreateCalls);
+    }
+
     [Theory]
     [InlineData(WindowsDeviceIdentityKeyStore.HResultTbsTpmNotFound)]
     [InlineData(WindowsDeviceIdentityKeyStore.HResultTpmDisabled)]
