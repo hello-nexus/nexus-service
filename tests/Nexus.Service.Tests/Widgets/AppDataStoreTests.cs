@@ -659,15 +659,17 @@ public sealed class AppDataStoreTests : IDisposable
     }
 
     [Fact]
-    public void A_save_kept_aside_holds_back_a_backup_until_the_app_writes_it_again()
+    public void A_save_that_is_not_a_document_moves_aside_and_a_backup_goes_on_without_it()
     {
-        WriteRaw("{ broken");
-        _store.Get(P, "com.test.app", "save");
+        var original = WriteRaw("{ broken");
+        _store.Put(P, "com.test.app", "other", 0, Json("2"));
 
-        Assert.Throws<AppDataUnreadableException>(() => _store.ReadProfile(P));
+        var backup = _store.ReadProfile(P);
 
-        _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}"""));
-        Assert.Equal(new[] { "save" }, _store.ReadProfile(P)["com.test.app"].Keys);
+        Assert.Equal(new[] { "other" }, backup["com.test.app"].Keys);
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(original, File.ReadAllText(Assert.Single(KeptCopies())));
+        Assert.Contains(Nexus.Service.Persistence.LoadProblems.Snapshot(), p => p.Path == SavePath());
     }
 
     [Fact]

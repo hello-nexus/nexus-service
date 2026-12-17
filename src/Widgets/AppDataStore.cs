@@ -320,11 +320,6 @@ public sealed class AppDataStore
                 foreach (var key in keys)
                 {
                     var doc = TryReadUnlocked(profileId, appId, key!);
-                    if (doc is null && File.Exists(FilePath(profileId, appId, key!)))
-                    {
-                        // Kept aside and not written over yet: a backup or export without it would drop a save that exists.
-                        throw new AppDataUnreadableException($"{key}.json is not a document");
-                    }
                     if (doc is not null && IsStorable(doc.Data))
                     {
                         docs[key!] = doc.Data;
@@ -521,8 +516,8 @@ public sealed class AppDataStore
     }
 
     /// <summary>
-    /// Null only when the file is missing, or when its content is not a document and has been kept aside, so a write
-    /// may replace it. A file that cannot be opened, or a copy that cannot be made, throws and leaves the file alone.
+    /// Null only when the file is missing, or when its content is not a document and has been moved to its kept copy, which
+    /// the load-problem notice names. A file that cannot be opened, or one that cannot be moved aside, throws and stays.
     /// </summary>
     private AppDataFile? TryReadUnlocked(string profileId, string appId, string key)
     {
@@ -559,6 +554,15 @@ public sealed class AppDataStore
         if ((LoadProblems.Report(path, json, [], keepAs) ?? LoadProblems.KeepCopy(keepAs, json)) is null)
         {
             throw Unreadable(path, "is not a document and could not be kept aside");
+        }
+        // Left in place it would hold back every backup and export of the profile, with no way out for an app that never rewrites it.
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw Unreadable(path, $"is not a document and could not be moved aside ({ex.GetType().Name}: {ex.Message})", ex);
         }
         return null;
     }
