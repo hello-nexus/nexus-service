@@ -25,7 +25,7 @@ public sealed class PanelLayoutDto
 
     public List<PanelPageDto> Pages { get; set; } = new();
 
-    /// <summary>The one widget shown on every page, flush with the top (row 0) or bottom edge; its full rows are reserved on every page. Null when none.</summary>
+    /// <summary>The one Deck shown on every page, flush with the top (row 0) or bottom edge; its full rows are reserved on every page. Null when none.</summary>
     public PanelWidgetDto? Docked { get; set; }
 
     public string? ActivePageId { get; set; }

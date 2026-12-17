@@ -68,6 +68,19 @@ public sealed class PanelDockAndPagesTests
     }
 
     [Fact]
+    public void SavingALayout_PutsADockedWidgetThatIsNoDeckBackOnThePage()
+    {
+        var record = new PanelDeviceRecord();
+        PanelLayoutSlots.SetActiveLayout(record, new PanelLayoutDto
+        {
+            Pages = { new PanelPageDto { Id = "p1" } },
+            Docked = new PanelWidgetDto { Id = "clk", Type = "clock", Size = "2x2" },
+        });
+        Assert.Null(record.Layout!.Docked);
+        Assert.Equal("clk", Assert.Single(record.Layout.Pages[0].Widgets).Id);
+    }
+
+    [Fact]
     public void SeveralDockedWidgets_AreRejected()
     {
         const string json = """{"pages":[],"docked":[{"id":"a","type":"deck","size":"4x1"},{"id":"b","type":"clock","size":"2x2"}]}""";
@@ -79,7 +92,7 @@ public sealed class PanelDockAndPagesTests
     [InlineData(14, 0)]
     public void Y70Placement_KeepsTheDocksFullRowsFree(int dockRow, int firstFreeRow)
     {
-        var docked = new PanelWidgetDto { Id = "d1", Type = "clock", Size = "2x2", Col = 0, Row = dockRow };
+        var docked = new PanelWidgetDto { Id = "d1", Type = "deck", Size = "2x2", Col = 0, Row = dockRow };
         var pages = new List<PanelPageDto>();
         for (var i = 0; i < 16; i++)
         {
@@ -95,7 +108,7 @@ public sealed class PanelDockAndPagesTests
     [Fact]
     public void Y70Placement_RefusesWhenTheDockLeavesTooFewRows()
     {
-        var docked = new PanelWidgetDto { Id = "d1", Type = "web-view", Size = "4x15", Col = 0, Row = 0 };
+        var docked = new PanelWidgetDto { Id = "d1", Type = "deck", Size = "4x15", Col = 0, Row = 0 };
         Assert.False(Y70LayoutPlacement.Append(new List<PanelPageDto>(), new PanelWidgetDto { Id = "x", Type = "clock", Size = "2x2" }, "2x2", docked));
     }
 
@@ -378,17 +391,17 @@ public sealed class PanelDockAndPagesTests
                 LayoutSchemaVersion = 2,
                 Surface = PanelSurfaces.Y70,
                 Pages = { new PanelPageDto { Id = "p1" } },
-                Docked = new PanelWidgetDto { Id = "dock-app", Type = "app:com.example.demo", Size = "2x2", Col = 0, Row = 0 },
+                Docked = new PanelWidgetDto { Id = "dock-app", Type = "deck", Size = "2x2", Col = 0, Row = 0 },
                 ImmersiveOnLoadWidgetId = "dock-app",
             },
         });
 
-        Assert.Equal(Y70WidgetPlacement.AlreadyPresent, registry.EnsureY70Widget("app:com.example.demo", "2x2", out _));
+        Assert.Equal(Y70WidgetPlacement.AlreadyPresent, registry.EnsureY70Widget("deck", "2x2", out _));
         Assert.Equal(Y70WidgetPlacement.Placed, registry.EnsureY70Widget("app:com.example.other", "2x2", out _));
         var placed = Assert.Single(registry.Get(y70.Id)!.Layout!.Pages[0].Widgets);
         Assert.Equal((0, 2), (placed.Col, placed.Row));
 
-        var changed = registry.RemoveWidgetType("app:com.example.demo");
+        var changed = registry.RemoveWidgetType("deck");
         Assert.Contains(y70.Id, changed);
         var after = registry.Get(y70.Id)!.Layout!;
         Assert.Null(after.Docked);
