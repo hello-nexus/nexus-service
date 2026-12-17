@@ -70,6 +70,9 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         "}\n" +
         WheelFinalize;
 
+    /// <summary>The header for a source with color pickers. Each picker carries its own saturation and the Lighting page then shows no separate Saturation slider, so a value left from an earlier version must not tint it.</summary>
+    internal static readonly string ColorHeader = Header.Replace("clamp(u_saturation * S_SAT, 0.0, 4.0)", "1.0", StringComparison.Ordinal);
+
     private static readonly int HeaderLines = Header.Count(c => c == '\n');
 
     private readonly CustomEffectStore _store;
@@ -99,7 +102,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
     public string Description =>
         "Saves a custom animated lighting effect from GLSL fragment shader code you write, and optionally applies it. " +
-        "Call with no source first to get the authoring guide (uniforms, helpers, limits, examples); with only the name of an effect you made, it also returns that effect's current source and sliders for editing. Use it only when no listed effect " +
+        "Call with no source first to get the authoring guide (uniforms, helpers, limits, examples); with only the name of an effect you made, it also returns that effect's current source, sliders and color pickers for editing. An effect can give the user color pickers (a color wheel) and sliders. Use it only when no listed effect " +
         "fits the request. A refused shader returns the error: fix the code and call again with the same name.";
 
     public McpCapability Capability => McpCapability.Lighting;
@@ -168,15 +171,15 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         {
             return McpToolExecutionResult.Error(CustomEffectStore.UnavailableMessage);
         }
-        var frag = Header + source;
         var own = FindOwn(name);
         var id = own?.Id ?? FreshId(name);
-        var (sliders, sliderProblem) = CodeEffectRecipe.FromSource(source);
-        if (sliderProblem is not null)
+        var controls = CodeEffectRecipe.FromSource(source);
+        if (controls.Error is not null)
         {
-            return Refused(sliderProblem);
+            return Refused(controls.Error);
         }
-        var recipe = CodeEffectRecipe.Json(sliders);
+        var recipe = CodeEffectRecipe.Json(controls);
+        var frag = (controls.Colors.Count > 0 ? ColorHeader : Header) + source;
         // The save route's order from here: the store's own rules, the GL compile, then the write.
         var problem = CustomEffectStore.Validate(id, name, recipe, frag);
         if (problem is not null)
@@ -247,11 +250,15 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
                 : $"There is no Wingman effect named \"{Sanitize(trimmed)}\", so this is the guide for a new one.\n\n" + LightingEffectGuide.Text;
         }
         var own = ModelSource(entry.Frag);
-        var (sliders, sliderProblem) = CodeEffectRecipe.FromSource(own);
+        var controls = CodeEffectRecipe.FromSource(own);
         var text = new StringBuilder(LightingEffectGuide.Text);
         text.Append("\n\nEDITING \"").Append(entry.Name).Append("\": change the source below and call create_lighting_effect again with this same name and the full new source. ");
         text.Append("Sliders now: ");
-        text.Append(sliderProblem is not null ? "could not be read (" + sliderProblem + ")" : sliders.Count == 0 ? "none" : string.Join(", ", sliders.Select(p => $"{p.Name} {p.Min:0.###} to {p.Max:0.###}, default {p.Def:0.###}")));
+        text.Append(controls.Error is not null ? "could not be read (" + controls.Error + ")" : controls.Params.Count == 0 ? "none" : string.Join(", ", controls.Params.Select(p => $"{p.Name} {p.Min:0.###} to {p.Max:0.###}, default {p.Def:0.###}")));
+        if (controls.Colors.Count > 0)
+        {
+            text.Append(". Color pickers now: ").AppendJoin(", ", controls.Colors.Select(c => $"{c.Name} (shown as {c.Label})"));
+        }
         text.Append(".\nCURRENT SOURCE:\n").Append(own);
         return text.ToString();
     }
@@ -276,7 +283,9 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
     /// <summary>What the model wrote: the stored fragment less the header the tool added.</summary>
     internal static string ModelSource(string frag) =>
-        frag.StartsWith(Header, StringComparison.Ordinal) ? frag[Header.Length..] : frag;
+        frag.StartsWith(Header, StringComparison.Ordinal) ? frag[Header.Length..]
+        : frag.StartsWith(ColorHeader, StringComparison.Ordinal) ? frag[ColorHeader.Length..]
+        : frag;
 
     private async Task<(bool Applied, string? Note)> ApplyAsync(string key, CancellationToken ct)
     {

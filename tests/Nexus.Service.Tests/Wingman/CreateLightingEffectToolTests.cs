@@ -126,7 +126,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         var key = doc.RootElement.GetProperty("key").GetString()!;
         Assert.StartsWith("custom:" + CreateLightingEffectTool.IdPrefix, key);
         Assert.True(ShaderLibrary.IsKnownKey(key));
-        Assert.Equal(CreateLightingEffectTool.Header + source, _store.Get(key["custom:".Length..])!.Frag);
+        Assert.Equal(CreateLightingEffectTool.ColorHeader + source, _store.Get(key["custom:".Length..])!.Frag);
     }
 
     [Fact]
@@ -137,7 +137,8 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         {
             known.Add(m.Groups[1].Value);
         }
-        known.UnionWith(new[] { "u_cHue", "u_dHue" });
+        // The name the three parts share, and the hue slider an earlier effect may still have.
+        known.UnionWith(new[] { "u_band", "u_aHue", "u_aSat", "u_aVal" });
         foreach (var token in Regex.Matches(LightingEffectGuide.Text, @"\bu_\w+").Select(m => m.Value).Distinct())
         {
             Assert.True(known.Contains(token), $"the guide names {token}, which no header or example declares");
@@ -382,7 +383,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
             gpu.EnsureInitializedLocked();
         }
         Assert.True(gpu.WaitForInit(TimeSpan.FromSeconds(30)) && gpu.Available, "GL context did not start");
-        Assert.Null(ShaderEffect.ValidateFragment(gpu, CreateLightingEffectTool.Header + source));
+        Assert.Null(ShaderEffect.ValidateFragment(gpu, CreateLightingEffectTool.ColorHeader + source));
         var broken = ShaderEffect.ValidateFragment(gpu, CreateLightingEffectTool.Header + "void main() { fragColor = notDeclared; }\n");
         Assert.False(string.IsNullOrWhiteSpace(broken));
     }
@@ -402,11 +403,87 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.Equal(1, root.GetProperty("saturation").GetInt32());
         Assert.Equal(1, root.GetProperty("contrast").GetInt32());
         var ps = root.GetProperty("params").EnumerateArray().ToList();
-        Assert.Equal(new[] { "u_aHue", "u_width" }, ps.Select(p => p.GetProperty("name").GetString()));
-        Assert.Equal(new[] { "A hue", "Width" }, ps.Select(p => p.GetProperty("label").GetString()));
-        Assert.Equal(0.05, ps[1].GetProperty("min").GetDouble());
-        Assert.Equal(1.0, ps[1].GetProperty("max").GetDouble());
-        Assert.Equal(0.3, ps[1].GetProperty("def").GetDouble());
+        var width = Assert.Single(ps);
+        Assert.Equal("u_width", width.GetProperty("name").GetString());
+        Assert.Equal("Width", width.GetProperty("label").GetString());
+        Assert.Equal(0.05, width.GetProperty("min").GetDouble());
+        Assert.Equal(1.0, width.GetProperty("max").GetDouble());
+        Assert.Equal(0.3, width.GetProperty("def").GetDouble());
+        var band = Assert.Single(root.GetProperty("colors").EnumerateArray().ToList());
+        Assert.Equal("u_band", band.GetProperty("name").GetString());
+        Assert.Equal("Band", band.GetProperty("label").GetString());
+        Assert.Equal((0.0, 1.0, 1.0), (band.GetProperty("hue").GetDouble(), band.GetProperty("sat").GetDouble(), band.GetProperty("val").GetDouble()));
+    }
+
+    private static string ColorOf(string name, string hue = "0.33") =>
+        string.Concat(new[] { ("Hue", hue), ("Sat", "1.0"), ("Val", "1.0") }.Select(p => $"uniform float u_{name}{p.Item1}; // hint_range(0.0, 1.0, 0.01) = {p.Item2}\n"));
+
+    [Fact]
+    public async Task Hue_sliders_alone_stay_sliders_with_the_earlier_header()
+    {
+        var source = "uniform float u_aHue; // hint_range(0.0, 1.0, 0.01) = 0.3\n" + Wrapped("fragColor = vec4(finalize(hsv2rgb(vec3(u_aHue, 1.0, 1.0)), 0.0), 1.0);");
+        Assert.False((await Run(new { name = "Old", source })).IsError);
+        var entry = _store.List().Single();
+        Assert.Equal(CreateLightingEffectTool.Header + source, entry.Frag);
+        using var doc = JsonDocument.Parse(entry.Recipe);
+        Assert.False(doc.RootElement.TryGetProperty("colors", out _));
+        Assert.Equal("u_aHue", doc.RootElement.GetProperty("params")[0].GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task An_edit_turns_a_hue_slider_into_a_color_picker_and_keeps_the_hue_the_user_picked()
+    {
+        var old = "uniform float u_aHue; // hint_range(0.0, 1.0, 0.01) = 0.3\n" + Wrapped("fragColor = vec4(hsv2rgb(vec3(u_aHue, 1.0, 1.0)), 1.0);");
+        Assert.False((await Run(new { name = "Acid Goop Drip", source = old })).IsError);
+        var key = "custom:" + _store.List().Single().Id;
+        _config.Update(s => s.Lighting.Animate.States[key] = new AnimateEffectState { Params = new Dictionary<string, float> { ["u_aHue"] = 0.8f } });
+        var edited = await Run(new { name = "Acid Goop Drip", source = ColorOf("a") + Wrapped("fragColor = vec4(hsv2rgb(vec3(u_aHue, u_aSat, u_aVal)), 1.0);") });
+        Assert.False(edited.IsError, edited.Text);
+        var entry = _store.List().Single();
+        using var doc = JsonDocument.Parse(entry.Recipe);
+        Assert.Equal("Color A", doc.RootElement.GetProperty("colors")[0].GetProperty("label").GetString());
+        Assert.Empty(doc.RootElement.GetProperty("params").EnumerateArray());
+        Assert.Equal(0.8f, _config.Load().Lighting.Animate.States[key].Params!["u_aHue"]);
+        var guide = (await Run(new { name = "Acid Goop Drip" })).Text;
+        Assert.Contains("Color pickers now: u_a (shown as Color A)", guide);
+        Assert.Contains("CURRENT SOURCE:\nuniform float u_aHue", guide);
+    }
+
+    [Fact]
+    public async Task A_color_counts_as_one_control_and_colors_have_their_own_cap()
+    {
+        var sliders = string.Concat(Enumerable.Range(0, CodeEffectRecipe.MaxParams - 1).Select(i => $"uniform float u_p{i}; // hint_range(0.0, 1.0, 0.1) = 0.5\n"));
+        Assert.False((await Run(new { name = "Fits", source = ColorOf("glow") + sliders + Wrapped("fragColor = vec4(1.0);") })).IsError);
+        var over = await Run(new { name = "Over", source = ColorOf("glow") + ColorOf("fog") + sliders + Wrapped("fragColor = vec4(1.0);") });
+        Assert.Contains("a color counting as one", over.Text);
+        var many = await Run(new { name = "Many colors", source = string.Concat(Enumerable.Range(0, CodeEffectRecipe.MaxColors + 1).Select(i => ColorOf("c" + i))) + Wrapped("fragColor = vec4(1.0);") });
+        Assert.Contains("at most " + CodeEffectRecipe.MaxColors + " colors", many.Text);
+        Assert.Single(_store.List());
+    }
+
+    [Fact]
+    public async Task A_color_part_outside_zero_to_one_is_refused()
+    {
+        var source = ColorOf("glow").Replace("u_glowHue; // hint_range(0.0, 1.0", "u_glowHue; // hint_range(0.0, 360.0") + Wrapped("fragColor = vec4(1.0);");
+        var result = await Run(new { name = "Degrees", source });
+        Assert.True(result.IsError);
+        Assert.Contains("u_glowHue is part of color u_glow", result.Text);
+        Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public void The_color_header_only_drops_the_separate_saturation()
+    {
+        Assert.DoesNotContain("u_saturation * S_SAT", CreateLightingEffectTool.ColorHeader);
+        Assert.Contains("u_contrast * S_CON", CreateLightingEffectTool.ColorHeader);
+        Assert.Equal(CreateLightingEffectTool.Header.Count(c => c == '\n'), CreateLightingEffectTool.ColorHeader.Count(c => c == '\n'));
+    }
+
+    [Fact]
+    public void The_guide_offers_the_color_wheel_and_the_way_from_a_hue_slider()
+    {
+        Assert.Contains("a color picker or a color wheel always means this picker", LightingEffectGuide.Text);
+        Assert.Contains("TURNING A HUE SLIDER INTO A COLOR PICKER", LightingEffectGuide.Text);
     }
 
     [Fact]
