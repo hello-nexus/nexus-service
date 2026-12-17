@@ -212,10 +212,11 @@ public sealed class JpegPanelHub : IDisposable
             {
                 return false;
             }
+            long nowMs = Clock();
             // A panel with a control channel may not be ready for pixels yet (ASRock reports
             // a boot state), and some want a periodic re-assert while streaming.
             if (_model.Handshake is { } handshake
-                && !handshake.BeforeFrame(_device, _model.ReportLength, Environment.TickCount64))
+                && !handshake.BeforeFrame(_device, _model.ReportLength, nowMs))
             {
                 NoteFailureLocked("pre-frame step refused the frame (panel not ready or handle dead)");
                 return false;
@@ -235,14 +236,19 @@ public sealed class JpegPanelHub : IDisposable
                 long writeStart = Stopwatch.GetTimestamp();
                 if (!_device.Write(_report))
                 {
+                    int writeError = _device.LastWriteError;
                     long writeMs = (long)Stopwatch.GetElapsedTime(writeStart).TotalMilliseconds;
+                    (_model.Handshake as IJpegPanelFrameOutcomeObserver)?.OnFrameFailed(
+                        _device, _model.ReportLength, nowMs, chunkIndex, writeError);
                     NoteFailureLocked(JpegPanelDiagnostics.FormatWriteFailure(
-                        chunkIndex, written, offset, jpeg.Length, writeMs, _device.LastWriteError));
+                        chunkIndex, written, offset, jpeg.Length, writeMs, writeError));
                     return false;
                 }
                 offset += written;
                 chunkIndex++;
             }
+            (_model.Handshake as IJpegPanelFrameOutcomeObserver)?.OnFrameSucceeded(
+                _device, _model.ReportLength, nowMs, jpeg.Length, chunkIndex);
             (_model.Handshake as IJpegPanelFrameObserver)?.OnFrameSent(jpeg.Length, chunkIndex);
             return true;
         }
@@ -262,11 +268,16 @@ public sealed class JpegPanelHub : IDisposable
     private void NoteFailureLocked(string reason)
     {
         Interlocked.Increment(ref _frameFailures);
-        if (!TryClaimFailureLog(Environment.TickCount64))
+        if (!TryClaimFailureLog(Clock()))
         {
             return;
         }
         ServiceLog.Warn($"[{_model.HandlerId}] frame failed: {reason}; failures so far {FrameFailures}");
+        if (_device is IHidDiagnosticTrace tracer)
+        {
+            string trace = tracer.FirstErrorTraceSnapshot ?? tracer.FormatRecentIoTrace(24);
+            ServiceLog.Warn($"[{_model.HandlerId}] recent HID I/O trace: {trace}");
+        }
     }
 
     /// <summary>Best-effort last write on the handle as it detaches, under the hub lock with the report buffer.</summary>

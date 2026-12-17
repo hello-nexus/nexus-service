@@ -14,16 +14,27 @@ namespace Nexus.Service.Peripherals.Hid;
 /// so <see cref="Read"/> honors its timeout (waits on the completion event, cancels
 /// on timeout) instead of returning instantly and letting the caller spin a core.
 /// </summary>
-public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
+public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps, IHidDiagnosticTrace
 {
     private const int ERROR_IO_PENDING = 997;
+    private const int ERROR_OPERATION_ABORTED = 995;
+    private const int ERROR_NOT_FOUND = 1168;
     private const uint WAIT_OBJECT_0 = 0x0;
     private const uint WAIT_TIMEOUT = 0x102;
     private const uint WAIT_FAILED = 0xFFFFFFFF;
     private const int WaitAbandonedCode = -3;
+    private const int PartialWriteErrorCode = -2;
 
     private const int WriteTimeoutMs = 1000;
     private const int ERROR_TIMEOUT = 1460;
+
+    private static long s_handleGeneration;
+    private readonly long _handleGeneration;
+    private readonly HidIoTraceRing _trace = new(256);
+
+    public long HandleGeneration => _handleGeneration;
+    public string FormatRecentIoTrace(int maxEntries = 24) => _trace.FormatRecent(maxEntries);
+    public string? FirstErrorTraceSnapshot => _trace.FirstErrorSnapshot;
 
     private int _lastWriteError;
     public int LastWriteError => Volatile.Read(ref _lastWriteError);
@@ -52,6 +63,7 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
     internal WindowsHidDevice(IntPtr handle, string path, int vid, int pid, string? serial,
         int usagePage, int usage, int inputReportLen, int outputReportLen, int featureReportLen, bool overlapped)
     {
+        _handleGeneration = Interlocked.Increment(ref s_handleGeneration);
         _handle = handle;
         Path = path;
         VendorId = vid;
@@ -186,63 +198,98 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
 
     private bool WriteCore(ReadOnlySpan<byte> report)
     {
+        byte reportId = report.Length > 0 ? report[0] : (byte)0;
+        byte cmdByte = report.Length > 1 ? report[1] : (byte)0;
         if (_handle == IntPtr.Zero)
         {
             Volatile.Write(ref _lastWriteError, -1);
+            RecordTrace(HidIoOp.Write, HidIoPhase.GateClosed, HidCancelReason.None, reportId, cmdByte, report.Length, _outputReportLen, 0, -1, 0);
             return false;
         }
         var buf = HidReportPadding.Pad(report, _outputReportLen);
         if (!_overlapped)
         {
-            var okSync = NativeApi.WriteFile(_handle, buf, (uint)buf.Length, out _, IntPtr.Zero);
-            Volatile.Write(ref _lastWriteError, okSync ? 0 : Marshal.GetLastWin32Error());
-            return okSync;
+            var okSync = NativeApi.WriteFile(_handle, buf, (uint)buf.Length, out var written, IntPtr.Zero);
+            bool fullWrite = okSync && written == (uint)buf.Length;
+            int err = fullWrite ? 0 : (okSync ? PartialWriteErrorCode : Marshal.GetLastWin32Error());
+            Volatile.Write(ref _lastWriteError, err);
+            RecordTrace(HidIoOp.Write, fullWrite ? HidIoPhase.CompletedSync : HidIoPhase.ImmediateError,
+                HidCancelReason.None, reportId, cmdByte, report.Length, buf.Length, (int)written, err, 0);
+            return fullWrite;
         }
-        return WriteOverlapped(buf);
+        return WriteOverlapped(buf, report.Length, reportId, cmdByte);
     }
 
     // A FILE_FLAG_OVERLAPPED handle (opened forInput for interrupt-IN reads) rejects a
     // synchronous WriteFile, so the output report must be issued overlapped and waited on.
-    private unsafe bool WriteOverlapped(byte[] buf)
+    private unsafe bool WriteOverlapped(byte[] buf, int logicalLength, byte reportId, byte cmdByte)
     {
         fixed (byte* pbuf = buf)
         {
             var ov = default(NativeOverlapped);
             ov.EventHandle = _writeEvent;
             NativeApi.ResetEvent(_writeEvent);
+            bool wasPending = false;
+            uint expectedBytes = (uint)buf.Length;
 
-            if (!NativeApi.WriteFileOverlapped(_handle, pbuf, (uint)buf.Length, IntPtr.Zero, &ov))
+            if (!NativeApi.WriteFileOverlapped(_handle, pbuf, expectedBytes, IntPtr.Zero, &ov))
             {
                 var err = Marshal.GetLastWin32Error();
                 if (err != ERROR_IO_PENDING)
                 {
                     Volatile.Write(ref _lastWriteError, err);
+                    RecordTrace(HidIoOp.Write, HidIoPhase.ImmediateError, HidCancelReason.None, reportId, cmdByte, logicalLength, buf.Length, 0, err, 0);
                     return false;
                 }
+                wasPending = true;
 
                 var wait = NativeApi.WaitForSingleObject(_writeEvent, WriteTimeoutMs);
                 var waitError = wait == WAIT_FAILED ? Marshal.GetLastWin32Error() : 0;
                 if (wait != WAIT_OBJECT_0)
                 {
-                    NativeApi.CancelIo(_handle);
-                    NativeApi.GetOverlappedResult(_handle, &ov, out _, true);
-                    Volatile.Write(ref _lastWriteError, wait switch
+                    var cancelReason = _gate.Closing
+                        ? HidCancelReason.Dispose
+                        : (wait == WAIT_TIMEOUT ? HidCancelReason.Timeout : HidCancelReason.WaitFailed);
+                    bool cancelIssued = NativeApi.CancelIoExOverlapped(_handle, &ov);
+                    int cancelApiErr = cancelIssued ? 0 : Marshal.GetLastWin32Error();
+                    // Regardless of CancelIoEx result (including ERROR_NOT_FOUND = 1168 when the I/O
+                    // finished right before cancellation), always query GetOverlappedResult(wait: true).
+                    bool lateOk = NativeApi.GetOverlappedResult(_handle, &ov, out var lateWritten, true);
+                    if (lateOk && lateWritten == expectedBytes)
                     {
-                        WAIT_TIMEOUT => ERROR_TIMEOUT,
+                        Volatile.Write(ref _lastWriteError, 0);
+                        RecordTrace(HidIoOp.Write, HidIoPhase.CompletedDuringCancel, cancelReason, reportId, cmdByte, logicalLength, buf.Length, (int)lateWritten, 0, cancelApiErr);
+                        return true;
+                    }
+                    int completionErr = lateOk ? PartialWriteErrorCode : Marshal.GetLastWin32Error();
+                    int reportedErr = wait switch
+                    {
+                        WAIT_TIMEOUT => completionErr is ERROR_OPERATION_ABORTED ? ERROR_TIMEOUT : completionErr,
                         WAIT_FAILED => waitError,
                         _ => WaitAbandonedCode,
-                    });
+                    };
+                    Volatile.Write(ref _lastWriteError, reportedErr);
+                    RecordTrace(HidIoOp.Write, wait == WAIT_TIMEOUT ? HidIoPhase.TimeoutCancelled : HidIoPhase.WaitFailed,
+                        cancelReason, reportId, cmdByte, logicalLength, buf.Length, (int)lateWritten, reportedErr, cancelApiErr);
                     return false;
                 }
             }
 
             if (!NativeApi.GetOverlappedResult(_handle, &ov, out var transferred, false))
             {
-                Volatile.Write(ref _lastWriteError, Marshal.GetLastWin32Error());
+                int ovErr = Marshal.GetLastWin32Error();
+                Volatile.Write(ref _lastWriteError, ovErr);
+                RecordTrace(HidIoOp.Write, HidIoPhase.OverlappedError,
+                    _gate.Closing ? HidCancelReason.Dispose : HidCancelReason.None,
+                    reportId, cmdByte, logicalLength, buf.Length, 0, ovErr, 0);
                 return false;
             }
-            Volatile.Write(ref _lastWriteError, transferred > 0 ? 0 : -2);
-            return transferred > 0;
+            bool fullTransfer = transferred == expectedBytes;
+            int finalErr = fullTransfer ? 0 : PartialWriteErrorCode;
+            Volatile.Write(ref _lastWriteError, finalErr);
+            RecordTrace(HidIoOp.Write, fullTransfer ? (wasPending ? HidIoPhase.CompletedAsync : HidIoPhase.CompletedSync) : HidIoPhase.OverlappedError,
+                HidCancelReason.None, reportId, cmdByte, logicalLength, buf.Length, (int)transferred, finalErr, 0);
+            return fullTransfer;
         }
     }
 
@@ -274,8 +321,9 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
     }
 
     // Overlapped interrupt-IN read: issue the read, wait up to timeoutMs on the
-    // completion event, cancel on timeout. >0 = bytes read; 0 = idle/timeout;
-    // -1 = device gone (caller tears the handle down instead of spinning).
+    // completion event, cancel on timeout via targeted CancelIoEx. If a report arrived
+    // between timeout and cancellation completing, return it rather than dropping an ACK.
+    // >0 = bytes read; 0 = idle/timeout; -1 = device gone.
     private unsafe int ReadOverlapped(Span<byte> buffer, int timeoutMs)
     {
         fixed (byte* pbuf = _readBuf)
@@ -283,11 +331,17 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
             var ov = default(NativeOverlapped);
             ov.EventHandle = _readEvent;
             NativeApi.ResetEvent(_readEvent);
+            bool wasPending = false;
 
             if (!NativeApi.ReadFileOverlapped(_handle, pbuf, (uint)_readBuf.Length, IntPtr.Zero, &ov))
             {
                 var err = Marshal.GetLastWin32Error();
-                if (err != ERROR_IO_PENDING) return -1; // immediate failure → device gone
+                if (err != ERROR_IO_PENDING)
+                {
+                    RecordTrace(HidIoOp.Read, HidIoPhase.ImmediateError, HidCancelReason.None, 0, 0, buffer.Length, _readBuf.Length, 0, err, 0);
+                    return -1; // immediate failure -> device gone
+                }
+                wasPending = true;
 
                 // Sliced so a teardown that cancelled before this read was queued still ends the wait.
                 var remaining = timeoutMs < 0 ? int.MaxValue : timeoutMs;
@@ -302,27 +356,93 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
                 while (remaining > 0 && !_gate.Closing);
                 if (wait == WAIT_TIMEOUT)
                 {
-                    // Nothing arrived in the window. Cancel and drain so the
-                    // OVERLAPPED/buffer are free before the next iteration.
-                    NativeApi.CancelIo(_handle);
-                    NativeApi.GetOverlappedResult(_handle, &ov, out _, true);
+                    // Nothing arrived in the window. Cancel ONLY this overlapped request and
+                    // inspect GetOverlappedResult regardless of CancelIoEx's return value
+                    // (ERROR_NOT_FOUND = 1168 is normal when the report completed just before cancel).
+                    var cancelReason = _gate.Closing ? HidCancelReason.Dispose : HidCancelReason.Timeout;
+                    bool cancelIssued = NativeApi.CancelIoExOverlapped(_handle, &ov);
+                    int cancelApiErr = cancelIssued ? 0 : Marshal.GetLastWin32Error();
+                    bool lateOk = NativeApi.GetOverlappedResult(_handle, &ov, out var lateTransferred, true);
+                    if (lateOk && lateTransferred > 0)
+                    {
+                        var nLate = (int)lateTransferred;
+                        var copyLate = Math.Min(nLate, buffer.Length);
+                        _readBuf.AsSpan(0, copyLate).CopyTo(buffer);
+                        byte rId = copyLate > 0 ? _readBuf[0] : (byte)0;
+                        byte rCmd = copyLate > 1 ? _readBuf[1] : (byte)0;
+                        RecordTrace(HidIoOp.Read, HidIoPhase.CompletedDuringCancel, cancelReason, rId, rCmd, buffer.Length, _readBuf.Length, copyLate, 0, cancelApiErr);
+                        return copyLate;
+                    }
+                    if (!lateOk)
+                    {
+                        int completionErr = Marshal.GetLastWin32Error();
+                        if (completionErr != ERROR_OPERATION_ABORTED)
+                        {
+                            RecordTrace(HidIoOp.Read, HidIoPhase.OverlappedError, cancelReason, 0, 0, buffer.Length, _readBuf.Length, 0, completionErr, cancelApiErr);
+                            return -1;
+                        }
+                        if (_gate.Closing)
+                        {
+                            RecordTrace(HidIoOp.Read, HidIoPhase.TimeoutCancelled, HidCancelReason.Dispose, 0, 0, buffer.Length, _readBuf.Length, 0, completionErr, cancelApiErr);
+                            return -1;
+                        }
+                    }
+                    RecordTrace(HidIoOp.Read, HidIoPhase.TimeoutCancelled, cancelReason, 0, 0, buffer.Length, _readBuf.Length, 0, 0, cancelApiErr);
                     return 0;
                 }
                 if (wait != WAIT_OBJECT_0)
                 {
-                    NativeApi.CancelIo(_handle);
+                    int waitErr = wait == WAIT_FAILED ? Marshal.GetLastWin32Error() : WaitAbandonedCode;
+                    bool cancelIssued = NativeApi.CancelIoExOverlapped(_handle, &ov);
+                    int cancelApiErr = cancelIssued ? 0 : Marshal.GetLastWin32Error();
                     NativeApi.GetOverlappedResult(_handle, &ov, out _, true);
+                    RecordTrace(HidIoOp.Read, HidIoPhase.WaitFailed, HidCancelReason.WaitFailed, 0, 0, buffer.Length, _readBuf.Length, 0, waitErr, cancelApiErr);
                     return -1;
                 }
             }
 
-            if (!NativeApi.GetOverlappedResult(_handle, &ov, out var transferred, false)) return -1;
+            if (!NativeApi.GetOverlappedResult(_handle, &ov, out var transferred, false))
+            {
+                int ovErr = Marshal.GetLastWin32Error();
+                RecordTrace(HidIoOp.Read, HidIoPhase.OverlappedError,
+                    _gate.Closing ? HidCancelReason.Dispose : HidCancelReason.None,
+                    0, 0, buffer.Length, _readBuf.Length, 0, ovErr, 0);
+                return -1;
+            }
             var n = (int)transferred;
-            if (n <= 0) return 0;
+            if (n <= 0)
+            {
+                RecordTrace(HidIoOp.Read, wasPending ? HidIoPhase.CompletedAsync : HidIoPhase.CompletedSync, HidCancelReason.None, 0, 0, buffer.Length, _readBuf.Length, 0, 0, 0);
+                return 0;
+            }
             var copy = Math.Min(n, buffer.Length);
             _readBuf.AsSpan(0, copy).CopyTo(buffer);
+            byte repId = copy > 0 ? _readBuf[0] : (byte)0;
+            byte repCmd = copy > 1 ? _readBuf[1] : (byte)0;
+            RecordTrace(HidIoOp.Read, wasPending ? HidIoPhase.CompletedAsync : HidIoPhase.CompletedSync, HidCancelReason.None, repId, repCmd, buffer.Length, _readBuf.Length, copy, 0, 0);
             return copy;
         }
+    }
+
+    private void RecordTrace(HidIoOp op, HidIoPhase phase, HidCancelReason cancelReason, byte reportId, byte cmdByte,
+        int logicalLength, int apiBufferLength, int transferredBytes, int win32Error, int cancelWin32Error)
+    {
+        _trace.Record(new HidIoTraceEntry
+        {
+            TimestampUs = HidIoTraceRing.NowUs(),
+            ThreadId = Environment.CurrentManagedThreadId,
+            HandleGeneration = _handleGeneration,
+            Op = op,
+            Phase = phase,
+            CancelReason = cancelReason,
+            ReportId = reportId,
+            CommandByte = cmdByte,
+            LogicalLength = logicalLength,
+            ApiBufferLength = apiBufferLength,
+            TransferredBytes = transferredBytes,
+            Win32Error = win32Error,
+            CancelWin32Error = cancelWin32Error,
+        });
     }
 
     // Synchronous read on a feature-report (non-overlapped) handle. Used only for the
