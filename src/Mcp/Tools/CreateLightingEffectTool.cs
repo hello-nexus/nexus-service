@@ -33,7 +33,16 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     private const int SlugChars = 16;
     private const int HashChars = 12;
 
-    /// <summary>What the tool puts ahead of the model's source: the Studio's own header, then two helpers it also emits.</summary>
+    /// <summary>The Studio compiler's wheel finalize, line for line (nexus-web studioCompiler.ts WHEEL_FINALIZE); S_SAT and S_CON are its neutral baked constants.</summary>
+    internal const string WheelFinalize =
+        "vec3 finalize(vec3 col, float hue) {\n" +
+        "  float bl = dot(max(col, 0.0), vec3(0.2126, 0.7152, 0.0722));\n" +
+        "  vec3 blended = mix(vec3(bl), col, clamp(u_saturation * S_SAT, 0.0, 4.0));\n" +
+        "  blended = (blended - 0.5) * clamp(u_contrast * S_CON, 0.0, 4.0) + 0.5;\n" +
+        "  return max(blended, 0.0);\n" +
+        "}\n";
+
+    /// <summary>What the tool puts ahead of the model's source: the Studio's own header, then the helpers and the wheel finalize it also emits.</summary>
     internal const string Header =
         "#version 330 core\n" +
         "out vec4 fragColor;\n" +
@@ -45,6 +54,8 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         "uniform float u_saturation; // hint_range(0.0, 4.0, 0.01) = 1.0\n" +
         "uniform float u_contrast;   // hint_range(0.0, 4.0, 0.01) = 1.0\n" +
         "const float PI = 3.14159265;\n" +
+        "const float S_SAT = 1.0;\n" +
+        "const float S_CON = 1.0;\n" +
         "vec2 uvCentered() {\n" +
         "  vec2 u = gl_FragCoord.xy / u_resolution;\n" +
         "  u.y = 1.0 - u.y;\n" +
@@ -56,7 +67,8 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         "  vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);\n" +
         "  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);\n" +
         "  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);\n" +
-        "}\n";
+        "}\n" +
+        WheelFinalize;
 
     private static readonly int HeaderLines = Header.Count(c => c == '\n');
 
@@ -85,7 +97,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
     public string Description =>
         "Saves a custom animated lighting effect from GLSL fragment shader code you write, and optionally applies it. " +
-        "Call with no source first to get the authoring guide (uniforms, helpers, limits, examples). Use it only when no listed effect " +
+        "Call with no source first to get the authoring guide (uniforms, helpers, limits, examples); with only the name of an effect you made, it also returns that effect's current source and sliders for editing. Use it only when no listed effect " +
         "fits the request. A refused shader returns the error: fix the code and call again with the same name.";
 
     public McpCapability Capability => McpCapability.Lighting;
@@ -127,7 +139,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
-        "\"name\":{\"type\":\"string\",\"description\":\"Effect name shown to the user, at most 40 characters. Reusing a name you made earlier replaces that effect.\"}," +
+        "\"name\":{\"type\":\"string\",\"description\":\"Effect name shown to the user, at most 40 characters. Reusing a name you made earlier replaces that effect; the name alone, with no source, returns that effect's current source to edit.\"}," +
         "\"source\":{\"type\":\"string\",\"description\":\"GLSL after the standard header: uniform declarations, helper functions and void main(). Omit to get the guide.\"}," +
         "\"apply\":{\"type\":\"boolean\",\"description\":\"true applies the effect to every synced device right after saving.\"}" +
         "},\"additionalProperties\":false}";
@@ -137,7 +149,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         var source = McpArgs.StringArg(args, "source");
         if (string.IsNullOrWhiteSpace(source))
         {
-            return McpToolExecutionResult.Ok(LightingEffectGuide.Text);
+            return McpToolExecutionResult.Ok(GuideFor(McpArgs.StringArg(args, "name")));
         }
         var name = (McpArgs.StringArg(args, "name") ?? "").Trim();
         if (name.Length == 0 || name.Any(char.IsControl) || AppActionHelpers.HasInvisibleFormat(name))
@@ -151,12 +163,18 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
         var frag = Header + source;
         var id = IdFor(name);
+        var (sliders, sliderProblem) = CodeEffectRecipe.FromSource(source);
+        if (sliderProblem is not null)
+        {
+            return Refused(sliderProblem);
+        }
+        var recipe = CodeEffectRecipe.Json(sliders);
         // The save route's order: availability, the store's own rules, the GL compile, then the write.
         if (!_store.EnsureAvailable())
         {
             return McpToolExecutionResult.Error(CustomEffectStore.UnavailableMessage);
         }
-        var problem = CustomEffectStore.Validate(id, name, "", frag);
+        var problem = CustomEffectStore.Validate(id, name, recipe, frag);
         if (problem is not null)
         {
             return Refused(problem);
@@ -172,7 +190,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error(
                 $"Nothing was saved: you already have {MaxEffects} custom effects. Reuse the name of one you made to replace it, or ask the user to delete one on the Lighting page.");
         }
-        var (entry, error) = _store.Put(id, name, "", frag);
+        var (entry, error) = _store.Put(id, name, recipe, frag);
         if (entry is null)
         {
             return McpToolExecutionResult.Error(
@@ -200,6 +218,37 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
                 w.WriteString("note", applyNote);
             }
         }));
+    }
+
+    /// <summary>The guide, and for the name of an effect Wingman already made, its current source and sliders after it.</summary>
+    private string GuideFor(string? name)
+    {
+        var trimmed = (name ?? "").Trim();
+        var entry = trimmed.Length == 0 ? null : _store.Get(IdFor(trimmed));
+        if (entry is null)
+        {
+            return LightingEffectGuide.Text;
+        }
+        var own = ModelSource(entry.Frag);
+        var sliders = CodeEffectRecipe.FromSource(own).Params;
+        var text = new StringBuilder(LightingEffectGuide.Text);
+        text.Append("\n\nEDITING \"").Append(entry.Name).Append("\": change the source below and call create_lighting_effect again with this same name and the full new source. ");
+        text.Append("Sliders now: ");
+        text.Append(sliders.Count == 0 ? "none" : string.Join(", ", sliders.Select(p => $"{p.Name} {p.Min:0.###} to {p.Max:0.###}, default {p.Def:0.###}")));
+        text.Append(".\nCURRENT SOURCE:\n").Append(own);
+        return text.ToString();
+    }
+
+    /// <summary>What the model wrote: the stored fragment less the header the tool added. An effect saved under an earlier header is cut after its hsv2rgb helper.</summary>
+    internal static string ModelSource(string frag)
+    {
+        if (frag.StartsWith(Header, StringComparison.Ordinal))
+        {
+            return frag[Header.Length..];
+        }
+        const string legacyEnd = "c.y);\n}\n";
+        var at = frag.IndexOf(legacyEnd, StringComparison.Ordinal);
+        return at < 0 ? frag : frag[(at + legacyEnd.Length)..];
     }
 
     private async Task<(bool Applied, string? Note)> ApplyAsync(string key, CancellationToken ct)

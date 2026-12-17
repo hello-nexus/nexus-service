@@ -14,7 +14,7 @@ internal static class LightingEffectGuide
         "  float a = atan(p.y, p.x) + t * 4.0;\n" +
         "  float lobe = pow(abs(cos(a)), 4.0);\n" +
         "  vec3 col = mix(hsv2rgb(vec3(u_bHue, 1.0, 1.0)), hsv2rgb(vec3(u_aHue, 1.0, 1.0)), step(0.0, cos(a)));\n" +
-        "  fragColor = vec4(col * lobe, 1.0);\n" +
+        "  fragColor = vec4(finalize(col * lobe, 0.0), 1.0);\n" +
         "}\n";
 
     internal const string Sweep =
@@ -25,7 +25,7 @@ internal static class LightingEffectGuide
         "  float t = mod(u_time, 3600.0) * u_speed;\n" +
         "  float d = abs(fract(p.x * 0.25 + 0.5 - t * 0.25) - 0.5) * 2.0;\n" +
         "  float band = smoothstep(u_width, 0.0, d);\n" +
-        "  fragColor = vec4(hsv2rgb(vec3(u_aHue, 1.0, 1.0)) * band, 1.0);\n" +
+        "  fragColor = vec4(finalize(hsv2rgb(vec3(u_aHue, 1.0, 1.0)) * band, 0.0), 1.0);\n" +
         "}\n";
 
     internal const string Rings =
@@ -38,7 +38,7 @@ internal static class LightingEffectGuide
         "    float r = fract(t * 0.2 + float(i) * 0.25);\n" +
         "    v += smoothstep(0.08, 0.0, abs(length(p) - r * 1.6)) * (1.0 - r);\n" +
         "  }\n" +
-        "  fragColor = vec4(hsv2rgb(vec3(u_aHue, 1.0, 1.0)) * v, 1.0);\n" +
+        "  fragColor = vec4(finalize(hsv2rgb(vec3(u_aHue, 1.0, 1.0)) * v, 0.0), 1.0);\n" +
         "}\n";
 
     internal static readonly string Text =
@@ -47,14 +47,17 @@ internal static class LightingEffectGuide
         "WHAT YOU WRITE: only what follows the header below. Never write #version, or redeclare anything in the header.\n" +
         "Header, already provided: out vec4 fragColor; uniform vec2 u_resolution; uniform float u_time (seconds); " +
         "u_speed (-2..2, default 1, negative runs in reverse; the user's speed slider); u_hue, u_colorize, u_saturation, u_contrast (the user's color controls); " +
-        "const float PI; vec2 uvCentered() (x in -aspect..aspect, y -1 top..1 bottom, 0,0 at center); vec3 hsv2rgb(vec3(h, s, v)) with each 0..1.\n" +
-        "Write void main() and set fragColor = vec4(rgb, 1.0). Black is off.\n\n" +
+        "const float PI; vec2 uvCentered() (x in -aspect..aspect, y -1 top..1 bottom, 0,0 at center); vec3 hsv2rgb(vec3(h, s, v)) with each 0..1; " +
+        "vec3 finalize(vec3 col, float hue) applies the user's Saturation and Contrast sliders (pass 0.0 for hue; your own hue sliders set the colors).\n" +
+        "Write void main() and end it with fragColor = vec4(finalize(col, 0.0), 1.0), where col is your final rgb. Without finalize the Saturation and Contrast sliders do nothing. Black is off.\n\n" +
         "MOTION: t = mod(u_time, 3600.0) * u_speed, then animate with t. If the effect ignores u_speed the speed slider does nothing.\n" +
         "SPACE: the shader draws one 2D image; each LED shows the pixel at its own place on it. Write it as a picture, not per LED. No per-LED index exists.\n" +
         "COLOR: every color comes from a user-visible slider. Declare a hue slider per color named u_aHue, u_bHue, u_cHue, u_dHue (up to four, in that order) " +
         "and use hsv2rgb(vec3(u_aHue, 1.0, 1.0)). Hue runs 0..1 around the wheel: red 0, yellow 0.17, green 0.33, cyan 0.5, blue 0.62, magenta 0.83. " +
         "Set each slider's default to the color the user asked for. No hard-coded color constants (white highlights and black backdrop are fine).\n" +
-        "SLIDERS: any other control is a float uniform on its own line with a range comment: uniform float u_width; // hint_range(0.05, 1.0, 0.01) = 0.3 (min, max, step, default; name starts with u_).\n\n" +
+        "SLIDERS: any other control is a float uniform on its own line with a range comment: uniform float u_width; // hint_range(0.05, 1.0, 0.01) = 0.3 (min, max, step, default; name starts with u_). " +
+        $"Every uniform with a hint_range becomes a slider on the effect; keep them to at most {CodeEffectRecipe.MaxParams} in all (hue sliders count), names u_ then a letter then letters, digits or underscores, min below max.\n" +
+        "EDITING: call create_lighting_effect with only the name of an effect you made to get its current source and sliders back, then send the full changed source with that same name.\n\n" +
         "LIMITS (the same checks the Lighting Studio save runs; a violation is refused with its message):\n" +
         $"- ASCII only; header plus source at most {CustomEffectStore.MaxFragBytes} characters; name at most {CustomEffectStore.MaxNameLength} characters; you can keep at most {CreateLightingEffectTool.MaxEffects} effects.\n" +
         "- No # directives (#define, #if, #extension). No while or do. No inout or out parameters. No function prototypes: define a function before you call it.\n" +

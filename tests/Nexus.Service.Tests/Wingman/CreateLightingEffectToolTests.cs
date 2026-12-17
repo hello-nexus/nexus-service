@@ -388,6 +388,130 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     }
 
     [Fact]
+    public async Task The_saved_recipe_is_a_code_recipe_with_the_sliders_the_source_declares()
+    {
+        var result = await Run(new { name = "Sweeper", source = LightingEffectGuide.Sweep });
+        Assert.False(result.IsError, result.Text);
+        var entry = _store.List().Single();
+        using var doc = JsonDocument.Parse(entry.Recipe);
+        var root = doc.RootElement;
+        Assert.Equal(1, root.GetProperty("v").GetInt32());
+        Assert.Equal("code", root.GetProperty("kind").GetString());
+        Assert.False(root.TryGetProperty("blocks", out _));
+        Assert.Equal(50, root.GetProperty("speed").GetInt32());
+        Assert.Equal(1, root.GetProperty("saturation").GetInt32());
+        Assert.Equal(1, root.GetProperty("contrast").GetInt32());
+        var ps = root.GetProperty("params").EnumerateArray().ToList();
+        Assert.Equal(new[] { "u_aHue", "u_width" }, ps.Select(p => p.GetProperty("name").GetString()));
+        Assert.Equal(new[] { "A hue", "Width" }, ps.Select(p => p.GetProperty("label").GetString()));
+        Assert.Equal(0.05, ps[1].GetProperty("min").GetDouble());
+        Assert.Equal(1.0, ps[1].GetProperty("max").GetDouble());
+        Assert.Equal(0.3, ps[1].GetProperty("def").GetDouble());
+    }
+
+    [Fact]
+    public async Task A_shader_with_no_sliders_saves_an_empty_params_list()
+    {
+        var result = await Run(new { name = "Plain", source = Wrapped("fragColor = vec4(1.0);") });
+        Assert.False(result.IsError, result.Text);
+        using var doc = JsonDocument.Parse(_store.List().Single().Recipe);
+        Assert.Equal(0, doc.RootElement.GetProperty("params").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("uniform float u_a; // hint_range(1.0, 1.0, 0.1) = 1.0\n", "min below max")]
+    [InlineData("uniform float u_a; // hint_range(2.0, 1.0, 0.1) = 1.0\n", "min below max")]
+    [InlineData("uniform float u_a; // hint_range(0.0, 99999.0, 0.1) = 1.0\n", "min below max")]
+    [InlineData("uniform float u_a; // hint_range(1.2.3, 4.0, 0.1) = 1.0\n", "not valid")]
+    [InlineData("uniform float u_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; // hint_range(0.0, 1.0, 0.1) = 0.5\n", "at most 34")]
+    public async Task A_slider_the_web_would_reject_is_refused_here_and_nothing_is_saved(string declaration, string expected)
+    {
+        var result = await Run(new { name = "Bad slider", source = declaration + Wrapped("fragColor = vec4(1.0);") });
+        Assert.True(result.IsError);
+        Assert.Contains(expected, result.Text);
+        Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public async Task More_sliders_than_the_web_accepts_are_refused()
+    {
+        var many = string.Concat(Enumerable.Range(0, CodeEffectRecipe.MaxParams + 1).Select(i => $"uniform float u_p{i}; // hint_range(0.0, 1.0, 0.1) = 0.5\n"));
+        var result = await Run(new { name = "Many", source = many + Wrapped("fragColor = vec4(1.0);") });
+        Assert.True(result.IsError);
+        Assert.Contains("at most " + CodeEffectRecipe.MaxParams + " sliders", result.Text);
+        Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public async Task A_default_outside_its_range_is_clamped_in_the_recipe()
+    {
+        var source = "uniform float u_a; // hint_range(0.0, 1.0, 0.1) = 7.0\n" + Wrapped("fragColor = vec4(1.0);");
+        Assert.False((await Run(new { name = "Clamp", source })).IsError);
+        using var doc = JsonDocument.Parse(_store.List().Single().Recipe);
+        Assert.Equal(1.0, doc.RootElement.GetProperty("params")[0].GetProperty("def").GetDouble());
+    }
+
+    [Theory]
+    [InlineData("u_aHue", "A hue")]
+    [InlineData("u_width", "Width")]
+    [InlineData("u_ring_count", "Ring count")]
+    [InlineData("u_x", "X")]
+    public void Slider_labels_read_as_words(string name, string label) => Assert.Equal(label, CodeEffectRecipe.LabelFor(name));
+
+    [Fact]
+    public void The_header_carries_the_studios_wheel_finalize_and_its_neutral_constants()
+    {
+        Assert.Contains(CreateLightingEffectTool.WheelFinalize, CreateLightingEffectTool.Header);
+        Assert.Contains("const float S_SAT = 1.0;\nconst float S_CON = 1.0;\n", CreateLightingEffectTool.Header);
+        Assert.Contains("vec3 finalize(vec3 col, float hue)", CreateLightingEffectTool.Header);
+        Assert.Contains("u_saturation * S_SAT", CreateLightingEffectTool.WheelFinalize);
+        Assert.Contains("u_contrast * S_CON", CreateLightingEffectTool.WheelFinalize);
+        // The wheel variant leaves the colorize tint out; the full finalize would wash the sliders' colors toward one hue.
+        Assert.DoesNotContain("u_colorize", CreateLightingEffectTool.WheelFinalize);
+    }
+
+    [Fact]
+    public void Every_guide_example_ends_with_finalize_and_the_guide_says_to()
+    {
+        foreach (var example in new[] { LightingEffectGuide.Beacon, LightingEffectGuide.Sweep, LightingEffectGuide.Rings })
+        {
+            Assert.Contains("finalize(", example);
+        }
+        Assert.Contains("end it with fragColor = vec4(finalize(col, 0.0), 1.0)", LightingEffectGuide.Text);
+    }
+
+    [Fact]
+    public async Task The_name_of_an_effect_wingman_made_returns_the_guide_with_its_source_and_sliders()
+    {
+        await Run(new { name = "Sweeper", source = LightingEffectGuide.Sweep });
+        var result = await Run(new { name = "  sweeper " });
+        Assert.False(result.IsError);
+        Assert.StartsWith("create_lighting_effect:", result.Text);
+        Assert.Contains("EDITING \"Sweeper\"", result.Text);
+        Assert.Contains("u_width 0.05 to 1, default 0.3", result.Text);
+        Assert.EndsWith(LightingEffectGuide.Sweep, result.Text);
+        Assert.DoesNotContain("#version 330", result.Text[result.Text.IndexOf("CURRENT SOURCE", StringComparison.Ordinal)..]);
+        // Nothing was written by asking.
+        Assert.Single(_store.List());
+    }
+
+    [Fact]
+    public async Task An_unknown_name_and_a_users_own_effect_get_the_plain_guide()
+    {
+        _store.Put("fxuser1", "Mine", "", "#version 330 core\nvoid main() { }\n");
+        Assert.Equal(LightingEffectGuide.Text, (await Run(new { name = "Nothing here" })).Text);
+        Assert.Equal(LightingEffectGuide.Text, (await Run(new { name = "Mine" })).Text);
+    }
+
+    [Fact]
+    public void An_effect_saved_under_an_earlier_header_is_cut_after_its_helpers()
+    {
+        var legacy = "#version 330 core\nout vec4 fragColor;\nvec3 hsv2rgb(vec3 c) {\n  vec3 p = vec3(0.0);\n  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);\n}\nvoid main() { }\n";
+        Assert.Equal("void main() { }\n", CreateLightingEffectTool.ModelSource(legacy));
+        Assert.Equal("void main() { }\n", CreateLightingEffectTool.ModelSource(CreateLightingEffectTool.Header + "void main() { }\n"));
+    }
+
+    [Fact]
     public async Task Apply_false_saves_without_applying()
     {
         var result = await Run(new { name = "Quiet", source = LightingEffectGuide.Sweep });
