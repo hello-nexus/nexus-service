@@ -209,6 +209,20 @@ public sealed class ConfigRoundTripIntegrationTests : IClassFixture<NexusAppFact
     }
 
     [Fact]
+    public async Task Recent_widgets_persist_capped_at_four_without_blanks_or_repeats_and_survive_other_patches()
+    {
+        var client = AuthedClient();
+
+        await client.PostAsync("/preferences", Json("{\"ui\":{\"recentWidgets\":[\"clock\",\"\",\"clock\",\"a\",\"b\",\"c\",\"d\"]}}"));
+        await client.PostAsync("/preferences", Json("{\"ui\":{\"pinnedSidebarApps\":[\"monitoring\"]}}"));
+
+        using var doc = JsonDocument.Parse(await (await client.GetAsync("/preferences")).Content.ReadAsStringAsync());
+        var recents = doc.RootElement.GetProperty("ui").GetProperty("recentWidgets")
+            .EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.Equal(new[] { "clock", "a", "b", "c" }, recents);
+    }
+
+    [Fact]
     public async Task Recent_lighting_lists_round_trip_and_survive_unrelated_patches()
     {
         var client = AuthedClient();
