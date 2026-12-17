@@ -1,0 +1,132 @@
+using Nexus.Service.Models.Panel;
+using Nexus.Service.Models.Widgets;
+using Nexus.Service.Panel;
+using Nexus.Service.Persistence;
+using Nexus.Service.Sockets;
+using Nexus.Service.Widgets;
+using Nexus.Service.Widgets.Wingman;
+using Xunit;
+
+namespace Nexus.Service.Tests.Widgets.Wingman;
+
+/// <summary>Where a Wingman widget is placed, and that a delete takes it off every one of those places.</summary>
+public sealed class WingmanWidgetUsageTests : IDisposable
+{
+    private const string Id = "local.wingman.cpu";
+    private const string Type = "app:local.wingman.cpu";
+
+    private readonly TempDir _dir = new();
+    private readonly TestableConfigStore _config;
+    private readonly DashboardLayoutRevision _revision = new();
+    private readonly WingmanWidgetPlacer _placer;
+    private readonly WingmanWidgetStore _store;
+
+    public WingmanWidgetUsageTests()
+    {
+        var root = _dir.Dir("apps-wingman");
+        _config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
+        var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(root, AppInstallPaths.Source.Wingman) });
+        var hub = new MultiplexHub();
+        _placer = new WingmanWidgetPlacer(_config, hub, _revision);
+        _store = new WingmanWidgetStore(registry, new WingmanWidgetApprovals(_config), new WingmanWidgetErrors(), hub,
+            new PanelDeviceRegistry(_config), () => root, placer: _placer);
+        Assert.True(_store.Create(null, WingmanWidgetValidatorTests.Good()).Ok);
+    }
+
+    public void Dispose() => _dir.Dispose();
+
+    private static PanelLayoutDto Layout(params string[] types)
+    {
+        var page = new PanelPageDto { Id = "p0" };
+        page.Widgets.AddRange(types.Select((type, i) => new PanelWidgetDto { Id = $"{type}-{i}", Type = type, Size = "2x2", Col = i * 2, Row = 0 }));
+        return new PanelLayoutDto { Pages = { page } };
+    }
+
+    private static List<string> Types(PanelLayoutDto? layout) => layout!.Pages.SelectMany(p => p.Widgets).Select(w => w.Type).ToList();
+
+    private void PlaceEverywhere() => _config.Update(s =>
+    {
+        s.Panel.DashboardLayout = Layout("clock", Type);
+        s.Panel.DashboardPresets = new List<DashboardPreset> { new() { Id = "d1", Name = "Work", Layout = Layout(Type, "clock") } };
+        s.PanelDevices["b"] = new PanelDeviceRecord { Id = "b", DisplayName = "Q60", Layout = Layout(Type), PortraitLayout = Layout(Type, "clock") };
+        s.PanelDevices["a"] = new PanelDeviceRecord
+        {
+            Id = "a", DisplayName = "Kitchen", Layout = Layout("clock"),
+            Presets = new List<PanelPreset> { new() { Id = "p1", Name = "Night", Layout = Layout(Type, "clock") } },
+        };
+        s.PanelDevices["c"] = new PanelDeviceRecord { Id = "c", DisplayName = "Other", Layout = Layout("clock") };
+    });
+
+    [Fact]
+    public void Usage_names_each_screen_once_and_marks_the_ones_only_a_preset_holds()
+    {
+        PlaceEverywhere();
+        var uses = WingmanWidgetUsage.Find(_config.Load(), Id);
+        Assert.Equal(
+            new[] { ("dashboard", "", false), ("panel", "Kitchen", true), ("panel", "Q60", false) },
+            uses.Select(u => (u.Surface, u.Name, u.PresetOnly)));
+    }
+
+    [Fact]
+    public void Usage_is_empty_for_a_widget_placed_nowhere()
+    {
+        _config.Update(s => s.Panel.DashboardLayout = Layout("clock", "app:local.wingman.cpu-two"));
+        Assert.Empty(WingmanWidgetUsage.Find(_config.Load(), Id));
+    }
+
+    [Fact]
+    public void Usage_ignores_the_stale_copy_of_the_active_preset()
+    {
+        _config.Update(s =>
+        {
+            s.Panel.DashboardLayout = Layout("clock");
+            s.Panel.DashboardActivePresetId = "d1";
+            s.Panel.DashboardPresets = new List<DashboardPreset> { new() { Id = "d1", Name = "Work", Layout = Layout(Type) } };
+        });
+        Assert.Empty(WingmanWidgetUsage.Find(_config.Load(), Id));
+    }
+
+    [Fact]
+    public void Delete_takes_the_widget_off_the_dashboard_the_panels_and_every_saved_preset()
+    {
+        PlaceEverywhere();
+        Assert.True(_store.Delete(Id).Ok);
+        var s = _config.Load();
+        Assert.Equal(new[] { "clock" }, Types(s.Panel.DashboardLayout));
+        Assert.Equal(new[] { "clock" }, Types(s.Panel.DashboardPresets![0].Layout));
+        Assert.Empty(Types(s.PanelDevices["b"].Layout));
+        Assert.Equal(new[] { "clock" }, Types(s.PanelDevices["b"].PortraitLayout));
+        Assert.Equal(new[] { "clock" }, Types(s.PanelDevices["a"].Presets![0].Layout));
+        Assert.Equal(new[] { "clock" }, Types(s.PanelDevices["a"].Layout));
+    }
+
+    [Fact]
+    public void A_dashboard_save_made_before_the_delete_cannot_bring_the_widget_back()
+    {
+        _config.Update(s => s.Panel.DashboardLayout = Layout("clock", Type));
+        var before = _revision.Current;
+        Assert.True(_store.Delete(Id).Ok);
+        var stale = Layout("clock", Type);
+        _placer.KeepRecent(stale, before, _config.Load().Panel.DashboardLayout);
+        Assert.Equal(new[] { "clock" }, Types(stale));
+    }
+
+    [Fact]
+    public void A_save_based_on_a_later_revision_may_hold_a_widget_made_again_under_the_same_id()
+    {
+        _config.Update(s => s.Panel.DashboardLayout = Layout("clock", Type));
+        Assert.True(_store.Delete(Id).Ok);
+        var later = Layout("clock", Type);
+        _placer.KeepRecent(later, _revision.Current, _config.Load().Panel.DashboardLayout);
+        Assert.Equal(new[] { "clock", Type }, Types(later));
+    }
+
+    [Fact]
+    public void Deleting_a_widget_placed_nowhere_leaves_the_dashboard_revision_alone()
+    {
+        _config.Update(s => s.Panel.DashboardLayout = Layout("clock"));
+        var before = _revision.Current;
+        Assert.True(_store.Delete(Id).Ok);
+        Assert.Equal(before, _revision.Current);
+    }
+}

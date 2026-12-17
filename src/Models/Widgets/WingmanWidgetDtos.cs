@@ -46,6 +46,28 @@ public sealed class WingmanWidgetRenameRequest
     public string Name { get; set; } = "";
 }
 
+/// <summary>Values for <see cref="WingmanWidgetUse.Surface"/>.</summary>
+public static class WingmanWidgetUseSurfaces
+{
+    public const string Dashboard = "dashboard";
+    public const string Panel = "panel";
+}
+
+/// <summary>One screen a Wingman widget is placed on.</summary>
+public sealed class WingmanWidgetUse
+{
+    public string Surface { get; set; } = "";
+    /// <summary>The panel device's name; empty for the dashboard.</summary>
+    public string Name { get; set; } = "";
+    /// <summary>Not on the screen now, only in one of its saved presets.</summary>
+    public bool PresetOnly { get; set; }
+}
+
+public sealed class WingmanWidgetUsageResponse
+{
+    public List<WingmanWidgetUse> Uses { get; set; } = new();
+}
+
 public sealed class WingmanWidgetListResponse
 {
     public List<WingmanWidgetDto> Widgets { get; set; } = new();

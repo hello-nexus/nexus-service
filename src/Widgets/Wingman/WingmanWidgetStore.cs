@@ -34,11 +34,13 @@ public sealed class WingmanWidgetStore
     private readonly BuiltinWidgetNames _builtinNames;
     private readonly object _gate = new();
     private readonly Nexus.Service.Wingman.WingmanSessionStore? _sessions;
+    private readonly WingmanWidgetPlacer? _placer;
 
     public WingmanWidgetStore(AppRegistry registry, WingmanWidgetApprovals approvals, WingmanWidgetErrors errors, MultiplexHub hub,
         Nexus.Service.Panel.PanelDeviceRegistry? panels = null, Func<string?>? rootOverride = null, BuiltinWidgetNames? builtinNames = null,
-        Nexus.Service.Wingman.WingmanSessionStore? sessions = null)
+        Nexus.Service.Wingman.WingmanSessionStore? sessions = null, WingmanWidgetPlacer? placer = null)
     {
+        _placer = placer;
         _sessions = sessions;
         _builtinNames = builtinNames ?? BuiltinWidgetNames.Empty;
         _panels = panels;
@@ -190,6 +192,7 @@ public sealed class WingmanWidgetStore
             }
             _registry.Refresh();
             // Placements go either way: a half-deleted widget must not leave a dangling cell on a dashboard.
+            _placer?.RemoveEverywhere(WidgetSettingsService.AppTypePrefix + id);
             if (_panels is not null)
             {
                 foreach (var deviceId in _panels.RemoveWidgetType(WidgetSettingsService.AppTypePrefix + id))

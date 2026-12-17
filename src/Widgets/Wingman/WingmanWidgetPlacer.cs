@@ -34,6 +34,7 @@ public sealed class WingmanWidgetPlacer
     private readonly ITelemetry? _telemetry;
     private readonly object _recentGate = new();
     private readonly List<(long Revision, PanelWidgetDto Widget)> _recent = new();
+    private readonly List<(long Revision, string Type)> _removed = new();
 
     public WingmanWidgetPlacer(IConfigStore store, MultiplexHub hub, DashboardLayoutRevision? revision = null, ITelemetry? telemetry = null)
     {
@@ -96,9 +97,54 @@ public sealed class WingmanWidgetPlacer
     }
 
     /// <summary>
+    /// Drops a deleted widget from the desktop dashboard and from every saved dashboard and panel preset, where activating
+    /// the preset would bring back a tile with nothing behind it. The panels' live layouts are <see cref="PanelDeviceRegistry.RemoveWidgetType"/>'s.
+    /// </summary>
+    public void RemoveEverywhere(string type)
+    {
+        // Looked up before Update, which marks settings dirty and fans out to every subscriber even when nothing changes.
+        if (!Layouts(_store.Load()).Any(l => l.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, type, StringComparison.Ordinal)))))
+        {
+            return;
+        }
+        PanelLayoutDto? before = null;
+        PanelLayoutDto? after = null;
+        _store.Update(s =>
+        {
+            before = PanelPresets.CloneLayout(s.Panel.DashboardLayout);
+            foreach (var layout in Layouts(s))
+            {
+                PanelDeviceRegistry.RemoveFromLayout(layout, type);
+            }
+            after = s.Panel.DashboardLayout;
+            var revision = _revision.Bump();
+            lock (_recentGate)
+            {
+                _removed.Add((revision, type));
+                if (_removed.Count > MaxRecent)
+                {
+                    _removed.RemoveAt(0);
+                }
+            }
+        });
+        if (_telemetry is not null && after is not null)
+        {
+            AppLifecycleTelemetry.LayoutChanged(_telemetry, before, after, PanelSurfaces.Desktop);
+        }
+        PanelTopics.BroadcastPrefs(_hub);
+    }
+
+    private static IEnumerable<PanelLayoutDto> Layouts(NexusSettings s) =>
+        new[] { s.Panel.DashboardLayout }
+            .Concat(s.Panel.DashboardPresets?.Select(p => p.Layout) ?? Array.Empty<PanelLayoutDto?>())
+            .Concat(s.PanelDevices.Values.SelectMany(d => d.Presets?.Select(p => p.Layout) ?? Array.Empty<PanelLayoutDto?>()))
+            .OfType<PanelLayoutDto>();
+
+    /// <summary>
     /// Runs inside the settings lock of a layout save. A placement newer than the revision the save was based on, still in
     /// the stored layout and missing from the saved one, is put back (at its cell if free, else the first free spot): the
-    /// save was made without seeing it. A save based on a revision that already included it may remove it.
+    /// save was made without seeing it. A save based on a revision that already included it may remove it. A widget deleted
+    /// after that revision is dropped from the save for the same reason.
     /// </summary>
     public void KeepRecent(PanelLayoutDto incoming, long? baseRevision, PanelLayoutDto? stored)
     {
@@ -109,12 +155,18 @@ public sealed class WingmanWidgetPlacer
         var inStored = stored.Pages.SelectMany(p => p.Widgets).Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
         var inIncoming = incoming.Pages.SelectMany(p => p.Widgets).Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
         List<PanelWidgetDto> missing;
+        List<string> removed;
         lock (_recentGate)
         {
+            removed = _removed.Where(r => r.Revision > seen).Select(r => r.Type).ToList();
             missing = _recent
                 .Where(r => r.Revision > seen && inStored.Contains(r.Widget.Id) && !inIncoming.Contains(r.Widget.Id))
                 .Select(r => CloneWidget(r.Widget))
                 .ToList();
+        }
+        foreach (var type in removed)
+        {
+            PanelDeviceRegistry.RemoveFromLayout(incoming, type);
         }
         foreach (var widget in missing)
         {

@@ -639,23 +639,29 @@ public sealed class PanelDeviceRegistry
                 var removed = 0;
                 foreach (var layout in PanelLayoutSlots.All(record))
                 {
-                    var removedHere = 0;
-                    foreach (var page in layout.Pages)
-                        removedHere += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
-                    if (removedHere == 0) continue;
-                    removed += removedHere;
-                    var mark = layout.ImmersiveOnLoadWidgetId;
-                    if (!string.IsNullOrEmpty(mark)
-                        && !layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal))))
-                    {
-                        layout.ImmersiveOnLoadWidgetId = null;
-                    }
+                    removed += RemoveFromLayout(layout, widgetType);
                 }
                 if (removed == 0) continue;
                 changed.Add(record.Id);
             }
         });
         return changed;
+    }
+
+    /// <summary>Drops every placement of one widget type from one layout and returns how many there were.</summary>
+    internal static int RemoveFromLayout(PanelLayoutDto layout, string widgetType)
+    {
+        var removed = 0;
+        foreach (var page in layout.Pages)
+            removed += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
+        if (removed == 0) return 0;
+        var mark = layout.ImmersiveOnLoadWidgetId;
+        if (!string.IsNullOrEmpty(mark)
+            && !layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal))))
+        {
+            layout.ImmersiveOnLoadWidgetId = null;
+        }
+        return removed;
     }
 
     private static bool HasWidgetType(PanelDeviceRecord record, string widgetType)

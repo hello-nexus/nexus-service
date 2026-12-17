@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Panel.Streams;
+using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.Wingman;
@@ -57,6 +58,12 @@ public static class WingmanWidgetRoutes
             var (status, response) = RenameOutcome(store.Update(id, new WingmanWidgetSpec { Name = name }, renameOnly: true));
             return Results.Json(response, AppJsonContext.Default.ApiResponse, statusCode: status);
         });
+
+        // Asked before a delete, so the confirmation can name the screens the widget disappears from.
+        app.MapGet("/wingman/widgets/{id}/usage", (string id, WingmanWidgetStore store, IConfigStore config) =>
+            store.TryGet(id, out _)
+                ? Results.Json(new WingmanWidgetUsageResponse { Uses = WingmanWidgetUsage.Find(config.Load(), id) }, AppJsonContext.Default.WingmanWidgetUsageResponse)
+                : NotFound());
 
         app.MapDelete("/wingman/widgets/{id}", (string id, WingmanWidgetStore store) =>
         {

@@ -1295,6 +1295,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(AppShortcutsDto))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetDto))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetListResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetUsageResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetCapabilityRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetErrorReport))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WidgetRenderReadyRequest))]
