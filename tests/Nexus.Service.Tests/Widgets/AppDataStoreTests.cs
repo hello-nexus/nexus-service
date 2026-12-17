@@ -573,8 +573,10 @@ public sealed class AppDataStoreTests : IDisposable
         return text;
     }
 
+    private string KeptDir => Path.Combine(_root, ".kept", P, "com.test.app");
+
     private string[] KeptCopies(string key = "save") =>
-        Directory.GetFiles(Path.GetDirectoryName(SavePath(key))!, key + ".json.corrupt-*");
+        Directory.Exists(KeptDir) ? Directory.GetFiles(KeptDir, key + ".json.corrupt-*") : [];
 
     [Fact]
     public void A_save_that_cannot_be_opened_fails_every_read_and_write_and_stays_as_it_is()
@@ -634,12 +636,25 @@ public sealed class AppDataStoreTests : IDisposable
         var now = DateTime.UtcNow;
         for (var s = -2; s <= 30; s++)
         {
-            Directory.CreateDirectory(SavePath() + ".corrupt-" + now.AddSeconds(s).ToString("yyyyMMdd-HHmmss"));
+            Directory.CreateDirectory(Path.Combine(KeptDir, "save.json.corrupt-" + now.AddSeconds(s).ToString("yyyyMMdd-HHmmss")));
         }
 
         Assert.Throws<AppDataUnreadableException>(() => _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}""")));
         Assert.Throws<AppDataUnreadableException>(() => _store.Import(P, "com.test.app", "save", Json("""{"fish":1}""")));
 
         Assert.Equal(original, File.ReadAllText(SavePath()));
+    }
+
+    [Fact]
+    public void A_kept_copy_outlives_a_replace_and_a_delete_of_its_profile()
+    {
+        var original = WriteRaw("{ broken");
+        _store.Get(P, "com.test.app", "save");
+
+        _store.ReplaceProfile(P, Bundle(("com.other.app", "k", "1")));
+        _store.DeleteProfile(P);
+
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(original, File.ReadAllText(Assert.Single(KeptCopies())));
     }
 }

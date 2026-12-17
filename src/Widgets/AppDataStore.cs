@@ -56,6 +56,8 @@ public sealed class AppDataStore
     private string ProfileDir(string profileId) => Path.Combine(ProfilesDir, profileId);
     private string AppDir(string profileId, string appId) => Path.Combine(ProfileDir(profileId), appId);
     private string FilePath(string profileId, string appId, string key) => Path.Combine(AppDir(profileId, appId), key + ".json");
+    // Outside profiles/, so no replace, delete, archive or export of a profile reaches the copies.
+    private string KeptPath(string profileId, string appId, string key) => Path.Combine(RootDir, ".kept", profileId, appId, key + ".json");
 
     private object AppLock(string profileId, string appId) => _appLocks.GetOrAdd(profileId + "/" + appId, static _ => new object());
 
@@ -113,7 +115,7 @@ public sealed class AppDataStore
         EnsureValid(profileId, appId, key);
         lock (AppLock(profileId, appId))
         {
-            return TryReadUnlocked(FilePath(profileId, appId, key));
+            return TryReadUnlocked(profileId, appId, key);
         }
     }
 
@@ -138,7 +140,7 @@ public sealed class AppDataStore
             var appDir = AppDir(profileId, appId);
             var path = FilePath(profileId, appId, key);
             var isNewKey = !File.Exists(path);
-            var existing = TryReadUnlocked(path);
+            var existing = TryReadUnlocked(profileId, appId, key);
 
             if (isNewKey && CountKeys(appDir) >= MaxKeysPerApp)
             {
@@ -187,7 +189,7 @@ public sealed class AppDataStore
     private AppDataFile ImportUnlocked(string profileId, string appId, string key, JsonElement data)
     {
         var path = FilePath(profileId, appId, key);
-        var existing = TryReadUnlocked(path);
+        var existing = TryReadUnlocked(profileId, appId, key);
         var file = new AppDataFile
         {
             Revision = (existing?.Revision ?? 0) + 1,
@@ -317,7 +319,7 @@ public sealed class AppDataStore
                     .OrderBy(k => k, StringComparer.Ordinal);
                 foreach (var key in keys)
                 {
-                    var doc = TryReadUnlocked(FilePath(profileId, appId, key!));
+                    var doc = TryReadUnlocked(profileId, appId, key!);
                     if (doc is not null && IsStorable(doc.Data))
                     {
                         docs[key!] = doc.Data;
@@ -498,8 +500,9 @@ public sealed class AppDataStore
     /// Null only when the file is missing, or when its content is not a document and has been kept aside, so a write
     /// may replace it. A file that cannot be opened, or a copy that cannot be made, throws and leaves the file alone.
     /// </summary>
-    private static AppDataFile? TryReadUnlocked(string path)
+    private AppDataFile? TryReadUnlocked(string profileId, string appId, string key)
     {
+        var path = FilePath(profileId, appId, key);
         string json;
         try
         {
@@ -528,7 +531,8 @@ public sealed class AppDataStore
             return doc;
         }
         // Report lists it once per content; a repeat read only needs the copy, which KeepCopy finds again.
-        if ((LoadProblems.Report(path, json, []) ?? LoadProblems.KeepCopy(path, json)) is null)
+        var keepAs = KeptPath(profileId, appId, key);
+        if ((LoadProblems.Report(path, json, [], keepAs) ?? LoadProblems.KeepCopy(keepAs, json)) is null)
         {
             throw new AppDataUnreadableException($"{Path.GetFileName(path)} is not a document and could not be kept aside");
         }

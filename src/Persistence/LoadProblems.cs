@@ -93,8 +93,8 @@ public static class LoadProblems
         }
     }
 
-    /// <summary>Keeps <paramref name="path"/>'s current content aside, logs, and lists the problem. Empty <paramref name="sections"/> means the whole file was unreadable. Returns the copy's path, or null when this content was already reported or the copy failed.</summary>
-    internal static string? Report(string path, string content, IReadOnlyList<string> sections)
+    /// <summary>Keeps <paramref name="path"/>'s current content aside (at <paramref name="keepAs"/> when given), logs, and lists the problem. Empty <paramref name="sections"/> means the whole file was unreadable. Returns the copy's path, or null when this content was already reported or the copy failed.</summary>
+    internal static string? Report(string path, string content, IReadOnlyList<string> sections, string? keepAs = null)
     {
         var seen = (Hash(content), string.Join(",", sections));
         lock (Gate)
@@ -106,7 +106,7 @@ public static class LoadProblems
             Seen[path] = seen;
         }
 
-        var kept = KeepCopy(path, content);
+        var kept = KeepCopy(keepAs ?? path, content);
         var file = Path.GetFileName(path);
         var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
         ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}); the original is kept at {kept ?? "(no copy could be made)"}");
@@ -133,6 +133,7 @@ public static class LoadProblems
     {
         try
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             // A restart that finds the same unreadable file again points at the copy it already has.
             if (NewestCopy(path) is { } newest && File.ReadAllText(newest) == content)
             {
