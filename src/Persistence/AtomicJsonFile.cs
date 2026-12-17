@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -137,20 +138,12 @@ public static partial class AtomicJsonFile
     private const uint RenameReplaceIfExists = 0x1;
     private const uint RenamePosixSemantics = 0x2;
 
-    private struct FileRenameInfo
-    {
-        public uint Flags;
-        public IntPtr RootDirectory;
-        public uint FileNameLength;
-        public char FileName;
-    }
-
     /// <summary>
     /// One rename that replaces <paramref name="path"/> even while another process has it open with delete sharing, as
     /// scanners and indexers do; MoveFileEx and ReplaceFile refuse or wait on that. False when the file system does not
     /// offer it.
     /// </summary>
-    private static unsafe bool TryPosixRename(string tmp, string path)
+    private static bool TryPosixRename(string tmp, string path)
     {
         using var handle = CreateFileW(tmp, DeleteAccess | SynchronizeAccess, ShareAll, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
         if (handle.IsInvalid)
@@ -158,19 +151,17 @@ public static partial class AtomicJsonFile
             throw WindowsError(Marshal.GetLastPInvokeError(), tmp);
         }
         var target = Path.GetFullPath(path);
-        FileRenameInfo layout;
-        var nameOffset = (int)((byte*)&layout.FileName - (byte*)&layout);
-        var buffer = new byte[sizeof(FileRenameInfo) + target.Length * sizeof(char)];
-        fixed (byte* p = buffer)
+        // FILE_RENAME_INFO: DWORD Flags; HANDLE RootDirectory (pointer-aligned); DWORD FileNameLength (bytes);
+        // WCHAR FileName[] (NUL-terminated). RootDirectory stays NULL, so FileName is an absolute path.
+        var lengthOffset = 2 * IntPtr.Size;
+        var nameOffset = lengthOffset + sizeof(uint);
+        var info = new byte[nameOffset + (target.Length + 1) * sizeof(char)];
+        BinaryPrimitives.WriteUInt32LittleEndian(info, RenameReplaceIfExists | RenamePosixSemantics);
+        BinaryPrimitives.WriteUInt32LittleEndian(info.AsSpan(lengthOffset), (uint)(target.Length * sizeof(char)));
+        MemoryMarshal.AsBytes(target.AsSpan()).CopyTo(info.AsSpan(nameOffset));
+        if (SetFileInformationByHandle(handle, FileRenameInfoEx, info, (uint)info.Length))
         {
-            var info = (FileRenameInfo*)p;
-            info->Flags = RenameReplaceIfExists | RenamePosixSemantics;
-            info->FileNameLength = (uint)(target.Length * sizeof(char));
-            target.AsSpan().CopyTo(new Span<char>(p + nameOffset, target.Length));
-            if (SetFileInformationByHandle(handle, FileRenameInfoEx, p, (uint)buffer.Length))
-            {
-                return true;
-            }
+            return true;
         }
         var error = Marshal.GetLastPInvokeError();
         // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER: no FileRenameInfoEx on this OS or file system.
@@ -198,7 +189,7 @@ public static partial class AtomicJsonFile
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static unsafe partial bool SetFileInformationByHandle(SafeFileHandle file, int fileInformationClass, void* fileInformation, uint bufferSize);
+    private static partial bool SetFileInformationByHandle(SafeFileHandle file, int fileInformationClass, byte[] fileInformation, uint bufferSize);
 
     private static void FsyncDirectoryUnix(string dirPath)
     {
