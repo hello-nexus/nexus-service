@@ -532,10 +532,10 @@ public sealed class AppDataStore
     private AppDataFile? TryReadUnlocked(string profileId, string appId, string key)
     {
         var path = FilePath(profileId, appId, key);
-        string json;
+        byte[] raw;
         try
         {
-            json = File.ReadAllText(path);
+            raw = File.ReadAllBytes(path);
             LoggedUnreadable.TryRemove(path, out _);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -547,6 +547,11 @@ public sealed class AppDataStore
             throw Unreadable(path, $"could not be opened ({ex.GetType().Name}: {ex.Message})", ex);
         }
 
+        string json;
+        using (var reader = new StreamReader(new MemoryStream(raw), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+        {
+            json = reader.ReadToEnd();
+        }
         AppDataFile? doc = null;
         try
         {
@@ -562,7 +567,7 @@ public sealed class AppDataStore
         }
         // Report lists it once per content; a repeat read only needs the copy, which KeepCopy finds again.
         var keepAs = KeptPath(profileId, appId, key);
-        if ((LoadProblems.Report(path, json, [], keepAs) ?? LoadProblems.KeepCopy(keepAs, json)) is null)
+        if ((LoadProblems.Report(path, json, [], keepAs, raw) ?? LoadProblems.KeepCopy(keepAs, raw)) is null)
         {
             throw Unreadable(path, "is not a document and could not be kept aside");
         }

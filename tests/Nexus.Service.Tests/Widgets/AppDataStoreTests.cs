@@ -740,4 +740,17 @@ public sealed class AppDataStoreTests : IDisposable
 
         Assert.Null(error);
     }
+
+    [Fact]
+    public void A_save_moved_aside_is_kept_byte_for_byte()
+    {
+        var original = new byte[] { 0xEF, 0xBB, 0xBF, (byte)'{', 0xFF, 0xFE, 0xC3, (byte)'"', 0x00, 0x80 };
+        Directory.CreateDirectory(Path.GetDirectoryName(SavePath())!);
+        File.WriteAllBytes(SavePath(), original);
+
+        Assert.Equal(0, _store.Get(P, "com.test.app", "save").Revision);
+
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(original, File.ReadAllBytes(Assert.Single(KeptCopies())));
+    }
 }

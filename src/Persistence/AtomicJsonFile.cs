@@ -210,7 +210,7 @@ public static partial class AtomicJsonFile
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetFileInformationByHandle(SafeFileHandle file, int fileInformationClass, byte[] fileInformation, uint bufferSize);
 
-    private static void FsyncDirectoryUnix(string dirPath)
+    internal static void FsyncDirectoryUnix(string dirPath)
     {
         const int O_RDONLY = 0;
         var fd = UnixOpen(dirPath, O_RDONLY);
