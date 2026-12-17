@@ -208,6 +208,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 _brightnessPending = false;
                 _rotationPending = false;
+                _screenOffDuringSleepPending = false;
                 ServiceLog.Info("[asus-ryujin-cooling] session ends: Nexus control of the cooler was turned off");
                 return;
             }
@@ -323,6 +324,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private string _failedPlay = "";
     private bool _brightnessPending;
     private bool _rotationPending;
+    private bool _screenOffDuringSleepPending;
 
     /// <summary>
     /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
@@ -560,6 +562,35 @@ public sealed class RyujinCoolingWorker : BackgroundService
         if (white.LinkFailed)
         {
             _rotationPending = true;
+        }
+    }
+
+    /// <summary>
+    /// Sends the STRIX LC III standby sequence for the stored switch value only when the user flipped it; never on
+    /// connect, reopen or resume. A link failure leaves the request pending so it runs once more after the reopen.
+    /// </summary>
+    private void ApplyStrixScreenOffDuringSleep(RyujinDisplaySettings wanted, bool requested)
+    {
+        if (_whiteHid is not { } white)
+        {
+            return;
+        }
+        if (requested)
+        {
+            _screenOffDuringSleepPending = true;
+        }
+        if (!_screenOffDuringSleepPending)
+        {
+            return;
+        }
+        _screenOffDuringSleepPending = false;
+        if (white.SetStrixScreenOffDuringSleep(wanted.ScreenOffDuringSleep, out int? brightness) && brightness is { } onScreen)
+        {
+            _hub.ReadBackBrightness = onScreen;
+        }
+        if (white.LinkFailed)
+        {
+            _screenOffDuringSleepPending = true;
         }
     }
 
@@ -866,6 +897,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         // Taken before the settings are read: a request is noted after its setting is stored.
         bool requested = _hub.TakeBrightnessRequest();
         bool rotationRequested = _hub.TakeRotationRequest();
+        bool screenOffDuringSleepRequested = _hub.TakeScreenOffDuringSleepRequest();
         var profile = RyujinDisplayProfile.For(_hub.ProductId);
         if (!profile.HasDisplay)
         {
@@ -881,6 +913,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             if (profile.HasRotation)
             {
                 ApplyStrixRotation(wanted, rotationRequested, profile);
+            }
+            if (profile.IsStrixLc3)
+            {
+                ApplyStrixScreenOffDuringSleep(wanted, screenOffDuringSleepRequested);
             }
             return false;
         }

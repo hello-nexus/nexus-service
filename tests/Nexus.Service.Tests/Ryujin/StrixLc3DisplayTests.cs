@@ -1321,6 +1321,249 @@ public class StrixLc3DisplayTests
         }
     }
 
+    private static void AssertWrites(IReadOnlyList<byte[]> writes, params string[] expected)
+    {
+        Assert.Equal(expected.Length, writes.Count);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(Convert.ToHexString(Report(expected[i])), Convert.ToHexString(writes[i]));
+        }
+    }
+
+    private static bool IsStandbyWrite(byte[] w) => w[1] is 0x5C or 0x51 or 0x5D or 0x11;
+
+    // Capture 4 "Standby Mode off", recorded from 100% and from 31%, at 270 deg.
+    [Theory]
+    [InlineData(270, "0E 01", 0x64)]
+    [InlineData(270, "0E 01", 0x1F)]
+    [InlineData(90, "5A 00", 0x1F)]
+    public void Screen_off_during_sleep_on_sends_the_recorded_standby_off_sequence_at_the_current_rotation(int rotation, string rot, int brightness)
+    {
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: brightness, initialRotation: rotation, initialByte16: 0x00);
+        var display = new RyujinWhiteDisplay(link, _ => { }, _ => { }, RyujinDisplayProfile.StrixLc3);
+
+        Assert.True(display.SetStrixScreenOffDuringSleep(true, out int? onScreen));
+
+        Assert.Equal(1, onScreen);
+        string b = $"{brightness:X2}";
+        AssertWrites(link.HidWrites,
+            "EC DC",
+            "EC 51 00",
+            $"EC 5C 01 {rot} {b} 00 00 00 {b} 14 00 00 00 00 {b}",
+            "EC DC",
+            $"EC 5C 01 {rot} {b} 00 00 00 {b} 14 00 00 00 00 {b} 14",
+            "EC DC",
+            $"EC 5C 01 {rot} {b} 00 00 00 {b} 14 00 00 00 00 01",
+            "EC DC",
+            $"EC 5C 01 {rot} 01 00 00 00 01 14 00 00 00 00 01");
+    }
+
+    // Capture 4 "Standby Mode on", at 270 deg; its two recordings differ only in the clock.
+    [Theory]
+    [InlineData(270, "0E 01")]
+    [InlineData(0, "00 00")]
+    public void Screen_off_during_sleep_off_sends_the_recorded_standby_on_sequence_at_the_current_rotation(int rotation, string rot)
+    {
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: 1, initialRotation: rotation, initialByte16: 0x00);
+        var display = new RyujinWhiteDisplay(link, _ => { }, _ => { }, RyujinDisplayProfile.StrixLc3)
+        {
+            NowClock = () => new DateTime(2026, 12, 17, 19, 12, 30),
+        };
+
+        Assert.True(display.SetStrixScreenOffDuringSleep(false, out int? onScreen));
+
+        Assert.Equal(100, onScreen);
+        AssertWrites(link.HidWrites,
+            "EC DC",
+            $"EC 5C 01 {rot} 02 00 00 00 02 14 00 00 00 00 01",
+            "EC DC",
+            "EC DC",
+            "EC 11 C6 12 17 04 00 19 12 30 01",
+            "EC 5D 00 01 14 01 00 00 00 01",
+            "EC 51 14 01",
+            "EC DC",
+            $"EC 5C 01 {rot} 02 00 00 00 02 14 00 00 00 00 01 14",
+            "EC DC",
+            $"EC 5C 01 {rot} 02 00 00 00 02 14 00 00 00 00 01",
+            "EC DC",
+            $"EC 5C 01 {rot} 64 00 00 00 64 14 00 00 00 00 64");
+    }
+
+    [Fact]
+    public void Screen_off_during_sleep_stops_at_a_rejected_ec51()
+    {
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: 100, initialRotation: 270, rejectCmd: 0x51);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
+
+        Assert.False(display.SetStrixScreenOffDuringSleep(true, out int? onScreen));
+
+        Assert.Null(onScreen);
+        AssertWrites(link.HidWrites, "EC DC", "EC 51 00");
+    }
+
+    [Fact]
+    public void Screen_off_during_sleep_is_strix_lc3_only_and_round_trips_through_the_settings_file()
+    {
+        var lc3 = RyujinDisplayProfile.StrixLc3;
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenOffDuringSleep = true }, lc3));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenOffDuringSleep = false }, lc3));
+        foreach (var other in new[] { RyujinDisplayProfile.Extreme, RyujinDisplayProfile.White, RyujinDisplayProfile.Ryujin2 })
+        {
+            Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenOffDuringSleep = true }, other));
+            Assert.False(DevicesRoutes.BuildRyujinDisplayState(new RyujinDisplaySettings { ScreenOffDuringSleep = true }, connected: true, profile: other).ScreenOffDuringSleep);
+        }
+        Assert.False(new RyujinDisplaySettings().ScreenOffDuringSleep);
+
+        string dir = Path.Combine(Path.GetTempPath(), "nexus-strix-standby-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Combine(dir, "settings.json");
+            using (var store = new JsonConfigStore(path))
+            {
+                store.Update(s => DevicesRoutes.ApplyRyujinDisplay(s.Devices.RyujinDisplay, new RyujinDisplayRequest { ScreenOffDuringSleep = true }));
+            }
+            using (var reopened = new JsonConfigStore(path))
+            {
+                var settings = reopened.Load().Devices.RyujinDisplay;
+                Assert.True(settings.ScreenOffDuringSleep);
+                Assert.True(DevicesRoutes.BuildRyujinDisplayState(settings, connected: true, profile: lc3, productId: RyujinCoolingProtocol.ProductIdStrixLc3).ScreenOffDuringSleep);
+                // A request without the field leaves the stored value alone.
+                DevicesRoutes.ApplyRyujinDisplay(settings, new RyujinDisplayRequest { Brightness = 50 });
+                Assert.True(settings.ScreenOffDuringSleep);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_sends_screen_off_during_sleep_only_when_flipped_never_on_connect_or_resume(bool stored)
+    {
+        var firstHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        var secondHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        var thirdHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        var handles = new Queue<IHidDevice>(new IHidDevice[] { firstHandle, secondHandle, thirdHandle });
+        int openCount = 0;
+        var hid = new SequentialStrixEnumerator(() =>
+        {
+            Interlocked.Increment(ref openCount);
+            return handles.Count > 0 ? handles.Dequeue() : thirdHandle;
+        });
+        var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductIdStrixLc3);
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Devices.RyujinDisplay.ScreenMode = RyujinCoolingWorker.ModeDefault;
+            s.Devices.RyujinDisplay.ScreenOffDuringSleep = stored;
+        });
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(usb), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+            ReconnectDelayMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 3, 5000));
+            Assert.DoesNotContain(firstHandle.SnapshotWrites(), IsStandbyWrite);
+
+            hub.OnSystemResumed();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 2 && hub.IsConnected, 5000));
+            int cycles = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 5000));
+            Assert.DoesNotContain(secondHandle.SnapshotWrites(), IsStandbyWrite);
+
+            // Flipped on: the Standby Mode off sequence, once.
+            store.Update(s => DevicesRoutes.ApplyRyujinDisplay(s.Devices.RyujinDisplay, new RyujinDisplayRequest { ScreenOffDuringSleep = true }));
+            hub.NoteScreenOffDuringSleepRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hub.ReadBackBrightness == 1, 5000));
+            cycles = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 5000));
+            var on = secondHandle.SnapshotWrites().Where(IsStandbyWrite).ToList();
+            Assert.Equal(5, on.Count);
+            Assert.Equal(Report("EC 51 00"), on[0]);
+            Assert.All(on.Skip(1), w => Assert.Equal(0x5C, w[1]));
+            Assert.All(on.Skip(1), w => Assert.Equal(new byte[] { 0x0E, 0x01 }, w[3..5]));
+
+            // Flipped off: the Standby Mode on sequence, once.
+            store.Update(s => s.Devices.RyujinDisplay.ScreenOffDuringSleep = false);
+            hub.NoteScreenOffDuringSleepRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hub.ReadBackBrightness == 100, 5000));
+            cycles = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 5000));
+            var off = secondHandle.SnapshotWrites().Where(IsStandbyWrite).Skip(5).ToList();
+            Assert.Equal(new byte[] { 0x5C, 0x11, 0x5D, 0x51, 0x5C, 0x5C, 0x5C }, off.Select(w => w[1]).ToArray());
+            Assert.Equal(Report("EC 51 14 01"), off[3]);
+
+            // The next resume sends nothing, whatever the stored value.
+            hub.OnSystemResumed();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 3 && hub.IsConnected, 5000));
+            cycles = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 5000));
+            Assert.DoesNotContain(thirdHandle.SnapshotWrites(), IsStandbyWrite);
+            Assert.False(store.Load().Devices.RyujinDisplay.ScreenOffDuringSleep);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task Extreme_worker_ignores_a_stored_and_requested_screen_off_during_sleep()
+    {
+        var device = new ExtremeRecordingHidDevice();
+        var hid = new ExtremeEnumerator(device);
+        var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductId);
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Devices.RyujinDisplay.ScreenMode = RyujinCoolingWorker.ModeMonitor;
+            s.Devices.RyujinDisplay.ScreenOffDuringSleep = true;
+        });
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(usb), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+            ReconnectDelayMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => device.SnapshotWrites().Any(w => w[1] == 0x82), 5000));
+            int before = device.SnapshotWrites().Count(w => w[1] is 0x5C or 0x51 or 0x5D);
+            hub.NoteScreenOffDuringSleepRequest();
+            hub.Wake.Release();
+            int cycles = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 4, 5000));
+            Assert.Equal(before, device.SnapshotWrites().Count(w => w[1] is 0x5C or 0x51 or 0x5D));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Detach();
+        }
+    }
+
     private sealed class FakeStrixLc3Link : IRyujinUploadLink
     {
         private readonly Queue<byte[]> _replies = new();
@@ -1333,7 +1576,7 @@ public class StrixLc3DisplayTests
         private byte _currentModeArg1;
         private byte _currentModeArg2;
 
-        public FakeStrixLc3Link(byte initialMode, byte? dropCmd = null, int initialBrightness = 30, int initialRotation = 0, byte? rejectCmd = null, byte rejectStatus = 0x01, byte initialModeArg1 = 0x00, byte initialModeArg2 = 0x00, byte eraseEventStatus = 0x00)
+        public FakeStrixLc3Link(byte initialMode, byte? dropCmd = null, int initialBrightness = 30, int initialRotation = 0, byte? rejectCmd = null, byte rejectStatus = 0x01, byte initialModeArg1 = 0x00, byte initialModeArg2 = 0x00, byte eraseEventStatus = 0x00, byte initialByte16 = 0x14)
         {
             _currentMode = initialMode;
             _currentModeArg1 = initialModeArg1;
@@ -1346,6 +1589,7 @@ public class StrixLc3DisplayTests
             _status[3] = (byte)(initialRotation & 0xFF);
             _status[4] = (byte)((initialRotation >> 8) & 0xFF);
             _status[5] = _status[9] = _status[15] = (byte)initialBrightness;
+            _status[16] = initialByte16;
         }
 
         public List<byte[]> HidWrites { get; } = new();

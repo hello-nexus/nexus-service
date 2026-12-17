@@ -44,6 +44,10 @@ public static partial class DevicesRoutes
             {
                 hub.NoteRotationRequest();
             }
+            if (body.ScreenOffDuringSleep is not null)
+            {
+                hub.NoteScreenOffDuringSleepRequest();
+            }
             hub.Wake.Release();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
@@ -196,6 +200,7 @@ public static partial class DevicesRoutes
         Rotation = profile.IsStrixLc3 && connected
             ? readBackRotation
             : readBackRotation ?? profile.NormalizeRotation(settings.Rotation),
+        ScreenOffDuringSleep = profile.IsStrixLc3 && settings.ScreenOffDuringSleep,
         SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
         Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
         AvailableSensors = new List<string>(RyujinMonitorSensors.Available),
@@ -230,6 +235,10 @@ public static partial class DevicesRoutes
         if (!profile.HasRotation && body.Rotation is not null)
         {
             return "this model's screen does not support rotation";
+        }
+        if (!profile.IsStrixLc3 && body.ScreenOffDuringSleep is not null)
+        {
+            return "this model's screen has no sleep setting";
         }
         if (!profile.HasBrightness && body.Brightness is not null)
         {
@@ -278,6 +287,10 @@ public static partial class DevicesRoutes
         {
             target.Rotation = r;
         }
+        if (body.ScreenOffDuringSleep is bool screenOff)
+        {
+            target.ScreenOffDuringSleep = screenOff;
+        }
         if (body.ScreenMode is { } screenMode)
         {
             target.ScreenMode = screenMode;
@@ -297,6 +310,7 @@ public sealed class RyujinDisplayRequest
 {
     public int? Brightness { get; set; }
     public int? Rotation { get; set; }
+    public bool? ScreenOffDuringSleep { get; set; }
     public int? SensorCount { get; set; }
     public List<string>? Slots { get; set; }
     public string? ScreenMode { get; set; }
@@ -312,6 +326,7 @@ public sealed class RyujinDisplayStateResponse
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public int? Rotation { get; set; }
+    public bool ScreenOffDuringSleep { get; set; }
     public int SensorCount { get; set; }
     public List<string> Slots { get; set; } = new();
     public List<string> AvailableSensors { get; set; } = new();

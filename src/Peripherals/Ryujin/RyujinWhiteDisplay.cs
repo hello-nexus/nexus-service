@@ -233,6 +233,90 @@ internal sealed class RyujinWhiteDisplay
         return RyujinWhiteWrite.Ok;
     }
 
+    /// <summary>
+    /// STRIX LC III "Screen off during sleep": <paramref name="screenOff"/> true replays Armoury Crate's
+    /// "Standby Mode off" from capture 4, false its "Standby Mode on", with the reads it made between the writes.
+    /// Each <c>EC 5C</c> write edits the status read just before it, so rotation stays as the cooler reports it.
+    /// <paramref name="brightness"/> is the brightness the last write left on screen.
+    /// </summary>
+    public bool SetStrixScreenOffDuringSleep(bool screenOff, out int? brightness)
+    {
+        brightness = null;
+        byte[]? last;
+        if (screenOff)
+        {
+            var before = ReadStatus();
+            if (before is null || !SendStandbyCommand(StrixLc3Protocol.EncodeStandbyOffMode()))
+            {
+                return false;
+            }
+            last = WriteStandbyEdit(before, StrixLc3Protocol.StandbyOffWrites[0]);
+            for (int i = 1; i < StrixLc3Protocol.StandbyOffWrites.Length && last is not null; i++)
+            {
+                last = WriteStandbyEdit(ReadStatus(), StrixLc3Protocol.StandbyOffWrites[i]);
+            }
+        }
+        else
+        {
+            if (WriteStandbyEdit(ReadStatus(), StrixLc3Protocol.StandbyOnFirstWrite) is null
+                || ReadStatus() is null
+                || ReadStatus() is null)
+            {
+                return false;
+            }
+            foreach (var frame in StrixLc3Protocol.EncodeStandbyOnModes(NowClock?.Invoke() ?? DateTime.Now))
+            {
+                if (!SendStandbyCommand(frame))
+                {
+                    return false;
+                }
+            }
+            last = null;
+            foreach (var edit in StrixLc3Protocol.StandbyOnLastWrites)
+            {
+                last = WriteStandbyEdit(ReadStatus(), edit);
+                if (last is null)
+                {
+                    return false;
+                }
+            }
+        }
+        if (last is null)
+        {
+            return false;
+        }
+        brightness = StrixLc3Protocol.Brightness(last);
+        _info($"[asus-ryujin-cooling] screen off during sleep {(screenOff ? "on" : "off")}: sent the recorded Standby Mode {(screenOff ? "off" : "on")} sequence, status {Hex(last)}");
+        return true;
+    }
+
+    private byte[]? WriteStandbyEdit(byte[]? status, StrixLc3Protocol.StandbyStatusEdit edit)
+    {
+        if (status is null)
+        {
+            return null;
+        }
+        var write = StrixLc3Protocol.EncodeStandbyStatusWrite(status, edit);
+        return WriteStatusReport(write) ? write : null;
+    }
+
+    private bool SendStandbyCommand(byte[] frame)
+    {
+        Drain();
+        if (!Send(frame))
+        {
+            return false;
+        }
+        byte cmd = frame[1];
+        var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == cmd, ReplyTimeoutMs);
+        if (reply is null || reply.Length <= 2 || reply[2] != 0x00)
+        {
+            Fail($"EC {cmd:X2} for screen off during sleep {(reply is null ? "got no reply" : $"was rejected: {Hex(reply)}")}");
+            return false;
+        }
+        return true;
+    }
+
     private bool WriteStatusReport(byte[] write)
     {
         Drain();

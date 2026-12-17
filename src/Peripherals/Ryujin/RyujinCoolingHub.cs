@@ -182,6 +182,16 @@ public sealed class RyujinCoolingHub : IDisposable
         return Interlocked.Exchange(ref _rotationRequested, 0) == 1;
     }
 
+    private int _screenOffDuringSleepRequested;
+
+    /// <summary>A user flipped "Screen off during sleep" on a STRIX LC III; the worker sends its sequence once and the request is spent.</summary>
+    public void NoteScreenOffDuringSleepRequest() => Volatile.Write(ref _screenOffDuringSleepRequested, 1);
+
+    internal bool TakeScreenOffDuringSleepRequest()
+    {
+        return Interlocked.Exchange(ref _screenOffDuringSleepRequested, 0) == 1;
+    }
+
     private int _resumePending;
 
     /// <summary>
@@ -269,6 +279,7 @@ public sealed class RyujinCoolingHub : IDisposable
             {
                 Volatile.Write(ref _brightnessRequested, 0);
                 Volatile.Write(ref _rotationRequested, 0);
+                Volatile.Write(ref _screenOffDuringSleepRequested, 0);
             }
             Volatile.Write(ref _resumePending, 0);
             _firmware = "";
