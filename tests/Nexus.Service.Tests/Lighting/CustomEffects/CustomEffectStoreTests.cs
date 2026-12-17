@@ -20,14 +20,19 @@ public sealed class CustomEffectStoreTests : IDisposable
         var store = new CustomEffectStore(_dir);
         var id = CustomFrags.NewId();
 
-        var (entry, error) = store.Put(id, "  Sunset  ", "{\"a\":1}", CustomFrags.Frag());
+        var (entry, error, created) = store.Put(id, "  Sunset  ", "{\"a\":1}", CustomFrags.Frag());
 
         Assert.Null(error);
+        Assert.True(created);
         Assert.Equal("Sunset", entry!.Name);
         Assert.True(entry.UpdatedAt > 0);
         var got = store.Get(id)!;
         Assert.Equal("{\"a\":1}", got.Recipe);
         Assert.Equal(CustomFrags.Frag(), got.Frag);
+
+        var (_, replaceError, replacedCreated) = store.Put(id, "Sunset 2", "{\"a\":2}", CustomFrags.Frag());
+        Assert.Null(replaceError);
+        Assert.False(replacedCreated);
     }
 
     [Fact]
@@ -81,10 +86,14 @@ public sealed class CustomEffectStoreTests : IDisposable
             Assert.Null(store.Put(id, "x", "", CustomFrags.Frag()).Error);
         }
 
-        var (entry, error) = store.Put(CustomFrags.NewId(), "over", "", CustomFrags.Frag());
+        var (entry, error, created) = store.Put(CustomFrags.NewId(), "over", "", CustomFrags.Frag());
         Assert.Null(entry);
         Assert.NotNull(error);
-        Assert.Null(store.Put(ids[0], "replaced", "", CustomFrags.Frag()).Error);
+        Assert.False(created);
+        var (replaced, replaceErr, replaceCreated) = store.Put(ids[0], "replaced", "", CustomFrags.Frag());
+        Assert.NotNull(replaced);
+        Assert.Null(replaceErr);
+        Assert.False(replaceCreated);
         Assert.Equal(CustomEffectStore.MaxEntries, store.List().Count);
 
         foreach (var id in ids)
@@ -604,7 +613,8 @@ public sealed class CustomEffectStoreTests : IDisposable
         var store = new CustomEffectStore(_dir);
         store.Put(id, "n", "", CustomFrags.Frag(), MarketGuid, "Maker_1");
 
-        var (entry, _) = store.Put(id, "n", "", CustomFrags.Frag(), "11111111-2222-3333-4444-555555555555", "Other");
+        var (entry, _, created) = store.Put(id, "n", "", CustomFrags.Frag(), "11111111-2222-3333-4444-555555555555", "Other");
+        Assert.False(created);
 
         Assert.Equal("11111111-2222-3333-4444-555555555555", entry!.MarketId);
         Assert.Equal("Other", entry.MarketAuthor);

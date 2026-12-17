@@ -7,6 +7,8 @@ public sealed class CustomEffectResponse
     public string Name { get; set; } = "";
     public string Recipe { get; set; } = "";
     public long UpdatedAt { get; set; }
+    /// <summary>Short SHA-256 hex digest of the stored fragment shader; unchanged on name-only renames.</summary>
+    public string FragHash { get; set; } = "";
     public bool Audio { get; set; }
     public string? MarketId { get; set; }
     public string? MarketAuthor { get; set; }

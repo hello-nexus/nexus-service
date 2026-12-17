@@ -497,7 +497,12 @@ public sealed class CustomEffectRoutesTests : IClassFixture<CustomEffectAppFacto
         Assert.Equal(MarketGuid, json.GetProperty("marketId").GetString());
         Assert.Equal("alice", json.GetProperty("marketAuthor").GetString());
         Assert.True(json.GetProperty("updatedAt").GetInt64() > before.GetProperty("updatedAt").GetInt64());
+        Assert.Equal(before.GetProperty("fragHash").GetString(), json.GetProperty("fragHash").GetString());
         Assert.Equal(CustomFrags.Frag(), (await Read(await http.GetAsync("/lighting/shaders/custom:" + id))).GetProperty("frag").GetString());
+
+        // Saving a modified shader changes fragHash so clients recompile only when GLSL changes.
+        var edited = await Read(await http.PutAsync(Url(id), Body("After " + id, "", CustomFrags.Frag(audio: true))));
+        Assert.NotEqual(before.GetProperty("fragHash").GetString(), edited.GetProperty("fragHash").GetString());
     }
 
     [Fact]

@@ -88,7 +88,7 @@ public static class WingmanRoutes
             return Results.Json(new WingmanStreamResponse { Exchanges = exchanges, HasMore = hasMore }, AppJsonContext.Default.WingmanStreamResponse);
         });
 
-        // A widget's own conversation, same page shape as the main stream. A key that is no session is an empty page.
+        // A widget or lighting effect's own conversation, same page shape as the main stream. A key that is no session is an empty page.
         app.MapGet("/wingman/sessions/{key}", (string key, WingmanService wingman, int? limit, string? before) =>
         {
             var stream = wingman.SessionStream(key);

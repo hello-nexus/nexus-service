@@ -475,6 +475,163 @@ public sealed class WingmanSessionTests : IDisposable
         Assert.Contains("lighting effect \"Northern Lights\" (id " + EffectAId + ")", provider.LastJob!.Snapshot);
     }
 
+    [Fact]
+    public async Task A_racing_ask_on_the_same_draft_key_resolves_after_busy_and_appends_to_the_attached_effect_session()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        var (service, provider) = NewService(effects);
+        const string draftKey = "draft-effect-race1234";
+
+        var ask1Running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAsk1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ask2InAvailability = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAsk2Availability = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var availabilityCalls = 0;
+
+        provider.OnUnavailable = async () =>
+        {
+            if (Interlocked.Increment(ref availabilityCalls) == 2)
+            {
+                ask2InAvailability.TrySetResult();
+                await releaseAsk2Availability.Task;
+            }
+            return null;
+        };
+        provider.NextAsync = async job =>
+        {
+            if (job.Question == "create aurora")
+            {
+                ask1Running.TrySetResult();
+                await releaseAsk1.Task;
+                effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+                return new WingmanJobResult { Answer = "Created Aurora.", Actions = { WriteEffect(EffectAId) } };
+            }
+            return new WingmanJobResult { Answer = "Tweaked Aurora." };
+        };
+
+        var ask1Task = service.AskAsync("create aurora", CancellationToken.None, sessionId: draftKey);
+        await ask1Running.Task;
+
+        // Request 2 enters AskAsync with the same draft key while Request 1 is still running and pauses in UnavailableReasonAsync.
+        var ask2Task = service.AskAsync("make it brighter", CancellationToken.None, sessionId: draftKey);
+        await ask2InAvailability.Task;
+
+        // Request 1 finishes, attaches draftKey -> EffectA, closes the draft store, and releases _busy.
+        releaseAsk1.TrySetResult();
+        var ask1 = await ask1Task;
+        Assert.Equal(EffectA, ask1.SessionId);
+
+        // Request 2 resumes, acquires _busy, resolves draftKey -> EffectA, and persists into the live EffectA store.
+        releaseAsk2Availability.TrySetResult();
+        var ask2 = await ask2Task;
+        Assert.Equal(WingmanAskKind.Done, ask2.Kind);
+        Assert.Equal(EffectA, ask2.SessionId);
+        Assert.Equal(new[] { "create aurora" }, provider.LastJob!.History.Select(h => Unstamped(h.Question)));
+        Assert.Contains("lighting effect \"Aurora\" (id " + EffectAId + ")", provider.LastJob!.Snapshot);
+        // Reload from disk to verify neither exchange was dropped into a closed draft store.
+        var reloaded = new WingmanSessionStore(Path.Combine(_dir, "sessions"), _main);
+        Assert.Equal(new[] { "create aurora", "make it brighter" }, reloaded.Get(EffectA).Recent(10).Select(e => e.Question));
+    }
+
+    [Fact]
+    public async Task An_ask_whose_target_effect_is_deleted_during_the_availability_check_is_refused_before_running()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+        var (service, provider) = NewService(effects);
+
+        var inAvailability = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAvailability = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.OnUnavailable = async () =>
+        {
+            inAvailability.TrySetResult();
+            await releaseAvailability.Task;
+            return null;
+        };
+
+        var askTask = service.AskAsync("make it faster", CancellationToken.None, sessionId: EffectA);
+        await inAvailability.Task;
+
+        effects.Delete(EffectAId);
+        _sessions.Remove(EffectA);
+        releaseAvailability.TrySetResult();
+
+        var outcome = await askTask;
+        Assert.Equal(WingmanAskKind.Invalid, outcome.Kind);
+        Assert.Equal(0, provider.Calls);
+    }
+
+    [Fact]
+    public async Task A_draft_turn_that_replaces_one_effect_and_creates_another_attaches_to_the_newly_created_one()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+        var (service, provider) = NewService(effects);
+
+        provider.Next = () =>
+        {
+            effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+            effects.Put(EffectBId, "Sweep", "{}", CustomFrags.Frag());
+            return new WingmanJobResult
+            {
+                Answer = "Updated Aurora and created Sweep.",
+                Actions = { WriteEffect(EffectAId, status: "replaced"), WriteEffect(EffectBId, status: "created") },
+            };
+        };
+
+        var outcome = await service.AskAsync("make sweep", CancellationToken.None, sessionId: "draft-effect-multi123");
+
+        Assert.Equal(EffectB, outcome.SessionId);
+        Assert.Single(_sessions.Get(EffectB).Recent(10));
+        Assert.Empty(_sessions.Get(EffectA).Recent(10));
+    }
+
+    [Fact]
+    public async Task A_draft_turn_that_creates_two_effects_attaches_to_the_first_created_effect()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        var (service, provider) = NewService(effects);
+
+        provider.Next = () =>
+        {
+            effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+            effects.Put(EffectBId, "Aurora Pulse", "{}", CustomFrags.Frag());
+            return new WingmanJobResult
+            {
+                Answer = "Created both.",
+                Actions = { WriteEffect(EffectAId, status: "created"), WriteEffect(EffectBId, status: "created") },
+            };
+        };
+
+        var outcome = await service.AskAsync("make two auroras", CancellationToken.None, sessionId: "draft-effect-twofx123");
+
+        Assert.Equal(EffectA, outcome.SessionId);
+        Assert.Single(_sessions.Get(EffectA).Recent(10));
+        Assert.Empty(_sessions.Get(EffectB).Recent(10));
+    }
+
+    [Fact]
+    public async Task A_mid_turn_delete_skips_persisting_and_returns_null_session_id()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+        var (service, provider) = NewService(effects);
+
+        provider.Next = () =>
+        {
+            effects.Delete(EffectAId);
+            _sessions.Remove(EffectA);
+            return new WingmanJobResult { Answer = "Done." };
+        };
+
+        var outcome = await service.AskAsync("make it faster", CancellationToken.None, sessionId: EffectA);
+
+        Assert.Equal(WingmanAskKind.Done, outcome.Kind);
+        Assert.Null(outcome.SessionId);
+        Assert.Empty(_sessions.Get(EffectA).Recent(10));
+        Assert.False(File.Exists(Path.Combine(_dir, "sessions", EffectA + ".json")));
+    }
+
     private sealed class NullAudit : IMcpAuditSink
     {
         public void Record(McpAuditEntry entry)
@@ -490,14 +647,19 @@ public sealed class WingmanSessionTests : IDisposable
         public string DefaultModel => "m";
         public IReadOnlyList<WingmanModelDto> Models { get; } = new[] { new WingmanModelDto { Id = "m", Label = "m" } };
         public Func<WingmanJobResult> Next { get; set; } = () => new WingmanJobResult { Answer = "ok" };
+        public Func<WingmanJob, Task<WingmanJobResult>>? NextAsync { get; set; }
+        public Func<Task<string?>>? OnUnavailable { get; set; }
         public WingmanJob? LastJob { get; private set; }
         public int Calls { get; private set; }
+
+        public Task<string?> UnavailableReasonAsync(string model, CancellationToken ct) =>
+            OnUnavailable is not null ? OnUnavailable() : Task.FromResult<string?>(null);
 
         public Task<WingmanJobResult> RunAsync(WingmanJob job, CancellationToken ct)
         {
             Calls++;
             LastJob = job;
-            return Task.FromResult(Next());
+            return NextAsync is not null ? NextAsync(job) : Task.FromResult(Next());
         }
     }
 }

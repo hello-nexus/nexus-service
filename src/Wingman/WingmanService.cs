@@ -369,20 +369,9 @@ public sealed class WingmanService
         {
             return new(WingmanAskKind.Invalid, null, "AI Integration is turned off. Enable it in settings to use Wingman.");
         }
-        // A widget or lighting effect session asks against its own history only; no session id is the main stream.
-        var target = _stream;
-        if (sessionId is not null && _sessions is not null && WingmanSessionStore.IsValidKey(sessionId))
+        if (sessionId is not null && (_sessions is null || !WingmanSessionStore.IsValidKey(sessionId)))
         {
-            sessionId = _sessions.ResolveKey(sessionId);
-        }
-        if (sessionId is not null)
-        {
-            var session = SessionStream(sessionId);
-            if (session is null || (!WingmanSessionStore.IsDraft(sessionId) && !SessionOwnerExists(sessionId)))
-            {
-                return new(WingmanAskKind.Invalid, null, "No such Wingman session.");
-            }
-            target = session;
+            return new(WingmanAskKind.Invalid, null, "No such Wingman session.");
         }
         var (provider, model, effort) = Resolve();
         var unavailable = await provider.UnavailableReasonAsync(model, ct).ConfigureAwait(false);
@@ -405,6 +394,19 @@ public sealed class WingmanService
         }
         try
         {
+            // Resolve the session under the busy lock so a racing draft ask cannot run against a store closed by AttachDraft,
+            // and an owner deleted during UnavailableReasonAsync is rejected before calling the provider.
+            var target = _stream;
+            if (sessionId is not null)
+            {
+                sessionId = _sessions!.ResolveKey(sessionId);
+                var session = SessionStream(sessionId);
+                if (session is null || (!WingmanSessionStore.IsDraft(sessionId) && !SessionOwnerExists(sessionId)))
+                {
+                    return new(WingmanAskKind.Invalid, null, "No such Wingman session.");
+                }
+                target = session;
+            }
             Volatile.Write(ref _pending, new WingmanPending { Id = id, Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow, SessionId = sessionId });
             var history = WingmanPrompt.BuildContext(target.Recent(WingmanPrompt.MaxContextExchanges * 2), limitAge: sessionId is null);
             var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
@@ -489,6 +491,11 @@ public sealed class WingmanService
             {
                 // A widget or effect deleted while the ask ran keeps no session behind.
                 target.Append(exchange);
+            }
+            else
+            {
+                // The owner was deleted mid-turn: nothing was persisted, so report no surviving session.
+                finalSession = null;
             }
             return new(WingmanAskKind.Done, exchange, null, SessionId: finalSession);
         }

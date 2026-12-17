@@ -103,20 +103,20 @@ public sealed partial class WingmanSessionStore
         }
     }
 
-    /// <summary>The key a session now lives under: a draft that created a widget answers with that widget's id, so a
-    /// client that never saw the answer still finds its conversation. Any other key is its own.</summary>
+    /// <summary>The key a session now lives under: a draft that saved a widget or lighting effect answers with that
+    /// item's session key, so a client that never saw the answer still finds its conversation. Any other key is its own.</summary>
     public string ResolveKey(string key)
     {
         lock (_lock)
         {
-            return _attached.TryGetValue(key, out var widgetId) ? widgetId : key;
+            return _attached.TryGetValue(key, out var targetKey) ? targetKey : key;
         }
     }
 
     private string PathFor(string key) => Path.Combine(_dir, key + ".json");
 
-    /// <summary>Deletes a widget's session and refuses writes to it until <see cref="Reset"/>. A no-op for a
-    /// widget that never had one, apart from the refusal.</summary>
+    /// <summary>Deletes a session and refuses writes to it until <see cref="Reset"/>. A no-op for an item that
+    /// never had one, apart from the refusal.</summary>
     public void Remove(string key)
     {
         if (!IsValidKey(key))
@@ -141,7 +141,7 @@ public sealed partial class WingmanSessionStore
         }
     }
 
-    /// <summary>Starts a widget id with an empty, writable session: for a widget created under an id an earlier one used.</summary>
+    /// <summary>Starts a session key with an empty, writable session: for a widget or effect created under an id an earlier one used.</summary>
     public void Reset(string key)
     {
         if (!IsValidKey(key))
@@ -160,9 +160,9 @@ public sealed partial class WingmanSessionStore
         }
     }
 
-    private void DropAliasesTo(string widgetId)
+    private void DropAliasesTo(string targetKey)
     {
-        foreach (var draft in _attached.Where(a => a.Value == widgetId).Select(a => a.Key).ToList())
+        foreach (var draft in _attached.Where(a => a.Value == targetKey).Select(a => a.Key).ToList())
         {
             _attached.Remove(draft);
         }
@@ -215,28 +215,47 @@ public sealed partial class WingmanSessionStore
     [GeneratedRegex("\"id\"\\s*:\\s*\"([^\"]+)\"")]
     private static partial Regex SummaryId();
 
-    /// <summary>The ids of lighting effects this exchange saved via create_lighting_effect, in call order, without repeats.</summary>
+    /// <summary>The ids of lighting effects this exchange saved via create_lighting_effect, without repeats:
+    /// newly created effects first (in call order), then replaced effects (in call order) as fallback.</summary>
     public static List<string> CreatedEffectIds(WingmanExchange exchange)
     {
-        var ids = new List<string>();
+        var created = new List<string>();
+        var replaced = new List<string>();
         foreach (var action in exchange.Actions)
         {
             if (!action.Ok || action.Tool != "create_lighting_effect")
             {
                 continue;
             }
-            var id = EffectIdFromSummary(action.Summary);
-            if (id is not null && !ids.Contains(id))
+            if (EffectSaveFromSummary(action.Summary) is not { } saved)
             {
-                ids.Add(id);
+                continue;
+            }
+            if (saved.Created)
+            {
+                if (!created.Contains(saved.Id))
+                {
+                    created.Add(saved.Id);
+                }
+            }
+            else if (!replaced.Contains(saved.Id))
+            {
+                replaced.Add(saved.Id);
             }
         }
-        return ids;
+        foreach (var id in replaced)
+        {
+            if (!created.Contains(id))
+            {
+                created.Add(id);
+            }
+        }
+        return created;
     }
 
     /// <summary>Parses a create_lighting_effect save reply (<c>{"ok":true,"key":"custom:&lt;id&gt;"...}</c>); guide lookups
     /// start with plain text and are rejected. Falls back to an anchored prefix check when Summarize truncated a trailing note.</summary>
-    internal static string? EffectIdFromSummary(string? summary)
+    internal static (string Id, bool Created)? EffectSaveFromSummary(string? summary)
     {
         if (string.IsNullOrEmpty(summary) || summary[0] != '{')
         {
@@ -252,14 +271,26 @@ public sealed partial class WingmanSessionStore
                 && keyText.StartsWith(ShaderLibrary.CustomPrefix, StringComparison.Ordinal))
             {
                 var id = keyText[ShaderLibrary.CustomPrefix.Length..];
-                return CustomEffectStore.IsValidId(id) ? id : null;
+                if (!CustomEffectStore.IsValidId(id))
+                {
+                    return null;
+                }
+                var isCreated = !doc.RootElement.TryGetProperty("status", out var status)
+                    || status.ValueKind != JsonValueKind.String
+                    || string.Equals(status.GetString(), "created", StringComparison.Ordinal);
+                return (id, isCreated);
             }
             return null;
         }
         catch (JsonException)
         {
             var match = SummaryCustomKey().Match(summary);
-            return match.Success && CustomEffectStore.IsValidId(match.Groups[1].Value) ? match.Groups[1].Value : null;
+            if (!match.Success || !CustomEffectStore.IsValidId(match.Groups[1].Value))
+            {
+                return null;
+            }
+            var isCreated = !summary.Contains("\"status\":\"replaced\"", StringComparison.Ordinal);
+            return (match.Groups[1].Value, isCreated);
         }
     }
 

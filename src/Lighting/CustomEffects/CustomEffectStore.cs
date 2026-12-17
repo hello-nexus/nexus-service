@@ -500,24 +500,30 @@ public sealed class CustomEffectStore
         return sb.ToString();
     }
 
-    /// <summary>Insert or replace. Returns the saved entry, or an error message when the entry cap rejects a new id.</summary>
+    /// <summary>Short SHA-256 hex digest of a fragment shader, used by clients to distinguish shader edits from name-only renames.</summary>
+    public static string HashFrag(string frag) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(frag)))[..16].ToLowerInvariant();
+
+    /// <summary>Insert or replace. Returns the saved entry, whether it was newly created (computed atomically under the store lock), or an error message when the entry cap rejects a new id.</summary>
     /// <remarks>A null <paramref name="marketId"/> or <paramref name="marketAuthor"/> keeps the stored value, so a Studio re-save does not drop the link.</remarks>
-    public (CustomEffectEntry? Entry, string? Error) Put(string id, string name, string recipe, string frag, string? marketId = null, string? marketAuthor = null, bool? downloaded = null)
+    public (CustomEffectEntry? Entry, string? Error, bool Created) Put(string id, string name, string recipe, string frag, string? marketId = null, string? marketAuthor = null, bool? downloaded = null)
     {
         CustomEffectEntry saved;
+        bool created;
         // Outside the lock, so a Recovered handler never runs under it.
         EnsureAvailable();
         lock (_lock)
         {
             if (_unavailable)
             {
-                return (null, UnavailableMessage);
+                return (null, UnavailableMessage, false);
             }
             var next = new List<CustomEffectEntry>(_entries);
             var idx = next.FindIndex(x => x.Id == id);
-            if (idx < 0 && next.Count >= MaxEntries)
+            created = idx < 0;
+            if (created && next.Count >= MaxEntries)
             {
-                return (null, $"at most {MaxEntries} custom effects");
+                return (null, $"at most {MaxEntries} custom effects", false);
             }
             var clearLink = marketId is "";
             saved = new CustomEffectEntry
@@ -527,11 +533,11 @@ public sealed class CustomEffectStore
                 Recipe = recipe ?? "",
                 Frag = frag,
                 UpdatedAt = Math.Max(_clock(), next.Count == 0 ? 0 : next.Max(x => x.UpdatedAt) + 1),
-                MarketId = clearLink ? null : marketId ?? (idx < 0 ? null : next[idx].MarketId),
-                MarketAuthor = clearLink ? null : marketAuthor ?? (idx < 0 ? null : next[idx].MarketAuthor),
-                Downloaded = clearLink ? null : downloaded ?? (idx < 0 ? null : next[idx].Downloaded),
+                MarketId = clearLink ? null : marketId ?? (created ? null : next[idx].MarketId),
+                MarketAuthor = clearLink ? null : marketAuthor ?? (created ? null : next[idx].MarketAuthor),
+                Downloaded = clearLink ? null : downloaded ?? (created ? null : next[idx].Downloaded),
             };
-            if (idx < 0)
+            if (created)
             {
                 next.Add(saved);
             }
@@ -545,7 +551,7 @@ public sealed class CustomEffectStore
             _skipped = skipped;
             ShaderLibrary.RegisterCustom(id, frag);
         }
-        return (Clone(saved), null);
+        return (Clone(saved), null, created);
     }
 
     public const string NameTakenMessage = "another effect already uses this name";

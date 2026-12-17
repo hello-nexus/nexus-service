@@ -696,6 +696,7 @@ public static class LightingRoutes
         Name = e.Name,
         Recipe = e.Recipe,
         UpdatedAt = e.UpdatedAt,
+        FragHash = Nexus.Service.Lighting.CustomEffects.CustomEffectStore.HashFrag(e.Frag),
         Audio = ShaderLibrary.ReadsAudio(e.Frag),
         MarketId = e.MarketId,
         MarketAuthor = e.MarketAuthor,
@@ -737,13 +738,12 @@ public static class LightingRoutes
             {
                 return CustomEffectError(compileError);
             }
-            var existed = custom.Get(id) is not null;
-            var (entry, error) = custom.Put(id, body.Name!, body.Recipe ?? "", body.Frag!, body.MarketId, body.MarketAuthor, body.Downloaded);
+            var (entry, error, created) = custom.Put(id, body.Name!, body.Recipe ?? "", body.Frag!, body.MarketId, body.MarketAuthor, body.Downloaded);
             if (entry is null)
             {
                 return CustomEffectError(error ?? "rejected");
             }
-            if (!existed)
+            if (created)
             {
                 sp.GetService<Nexus.Service.Wingman.WingmanSessionStore>()?.Reset(Nexus.Service.Wingman.WingmanSessionStore.EffectKey(id));
             }

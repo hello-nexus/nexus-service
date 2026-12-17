@@ -194,14 +194,14 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error(
                 $"Nothing was saved: you already have {MaxEffects} custom effects. Reuse the name of one you made to replace it, or ask the user to delete one on the Lighting page.");
         }
-        var (entry, error) = _store.Put(id, name, recipe, frag);
+        var (entry, error, created) = _store.Put(id, name, recipe, frag);
         if (entry is null)
         {
             return McpToolExecutionResult.Error(
                 $"Nothing was saved: the custom effect list is full ({Sanitize(error ?? "rejected").TrimEnd('.')}). Ask the user to delete a custom effect on the Lighting page.");
         }
         // A new effect reusing the id of a deleted one must start with an empty, writable session so a draft can attach to it.
-        if (!existed)
+        if (created)
         {
             _sessions?.Reset(WingmanSessionStore.EffectKey(id));
         }
@@ -211,7 +211,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
         string? applyNote = null;
         var applied = false;
-        var wasRunning = existed && _lighting.IsRunningEffect(key);
+        var wasRunning = !created && _lighting.IsRunningEffect(key);
         if (McpArgs.BoolArg(args, "apply") || wasRunning)
         {
             (applied, applyNote) = await ApplyAsync(key, ct).ConfigureAwait(false);
@@ -225,7 +225,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             w.WriteBoolean("ok", true);
             w.WriteString("key", key);
             w.WriteString("name", entry.Name);
-            w.WriteString("status", existed ? "replaced" : "created");
+            w.WriteString("status", created ? "created" : "replaced");
             w.WriteBoolean("applied", applied);
             if (applyNote is not null)
             {
