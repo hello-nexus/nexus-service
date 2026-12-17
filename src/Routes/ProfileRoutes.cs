@@ -248,11 +248,12 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapGet("/profiles/{id}/export", (string id, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
+        app.MapGet("/profiles/{id}/export", (string id, HttpContext ctx, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
         {
             // The PC setup rides in the app-data bundle; the file names this machine so an import can tell it from another's.
+            // Marketplace apps store their own keys and tokens in app data, so a rep's export leaves it out.
             var json = AppDataStore.IsValidProfileId(id)
-                ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
+                ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx) ? new() : appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
                 : null;
             return json == null
                 ? Results.NotFound(ApiResponse.Fail("Profile not found."))
