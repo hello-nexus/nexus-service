@@ -4,7 +4,8 @@ namespace Nexus.Service.Auth;
 
 /// <summary>
 /// What a rep may not write while a session is active: everything outside Nexus (files, processes, shell, input,
-/// capture, power, firmware) plus auth, pairing, account, billing, update, service control, side-loading and assist routes.
+/// capture, power, firmware, addresses the caller chooses) plus auth, pairing, account, billing, update, service control,
+/// side-loading, imported settings and assist routes. A few reads that reach outside Nexus are refused as well.
 /// </summary>
 public static class RemoteAssistDenylist
 {
@@ -40,8 +41,22 @@ public static class RemoteAssistDenylist
 
         // Apps and accounts Nexus does not manage: smart home, streaming, chat, media players, other apps' autostart and OS settings.
         "/home-assistant/entity", "/api/obs/recording", "/api/obs/streaming", "/api/obs/scene", "/api/discord", "/api/media",
+
+        // Connections to an address or account the caller names.
+        "/home-assistant/config", "/api/obs/config", "/api/obs/connect", "/api/calendar/calendars", "/api/calendar/probe",
+        "/smart-lights/pair", "/devices/openrgb/manual-devices/e131",
+
+        // Publishing, editing and deleting under the customer's Nexus account.
+        "/lighting/effect-market", "/devices/lighting-devices/{id}/mappings/publish",
+
+        // Settings and files from outside Nexus, which can carry any of the actions above.
+        "/profiles/import", "/devices/openrgb/manual-devices/import", "/streamdeck/elgato",
+
+        // Panel hardware and factory resets.
+        "/panel/devices/{id}/factory-reset", "/panel/devices/{id}/reset-hardware",
+
         "/system/audio/play", "/system/soundpad", "/clipboard/history/{id}/copy",
-        "/keeb/macro",
+        "/keeb/macro", "/keeb/layer/{layer}/key",
         "/displays/touch-mapping", "/conflicts/autostart", "/conflicts/dynamic-lighting",
 
         // Screen and webcam capture.
@@ -59,6 +74,12 @@ public static class RemoteAssistDenylist
 
     // Routes that run a stored deck action by their slot path.
     private static readonly string[] DeniedRouteSegments = { "/test-press/" };
+
+    // Reads a rep may not make: the service would fetch an address the caller names, return what other apps hold, show the webcam or a pairing code.
+    private static readonly string[] DeniedReadPrefixes =
+    {
+        "/deck/site-icon", "/clipboard/history", "/streamdeck/elgato", "/webcam", "/panel/phone/pair-qr",
+    };
 
     public static bool IsRouteDenied(string? template)
     {
@@ -78,6 +99,17 @@ public static class RemoteAssistDenylist
         foreach (var segment in DeniedRouteSegments)
         {
             if (t.Contains(segment, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public static bool IsReadDenied(string? template, string? rawPath)
+    {
+        var path = NormalizePath(rawPath);
+        foreach (var prefix in DeniedReadPrefixes)
+        {
+            if (MatchesSegmentPrefix(path, prefix) || (!string.IsNullOrEmpty(template) && MatchesSegmentPrefix(Normalize(template), prefix)))
                 return true;
         }
         return false;

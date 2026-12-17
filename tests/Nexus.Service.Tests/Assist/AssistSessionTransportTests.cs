@@ -200,6 +200,59 @@ public sealed class AssistSessionTransportTests
     }
 
     [Fact]
+    public async Task Rep_resync_frames_after_customer_page_closes_do_not_reset_the_idle_timer()
+    {
+        await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
+        var (offerRes, console) = await env.StartActiveSessionAsync();
+        var socket = env.AttachCobrowseHost();
+
+        // While the customer page is attached, a rep frame resets idle and is delivered.
+        env.Clock.AdvanceSeconds(9);
+        await AnswerLivenessAsync(console);
+        await console.SendCobrowseAsync(new byte[] { 6, 1 });
+        await env.WaitForAsync(() => env.CobrowseToPage.Count == 1, "first rep frame delivered while attached");
+        await env.Coordinator.CheckDeadlinesOnceAsync();
+
+        // Customer closes the dashboard page.
+        socket.ClosePage();
+        await env.CobrowseHostRun!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Rep viewer keeps sending resync frames every 9 s while keeping liveness and leases fresh;
+        // without an attached customer page, the 10-minute idle timer must still expire.
+        ulong leaseSeq = 2;
+        var handledCount = env.Coordinator.RepCobrowseFramesHandledForTest;
+        for (var i = 0; i < 70; i++)
+        {
+            env.Clock.AdvanceSeconds(9);
+            await env.Coordinator.CheckDeadlinesOnceAsync();
+            if (env.Coordinator.State != AssistProtocolState.ActiveConnected)
+                break;
+
+            await AnswerLivenessAsync(console);
+
+            if (i % 15 == 14)
+            {
+                var prevDeadline = env.Coordinator.LeaseDeadlineMonoSeconds;
+                var lease = env.Api.MintLease(offerRes.Code!.SessionId, console.ConsoleKeyFpHex, seq: leaseSeq++, env.Clock.UtcNowUnixSeconds);
+                await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(lease));
+                await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline, $"lease renewal at step {i}");
+            }
+
+            // Inner cobrowse resync frame (type 8, zero-length payload).
+            await console.SendCobrowseAsync(new byte[] { 8, 0 });
+            var expectedHandled = handledCount + 1;
+            await env.WaitForAsync(
+                () => env.Coordinator.RepCobrowseFramesHandledForTest >= expectedHandled || env.Coordinator.State == AssistProtocolState.Ended,
+                $"detached rep resync frame {i}");
+            handledCount = env.Coordinator.RepCobrowseFramesHandledForTest;
+        }
+
+        await env.WaitForEndedAsync("idle_timeout");
+        Assert.Equal("idle_timeout", env.UiSink.LastEndedReason);
+        Assert.Single(env.CobrowseToPage);
+    }
+
+    [Fact]
     public async Task An_oversized_rep_message_ends_the_co_browse_stream_but_not_the_session()
     {
         await using var env = await TestHarness.CreateAsync(enableLiveHub: true);

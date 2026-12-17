@@ -23,7 +23,7 @@ public static class AuditChainVerifier
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(checkpoints);
 
-        if (!PinnedKeyEntry.IsValidCanonicalP256Spki(devicePublicKeySpkiDer))
+        if (!AssistPublicKey.IsValidCanonicalP256Spki(devicePublicKeySpkiDer))
         {
             return AuditVerificationResult.Fail(
                 AuditVerificationFailure.DeviceKeyMismatch,
@@ -629,7 +629,7 @@ public static class AuditChainVerifier
                 sessionId is null ||
                 (!string.IsNullOrEmpty(sessionId) && !StrictJsonReader.IsCanonicalUuid(sessionId)) ||
                 !StrictJsonReader.IsLowercaseHex(deviceKeyFp, 64) ||
-                !PinnedKeyEntry.TryDecodeSpkiBase64(spkiB64, out var spkiDer) ||
+                !AssistPublicKey.TryDecodeSpkiBase64(spkiB64, out var spkiDer) ||
                 closed is null ||
                 entryCount is null ||
                 chainHead is null ||
@@ -722,7 +722,7 @@ public static class AuditChainVerifier
         bool requireFinalCheckpoint = true,
         bool requireTerminalEvent = true)
     {
-        if (!PinnedKeyEntry.IsValidCanonicalP256Spki(expectedDeviceSpkiDer))
+        if (!AssistPublicKey.IsValidCanonicalP256Spki(expectedDeviceSpkiDer))
         {
             return AuditVerificationResult.Fail(
                 AuditVerificationFailure.DeviceKeyMismatch,

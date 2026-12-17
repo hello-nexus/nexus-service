@@ -51,7 +51,7 @@ public sealed class NullSupportHostUiSink : ISupportHostUiSink
 
 /// <summary>
 /// Identity approval prompt payload (Spec Section 7.4).
-/// BrandName MUST be directory-owned (from K_dir), never taken from untrusted inputs.
+/// BrandName comes from nexus-api, never from the app or the rep.
 /// </summary>
 public sealed record IdentityPromptRequest(
     string ApprovalId,
@@ -63,7 +63,7 @@ public sealed record IdentityPromptRequest(
 
 /// <summary>
 /// Session extension approval prompt payload (Spec Sections 5.2, 7.3, 7.4).
-/// BrandName MUST be directory-owned (from K_dir), never taken from untrusted inputs.
+/// BrandName comes from nexus-api, never from the app or the rep.
 /// </summary>
 public sealed record ExtensionPromptRequest(
     string ApprovalId,
@@ -127,19 +127,14 @@ public sealed class NullSessionEnvironmentMonitor : ISessionEnvironmentMonitor
 /// </summary>
 public interface IAppEligibilityChecker
 {
-    bool IsAppEligible(string appId, out string? failureReason);
-
-    /// <summary>
-    /// Performs local app eligibility checks (Marketplace provenance, signature, manifest, user approval)
-    /// without requiring a remote brand directory fetch first.
-    /// </summary>
-    bool IsLocallyEligible(string appId, out string? failureReason) => IsAppEligible(appId, out failureReason);
+    /// <param name="userId">The OS user (SID or uid) whose approval counts.</param>
+    bool IsAppEligible(string appId, string userId, out string? failureReason);
 }
 
 public sealed class FailClosedAppEligibilityChecker : IAppEligibilityChecker
 {
     public static readonly FailClosedAppEligibilityChecker Instance = new();
-    public bool IsAppEligible(string appId, out string? failureReason)
+    public bool IsAppEligible(string appId, string userId, out string? failureReason)
     {
         failureReason = "App eligibility verification is not configured (fail closed).";
         return false;
@@ -158,6 +153,9 @@ public sealed record StartOfferResult(
     string? LocalSessionId,
     string? FailureReason)
 {
+    /// <summary>nexus-api did not answer or is not set up for Remote Assist.</summary>
+    public const string ServiceUnavailable = "assist_unavailable";
+
     public static StartOfferResult Ok(SupportCodeDisplayData code, string localSessionId) =>
         new(true, code, localSessionId, null);
 
@@ -169,13 +167,17 @@ public sealed record ExtendSessionResult(
     bool Succeeded,
     long NewMaxSessionExpUnixSeconds,
     long RemainingSessionSeconds,
-    string? FailureReason)
+    string? FailureReason,
+    bool Declined = false)
 {
     public static ExtendSessionResult Ok(long newMaxSessionExpUnixSeconds, long remainingSessionSeconds) =>
         new(true, newMaxSessionExpUnixSeconds, remainingSessionSeconds, null);
 
     public static ExtendSessionResult Fail(string reason) =>
         new(false, 0, 0, reason);
+
+    public static ExtendSessionResult CustomerDeclined() =>
+        new(false, 0, 0, "Customer declined session extension.", Declined: true);
 }
 
 public sealed record RequestExtensionResult(

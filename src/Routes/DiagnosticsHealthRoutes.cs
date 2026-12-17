@@ -140,9 +140,11 @@ public static class DiagnosticsHealthRoutes
             BuildSystemResponse(pnp, events, IsRefresh(refresh)));
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
-        app.MapGet("/diagnostics/support-bundle/download", async (CancellationToken requestAborted, IServiceProvider sp) =>
+        app.MapGet("/diagnostics/support-bundle/download", async (HttpContext ctx, CancellationToken requestAborted, IServiceProvider sp) =>
         {
-            var zipBytes = await BuildSupportBundleAsync(sp, requestAborted);
+            // A download is a page navigation and carries no rep mark, so an open session counts as well.
+            var supportSession = RemoteAssistRequest.IsRepMarked(ctx) || RemoteAssistRequest.IsSupportSessionActive(ctx);
+            var zipBytes = await BuildSupportBundleAsync(sp, requestAborted, supportSession);
             var fileName = $"nexus-support-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
         }).LocalhostOnly();
@@ -238,7 +240,7 @@ public static class DiagnosticsHealthRoutes
     }
 
     /// <summary>The redacted support bundle, shared by its download and by open-logs on Windows.</summary>
-    internal static async Task<byte[]> BuildSupportBundleAsync(IServiceProvider sp, CancellationToken requestAborted)
+    internal static async Task<byte[]> BuildSupportBundleAsync(IServiceProvider sp, CancellationToken requestAborted, bool supportSession = false)
     {
         var healthModel = sp.GetRequiredService<DiagnosticsHealthModel>();
         var events = sp.GetRequiredService<EventLogMonitor>();
@@ -354,6 +356,7 @@ public static class DiagnosticsHealthRoutes
             AccountNames = identity.AccountNames,
             OtherHostNames = identity.HostNames,
             MachineName = Environment.MachineName,
+            IsSupportSession = supportSession,
         }, requestAborted);
     }
 

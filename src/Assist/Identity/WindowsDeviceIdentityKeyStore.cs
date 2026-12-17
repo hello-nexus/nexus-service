@@ -1045,7 +1045,7 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         {
             _ecdsa = ecdsa;
             _spkiDer = ecdsa.ExportSubjectPublicKeyInfo();
-            if (!PinnedKeyEntry.IsValidCanonicalP256Spki(_spkiDer))
+            if (!AssistPublicKey.IsValidCanonicalP256Spki(_spkiDer))
                 throw new CryptographicException("Windows device key SPKI is not canonical 91-byte P-256.");
 
             _fingerprint = SHA256.HashData(_spkiDer);

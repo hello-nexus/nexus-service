@@ -781,6 +781,7 @@ app.Use(async (ctx, next) =>
 app.UseCors();
 
 app.UseNexusPathAuth();
+app.Use((HttpContext ctx, RequestDelegate next) => Nexus.Service.Auth.RemoteAssistRequest.RunGuardedAsync(ctx, next));
 Nexus.Service.Lifecycle.BootTimer.Mark("after middleware wire");
 
 // ── Map all routes ──

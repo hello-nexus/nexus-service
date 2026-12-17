@@ -14,7 +14,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Crypto;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
@@ -504,18 +503,7 @@ public sealed class AssistSessionEndToEndTests
             await env.WaitForEndedAsync();
         }
 
-        // 2. Global kill switch in updated K_dir directory terminates active session
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var (_, console) = await env.StartActiveSessionAsync();
-            _ = await console.ReadNextSealedJsonAsync();
-
-            env.ApplyKillSwitchDirectory();
-            await env.Coordinator.EvaluateDirectoryPolicyAsync();
-            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-        }
-
-        // 3. OS lock trigger immediately terminates active session
+        // 2. OS lock trigger immediately terminates active session
         await using (var env = await TestHarness.CreateAsync())
         {
             var (_, console) = await env.StartActiveSessionAsync();
@@ -541,12 +529,15 @@ public sealed class AssistSessionEndToEndTests
         // 5. Disallowed relay URL rejected fail-closed before connecting
         await using (var env = await TestHarness.CreateAsync())
         {
-            env.Api.OverrideRelayUrl = "wss://evil.example.com:443/ws/support";
+            env.Api.OverrideRelayUrl = "wss://203.0.113.9:443/ws/support";
             var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
             Assert.False(offerRes.Succeeded);
             Assert.Equal(AssistProtocolState.Off, env.Coordinator.State);
         }
     }
+
+    /// <summary>The OS user of NexusAppFactory's default desktop caller.</summary>
+    internal static readonly string TestUserId = OperatingSystem.IsWindows() ? "S-1-5-18" : "0";
 
     internal static string ExtractPrsFromDisplayCode(string displayCode)
     {
@@ -620,12 +611,10 @@ public sealed class AssistSessionEndToEndTests
     internal sealed class TestHarness : IAsyncDisposable
     {
         private readonly string _tempRoot;
-        private readonly ECDsa _dirKey;
         private readonly ECDsa _apiKey;
         private readonly ECDsa _devEcdsa;
 
         public FakeAssistClock Clock { get; }
-        public BrandDirectoryService DirectoryService { get; }
         public TestDeviceKey DeviceKey { get; }
         public ILocalAuditChainStore AuditStore { get; }
         public FakeAssistApiClient Api { get; }
@@ -676,11 +665,9 @@ public sealed class AssistSessionEndToEndTests
 
         private TestHarness(
             string tempRoot,
-            ECDsa dirKey,
             ECDsa apiKey,
             ECDsa devEcdsa,
             FakeAssistClock clock,
-            BrandDirectoryService directoryService,
             TestDeviceKey deviceKey,
             ILocalAuditChainStore auditStore,
             FakeAssistApiClient api,
@@ -694,11 +681,9 @@ public sealed class AssistSessionEndToEndTests
             SignalBus signals)
         {
             _tempRoot = tempRoot;
-            _dirKey = dirKey;
             _apiKey = apiKey;
             _devEcdsa = devEcdsa;
             Clock = clock;
-            DirectoryService = directoryService;
             DeviceKey = deviceKey;
             AuditStore = auditStore;
             Api = api;
@@ -725,18 +710,11 @@ public sealed class AssistSessionEndToEndTests
             var tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-e2e-" + Guid.NewGuid().ToString("N"));
             System.IO.Directory.CreateDirectory(tempRoot);
 
-            var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var devEcdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var devKey = new TestDeviceKey(devEcdsa);
             var keyProvider = new StaticDeviceKeyProvider(devKey);
             var clock = clockOverride ?? new FakeAssistClock(monoStartSec: 1000, utcStartSec: BaseUnixNow);
-
-            var rootKeys = new PinnedKeySet([
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), BaseUnixNow - 3600, BaseUnixNow + 86400, [AssistKeyPurposes.BrandDirectory]),
-            ]);
-            var dirService = new BrandDirectoryService(rootKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-            ApplyDirectory(dirService, dirKey, apiKey, version: 1, globalKillSwitch: false, BaseUnixNow, brandMaxDurationMin: brandMaxDurationMin);
 
             var authMgr = new SupportSessionManager();
             TestHarness? harnessRef = null;
@@ -746,8 +724,8 @@ public sealed class AssistSessionEndToEndTests
 
             var smbios = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70-Test"));
             var auditStore = auditStoreFactory?.Invoke(keyProvider, tempRoot) ?? new LocalAuditChainStore(keyProvider, protectedDataRoot: tempRoot);
-            var api = new FakeAssistApiClient(apiKey, "api-1", devKey, clock, signals);
-            var relay = new InMemorySupportRelay(dirService, clock, signals);
+            var api = new FakeAssistApiClient(apiKey, "api-1", devKey, clock, signals, brandMaxDurationMin);
+            var relay = new InMemorySupportRelay(signals);
             var liveHub = enableLiveHub ? new MultiplexHub() : null;
             if (liveHub is not null)
                 liveHub.OnTopicFirstSubscriber += _ => signals.Notify();
@@ -764,7 +742,6 @@ public sealed class AssistSessionEndToEndTests
                 : approval;
 
             var coordinator = new AssistSessionCoordinator(
-                dirService,
                 keyProvider,
                 smbios,
                 auditStore,
@@ -781,28 +758,17 @@ public sealed class AssistSessionEndToEndTests
             coordinator.ProgressChangedForTest += signals.Notify;
 
             harnessRef = new TestHarness(
-                tempRoot, dirKey, apiKey, devEcdsa, clock, dirService, devKey,
+                tempRoot, apiKey, devEcdsa, clock, devKey,
                 auditStore, api, relay, liveHub, uiSink, approval, envMonitor, authMgr, coordinator, signals);
             return harnessRef;
         }
 
-        public void ApplyKillSwitchDirectory() =>
-            ApplyDirectory(DirectoryService, _dirKey, _apiKey, version: 2, globalKillSwitch: true, Clock.UtcNowUnixSeconds);
-
-        public void ApplyDirectoryUpdate(
-            ulong version,
-            bool globalKillSwitch = false,
-            string brandStatus = "active",
-            string[]? revokedApiKids = null,
-            long? expiresAtOffset = null) =>
-            ApplyDirectory(DirectoryService, _dirKey, _apiKey, version, globalKillSwitch, Clock.UtcNowUnixSeconds, brandStatus, revokedApiKids, expiresAtOffset);
-
         public TestAssistConsole CreateConsole(string sessionId, string locator4) =>
             new(sessionId, locator4, Api, Relay, DeviceKey, Clock);
 
-        public async Task<(StartOfferResult Offer, TestAssistConsole Console)> StartActiveSessionAsync()
+        public async Task<(StartOfferResult Offer, TestAssistConsole Console)> StartActiveSessionAsync(string? ownerUserId = null, int? ownerSessionId = null)
         {
-            var offerRes = await Coordinator.StartOfferAsync("com.ibuypower.control");
+            var offerRes = await Coordinator.StartOfferAsync("com.ibuypower.control", ownerUserId: ownerUserId, ownerSessionId: ownerSessionId);
             Assert.True(offerRes.Succeeded, offerRes.FailureReason);
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
@@ -815,76 +781,10 @@ public sealed class AssistSessionEndToEndTests
             return (offerRes, console);
         }
 
-        private static void ApplyDirectory(
-            BrandDirectoryService svc,
-            ECDsa dirKey,
-            ECDsa apiKey,
-            ulong version,
-            bool globalKillSwitch,
-            long now,
-            string brandStatus = "active",
-            string[]? revokedApiKids = null,
-            long? expiresAtOffset = null,
-            int brandMaxDurationMin = 120)
-        {
-            var revokedJson = revokedApiKids is { Length: > 0 }
-                ? "[" + string.Join(",", revokedApiKids.Select(k => $"\"{k}\"")) + "]"
-                : "[]";
-            var exp = now + (expiresAtOffset ?? 86400);
-            var json = $$"""
-            {
-              "version": {{version}},
-              "issued_at": {{now - 60}},
-              "expires_at": {{exp}},
-              "global_kill_switch": {{(globalKillSwitch ? "true" : "false")}},
-              "relay_allowlist": ["{{ValidRelayUrl}}"],
-              "api_keys": [
-                {
-                  "kid": "api-1",
-                  "spki_der": "{{AssistControlMessages.Base64UrlEncode(apiKey.ExportSubjectPublicKeyInfo())}}",
-                  "not_before": {{now - 60}},
-                  "not_after": {{now + 86400}},
-                  "purposes": ["rep_cred", "lease", "host_ticket", "revoke"]
-                }
-              ],
-              "revoked_api_kids": {{revokedJson}},
-              "console_bundles": {
-                "min_security_version": 1,
-                "allowed_bundles": [
-                  {
-                    "web_commit": "{{ValidWebCommit}}",
-                    "security_version": 1,
-                    "bundle_integrity_digest": "sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-                  }
-                ],
-                "revoked_web_commits": []
-              },
-              "brands": [
-                {
-                  "brand_id": "ibuypower",
-                  "brand_name": "iBUYPOWER",
-                  "status": "{{brandStatus}}",
-                  "entry_point_app_ids": ["com.ibuypower.control"],
-                  "pc_proof": { "min_level": 1, "smbios_manufacturers": ["iBUYPOWER"], "attestation_pubkeys": [] },
-                  "session_policy": { "default_duration_min": 60, "max_duration_min": {{brandMaxDurationMin}}, "allowed_change_groups": ["lighting"] }
-                }
-              ]
-            }
-            """;
-            var env = SignedEnvelope.Create(
-                AssistDomainSeparators.BrandDirectory,
-                "dir-1",
-                Encoding.UTF8.GetBytes(json),
-                sigInput => dirKey.SignData(sigInput.Span, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-            var res = svc.ApplySignedDirectory(env, now);
-            Assert.True(res.IsValid, res.Error);
-        }
-
         public async ValueTask DisposeAsync()
         {
             await Coordinator.DisposeAsync();
             AuthSessionManager.Dispose();
-            _dirKey.Dispose();
             _apiKey.Dispose();
             _devEcdsa.Dispose();
             try
@@ -1301,6 +1201,10 @@ public sealed class AssistSessionEndToEndTests
         private readonly FakeAssistClock _clock;
         private readonly SignalBus? _signals;
 
+        /// <summary>The answer of GET /assist/apps/:appId; null is a 404.</summary>
+        public AssistBrand? Brand { get; set; }
+        public bool FailBrand { get; set; }
+        public int BrandRequests { get; private set; }
         public string? LastRidRest { get; private set; }
         public string? LastRidLive { get; private set; }
         public byte[]? LastRepCredEnv { get; private set; }
@@ -1319,14 +1223,24 @@ public sealed class AssistSessionEndToEndTests
         public bool CancelOfferCalled { get; private set; }
         public bool BurnOfferCalled { get; private set; }
         public bool DeviceEndCalled { get; private set; }
+        public string? LastDeviceEndReason { get; private set; }
 
-        public FakeAssistApiClient(ECDsa apiKey, string apiKid, TestDeviceKey deviceKey, FakeAssistClock clock, SignalBus? signals = null)
+        public FakeAssistApiClient(ECDsa apiKey, string apiKid, TestDeviceKey deviceKey, FakeAssistClock clock, SignalBus? signals = null, int brandMaxDurationMin = 120)
         {
             _apiKey = apiKey;
             _apiKid = apiKid;
             _deviceKey = deviceKey;
             _clock = clock;
             _signals = signals;
+            Brand = new AssistBrand("ibuypower", "iBUYPOWER", ["iBUYPOWER"], 60, brandMaxDurationMin, new AssistPublicKey(apiKid, apiKey.ExportSubjectPublicKeyInfo()));
+        }
+
+        public Task<AssistBrand?> GetBrandAsync(string appId, CancellationToken ct)
+        {
+            BrandRequests++;
+            if (FailBrand)
+                throw new AssistApiException(503, "Simulated nexus-api outage.");
+            return Task.FromResult(appId == "com.ibuypower.control" ? Brand : null);
         }
 
         public Task<AssistChallengeResponse> RequestOfferChallengeAsync(string brandId, string deviceKeyFp, CancellationToken ct) =>
@@ -1443,6 +1357,7 @@ public sealed class AssistSessionEndToEndTests
             var msg = DeviceSignatureContracts.BuildDeviceEndMessage(sessionId, _deviceKey.Fingerprint.Span, endReason, endChallenge);
             Assert.True(_deviceKey.VerifyData(msg, deviceEndSig));
             DeviceEndCalled = true;
+            LastDeviceEndReason = endReason;
             return Task.CompletedTask;
         }
 
@@ -1527,8 +1442,6 @@ public sealed class AssistSessionEndToEndTests
     internal sealed class InMemorySupportRelay : ISupportRelayTransport
     {
         private readonly Lock _lock = new();
-        private readonly IBrandDirectoryService _dir;
-        private readonly FakeAssistClock _clock;
         private readonly SignalBus _signals;
         private readonly Dictionary<string, (InMemoryRelayPeerConnection? Host, InMemoryRelayPeerConnection? Client)> _rooms = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _sessionToRestRid = new(StringComparer.Ordinal);
@@ -1544,10 +1457,8 @@ public sealed class AssistSessionEndToEndTests
         public int HostConnectAttempts => Volatile.Read(ref _hostConnectAttempts);
         public Func<Task>? OnHostRestSendAsync { get; set; }
 
-        public InMemorySupportRelay(IBrandDirectoryService dir, FakeAssistClock clock, SignalBus? signals = null)
+        public InMemorySupportRelay(SignalBus? signals = null)
         {
-            _dir = dir;
-            _clock = clock;
             _signals = signals ?? new SignalBus();
         }
 
@@ -1560,9 +1471,8 @@ public sealed class AssistSessionEndToEndTests
                 throw new InvalidOperationException("Simulated transient relay restart failure.");
             Interlocked.CompareExchange(ref _failNextHostConnects, 0, -1);
 
-            var trustedNow = auth.TrustedNowUnixSeconds ?? _clock.UtcNowUnixSeconds;
-            if (!_dir.IsAllowedRelayUrl(relayUrl, trustedNow))
-                throw new InvalidOperationException("Relay URL not allowlisted.");
+            if (!RelayEndpoint.TryParseStrictWss(relayUrl, out _))
+                throw new InvalidOperationException("Relay URL not allowed.");
 
             var hostConn = new InMemoryRelayPeerConnection(
                 auth.Rid,
@@ -1863,7 +1773,7 @@ public sealed class AssistSessionEndToEndTests
 
     internal sealed class AlwaysEligibleChecker : IAppEligibilityChecker
     {
-        public bool IsAppEligible(string appId, out string? failureReason)
+        public bool IsAppEligible(string appId, string userId, out string? failureReason)
         {
             failureReason = null;
             return true;
@@ -1908,11 +1818,22 @@ public sealed class AssistSessionEndToEndTests
         public bool IsExportable => false;
 
         public volatile bool FailSigning;
+        public int FailNextSignings;
 
-        public byte[] SignData(ReadOnlySpan<byte> data) =>
-            FailSigning
-                ? throw new CryptographicException("test signing failure")
-                : _ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        public byte[] SignData(ReadOnlySpan<byte> data)
+        {
+            if (FailSigning)
+                throw new CryptographicException("test signing failure");
+            while (true)
+            {
+                var remaining = Volatile.Read(ref FailNextSignings);
+                if (remaining <= 0)
+                    break;
+                if (Interlocked.CompareExchange(ref FailNextSignings, remaining - 1, remaining) == remaining)
+                    throw new CryptographicException("transient test signing failure");
+            }
+            return _ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
 
         public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature) =>
             _ecdsa.VerifyData(data, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);

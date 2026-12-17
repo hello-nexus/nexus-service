@@ -22,6 +22,7 @@ public static class DeviceSignatureContracts
         "customer_end",
         "identity_declined",
         "identity_timeout",
+        "idle_timeout",
         "offer_burned",
         "local_error",
     };

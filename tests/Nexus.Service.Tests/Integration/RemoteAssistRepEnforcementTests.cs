@@ -120,6 +120,25 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     [InlineData("POST", "/cloud/sync/now")]
     [InlineData("POST", "/keeb/macro/0")]
     [InlineData("PUT", "/keeb/macro/0")]
+    [InlineData("POST", "/keeb/layer/0/key")]
+    [InlineData("POST", "/profiles/import")]
+    [InlineData("POST", "/profiles/import/inspect")]
+    [InlineData("POST", "/api/obs/config")]
+    [InlineData("POST", "/api/obs/connect")]
+    [InlineData("POST", "/home-assistant/config")]
+    [InlineData("POST", "/api/calendar/probe")]
+    [InlineData("POST", "/api/calendar/calendars")]
+    [InlineData("PATCH", "/api/calendar/calendars/one")]
+    [InlineData("POST", "/smart-lights/pair")]
+    [InlineData("POST", "/devices/openrgb/manual-devices/e131")]
+    [InlineData("POST", "/devices/openrgb/manual-devices/import")]
+    [InlineData("POST", "/streamdeck/elgato/profiles/one/import")]
+    [InlineData("POST", "/panel/devices/one/factory-reset")]
+    [InlineData("POST", "/panel/devices/one/reset-hardware")]
+    [InlineData("POST", "/lighting/effect-market")]
+    [InlineData("PUT", "/lighting/effect-market/11111111-1111-1111-1111-111111111111")]
+    [InlineData("DELETE", "/lighting/effect-market/11111111-1111-1111-1111-111111111111")]
+    [InlineData("POST", "/devices/lighting-devices/one/mappings/publish")]
     public async Task Rep_marked_write_to_a_denylisted_route_is_refused_during_a_session(string method, string path)
     {
         _session.Activate(SessionId);
@@ -330,6 +349,122 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
         Assert.NotEqual(HttpStatusCode.Forbidden, (await rep.PostAsync("/apps-api/proxy", Json(Proxy("GET")))).StatusCode);
     }
 
+    [Theory]
+    [InlineData("/clipboard/history")]
+    [InlineData("/streamdeck/elgato/profiles")]
+    [InlineData("/webcam/status")]
+    [InlineData("/deck/site-icon?url=https://example.com")]
+    public async Task Rep_marked_read_that_reaches_outside_Nexus_is_refused(string path)
+    {
+        using var rep = Client(rep: true);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.GetAsync(path)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_new_site_icon_is_not_fetched_for_anyone_during_a_session()
+    {
+        var resolver = new CountingSiteIconResolver();
+        using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<Nexus.Service.Deck.ISiteIconResolver>();
+            services.AddSingleton<Nexus.Service.Deck.ISiteIconResolver>(resolver);
+        }));
+        using var customer = factory.CreateClient();
+        customer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", factory.Services.GetRequiredService<TokenService>().Token);
+        var session = factory.Services.GetRequiredService<SupportSessionManager>();
+
+        session.Activate(SessionId);
+        Assert.Equal(HttpStatusCode.NotFound, (await customer.GetAsync("/deck/site-icon?url=https://example.com")).StatusCode);
+        Assert.Equal(0, resolver.Calls);
+
+        session.EndSession(SessionId);
+        Assert.Equal(HttpStatusCode.OK, (await customer.GetAsync("/deck/site-icon?url=https://example.com")).StatusCode);
+        Assert.Equal(1, resolver.Calls);
+    }
+
+    private sealed class CountingSiteIconResolver : Nexus.Service.Deck.ISiteIconResolver
+    {
+        public int Calls;
+
+        public Task<(byte[] Bytes, string ContentType)> ResolveAsync(string url, CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult((new byte[] { 1 }, "image/png"));
+        }
+    }
+
+    [Fact]
+    public async Task Rep_marked_fresh_deck_preset_with_OS_actions_is_refused_and_nothing_is_stored()
+    {
+        const string body = "{\"name\":\"Starter\",\"cols\":5,\"rows\":3,\"fresh\":true}";
+        var store = _factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/deck/presets", Json(body))).StatusCode);
+        Assert.DoesNotContain(store.Load().StreamDeck.Presets, p => p.Name == "Starter");
+
+        using var customer = Client(rep: false);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/deck/presets", Json(body))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Rep_marked_deck_preset_with_a_dial_press_that_opens_task_manager_is_refused()
+    {
+        const string deck = """{"pages":[{"slots":[],"dials":[{"action":{"type":"monitoring","press":"taskManager"}}]}]}""";
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/deck/presets", Json("{\"name\":\"Dial\",\"deck\":" + deck + "}"))).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("autoKillConflictsAtStartup")]
+    [InlineData("endConflictsOnLaunch")]
+    public async Task Rep_marked_change_of_a_setting_that_ends_other_programs_is_refused(string setting)
+    {
+        using var customer = Client(rep: false);
+        using var rep = Client(rep: true);
+        foreach (var stored in new[] { "true", "false" })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json($"{{\"ui\":{{\"{setting}\":{stored}}}}}"))).StatusCode);
+
+            var other = stored == "true" ? "false" : "true";
+            Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json($"{{\"ui\":{{\"{setting}\":{other}}}}}"))).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json($"{{\"ui\":{{\"{setting}\":{stored}}}}}"))).StatusCode);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Support_bundle_uses_the_session_redaction_for_a_rep_or_an_open_session(bool repMarked, bool sessionOpen)
+    {
+        var dir = Nexus.Service.Platform.ServiceLog.LogsDirectory;
+        Directory.CreateDirectory(dir);
+        var log = Path.Combine(dir, $"nexus-bundletest-{Guid.NewGuid():N}.log");
+        await File.WriteAllTextAsync(log, $"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} INF [cooling] before «r1:app|PrivateGameName» after\n");
+        try
+        {
+            if (sessionOpen)
+                _session.Activate(SessionId);
+            using var client = Client(repMarked);
+
+            using var res = await client.GetAsync("/diagnostics/support-bundle/download");
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(await res.Content.ReadAsByteArrayAsync()));
+            using var reader = new StreamReader(Assert.Single(zip.Entries, e => e.Name == Path.GetFileName(log)).Open());
+            var text = await reader.ReadToEndAsync();
+
+            Assert.Contains("[cooling] before", text);
+            Assert.Equal(!(repMarked || sessionOpen), text.Contains("PrivateGameName"));
+        }
+        finally
+        {
+            File.Delete(log);
+        }
+    }
+
     private const string DeckWidgetLayout =
         """{"pages":[{"id":"p1","widgets":[{"id":"w1","type":"deck","size":"2x2","config":{"deck":{"pages":[{"slots":[{"action":{"type":"launchApp","appId":"notepad"}}]}]}}}]}]}""";
 
@@ -347,6 +482,29 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
 
         var unchanged = await rep.PostAsync("/preferences", Json(body));
         Assert.Equal(HttpStatusCode.OK, unchanged.StatusCode);
+    }
+
+    [Fact]
+    public async Task Rep_marked_preferences_save_that_adds_a_web_view_address_or_media_permission_is_refused_and_other_changes_save()
+    {
+        _session.Activate(SessionId);
+        static string Body(string url, int zoom, bool media = false) =>
+            "{\"panel\":{\"dashboardLayout\":{\"pages\":[{\"id\":\"p1\",\"widgets\":[{\"id\":\"w1\",\"type\":\"web-view\",\"size\":\"4x4\",\"config\":{\"url\":\""
+            + url + "\",\"zoom\":" + zoom + ",\"allowMedia\":" + (media ? "true" : "false") + "}}]}]}}}";
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 1)))).StatusCode);
+
+        using var customer = Client(rep: false);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json(Body("https://one.example/", 1)))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://two.example/", 1)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 2)))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 2, media: true)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json(Body("https://one.example/", 2, media: true)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 3, media: true)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 3)))).StatusCode);
     }
 
     [Fact]

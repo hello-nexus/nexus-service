@@ -578,6 +578,7 @@ public sealed partial class ProfileManager : IDisposable
 
     public void DeleteProfile(string profileId)
     {
+        using var ownProfiles = Nexus.Service.Auth.RepWriteScope.AllowCustomerData();
         bool switched;
         string activeAfter;
         lock (_lock)
@@ -746,6 +747,7 @@ public sealed partial class ProfileManager : IDisposable
 
     public void SwitchProfile(string profileId, string source = "unspecified")
     {
+        using var ownProfiles = Nexus.Service.Auth.RepWriteScope.AllowCustomerData();
         lock (_lock)
         {
             ThrowIfHeld();
@@ -2352,6 +2354,7 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Toggle a category's Shared/Per-profile state. Returns true when the state actually changed. Throws on unknown category.</summary>
     public bool SetCategoryShared(string category, bool shared)
     {
+        using var ownProfiles = Nexus.Service.Auth.RepWriteScope.AllowCustomerData();
         lock (_lock)
         {
             ThrowIfHeld();

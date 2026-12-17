@@ -61,12 +61,8 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/profiles/{id}/reset/{category}"] = "resets Nexus profile data",
         ["/profiles/{id}/reset"] = "resets Nexus profile data",
         ["/panel/devices/{id}/reset"] = "resets a panel device layout",
-        ["/panel/devices/{id}/reset-hardware"] = "resets a panel device",
-        ["/panel/devices/{id}/factory-reset"] = "factory resets a panel device",
         ["/conflicts/whitelist"] = "Nexus conflict list",
         ["/api/steam/config"] = "Nexus integration settings, secrets redacted",
-        ["/api/obs/config"] = "Nexus integration settings, secrets redacted",
-        ["/home-assistant/config"] = "Nexus integration settings, secrets redacted",
         ["/diagnostics/support-bundle/download"] = "diagnostics export, LocalhostOnly exempt",
         ["/diagnostics/report.pdf"] = "diagnostics export, LocalhostOnly exempt",
         ["/system/mic"] = "Nexus microphone-mute setting",
@@ -112,9 +108,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/devices/openrgb/zones/size"] = "OpenRGB zone size",
         ["/devices/openrgb/manual-devices"] = "OpenRGB manual device list",
         ["/devices/openrgb/manual-devices/qmk"] = "OpenRGB manual device",
-        ["/devices/openrgb/manual-devices/e131"] = "OpenRGB manual device",
         ["/devices/openrgb/manual-devices/remove"] = "OpenRGB manual device",
-        ["/devices/openrgb/manual-devices/import"] = "OpenRGB manual device",
         ["/monitoring/process-icon"] = "icon for a running process name",
         ["/monitoring/process-info"] = "read-only process list",
         ["/apps-api/uninstall"] = "uninstalls an SDK app inside Nexus",
@@ -131,32 +125,129 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     };
 
     // Exact OS-reaching calls a reachable route makes, each with the reason the call is safe for a rep. A new call on a listed route still fails.
+    private const string SpeakerEq = "numeric sound settings under the speaker driver's own registry key";
+
     private static readonly Dictionary<string, Dictionary<string, string>> ReviewedCalls = new(StringComparer.OrdinalIgnoreCase)
     {
         ["/system/specs"] = Calls("reads hardware facts with fixed commands", "ShellExecutor.Run"),
         ["/system/accent"] = Calls("reads the OS accent color with a fixed command", "ShellExecutor.Run", "Process.Start", "Process.Kill", "ProcessStartInfo..ctor"),
         ["/system/volume"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
         ["/system/volume/mute"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
-        ["/system/volume/target"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
-        ["/system/volume/target/mute"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
+        ["/system/volume/target"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run", "HelperConnection.SendAsync"),
+        ["/system/volume/target/mute"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run", "HelperConnection.SendAsync"),
+        ["/system/audio/mixer/volume"] = Calls("app volume through the Nexus mixer", "HelperConnection.SendAsync"),
+        ["/system/audio/mixer/mute"] = Calls("app volume through the Nexus mixer", "HelperConnection.SendAsync"),
         ["/system/audio/devices"] = Calls("lists audio devices", "ShellExecutor.Run"),
         ["/system/audio/order"] = Calls("Nexus audio device order", "ShellExecutor.Run"),
         ["/system/audio/default-output"] = Calls("audio device selection through the Nexus mixer", "ShellExecutor.RunExit"),
         ["/system/audio/default-input"] = Calls("audio device selection through the Nexus mixer", "ShellExecutor.RunExit"),
         ["/system/audio/mixer/presets"] = Calls("Nexus mixer presets", "ShellExecutor.Run"),
-        ["/system/audio/mixer/presets/apply"] = Calls("applies a Nexus mixer preset", "ShellExecutor.Run", "ShellExecutor.RunExit"),
-        ["/lighting/render-gpu"] = Calls("lists GPUs with a fixed command", "ShellExecutor.Run"),
+        ["/system/audio/mixer/presets/apply"] = Calls("applies a Nexus mixer preset", "ShellExecutor.Run", "ShellExecutor.RunExit", "HelperConnection.SendAsync"),
+        ["/lighting/render-gpu"] = Calls("lists GPUs with a fixed command and stores the GPU choice for Nexus's own programs", "ShellExecutor.Run", "RegistryKey.CreateSubKey", "RegistryKey.SetValue", "RegistryKey.DeleteValue"),
+        ["/lighting/screen/monitors"] = Calls("lists displays", "HelperConnection.SendCommandAsync"),
         ["/lighting/screen/reselect"] = Calls("stops Nexus's own capture child process", "Process.Kill"),
         ["/streamdeck/decks"] = Calls("lists USB decks with a fixed read-only command", "Process.Start", "ProcessStartInfo..ctor"),
         ["/deck/presets"] = Calls("fixed plist read for shortcuts; OS-touching actions are refused by DeckActionPolicy", "Process.Start", "ProcessStartInfo..ctor"),
-        ["/deck/templates"] = Calls("fixed plist read for shortcuts", "Process.Start", "ProcessStartInfo..ctor"),
-        ["/displays/{id}/rotation"] = Calls("rotates a display Nexus manages, fixed arguments", "Process.Start", "Process.Kill", "ProcessStartInfo..ctor"),
+        ["/deck/templates"] = Calls("fixed plist read for shortcuts", "Process.Start", "ProcessStartInfo..ctor", "HelperConnection.SendCommandAsync"),
+        ["/displays/{id}/rotation"] = Calls("rotates a display Nexus manages, fixed arguments", "Process.Start", "Process.Kill", "ProcessStartInfo..ctor", "HelperConnection.SendCommandAsync"),
         ["/displays/identify"] = Calls("starts and stops Nexus's own identify overlay host", "Process.Start", "Process.Kill", "ProcessStartInfo..ctor"),
-        ["/shortcuts"] = Calls("fixed plist read for the shortcut list", "Process.Start", "ProcessStartInfo..ctor"),
-        ["/shortcuts/icon"] = Calls("converts a shortcut icon with fixed arguments", "Process.Start", "ProcessStartInfo..ctor"),
+        ["/shortcuts"] = Calls("fixed plist read for the shortcut list", "Process.Start", "ProcessStartInfo..ctor", "HelperConnection.SendCommandAsync"),
+        ["/shortcuts/icon"] = Calls("converts a shortcut icon with fixed arguments", "Process.Start", "ProcessStartInfo..ctor", "HelperConnection.SendCommandAsync"),
+        ["/monitoring/process-icon"] = Calls("reads the icon of a running program", "HelperConnection.SendCommandAsync"),
+        ["/displays/topology"] = Calls("lists displays", "HelperConnection.SendCommandAsync"),
+        ["/panel/devices"] = Calls("lists displays", "HelperConnection.SendCommandAsync"),
+        ["/clipboard/history"] = Calls("clears Nexus's own history; reading it is refused", "HelperConnection.SendCommandAsync"),
+        ["/clipboard/history/{id}/thumbnail"] = Calls("reading it is refused", "HelperConnection.SendCommandAsync"),
+        ["/clipboard/history/{id}"] = Calls("removes one entry of Nexus's own history; reading it is refused", "HelperConnection.SendCommandAsync"),
+        ["/clipboard/history/paused"] = Calls("pauses Nexus's own history", "HelperConnection.SendCommandAsync"),
+        ["/devices/logitech-speaker/eq"] = Calls(SpeakerEq, "RegistryKey.CreateSubKey", "RegistryKey.SetValue"),
+        ["/devices/logitech-speaker/surround"] = Calls(SpeakerEq, "RegistryKey.CreateSubKey", "RegistryKey.SetValue"),
+        ["/devices/logitech-speaker/channel"] = Calls(SpeakerEq, "RegistryKey.CreateSubKey", "RegistryKey.SetValue"),
+        ["/devices/logitech-speaker/presets/import"] = Calls(SpeakerEq, "RegistryKey.CreateSubKey", "RegistryKey.SetValue"),
         ["/diagnostics/support-bundle/download"] = Calls("diagnostics export with fixed commands", "ShellExecutor.Run", "Process.Start", "Process.Kill"),
         ["/tryx/media"] = Calls("adb against the Tryx panel with fixed arguments", "Process.Start", "ProcessStartInfo..ctor"),
         ["/tryx/media/delete"] = Calls("adb against the Tryx panel with fixed arguments", "Process.Start", "ProcessStartInfo..ctor"),
+    };
+
+    // Routes that open a network connection, each with the reason the caller cannot choose where it goes.
+    private static readonly Dictionary<string, string> ReviewedConnections = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["/api/calendar/refresh"] = "customer's own saved calendar feeds",
+        ["/api/fps/games/{gameKey}/art"] = "fixed game store and service hosts",
+        ["/api/klipy/thumb/{slug}"] = "fixed game store and service hosts",
+        ["/api/steam/achievements/{appId:int}"] = "fixed game store and service hosts",
+        ["/api/steam/app-details/{appId:int}"] = "fixed game store and service hosts",
+        ["/api/steam/current-players/{appId:int}"] = "fixed game store and service hosts",
+        ["/api/steam/friends"] = "fixed game store and service hosts",
+        ["/api/steam/global-achievements/{appId:int}"] = "fixed game store and service hosts",
+        ["/api/steam/news/{appId:int}"] = "fixed game store and service hosts",
+        ["/api/steam/owned-games"] = "fixed game store and service hosts",
+        ["/api/steam/profile"] = "fixed game store and service hosts",
+        ["/api/steam/recent-games"] = "fixed game store and service hosts",
+        ["/api/steam/user-stats/{appId:int}"] = "fixed game store and service hosts",
+        ["/api/stocks"] = "fixed game store and service hosts",
+        ["/api/twitch/emote/{emoteId}"] = "fixed game store and service hosts",
+        ["/api/weather"] = "fixed game store and service hosts",
+        ["/api/weather/geocode"] = "fixed game store and service hosts",
+        ["/devices/nzxt-kraken/lcd/klipy"] = "fixed game store and service hosts",
+        ["/media/klipy/stage"] = "fixed game store and service hosts",
+        ["/panel/devices/{deviceId}/background-media/klipy/stage"] = "fixed game store and service hosts",
+        ["/tryx/cloud/catalog"] = "fixed game store and service hosts",
+        ["/tryx/cloud/cover/{id:int}"] = "fixed game store and service hosts",
+        ["/tryx/cloud/install"] = "fixed game store and service hosts",
+        ["/assist/apps/{appId}/status"] = "fixed nexus-api host, and a rep may only read",
+        ["/apps-api/proxy"] = "hosts come from the installed app's manifest, private addresses are refused, and a rep may only read",
+        ["/apps-api/store/apps"] = "Nexus API and its download host",
+        ["/apps-api/store/apps/{appId}"] = "Nexus API and its download host",
+        ["/apps-api/store/install"] = "Nexus API and its download host",
+        ["/apps-api/store/library"] = "Nexus API and its download host",
+        ["/apps-api/store/media/{**path}"] = "Nexus API and its download host",
+        ["/devices/lighting-devices/{id}/mapping"] = "Nexus API and its download host",
+        ["/devices/lighting-devices/{id}/mappings/apply"] = "Nexus API and its download host",
+        ["/devices/lighting-devices/{id}/mappings/assign"] = "Nexus API and its download host",
+        ["/devices/lighting-devices/{id}/mappings/import"] = "Nexus API and its download host",
+        ["/lighting/effect-market"] = "Nexus API and its download host",
+        ["/lighting/effect-market/downloads"] = "Nexus API and its download host",
+        ["/lighting/effect-market/{id}"] = "Nexus API and its download host",
+        ["/system/preview"] = "Nexus API and its download host",
+        ["/system/report"] = "Nexus API and its download host",
+        ["/update/channel-target"] = "Nexus API and its download host",
+        ["/api/obs/status"] = "address the customer saved",
+        ["/home-assistant/dashboard"] = "address the customer saved",
+        ["/home-assistant/dashboards"] = "address the customer saved",
+        ["/devices/lighting-devices/controlled"] = "lights the customer already paired, or a local network scan",
+        ["/devices/lighting-devices/identify"] = "lights the customer already paired, or a local network scan",
+        ["/smart-lights/all"] = "lights the customer already paired, or a local network scan",
+        ["/smart-lights/discover"] = "lights the customer already paired, or a local network scan",
+        ["/smart-lights/scan"] = "lights the customer already paired, or a local network scan",
+        ["/devices/openrgb/manual-devices/qmk"] = "the bundled OpenRGB process on this PC",
+        ["/devices/openrgb/manual-devices/remove"] = "the bundled OpenRGB process on this PC",
+        ["/diagnostics/support-bundle/download"] = "reads this PC's own host name",
+        ["/panel/host-name"] = "reads this PC's own host name",
+        ["/ping"] = "reads this PC's own host name",
+        ["/ai/assistant/status"] = "the AI runtime on this PC",
+        ["/api/media"] = "the Linux desktop's own message bus",
+        ["/api/media/{source}/album-art"] = "cover address reported by the customer's running media player",
+        ["/api/media/{source}/album-art-hd"] = "fixed cover art service",
+        ["/cloud/account/devices"] = "Nexus API and its download host",
+        ["/cloud/benchmarks/leaderboard"] = "Nexus API and its download host",
+        ["/cloud/benchmarks/ranges"] = "Nexus API and its download host",
+        ["/cloud/benchmarks/versions"] = "Nexus API and its download host",
+        ["/cloud/fps/signature"] = "Nexus API and its download host",
+        ["/cloud/fps/table/{sigKey}"] = "Nexus API and its download host",
+        ["/cloud/games/scores"] = "Nexus API and its download host",
+        ["/cloud/profiles/library"] = "Nexus API and its download host",
+        ["/panel/phone/service-info"] = "reads this PC's own host name",
+    };
+
+    // Routes whose request names an address or a path, each with the reason it stays inside Nexus.
+    private static readonly Dictionary<string, string> ReviewedAddressInputs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["/apps-api/code/{sessionId}/{**path}"] = "file inside an installed app's folder",
+        ["/apps-api/installed/{id}/asset/{**path}"] = "file inside an installed app's folder",
+        ["/apps-api/store/local-media/{appId}/{**path}"] = "file inside an installed app's folder",
+        ["/apps-api/store/media/{**path}"] = "path on the Nexus store media host",
+        ["/apps-api/proxy"] = "hosts come from the installed app's manifest and private addresses are refused",
     };
 
     private static Dictionary<string, string> Calls(string reason, params string[] calls) => calls.ToDictionary(c => c, _ => reason, StringComparer.Ordinal);
@@ -206,6 +297,169 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
             offenders.Count == 0,
             "These routes reach OS APIs and are not denylisted. Denylist them, or list the exact call in ReviewedCalls with a reason:\n" + string.Join("\n", offenders));
     }
+
+    [Fact]
+    public void Routes_reachable_by_assist_connect_only_where_reviewed()
+    {
+        var cache = new Dictionary<MethodBase, List<MethodBase>>();
+        var offenders = new List<string>();
+        foreach (var ep in ReachableIncludingReads())
+        {
+            if (ep.Metadata.GetMetadata<MethodInfo>() is { } handler
+                && !ReviewedConnections.ContainsKey(Template(ep))
+                && FindConnection(handler, cache) is { } path)
+            {
+                offenders.Add($"{Label(ep)} connects through {path}");
+            }
+        }
+
+        Assert.True(
+            offenders.Count == 0,
+            "These routes open a network connection. Denylist them, or add them to ReviewedConnections with the reason the caller cannot choose the address:\n" + string.Join("\n", offenders));
+    }
+
+    [Fact]
+    public void Routes_reachable_by_assist_take_an_address_or_a_path_only_where_reviewed()
+    {
+        var services = _factory.Services.GetRequiredService<IServiceProviderIsService>();
+        var offenders = new List<string>();
+        foreach (var ep in ReachableIncludingReads())
+        {
+            if (ep.Metadata.GetMetadata<MethodInfo>() is not { } handler || ReviewedAddressInputs.ContainsKey(Template(ep)))
+                continue;
+
+            var found = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var parameter in handler.GetParameters())
+            {
+                if (parameter.ParameterType == typeof(string))
+                {
+                    if (NamesAnAddress(parameter.Name!))
+                        found.Add(parameter.Name!);
+                }
+                else if (!services.IsService(parameter.ParameterType))
+                {
+                    CollectAddressInputs(parameter.ParameterType, parameter.Name!, 0, found);
+                }
+            }
+            foreach (var body in JsonBodyTypes(handler))
+                CollectAddressInputs(body, body.Name, 0, found);
+            if (found.Count > 0)
+                offenders.Add($"{Label(ep)} takes {string.Join(", ", found)}");
+        }
+
+        Assert.True(
+            offenders.Count == 0,
+            "These routes take an address or a path from the caller. Denylist them, or add them to ReviewedAddressInputs with a reason:\n" + string.Join("\n", offenders));
+    }
+
+#if DEV_TOOLS
+    // Only a dev-tools build maps every reviewed route.
+    [Fact]
+    public void Reviewed_connections_and_address_inputs_still_name_reachable_routes()
+    {
+        var reachable = ReachableIncludingReads().Select(Template).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var stale = ReviewedConnections.Keys.Concat(ReviewedAddressInputs.Keys).Where(k => !reachable.Contains(k)).ToList();
+
+        Assert.True(stale.Count == 0, "Remove these entries:\n" + string.Join("\n", stale));
+    }
+#endif
+
+    /// <summary>Every endpoint a rep-marked request gets through to: reads pass the write denylist and are refused only by the read denylist.</summary>
+    private IEnumerable<RouteEndpoint> ReachableIncludingReads()
+        => _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints
+            .OfType<RouteEndpoint>()
+            .Where(ep => ep.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods is { } methods && methods.All(m => m is "GET" or "HEAD")
+                ? !RemoteAssistDenylist.IsReadDenied(ep.RoutePattern.RawText, null)
+                : !RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
+
+    private static string? FindConnection(MethodBase handler, Dictionary<MethodBase, List<MethodBase>> cache)
+    {
+        const int depth = 6;
+        var seen = new HashSet<MethodBase> { handler };
+        var queue = new Queue<(MethodBase Method, int Depth, string Path)>();
+        queue.Enqueue((handler, 0, ""));
+        while (queue.Count > 0)
+        {
+            var (method, at, path) = queue.Dequeue();
+            if (!cache.TryGetValue(method, out var callees))
+                cache[method] = callees = Callees(method).Distinct().ToList();
+            foreach (var callee in callees)
+            {
+                if (OpensConnection(callee))
+                    return $"{path}{callee.DeclaringType!.Name}.{callee.Name}";
+                if (at == depth || callee.DeclaringType?.Assembly != ServiceAssembly)
+                    continue;
+                foreach (var next in Implementations(callee).Prepend(callee))
+                {
+                    if (seen.Add(next))
+                        queue.Enqueue((next, at + 1, $"{path}{next.DeclaringType!.Name}.{next.Name} > "));
+                }
+            }
+        }
+        return null;
+    }
+
+    private static bool OpensConnection(MethodBase m) => m.DeclaringType?.FullName switch
+    {
+        "System.Net.Http.HttpClient" or "System.Net.Http.HttpMessageInvoker"
+            => !m.IsConstructor && !m.IsSpecialName && m.Name is not ("Dispose" or "CancelPendingRequests"),
+        "System.Net.WebSockets.ClientWebSocket" => m.Name == "ConnectAsync",
+        "System.Net.Sockets.Socket" or "System.Net.Sockets.TcpClient" or "System.Net.Sockets.UdpClient"
+            => m.Name.StartsWith("Connect", StringComparison.Ordinal) || m.Name.StartsWith("Send", StringComparison.Ordinal),
+        "System.Net.Dns" or "System.Net.NetworkInformation.Ping" => true,
+        _ => false,
+    };
+
+    /// <summary>Types a handler reads from the request body itself: any generic call that turns a <c>JsonTypeInfo&lt;T&gt;</c> into a T.</summary>
+    private static IEnumerable<Type> JsonBodyTypes(MethodInfo handler)
+        => Callees(handler).OfType<MethodInfo>()
+            .Where(m => m.IsGenericMethod && m.GetGenericArguments() is [var body]
+                && m.GetParameters().Any(p => p.ParameterType.Name.StartsWith("JsonTypeInfo", StringComparison.Ordinal))
+                && (m.ReturnType == body || m.ReturnType.IsGenericType && m.ReturnType.GetGenericArguments()[0] == body))
+            .Select(m => m.GetGenericArguments()[0])
+            .Distinct();
+
+    private static void CollectAddressInputs(Type type, string path, int depth, SortedSet<string> found)
+    {
+        if (type.IsArray)
+            type = type.GetElementType()!;
+        if (type.IsGenericType && type.Assembly != ServiceAssembly)
+        {
+            foreach (var argument in type.GetGenericArguments())
+                CollectAddressInputs(argument, path, depth + 1, found);
+            return;
+        }
+        // Deck actions and layouts are checked by DeckActionPolicy when they are saved.
+        if (type.Assembly != ServiceAssembly || type.IsEnum || type.IsInterface || depth > 5
+            || type == typeof(Nexus.Service.Deck.DeckAction) || type == typeof(Nexus.Service.Deck.DeckConfig)
+            || type == typeof(Nexus.Service.Models.Panel.PanelLayoutDto))
+        {
+            return;
+        }
+        foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.CanWrite))
+        {
+            var name = $"{path}.{property.Name}";
+            if (property.PropertyType == typeof(string) || typeof(IEnumerable<string>).IsAssignableFrom(property.PropertyType))
+            {
+                if (NamesAnAddress(property.Name))
+                    found.Add(name);
+            }
+            else
+            {
+                CollectAddressInputs(property.PropertyType, name, depth + 1, found);
+            }
+        }
+    }
+
+    private static readonly HashSet<string> AddressWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "path", "paths", "file", "files", "filename", "folder", "folders", "dir", "directory", "url", "urls", "uri", "href", "link",
+        "host", "hosts", "hostname", "address", "ip", "server", "endpoint", "port", "broker", "webhook", "origin", "exe", "executable",
+    };
+
+    private static bool NamesAnAddress(string name)
+        => System.Text.RegularExpressions.Regex.Matches(name, "[A-Z]?[a-z]+|[A-Z]+(?![a-z])").Any(word => AddressWords.Contains(word.Value));
 
     [Fact]
     public void Reviewed_names_are_not_already_denylisted()
@@ -272,6 +526,21 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/panel/phone/pair-broadcast")]
     [InlineData("/diagnostics/events/open-viewer")]
     [InlineData("/diagnostics/devices/open-manager")]
+    [InlineData("/api/obs/config")]
+    [InlineData("/api/obs/connect")]
+    [InlineData("/home-assistant/config")]
+    [InlineData("/api/calendar/probe")]
+    [InlineData("/api/calendar/calendars")]
+    [InlineData("/api/calendar/calendars/{id}")]
+    [InlineData("/smart-lights/pair")]
+    [InlineData("/devices/openrgb/manual-devices/e131")]
+    [InlineData("/devices/openrgb/manual-devices/import")]
+    [InlineData("/profiles/import")]
+    [InlineData("/profiles/import/inspect")]
+    [InlineData("/streamdeck/elgato/profiles/{id}/import")]
+    [InlineData("/panel/devices/{id}/factory-reset")]
+    [InlineData("/panel/devices/{id}/reset-hardware")]
+    [InlineData("/keeb/layer/{layer}/key")]
     public void Known_OS_and_auth_routes_are_denylisted(string template)
     {
         Assert.True(RemoteAssistDenylist.IsRouteDenied(template));
@@ -279,13 +548,12 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
 
     [Theory]
     [InlineData("/lighting/global-brightness")]
+    [InlineData("/lighting/custom-effects/{id}")]
+    [InlineData("/devices/lighting-devices/{id}/mappings/apply")]
     [InlineData("/apps-api/installed/{id}/asset/{**path}")]
     [InlineData("/apps-api/store/install")]
     [InlineData("/apps-api/installed")]
     [InlineData("/hotkeys/{id}")]
-    [InlineData("/api/obs/config")]
-    [InlineData("/api/obs/connect")]
-    [InlineData("/home-assistant/config")]
     [InlineData("/clipboard/history/{id}")]
     [InlineData("/cooling/fan/{id}/speed")]
     public void Nexus_internal_routes_stay_reachable(string template)
@@ -406,7 +674,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     private static IEnumerable<MethodBase> Callees(MethodBase method)
     {
         var bodies = new List<MethodBase> { method };
-        if (method.GetCustomAttribute<AsyncStateMachineAttribute>() is { } sm
+        if (method.GetCustomAttribute<StateMachineAttribute>() is { } sm
             && sm.StateMachineType.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) is { } moveNext)
         {
             bodies.Add(moveNext);
@@ -479,6 +747,28 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     public void Obfuscated_paths_to_denylisted_routes_are_denied_after_normalization(string path)
     {
         Assert.True(RemoteAssistDenylist.IsPathDenied(path));
+    }
+
+    [Theory]
+    [InlineData("/deck/site-icon")]
+    [InlineData("/clipboard/history")]
+    [InlineData("/clipboard/history/7/thumbnail")]
+    [InlineData("/streamdeck/elgato/profiles")]
+    [InlineData("/webcam/status")]
+    [InlineData("/panel/phone/pair-qr")]
+    [InlineData("/Deck//site-icon/")]
+    public void Reads_that_reach_outside_Nexus_are_refused(string path)
+    {
+        Assert.True(RemoteAssistDenylist.IsReadDenied(null, path));
+    }
+
+    [Theory]
+    [InlineData("/deck/presets")]
+    [InlineData("/home-assistant/config")]
+    [InlineData("/cloud/accounts")]
+    public void Ordinary_reads_stay_allowed(string path)
+    {
+        Assert.False(RemoteAssistDenylist.IsReadDenied(path, path));
     }
 
     [Theory]
