@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Assist.Audit;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Session;
@@ -31,7 +30,7 @@ public sealed record AssistAppEligibilityResponse(
     [property: JsonPropertyName("marketplaceVerified")] bool MarketplaceVerified,
     [property: JsonPropertyName("declaresSupportAssist")] bool DeclaresSupportAssist,
     [property: JsonPropertyName("approved")] bool Approved,
-    [property: JsonPropertyName("directoryListed"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool? DirectoryListed,
+    [property: JsonPropertyName("availability")] string Availability,
     [property: JsonPropertyName("pcEligible")] bool? PcEligible = null,
     [property: JsonPropertyName("brandId")] string? BrandId = null,
     [property: JsonPropertyName("brandName")] string? BrandName = null);
@@ -127,7 +126,7 @@ internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 /// Security invariants:
 /// - Every route is LocalhostOnly (refused on LAN, phone, panel and relay) and under the denylisted /assist prefix.
 /// - Every route requires an OS-verified interactive desktop caller (DesktopCallerAuthority) and rejects opaque origins.
-/// - Every route returns 404 when the service is unprovisioned (empty pinned K_dir keyset or no build credential).
+/// - Every route returns 404 when the service is unprovisioned (no build credential).
 /// </summary>
 public static class AssistRoutes
 {
@@ -138,13 +137,10 @@ public static class AssistRoutes
 
         app.MapPost("/assist/offers", async (
             HttpContext ctx,
-            IBrandDirectoryService directory,
-            IBrandDirectoryFetcher fetcher,
-            IAppEligibilityChecker eligibility,
             AssistSessionCoordinator coordinator,
             CancellationToken ct) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
 
             AssistStartOfferRequest? body;
@@ -194,23 +190,6 @@ public static class AssistRoutes
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
-            // Validate local app eligibility BEFORE any remote directory fetch so machines
-            // without a locally eligible app generate zero outbound directory traffic.
-            if (!eligibility.IsLocallyEligible(appId, out var localFailure))
-            {
-                return Results.Json(
-                    new AssistStartOfferResponse(Ok: false, Error: localFailure ?? "App is not locally eligible for Remote Assist."),
-                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
-                    statusCode: StatusCodes.Status403Forbidden);
-            }
-
-            // Spec Section 6.1: poll/refresh directory at offer creation when a fetcher is configured.
-            if (fetcher.IsConfigured)
-            {
-                _ = await fetcher.FetchAndApplyAsync(ct).ConfigureAwait(false);
-                await coordinator.EvaluateDirectoryPolicyAsync().ConfigureAwait(false);
-            }
-
             var caller = PathAuthMiddleware.GetDesktopCaller(ctx)!;
             var result = await coordinator.StartOfferAsync(appId, ct, caller.UserId, caller.SessionId, consentVersion).ConfigureAwait(false);
             if (!result.Succeeded || result.Code is null)
@@ -218,7 +197,9 @@ public static class AssistRoutes
                 return Results.Json(
                     new AssistStartOfferResponse(Ok: false, Error: result.FailureReason ?? "Unable to start support offer."),
                     AssistRouteJsonContext.Default.AssistStartOfferResponse,
-                    statusCode: StatusCodes.Status403Forbidden);
+                    statusCode: result.FailureReason == StartOfferResult.ServiceUnavailable
+                        ? StatusCodes.Status503ServiceUnavailable
+                        : StatusCodes.Status403Forbidden);
             }
 
             var snap = coordinator.GetHostStatusSnapshot();
@@ -238,11 +219,10 @@ public static class AssistRoutes
 
         app.MapPost("/assist/offers/cancel", async (
             HttpContext ctx,
-            IBrandDirectoryService directory,
             AssistSessionCoordinator coordinator,
             CancellationToken ct) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -253,11 +233,10 @@ public static class AssistRoutes
 
         app.MapGet("/assist/status", (
             HttpContext ctx,
-            IBrandDirectoryService directory,
             AssistSessionCoordinator coordinator,
             InAppApprovalService approvals) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -290,10 +269,9 @@ public static class AssistRoutes
 
         app.MapPost("/assist/session/end", async (
             HttpContext ctx,
-            IBrandDirectoryService directory,
             AssistSessionCoordinator coordinator) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -304,10 +282,9 @@ public static class AssistRoutes
 
         app.MapPost("/assist/session/extend", (
             HttpContext ctx,
-            IBrandDirectoryService directory,
             AssistSessionCoordinator coordinator) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -331,17 +308,13 @@ public static class AssistRoutes
 
         app.MapGet("/assist/receipts", (
             HttpContext ctx,
-            IBrandDirectoryService directory,
-            IAssistClock clock,
             ILocalAuditChainStore auditStore,
             AssistSessionCoordinator coordinator) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
-
-            _ = directory.TryGetActiveDirectory(clock.UtcNowUnixSeconds, out var activeDir, out _);
 
             var sessions = auditStore.ListSessions();
             var list = new List<AssistReceiptSummaryDto>(sessions.Count);
@@ -350,7 +323,7 @@ public static class AssistRoutes
                 var r = sessions[i];
                 var first = r.Entries.Count > 0 ? r.Entries[0] : null;
                 var last = r.Entries.Count > 0 ? r.Entries[^1] : null;
-                ExtractReceiptMetadata(r.Entries, activeDir, out var repDisplayName, out var brandName, out var consentVersion);
+                ExtractReceiptMetadata(r.Entries, out var repDisplayName, out var brandName, out var consentVersion);
                 list.Add(new AssistReceiptSummaryDto(
                     LocalSessionId: r.LocalSessionId,
                     SessionId: r.SessionId,
@@ -373,11 +346,10 @@ public static class AssistRoutes
         app.MapGet("/assist/receipts/{localSessionId}/export", (
             string localSessionId,
             HttpContext ctx,
-            IBrandDirectoryService directory,
             ILocalAuditChainStore auditStore,
             AssistSessionCoordinator coordinator) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -409,15 +381,16 @@ public static class AssistRoutes
             }
         }).LocalhostOnly();
 
-        app.MapGet("/assist/apps/{appId}/status", (
+        app.MapGet("/assist/apps/{appId}/status", async (
             string appId,
             HttpContext ctx,
-            IBrandDirectoryService directory,
             AssistSessionCoordinator coordinator,
             MarketplaceAppEligibilityChecker eligibilityChecker,
-            ISmbiosProofChecker smbiosProofChecker) =>
+            AssistBrandLookup brands,
+            ISmbiosProofChecker smbiosProofChecker,
+            CancellationToken ct) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -427,33 +400,35 @@ public static class AssistRoutes
 
 #if DEV_TOOLS
             var status = ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
-                ? devChecker.GetAppEligibilityStatus(appId, smbiosProofChecker)
-                : eligibilityChecker.GetAppEligibilityStatus(appId, smbiosProofChecker);
+                ? devChecker.GetAppEligibilityStatus(appId)
+                : eligibilityChecker.GetAppEligibilityStatus(appId);
 #else
-            var status = eligibilityChecker.GetAppEligibilityStatus(appId, smbiosProofChecker);
+            var status = eligibilityChecker.GetAppEligibilityStatus(appId);
 #endif
+            // Only an approved app makes this PC ask nexus-api.
+            var (availability, brand) = status.Approved
+                ? await brands.GetAsync(appId, ct).ConfigureAwait(false)
+                : (AssistBrandLookup.Unknown, null);
             return Results.Json(
                 new AssistAppEligibilityResponse(
                     AppId: status.AppId,
                     MarketplaceVerified: status.MarketplaceVerified,
                     DeclaresSupportAssist: status.DeclaresSupportAssist,
                     Approved: status.Approved,
-                    DirectoryListed: status.DirectoryListed,
-                    PcEligible: status.PcEligible,
-                    BrandId: status.BrandId,
-                    BrandName: status.BrandName),
+                    Availability: availability,
+                    PcEligible: brand is null ? null : smbiosProofChecker.Check(brand).IsMatched,
+                    BrandId: brand?.BrandId,
+                    BrandName: brand?.SanitizedDisplayName),
                 AssistRouteJsonContext.Default.AssistAppEligibilityResponse);
         }).LocalhostOnly();
 
         app.MapPost("/assist/apps/{appId}/approve", (
             string appId,
             HttpContext ctx,
-            IBrandDirectoryService directory,
-            IAssistClock clock,
             MarketplaceAppEligibilityChecker eligibilityChecker,
             StoreProvenanceStore provenance) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
 
             if (!AppIds.IsValid(appId))
@@ -463,15 +438,7 @@ public static class AssistRoutes
             if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
                 && devChecker.IsDevApp(appId))
             {
-                if (!directory.TryFindActiveBrandForApp(appId, clock.UtcNowUnixSeconds, out var devBrand, out var devDirFailure)
-                    || devBrand is null)
-                {
-                    return Results.Json(
-                        new AssistActionResponse(Ok: false, Error: $"Dev app '{appId}' is not listed as an active entry point in the signed brand directory ({devDirFailure})."),
-                        AssistRouteJsonContext.Default.AssistActionResponse,
-                        statusCode: StatusCodes.Status403Forbidden);
-                }
-                if (!devChecker.GetAppEligibilityStatus(appId, ctx.RequestServices.GetRequiredService<ISmbiosProofChecker>()).DeclaresSupportAssist)
+                if (!devChecker.GetAppEligibilityStatus(appId).DeclaresSupportAssist)
                 {
                     return Results.Json(
                         new AssistActionResponse(Ok: false, Error: $"Dev app '{appId}' is not installed or does not declare support.assist."),
@@ -490,18 +457,6 @@ public static class AssistRoutes
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
-            if (directory.TryGetActiveDirectory(clock.UtcNowUnixSeconds, out var activeDir, out _) && activeDir is not null)
-            {
-                if (!directory.TryFindActiveBrandForApp(appId, clock.UtcNowUnixSeconds, out var brand, out var dirFailure)
-                    || brand is null)
-                {
-                    return Results.Json(
-                        new AssistActionResponse(Ok: false, Error: $"App '{appId}' is not listed as an active entry point in the signed brand directory ({dirFailure})."),
-                        AssistRouteJsonContext.Default.AssistActionResponse,
-                        statusCode: StatusCodes.Status403Forbidden);
-                }
-            }
-
             if (!provenance.SetSupportAssistApproved(appId, approved: true))
             {
                 return Results.Json(
@@ -516,10 +471,9 @@ public static class AssistRoutes
         app.MapDelete("/assist/apps/{appId}/approve", (
             string appId,
             HttpContext ctx,
-            IBrandDirectoryService directory,
             StoreProvenanceStore provenance) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
 
             if (!AppIds.IsValid(appId))
@@ -540,12 +494,11 @@ public static class AssistRoutes
 
         app.MapPost("/assist/approval/decide", async (
             HttpContext ctx,
-            IBrandDirectoryService directory,
             InAppApprovalService approvals,
             AssistSessionCoordinator coordinator,
             CancellationToken ct) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -590,10 +543,9 @@ public static class AssistRoutes
         // Co-browse: one binary WebSocket message per cb frame in both directions; the service forwards the bytes unchanged.
         app.MapGet("/assist/cobrowse", async (
             HttpContext ctx,
-            IBrandDirectoryService directory,
             AssistSessionCoordinator coordinator) =>
         {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
                 return denied;
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
@@ -609,13 +561,12 @@ public static class AssistRoutes
     }
 
     /// <summary>
-    /// Enforces both provisioning (non-empty pinned K_dir and a build credential) and OS-verified interactive desktop caller
+    /// Enforces both provisioning (a build credential) and OS-verified interactive desktop caller
     /// (DesktopCallerAuthority, rejecting phone, panel, relay, MCP, SDK opaque-origin workers, and support lane).
     /// </summary>
-    private static IResult? RejectIfUnprovisionedOrUnauthorized(HttpContext ctx, IBrandDirectoryService directory)
+    private static IResult? RejectIfUnprovisionedOrUnauthorized(HttpContext ctx)
     {
-        if (!directory.HasPinnedRootKeys
-            || !ctx.RequestServices.GetRequiredService<AssistBuildCredential>().IsPresent)
+        if (!ctx.RequestServices.GetRequiredService<AssistBuildCredential>().IsPresent)
             return Results.NotFound();
 
         if (PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _))
@@ -678,7 +629,6 @@ public static class AssistRoutes
 
     private static void ExtractReceiptMetadata(
         IReadOnlyList<AuditEntry> entries,
-        BrandDirectory? activeDir,
         out string? repDisplayName,
         out string? brandName,
         out string? consentVersion)
@@ -687,15 +637,13 @@ public static class AssistRoutes
         brandName = null;
         consentVersion = null;
 
-        string? brandId = null;
-
         for (int i = 0; i < entries.Count; i++)
         {
             var e = entries[i];
             if (string.Equals(e.EventType, AuditEventTypes.OfferCreated, StringComparison.Ordinal))
             {
-                if (brandId is null && TryGetSummaryField(e.RedactedSummary, "brand", out var b) && !string.IsNullOrEmpty(b))
-                    brandId = b;
+                if (brandName is null && TryGetSummaryField(e.RedactedSummary, "brand_name", out var b) && !string.IsNullOrWhiteSpace(b))
+                    brandName = StrictJsonReader.SanitizeDisplayText(b, 64);
                 if (consentVersion is null && TryGetSummaryField(e.RedactedSummary, "consent", out var c) && IsValidConsentVersion(c))
                     consentVersion = c;
             }
@@ -706,19 +654,6 @@ public static class AssistRoutes
                     var sanitized = StrictJsonReader.SanitizeDisplayText(rawName, 64);
                     if (!string.IsNullOrWhiteSpace(sanitized))
                         repDisplayName = sanitized;
-                }
-            }
-        }
-
-        if (brandId is not null && activeDir is not null)
-        {
-            for (int i = 0; i < activeDir.Brands.Count; i++)
-            {
-                var brand = activeDir.Brands[i];
-                if (string.Equals(brand.BrandId, brandId, StringComparison.Ordinal))
-                {
-                    brandName = brand.SanitizedDisplayName;
-                    break;
                 }
             }
         }

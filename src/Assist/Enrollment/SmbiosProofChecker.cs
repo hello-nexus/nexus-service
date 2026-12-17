@@ -1,5 +1,5 @@
 using System;
-using Nexus.Service.Assist.Directory;
+using Nexus.Service.Assist.Session;
 using Nexus.Service.Sensors;
 
 namespace Nexus.Service.Assist.Enrollment;
@@ -15,7 +15,7 @@ public readonly record struct PcProofCheckResult(
 
 public interface ISmbiosProofChecker
 {
-    PcProofCheckResult Check(BrandEntry brand);
+    PcProofCheckResult Check(AssistBrand brand);
 }
 
 /// <summary>
@@ -41,7 +41,7 @@ public sealed class SmbiosProofChecker : ISmbiosProofChecker
         _readSmbios = readSmbios;
     }
 
-    public PcProofCheckResult Check(BrandEntry brand)
+    public PcProofCheckResult Check(AssistBrand brand)
     {
         ArgumentNullException.ThrowIfNull(brand);
 
@@ -49,31 +49,7 @@ public sealed class SmbiosProofChecker : ISmbiosProofChecker
         var trimmedMfg = string.IsNullOrWhiteSpace(manufacturer) ? null : manufacturer.Trim();
         var trimmedModel = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
 
-        if (brand.Status != BrandStatus.Active)
-        {
-            return new PcProofCheckResult(
-                IsMatched: false,
-                ProofLevel: 0,
-                IsSelfReported: true,
-                DisclosureLabel: SelfReportedDisclosure,
-                ReportedManufacturer: trimmedMfg,
-                ReportedModel: trimmedModel,
-                FailureReason: $"Brand '{brand.BrandId}' is not active.");
-        }
-
-        if (brand.PcProof.MinLevel > Method1ProofLevel)
-        {
-            return new PcProofCheckResult(
-                IsMatched: false,
-                ProofLevel: 0,
-                IsSelfReported: true,
-                DisclosureLabel: SelfReportedDisclosure,
-                ReportedManufacturer: trimmedMfg,
-                ReportedModel: trimmedModel,
-                FailureReason: $"Brand '{brand.BrandId}' requires pc_proof.min_level {brand.PcProof.MinLevel}, which exceeds SMBIOS Method 1.");
-        }
-
-        if (!OemInfo.Matches(trimmedMfg, brand.PcProof.SmbiosManufacturers))
+        if (!OemInfo.Matches(trimmedMfg, brand.SmbiosManufacturers))
         {
             return new PcProofCheckResult(
                 IsMatched: false,

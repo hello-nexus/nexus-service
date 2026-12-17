@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Nexus.Service.Assist.Audit;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Envelope;
 
 namespace Nexus.Service.Assist.Session;
@@ -286,21 +285,11 @@ public sealed partial class AssistSessionCoordinator
             {
                 terminateReason = "idle_timeout";
             }
-            else
+            else if (_cobrowseHost is { State: WebSocketState.Open })
             {
-                var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                if (!_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) ||
-                    activeBrand is null ||
-                    !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
-                {
-                    terminateReason = "directory_invalid";
-                }
-                else if (_cobrowseHost is { State: WebSocketState.Open })
-                {
-                    // Rep frames reset idle only while a customer page is attached to receive them.
-                    _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
-                    accepted = true;
-                }
+                // Rep frames reset idle only while a customer page is attached to receive them.
+                _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
+                accepted = true;
             }
         }
 
@@ -547,7 +536,7 @@ public sealed partial class AssistSessionCoordinator
     }
 
     /// <summary>
-    /// Queues one bulk frame, synchronously and in call order, after re-checking lease, ceilings and directory state.
+    /// Queues one bulk frame, synchronously and in call order, after re-checking lease and ceilings.
     /// The returned task completes true once the frame is written and false when it was refused or lost; it always
     /// completes, because the writer fails whatever it still holds when it exits.
     /// </summary>
@@ -600,33 +589,9 @@ public sealed partial class AssistSessionCoordinator
             }
             else
             {
-                var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                if (!_directoryService.TryGetActiveDirectory(estNow, out var dir, out var dirFail) || dir is null)
-                {
-                    terminateReason = dirFail == BrandDirectoryFailure.GlobalKillSwitchActive
-                        ? "global_kill_switch"
-                        : "directory_invalid";
-                }
-                else
-                {
-                    var currentBrand = dir.FindBrandById(_brand.BrandId);
-                    if (currentBrand is null || currentBrand.Status != BrandStatus.Active)
-                    {
-                        terminateReason = "brand_suspended";
-                    }
-                    else if (IsSigningKidRevoked(dir, _repCredential?.SigningKid)
-                        || IsSigningKidRevoked(dir, _activeLease?.SigningKid)
-                        || IsSigningKidRevoked(dir, _hostTicket?.SigningKid))
-                    {
-                        terminateReason = "api_key_revoked";
-                    }
-                    else
-                    {
-                        sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                        if (!_outboundQueue.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs, IsBulk: true)))
-                            return Task.FromResult(false);
-                    }
-                }
+                sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!_outboundQueue.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs, IsBulk: true)))
+                    return Task.FromResult(false);
             }
         }
 

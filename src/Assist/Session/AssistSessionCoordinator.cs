@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Crypto;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
@@ -115,7 +114,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     }
 
     private readonly Lock _gate = new();
-    private readonly IBrandDirectoryService _directoryService;
     private readonly IDeviceIdentityKeyProvider _deviceKeyProvider;
     private readonly ISmbiosProofChecker _smbiosProofChecker;
     private readonly ILocalAuditChainStore _auditStore;
@@ -158,7 +156,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private string? _localSessionId;
     private string? _sessionId;
     private string? _appId;
-    private BrandEntry? _brand;
+    private AssistBrand? _brand;
     private string? _locator4;
     private string? _ridRest;
     private string? _ridLive;
@@ -235,7 +233,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private int _disposed;
 
     public AssistSessionCoordinator(
-        IBrandDirectoryService directoryService,
         IDeviceIdentityKeyProvider deviceKeyProvider,
         ISmbiosProofChecker smbiosProofChecker,
         ILocalAuditChainStore auditStore,
@@ -250,7 +247,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         IAppEligibilityChecker? appEligibility = null,
         IAssistClock? clock = null)
         : this(
-            directoryService,
             deviceKeyProvider,
             smbiosProofChecker,
             auditStore,
@@ -269,7 +265,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     }
 
     internal AssistSessionCoordinator(
-        IBrandDirectoryService directoryService,
         IDeviceIdentityKeyProvider deviceKeyProvider,
         ISmbiosProofChecker smbiosProofChecker,
         ILocalAuditChainStore auditStore,
@@ -285,7 +280,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         IAssistClock? clock,
         Func<bool>? isWindows)
     {
-        _directoryService = directoryService ?? throw new ArgumentNullException(nameof(directoryService));
         _deviceKeyProvider = deviceKeyProvider ?? throw new ArgumentNullException(nameof(deviceKeyProvider));
         _smbiosProofChecker = smbiosProofChecker ?? throw new ArgumentNullException(nameof(smbiosProofChecker));
         _auditStore = auditStore ?? throw new ArgumentNullException(nameof(auditStore));
@@ -478,8 +472,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     }
 
     /// <summary>
-    /// Creates a new support offer at nexus-api, verifies the host ticket and relay URL against
-    /// the K_dir brand directory, parks the host socket on rid_rest, and publishes code display data
+    /// Creates a new support offer at nexus-api, verifies the host ticket against the API key and the relay URL, parks the host socket on rid_rest, and publishes code display data
     /// (Spec Sections 2.1, 2.2, 6.1, 6.3).
     /// </summary>
     public async Task<StartOfferResult> StartOfferAsync(
@@ -531,10 +524,19 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             if (!_appEligibility.IsAppEligible(appId, out var appErr))
                 return StartOfferResult.Fail(appErr ?? "Calling app is not eligible for Remote Assist.");
 
-            // 2. Verify active, unexpired brand directory and entry point (Spec Section 6.1).
-            var preNetNow = _clock.UtcNowUnixSeconds;
-            if (!_directoryService.TryFindActiveBrandForApp(appId, preNetNow, out var brand, out var dirFailure) || brand is null)
-                return StartOfferResult.Fail($"Brand directory rejected app '{appId}': {dirFailure}.");
+            // 2. Ask nexus-api for the brand, its limits and the API key. This session keeps them until it ends.
+            AssistBrand? brand;
+            try
+            {
+                brand = await _apiClient.GetBrandAsync(appId, startCt).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!startCt.IsCancellationRequested)
+            {
+                Console.Error.WriteLine($"[assist] brand lookup failed: {ex.GetType().Name}: {ex.Message}");
+                return StartOfferResult.Fail(StartOfferResult.ServiceUnavailable);
+            }
+            if (brand is null)
+                return StartOfferResult.Fail($"App '{appId}' does not offer Remote Assist.");
 
             // 3. SMBIOS Method 1 PC proof (Spec Section 6.3).
             var proof = _smbiosProofChecker.Check(brand);
@@ -589,18 +591,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
             var estimatedNow = clockAnchor.EstimateServerNow(monoReqEnd);
 
-            // 8. Re-verify directory freshness/kill switch against conservative server time (Spec Section 6.3 step 5).
-            if (!_directoryService.TryFindActiveBrandForApp(appId, estimatedNow, out var verifiedBrand, out var recheckFail) ||
-                verifiedBrand is null ||
-                !string.Equals(verifiedBrand.BrandId, brand.BrandId, StringComparison.Ordinal))
-            {
-                return StartOfferResult.Fail($"Brand directory became invalid at offer creation: {recheckFail}.");
-            }
-
-            // 9. Verify HostTicket signature & exact bindings.
+            // 8. Verify HostTicket signature & exact bindings.
             if (!AssistProtocolPayloadParser.TryVerifyAndParseHostTicket(
                 offerResp.HostTicketEnvelope,
-                _directoryService,
+                brand.ApiKey,
                 estimatedNow,
                 out var hostTicket,
                 out var ticketErr) || hostTicket is null)
@@ -609,7 +603,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             }
 
             if (!string.Equals(hostTicket.SessionId, offerResp.SessionId, StringComparison.Ordinal) ||
-                !string.Equals(hostTicket.BrandId, verifiedBrand.BrandId, StringComparison.Ordinal) ||
+                !string.Equals(hostTicket.BrandId, brand.BrandId, StringComparison.Ordinal) ||
                 !string.Equals(hostTicket.DeviceKeyFp, deviceKey.FingerprintHex, StringComparison.Ordinal) ||
                 !string.Equals(hostTicket.RidRest, offerResp.RidRest, StringComparison.Ordinal) ||
                 !string.Equals(hostTicket.RidLive, offerResp.RidLive, StringComparison.Ordinal))
@@ -623,9 +617,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             if (remainingTicket <= 0 || _clock.MonotonicNowSeconds >= offerDeadlineMono)
                 return StartOfferResult.Fail("Host ticket expired before offer could open.");
 
-            // 10. Validate relay_url against K_dir relay_allowlist BEFORE connecting.
-            if (!_directoryService.IsAllowedRelayUrl(offerResp.RelayUrl, estimatedNow))
-                return StartOfferResult.Fail($"Relay URL '{offerResp.RelayUrl}' is not in the verified brand directory relay_allowlist.");
+            // 9. Validate relay_url BEFORE connecting.
+            if (!RelayEndpoint.TryParseStrictWss(offerResp.RelayUrl, out _))
+                return StartOfferResult.Fail($"Relay URL '{offerResp.RelayUrl}' is not a valid support relay address.");
 
             lock (_gate)
             {
@@ -635,7 +629,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     return StartOfferResult.Fail("Session id is already revoked.");
             }
 
-            // 11. Park host socket on rid_rest using host_ticket and conservative trusted time.
+            // 10. Park host socket on rid_rest using host_ticket and conservative trusted time.
             parkedConn = await _relayTransport.ConnectHostAsync(
                 offerResp.RelayUrl,
                 new SupportRelayHostAuth(
@@ -645,22 +639,21 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     BuildCredential: _options.RelayBuildCredential,
                     HostTicketEnvelope: hostTicket.EnvelopeBytes,
                     LeaseEnvelope: null,
-                    DeviceKey: null,
-                    TrustedNowUnixSeconds: estimatedNow),
+                    DeviceKey: null),
                 startCt).ConfigureAwait(false);
 
             var displayCode = SupportCodeGenerator.FormatDisplayCode(offerResp.Locator4, prsBytes);
             var effectiveTtl = (int)Math.Clamp(offerDeadlineMono - monoReqStart, 0L, OfferTtlSeconds);
             var codeData = new SupportCodeDisplayData(
                 SessionId: offerResp.SessionId,
-                BrandId: verifiedBrand.BrandId,
-                BrandName: verifiedBrand.SanitizedDisplayName,
+                BrandId: brand.BrandId,
+                BrandName: brand.SanitizedDisplayName,
                 Locator4: offerResp.Locator4,
                 DisplayCode: displayCode,
                 OfferExpiresAtMonoSeconds: offerDeadlineMono,
                 OfferTtlSeconds: effectiveTtl);
 
-            // 12. Commit state and start local audit chain (offer_created) only after all checks pass.
+            // 11. Commit state and start local audit chain (offer_created) only after all checks pass.
             lock (_gate)
             {
                 if (Volatile.Read(ref _disposed) != 0 || _state is not (AssistProtocolState.Off or AssistProtocolState.Ended))
@@ -680,8 +673,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 }
 
                 var offerSummary = normalizedConsentVersion is null
-                    ? $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4}"
-                    : $"brand={verifiedBrand.BrandId};locator={offerResp.Locator4};consent={normalizedConsentVersion}";
+                    ? $"brand={brand.BrandId};locator={offerResp.Locator4}"
+                    : $"brand={brand.BrandId};locator={offerResp.Locator4};consent={normalizedConsentVersion}";
+                var safeBrandName = brand.SanitizedDisplayName.Replace(';', ' ').Trim();
+                if (safeBrandName.Length > 0)
+                    offerSummary += $";brand_name={safeBrandName}";
                 _auditStore.StartSession(
                     localSessionId,
                     new AuditEntryInput(
@@ -699,7 +695,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 _appId = appId;
                 _ownerUserId = ownerUserId;
                 _ownerSessionId = ownerSessionId;
-                _brand = verifiedBrand;
+                _brand = brand;
                 _locator4 = offerResp.Locator4;
                 _ridRest = offerResp.RidRest;
                 _ridLive = offerResp.RidLive;
@@ -828,7 +824,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         long localMaxSessionMono;
         AssistServerClockAnchor? clockAnchor;
         string? appId;
-        BrandEntry? brand;
+        AssistBrand? brand;
 
         bool timedOut = false;
 
@@ -925,18 +921,14 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             return false;
         }
 
-        // Re-verify app eligibility, directory, and deadlines after HTTP round-trip, then flush durable audit checkpoint BEFORE entering ACTIVE_CONNECTED.
+        // Re-verify app eligibility and deadlines after HTTP round-trip, then flush durable audit checkpoint BEFORE entering ACTIVE_CONNECTED.
         var monoAfterActivate = _clock.MonotonicNowSeconds;
-        var estNow = clockAnchor!.EstimateServerNow(monoAfterActivate);
         if (monoAfterActivate >= Math.Min(leaseDeadlineMono, localMaxSessionMono))
         {
             await TerminateSessionAsync("lease_expired", sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
             return false;
         }
-        if (!_appEligibility.IsAppEligible(appId!, out _) ||
-            !_directoryService.TryFindActiveBrandForApp(appId!, estNow, out var activeBrand, out _) ||
-            activeBrand is null ||
-            !string.Equals(activeBrand.BrandId, brand!.BrandId, StringComparison.Ordinal))
+        if (!_appEligibility.IsAppEligible(appId!, out _))
         {
             await TerminateSessionAsync("local_error", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
             return false;
@@ -1045,7 +1037,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 && _activeLease is not null
                 && nowMono < Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
             {
-                var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+                var brandMaxSec = Math.Min((long)_brand.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
                 var hardCeiling = checked(_sessionStartExpBaseUnix + brandMaxSec);
                 canExtend = hardCeiling > _activeLease.MaxSessionExpUnixSeconds;
             }
@@ -1107,7 +1099,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             }
             else
             {
-                var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+                var brandMaxSec = Math.Min((long)_brand.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
                 try
                 {
                     var hardCeilingUnix = checked(_sessionStartExpBaseUnix + brandMaxSec);
@@ -1258,7 +1250,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 }
                 else
                 {
-                    var brandMaxSec = Math.Min((long)_brand.SessionPolicy.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
+                    var brandMaxSec = Math.Min((long)_brand.MaxDurationSeconds, AssistLeaseValidator.GlobalHardCapSeconds);
                     long hardCeilingUnix;
                     try
                     {
@@ -1498,10 +1490,16 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     /// </summary>
     public async Task<bool> HandleRevocationNoticeAsync(ReadOnlyMemory<byte> noticeEnvelopeBytes)
     {
+        AssistPublicKey? apiKey;
+        lock (_gate)
+            apiKey = _brand?.ApiKey;
+        if (apiKey is null)
+            return false;
+
         var nowSec = GetTrustedNowSeconds();
         if (!AssistProtocolPayloadParser.TryVerifyAndParseRevocationNotice(
             noticeEnvelopeBytes.Span,
-            _directoryService,
+            apiKey,
             nowSec,
             out var notice,
             out _) || notice is null)
@@ -1523,49 +1521,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         }
 
         return true;
-    }
-
-    /// <summary>
-    /// Re-evaluates the current offer or active session against the brand directory (Spec Section 6.1).
-    /// Terminates immediately on directory expiration, global_kill_switch, brand suspension, or revoked_api_kids.
-    /// </summary>
-    public Task EvaluateDirectoryPolicyAsync() => EvaluateDirectoryPolicyInternalAsync(fromDeadlineWatcher: false);
-
-    private async Task EvaluateDirectoryPolicyInternalAsync(bool fromDeadlineWatcher)
-    {
-        string? terminateReason = null;
-        lock (_gate)
-        {
-            if (_state is AssistProtocolState.Off or AssistProtocolState.Ended)
-                return;
-
-            var trustedNow = GetTrustedNowSecondsLocked();
-            if (!_directoryService.TryGetActiveDirectory(trustedNow, out var dir, out var failure) || dir is null)
-            {
-                terminateReason = failure == BrandDirectoryFailure.GlobalKillSwitchActive
-                    ? "global_kill_switch"
-                    : "directory_invalid";
-            }
-            else if (_brand is not null)
-            {
-                var currentBrand = dir.FindBrandById(_brand.BrandId);
-                if (currentBrand is null || currentBrand.Status != BrandStatus.Active)
-                {
-                    terminateReason = "brand_suspended";
-                }
-                else if (IsSigningKidRevoked(dir, _repCredential?.SigningKid) ||
-                         IsSigningKidRevoked(dir, _activeLease?.SigningKid) ||
-                         IsSigningKidRevoked(dir, _hostTicket?.SigningKid))
-                {
-                    terminateReason = "api_key_revoked";
-                }
-            }
-        }
-
-        if (terminateReason is not null)
-        {
-            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false, fromDeadlineWatcher: fromDeadlineWatcher).ConfigureAwait(false);
-        }
     }
 
     internal void SetRestSendCountersForTest(ulong sendCounter, ulong bytesSent)
@@ -1604,8 +1559,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     /// </summary>
     internal async Task CheckDeadlinesOnceAsync(bool fromDeadlineWatcher = false)
     {
-        await EvaluateDirectoryPolicyInternalAsync(fromDeadlineWatcher).ConfigureAwait(false);
-
         string? termReason = null;
         string? expiredExtApprovalId = null;
         bool burnOffer = false;
@@ -2078,21 +2031,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 var estNow = _clockAnchor.EstimateServerNow(nowMono);
                 var deviceKey = _deviceKeyProvider.GetOrCreateKey();
 
-                // Re-verify active brand directory status (catches brand suspension between deadline ticks, M1).
-                if (!_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out var dirFail) ||
-                    activeBrand is null ||
-                    !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
-                {
-                    abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
-                    terminateReason = dirFail == BrandDirectoryFailure.GlobalKillSwitchActive
-                        ? "global_kill_switch"
-                        : "brand_suspended";
-                }
                 // Steps 3-6 (Spec Section 3.5): verify rep_credential, console_key_spki_der, lease, and init_sig
                 // BEFORE (offer, c_nonce) lookup or attempt slot charging.
-                else if (!AssistProtocolPayloadParser.TryVerifyAndParseRepCredential(
+                if (!AssistProtocolPayloadParser.TryVerifyAndParseRepCredential(
                         msg.RepCredentialEnvelope,
-                        _directoryService,
+                        _brand.ApiKey,
                         estNow,
                         out var repCred,
                         out _) ||
@@ -2104,14 +2047,14 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 {
                     abortToSend = HandshakeAbortCode.CredentialOrLeaseInvalid;
                 }
-                else if (!PinnedKeyEntry.IsValidCanonicalP256Spki(msg.ConsoleKeySpkiDer) ||
+                else if (!AssistPublicKey.IsValidCanonicalP256Spki(msg.ConsoleKeySpkiDer) ||
                          !string.Equals(Convert.ToHexStringLower(SHA256.HashData(msg.ConsoleKeySpkiDer)), repCred.ConsoleKeyFp, StringComparison.Ordinal))
                 {
                     abortToSend = HandshakeAbortCode.CredentialOrLeaseInvalid;
                 }
                 else if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(
                         msg.LeaseEnvelope,
-                        _directoryService,
+                        _brand.ApiKey,
                         estNow,
                         out var lease,
                         out _) ||
@@ -2130,7 +2073,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         repCred.ConsoleKeyFp,
                         _ridRest!,
                         _ridLive!,
-                        _brand.SessionPolicy,
+                        _brand,
                         _clockAnchor,
                         nowMono);
 
@@ -2438,29 +2381,23 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                     }
                                     else
                                     {
-                                        // Step 7 (Spec Section 3.5): Re-verify offer TTL, rep_cred.exp, lease deadline, and directory.
+                                        // Step 7 (Spec Section 3.5): Re-verify offer TTL, rep_cred.exp and lease deadline.
                                         var estNow = _clockAnchor!.EstimateServerNow(nowMono);
                                         var stillValid = nowMono < _offerDeadlineMono &&
                                                          attempt.RepCredential.ExpiresAtUnixSeconds > estNow &&
                                                          nowMono < attempt.LeaseValidation.LeaseDeadlineMonoSeconds &&
                                                          nowMono < attempt.LeaseValidation.LocalMaxSessionMonoSeconds &&
-                                                         _directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) &&
-                                                         activeBrand is not null &&
-                                                         string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal) &&
                                                          !_revokedSessionIds.Contains(_sessionId!);
 
                                         if (!stillValid)
                                         {
-                                            // Offer/lease/directory expired at KC_B: terminate cleanly rather than burning or leaving open (H5).
+                                            // Offer or lease expired at KC_B: terminate cleanly rather than burning or leaving open (H5).
                                             abortToSend = HandshakeAbortCode.OfferExpiredOrBurned;
                                             terminateReason = nowMono >= _offerDeadlineMono
                                                 ? "offer_expired"
                                                 : _revokedSessionIds.Contains(_sessionId!)
                                                     ? "revoked"
-                                                    : (nowMono >= attempt.LeaseValidation.LeaseDeadlineMonoSeconds ||
-                                                       nowMono >= attempt.LeaseValidation.LocalMaxSessionMonoSeconds)
-                                                        ? "lease_expired"
-                                                        : "directory_invalid";
+                                                    : "lease_expired";
                                         }
                                         else
                                         {
@@ -2752,7 +2689,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     else
                     {
                         var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                        if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(leaseBytes, _directoryService, estNow, out var newLease, out var parseErr) ||
+                        if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(leaseBytes, _brand.ApiKey, estNow, out var newLease, out var parseErr) ||
                             newLease is null)
                         {
                             AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"rejected:parse_failed");
@@ -2766,7 +2703,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                 _localMaxSessionMono,
                                 _initialMaxSessionExpUnix,
                                 _sessionStartExpBaseUnix,
-                                _brand.SessionPolicy,
+                                _brand,
                                 _clockAnchor,
                                 nowMono,
                                 pendingExtensionMaxExpUnixSeconds: _extensionState == ExtensionState.PendingCommit ? _pendingExtensionMaxExpUnix : null,
@@ -2922,7 +2859,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             string? sessionId;
             string? ridRest;
             byte[]? leaseEnv;
-            long trustedNow;
             CancellationToken sessionCt;
 
             lock (_gate)
@@ -2943,7 +2879,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 sessionId = _sessionId;
                 ridRest = _ridRest;
                 leaseEnv = _activeLease.EnvelopeBytes;
-                trustedNow = GetTrustedNowSecondsLocked();
                 sessionCt = _sessionLifetimeCts.Token;
             }
 
@@ -2968,7 +2903,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     {
                         return;
                     }
-                    trustedNow = GetTrustedNowSecondsLocked();
                 }
             }
 
@@ -2986,8 +2920,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         BuildCredential: _options.RelayBuildCredential,
                         HostTicketEnvelope: null,
                         LeaseEnvelope: leaseEnv,
-                        DeviceKey: deviceKey,
-                        TrustedNowUnixSeconds: trustedNow),
+                        DeviceKey: deviceKey),
                     sessionCt).ConfigureAwait(false);
 
                 bool accepted = false;
@@ -3101,13 +3034,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             else
             {
                 var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                if (!_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) ||
-                    activeBrand is null ||
-                    !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
-                {
-                    reject = true;
-                }
-                else if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(msg.LeaseEnvelope, _directoryService, estNow, out var lease, out _) ||
+                if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(msg.LeaseEnvelope, _brand.ApiKey, estNow, out var lease, out _) ||
                     lease is null)
                 {
                     reject = true;
@@ -3121,7 +3048,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         _localMaxSessionMono,
                         _initialMaxSessionExpUnix,
                         _sessionStartExpBaseUnix,
-                        _brand.SessionPolicy,
+                        _brand,
                         _clockAnchor,
                         nowMono,
                         pendingExtensionMaxExpUnixSeconds: _extensionState == ExtensionState.PendingCommit ? _pendingExtensionMaxExpUnix : null,
@@ -3333,14 +3260,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             }
 
             var nowMono = _clock.MonotonicNowSeconds;
-            var estNow = _clockAnchor.EstimateServerNow(nowMono);
             if (nowMono >= ComputeCombinedResumptionDeadlineLocked() ||
-                nowMono >= _resumeReadyDeadlineMono ||
-                !_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) ||
-                activeBrand is null ||
-                !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
+                nowMono >= _resumeReadyDeadlineMono)
             {
-                // Spec Section 4.1 & 6.1: missed combined deadline or suspended/invalid brand -> terminal ENDED.
+                // Spec Section 4.1: missed combined deadline -> terminal ENDED.
                 ready = false;
             }
             else
@@ -3490,23 +3413,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             if (nowMono >= _idleDeadlineMono)
                 return (false, "idle_timeout");
 
-            var estNow = _clockAnchor.EstimateServerNow(nowMono);
-            if (!_directoryService.TryGetActiveDirectory(estNow, out var dir, out var dirFail) || dir is null)
-            {
-                return (false, dirFail == BrandDirectoryFailure.GlobalKillSwitchActive ? "global_kill_switch" : "directory_invalid");
-            }
-
-            var currentBrand = dir.FindBrandById(_brand.BrandId);
-            if (currentBrand is null || currentBrand.Status != BrandStatus.Active)
-                return (false, "brand_suspended");
-
-            if (IsSigningKidRevoked(dir, _repCredential?.SigningKid) ||
-                IsSigningKidRevoked(dir, _activeLease?.SigningKid) ||
-                IsSigningKidRevoked(dir, _hostTicket?.SigningKid))
-            {
-                return (false, "api_key_revoked");
-            }
-
             return (true, null);
         }
     }
@@ -3517,7 +3423,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         string? sessionId;
         string? ridLive;
         byte[]? leaseEnv;
-        long trustedNow;
         SupportAeadChannel? liveAead = null;
         ulong generation;
 
@@ -3537,7 +3442,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             sessionId = _sessionId;
             ridLive = _ridLive;
             leaseEnv = _activeLease.EnvelopeBytes;
-            trustedNow = GetTrustedNowSecondsLocked();
             liveAead = _currentEpochKeys.CreateChannel(sessionId, SupportLeg.Live, SupportDirection.HostToClient);
             generation = _resumptionGeneration;
         }
@@ -3554,8 +3458,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     BuildCredential: _options.RelayBuildCredential,
                     HostTicketEnvelope: null,
                     LeaseEnvelope: leaseEnv,
-                    DeviceKey: deviceKey,
-                    TrustedNowUnixSeconds: trustedNow),
+                    DeviceKey: deviceKey),
                 epochCt).ConfigureAwait(false);
 
             bool attached = false;
@@ -3633,7 +3536,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     continue;
                 }
 
-                // Spec Section 5.3 step 4: synchronous lease/ceiling/idle/directory guard on every live frame (H6).
+                // Spec Section 5.3 step 4: synchronous lease/ceiling/idle guard on every live frame (H6).
                 var (allowed, termReason) = ValidateActiveLiveGate(generation);
                 if (!allowed)
                 {
@@ -4007,18 +3910,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         if (_clockAnchor is not null)
             return _clockAnchor.EstimateServerNow(_clock.MonotonicNowSeconds);
         return _clock.UtcNowUnixSeconds;
-    }
-
-    private static bool IsSigningKidRevoked(BrandDirectory dir, string? kid)
-    {
-        if (string.IsNullOrEmpty(kid))
-            return false;
-        for (var i = 0; i < dir.RevokedApiKids.Count; i++)
-        {
-            if (string.Equals(dir.RevokedApiKids[i], kid, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
     }
 
     private void WipePrsLocked()

@@ -743,48 +743,7 @@ public sealed class AssistSessionMustCoverageTests
             Assert.Equal("session_limit_reached", env.UiSink.LastEndedReason);
         }
 
-        // 2. brand_suspended in ClientInit (M1), active session brand_suspended, revoked_api_kids, and directory expiry.
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
-            Assert.True(offerRes.Succeeded);
-            var console = env.CreateConsole(offerRes.Code!.SessionId, offerRes.Code.Locator4);
-            await console.ReconnectRestAsync(env.Relay);
-
-            // Suspend brand in directory BEFORE ClientInit (without running CheckDeadlinesOnceAsync first, M1).
-            env.ApplyDirectoryUpdate(version: 2, brandStatus: "suspended");
-            var lease1 = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds);
-            await console.SendRawHandshakeAsync(console.BuildSignedClientInitWithSameNonce(RandomNumberGenerator.GetBytes(16), lease1));
-            var resp = await console.ReceiveRawHandshakeAsync();
-            Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(resp, out var code));
-            Assert.Equal(HandshakeAbortCode.OfferExpiredOrBurned, code);
-            await env.WaitForEndedAsync();
-        }
-
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var (_, console) = await env.StartActiveSessionAsync();
-            _ = await console.ReadNextSealedJsonAsync();
-
-            env.ApplyDirectoryUpdate(version: 2, revokedApiKids: ["api-1"]);
-            await env.Coordinator.EvaluateDirectoryPolicyAsync();
-            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-            Assert.Equal("api_key_revoked", env.UiSink.LastEndedReason);
-        }
-
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var (_, console) = await env.StartActiveSessionAsync();
-            _ = await console.ReadNextSealedJsonAsync();
-
-            env.ApplyDirectoryUpdate(version: 2, expiresAtOffset: 30);
-            env.Clock.AdvanceSeconds(31);
-            await env.Coordinator.EvaluateDirectoryPolicyAsync();
-            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-            Assert.Equal("directory_invalid", env.UiSink.LastEndedReason);
-        }
-
-        // 3. All remaining OS/environment triggers: UserSwitch, Logoff, Sleep, AppCapabilityRevoked, AppRemoved.
+        // 2. All remaining OS/environment triggers: UserSwitch, Logoff, Sleep, AppCapabilityRevoked, AppRemoved.
         foreach (var ev in new[]
         {
             SessionEnvironmentEvent.UserSwitch,

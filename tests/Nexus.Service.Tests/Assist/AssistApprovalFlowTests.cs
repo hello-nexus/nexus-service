@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Session;
 using Nexus.Service.Auth;
 using Nexus.Service.Tests.Integration;
@@ -423,8 +422,6 @@ public sealed class AssistApprovalFlowTests : IClassFixture<NexusAppFactory>
         {
             b.ConfigureServices(services =>
             {
-                services.RemoveAll<IBrandDirectoryService>();
-                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
                 services.RemoveAll<InAppApprovalService>();
                 services.AddSingleton(approvals);
                 services.RemoveAll<IApprovalService>();
@@ -435,6 +432,8 @@ public sealed class AssistApprovalFlowTests : IClassFixture<NexusAppFactory>
                 services.AddSingleton(peerResolver);
             });
         });
+        // On Windows a peer outside the console session needs its own helper to reach the owner check.
+        factory.Services.GetRequiredService<DesktopCallerAuthority>().HasVerifiedHelperOverride = (_, _) => true;
         return new WebApplicationFactoryWithCleanup(factory);
     }
 

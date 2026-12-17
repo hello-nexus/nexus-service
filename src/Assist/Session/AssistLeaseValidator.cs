@@ -1,6 +1,5 @@
 using System;
 using System.Security.Cryptography;
-using Nexus.Service.Assist.Directory;
 
 namespace Nexus.Service.Assist.Session;
 
@@ -100,12 +99,12 @@ public static class AssistLeaseValidator
         string expectedConsoleKeyFp,
         string expectedRidRest,
         string expectedRidLive,
-        BrandSessionPolicy brandPolicy,
+        AssistBrand brand,
         AssistServerClockAnchor clockAnchor,
         long monotonicNowSeconds)
     {
         ArgumentNullException.ThrowIfNull(lease);
-        ArgumentNullException.ThrowIfNull(brandPolicy);
+        ArgumentNullException.ThrowIfNull(brand);
         ArgumentNullException.ThrowIfNull(clockAnchor);
 
         if (lease.Sequence != 1)
@@ -115,7 +114,7 @@ public static class AssistLeaseValidator
             return LeaseValidationResult.Fail(tupleErr!);
 
         var estimatedNow = clockAnchor.EstimateServerNow(monotonicNowSeconds);
-        var brandDefaultSec = (long)brandPolicy.DefaultDurationSeconds;
+        var brandDefaultSec = (long)brand.DefaultDurationSeconds;
 
         try
         {
@@ -168,7 +167,7 @@ public static class AssistLeaseValidator
         long currentLocalMaxSessionMono,
         long initialMaxSessionExpUnixSeconds,
         long sessionStartExpBaseUnixSeconds,
-        BrandSessionPolicy brandPolicy,
+        AssistBrand brand,
         AssistServerClockAnchor clockAnchor,
         long monotonicNowSeconds,
         long? pendingExtensionMaxExpUnixSeconds = null,
@@ -177,7 +176,7 @@ public static class AssistLeaseValidator
     {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(activeLease);
-        ArgumentNullException.ThrowIfNull(brandPolicy);
+        ArgumentNullException.ThrowIfNull(brand);
         ArgumentNullException.ThrowIfNull(clockAnchor);
 
         // Expiry is terminal: a late renewal can NEVER revive an expired lease (Spec Section 5.3).
@@ -221,7 +220,7 @@ public static class AssistLeaseValidator
         }
 
         var estimatedNow = clockAnchor.EstimateServerNow(monotonicNowSeconds);
-        var brandMaxSec = Math.Min((long)brandPolicy.MaxDurationSeconds, GlobalHardCapSeconds);
+        var brandMaxSec = Math.Min((long)brand.MaxDurationSeconds, GlobalHardCapSeconds);
 
         try
         {

@@ -3489,8 +3489,7 @@ public static class NexusServiceCollectionExtensions
     /// <summary>
     /// Registers the Nexus Assist host (Phase 1 view-only).
     /// Compiled only into official builds (with ClientCredential) or DEV_TOOLS builds (PLAN.md Section 7.3).
-    /// Remains completely inert when unprovisioned (empty K_dir root keys or no eligible app):
-    /// zero network traffic, zero reachable routes, fail-closed everywhere.
+    /// Without a build credential every route answers 404; without an approved app nothing reaches the network.
     /// </summary>
     public static IServiceCollection AddNexusAssist(this IServiceCollection services)
     {
@@ -3512,33 +3511,6 @@ public static class NexusServiceCollectionExtensions
 
         services.AddSingleton<Nexus.Service.Assist.Session.IAssistClock>(
             Nexus.Service.Assist.Session.SystemAssistClock.Instance);
-
-        services.AddSingleton<Nexus.Service.Assist.Directory.IBrandDirectoryService>(_ =>
-        {
-#if DEV_TOOLS
-            return new Nexus.Service.Assist.Directory.BrandDirectoryService(
-                directoryRootKeys: devHarness.DirectoryRootKeys,
-                pinnedMinVersion: devHarness.PinnedMinVersion);
-#else
-            // Production default: empty K_dir keyset (fail closed until offline root keys are provisioned).
-            return new Nexus.Service.Assist.Directory.BrandDirectoryService(
-                directoryRootKeys: Nexus.Service.Assist.Envelope.PinnedKeySet.Empty,
-                pinnedMinVersion: 1);
-#endif
-        });
-
-        services.AddSingleton<Nexus.Service.Assist.Directory.IBrandDirectoryFetcher>(sp =>
-        {
-#if DEV_TOOLS
-            var dirUrl = devHarness.DirectoryUrl;
-#else
-            string? dirUrl = null;
-#endif
-            return new Nexus.Service.Assist.Directory.HttpBrandDirectoryFetcher(
-                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
-                dirUrl,
-                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>());
-        });
 
         services.AddSingleton<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(_ =>
             Nexus.Service.Assist.Identity.DeviceIdentityKeyProviderFactory.CreateDefault());
@@ -3572,17 +3544,15 @@ public static class NexusServiceCollectionExtensions
                 buildCredential: sp.GetRequiredService<Nexus.Service.Assist.Session.AssistBuildCredential>().Value);
         });
 
-        services.AddSingleton<Nexus.Service.Assist.Session.ISupportRelayTransport>(sp =>
-            new Nexus.Service.Assist.Session.WebSocketSupportRelayTransport(
-                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
-                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>()));
+        services.AddSingleton<Nexus.Service.Assist.Session.ISupportRelayTransport>(_ =>
+            new Nexus.Service.Assist.Session.WebSocketSupportRelayTransport());
+
+        services.AddSingleton<Nexus.Service.Assist.Session.AssistBrandLookup>();
 
         services.AddSingleton<Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker>(sp =>
             new Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker(
                 sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
-                sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>(),
-                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
-                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>()));
+                sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>()));
 
         services.AddSingleton<Nexus.Service.Assist.Session.IAppEligibilityChecker>(sp =>
         {
@@ -3590,8 +3560,6 @@ public static class NexusServiceCollectionExtensions
 #if DEV_TOOLS
             return new Nexus.Service.Assist.Dev.DevAppEligibilityChecker(
                 marketplace,
-                sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
-                sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>(),
                 devHarness.EligibleAppIdOverride);
 #else
             return marketplace;
@@ -3657,7 +3625,6 @@ public static class NexusServiceCollectionExtensions
                 RelayBuildCredential: sp.GetRequiredService<Nexus.Service.Assist.Session.AssistBuildCredential>().Value);
 
             var coordinator = new Nexus.Service.Assist.Session.AssistSessionCoordinator(
-                directoryService: sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),
                 deviceKeyProvider: sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(),
                 smbiosProofChecker: sp.GetRequiredService<Nexus.Service.Assist.Enrollment.ISmbiosProofChecker>(),
                 auditStore: sp.GetRequiredService<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(),
@@ -3684,28 +3651,6 @@ public static class NexusServiceCollectionExtensions
         });
 
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Assist.Session.AssistSessionCoordinator>());
-
-        services.AddSingleton<Nexus.Service.Assist.Directory.BrandDirectoryPoller>(sp =>
-        {
-            var directory = sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>();
-            var fetcher = sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryFetcher>();
-            var marketplace = sp.GetRequiredService<Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker>();
-            var coordinator = sp.GetRequiredService<Nexus.Service.Assist.Session.AssistSessionCoordinator>();
-#if DEV_TOOLS
-            Func<bool> hasEligibleApp = () =>
-                sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>() is Nexus.Service.Assist.Dev.DevAppEligibilityChecker devChecker
-                    ? devChecker.HasAnyEligibleOrDevApp()
-                    : marketplace.HasAnyInstalledSupportAssistApp();
-#else
-            Func<bool> hasEligibleApp = () => marketplace.HasAnyInstalledSupportAssistApp();
-#endif
-            return new Nexus.Service.Assist.Directory.BrandDirectoryPoller(
-                directory,
-                fetcher,
-                hasEligibleApp,
-                () => coordinator.EvaluateDirectoryPolicyAsync());
-        });
-        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Assist.Directory.BrandDirectoryPoller>());
 
         return services;
     }

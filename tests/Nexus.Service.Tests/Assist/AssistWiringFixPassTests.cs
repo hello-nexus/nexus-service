@@ -17,7 +17,6 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Assist.Audit;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
@@ -244,7 +243,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     // =========================================================================
 
     [Fact]
-    public async Task H2_Post_approve_refuses_invalid_id_sideloaded_tampered_manifest_and_not_in_loaded_directory()
+    public async Task H2_Post_approve_refuses_invalid_id_sideloaded_and_tampered_manifest()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -254,19 +253,8 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         {
             var userRoot = Path.Combine(tempRoot, "user-apps");
             Directory.CreateDirectory(userRoot);
-            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var storeSpki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
-            var clock = new FixedClock(1_780_000_000L);
-
-            var pinnedKeys = new PinnedKeySet(new[]
-            {
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
-            });
-            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-            var signedDir = CreateSignedDirectory(dirKey, "dir-1", apiKey, version: 1, now: clock.UtcNowUnixSeconds, entryPointAppId: "com.ibuypower.control");
-            Assert.True(dirService.ApplySignedDirectory(signedDir, clock.UtcNowUnixSeconds).IsValid);
 
             var provenance = new StoreProvenanceStore(tempRoot);
 
@@ -280,29 +268,19 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             provenance.RecordMarketplaceInstall("com.ibuypower.tampered", "1.0.0", shaA, SignStoreArtifact(storeKey, "com.ibuypower.tampered", "1.0.0", shaA), tamperedHash, declaredSupportAssist: true);
             File.AppendAllText(Path.Combine(tamperedDir, "manifest.json"), " ");
 
-            // Valid Marketplace app NOT in loaded brand directory
-            var unlistedDir = WriteTestApp(userRoot, "com.other.unlisted", "1.0.0", supportAssist: true);
-            var unlistedHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(unlistedDir, "manifest.json"));
-            var shaB = new string('b', 64);
-            provenance.RecordMarketplaceInstall("com.other.unlisted", "1.0.0", shaB, SignStoreArtifact(storeKey, "com.other.unlisted", "1.0.0", shaB), unlistedHash, declaredSupportAssist: true);
-
-            // Valid Marketplace app IN loaded brand directory
+            // Valid Marketplace app
             var validDir = WriteTestApp(userRoot, "com.ibuypower.control", "1.0.0", supportAssist: true);
             var validHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(validDir, "manifest.json"));
             var shaC = new string('c', 64);
             provenance.RecordMarketplaceInstall("com.ibuypower.control", "1.0.0", shaC, SignStoreArtifact(storeKey, "com.ibuypower.control", "1.0.0", shaC), validHash, declaredSupportAssist: true);
 
             var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
-            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, dirService, clock, storeSpki);
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, storeSpki);
 
             using var factory = _factory.WithWebHostBuilder(b =>
             {
                 b.ConfigureServices(services =>
                 {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(dirService);
-                    services.RemoveAll<IAssistClock>();
-                    services.AddSingleton<IAssistClock>(clock);
                     services.RemoveAll<StoreProvenanceStore>();
                     services.AddSingleton(provenance);
                     services.RemoveAll<MarketplaceAppEligibilityChecker>();
@@ -328,13 +306,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             using var tamperedResp = await client.PostAsync("/assist/apps/com.ibuypower.tampered/approve", null);
             Assert.Equal(HttpStatusCode.Forbidden, tamperedResp.StatusCode);
 
-            // 4. Not in loaded brand directory -> 403
-            using var unlistedResp = await client.PostAsync("/assist/apps/com.other.unlisted/approve", null);
-            Assert.Equal(HttpStatusCode.Forbidden, unlistedResp.StatusCode);
-            Assert.True(provenance.TryGet("com.other.unlisted", out var unlistedProv));
-            Assert.False(unlistedProv!.SupportAssistApproved);
-
-            // 5. Valid Marketplace app in loaded brand directory -> 200
+            // 4. Valid Marketplace app -> 200
             using var okResp = await client.PostAsync("/assist/apps/com.ibuypower.control/approve", null);
             Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
             Assert.True(provenance.TryGet("com.ibuypower.control", out var validProv));
@@ -358,36 +330,21 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         {
             var userRoot = Path.Combine(tempRoot, "user-apps");
             Directory.CreateDirectory(userRoot);
-            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var storeSpki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
-            var clock = new FixedClock(1_780_000_000L);
-
-            var pinnedKeys = new PinnedKeySet(new[]
-            {
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
-            });
-            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-            var signedDir = CreateSignedDirectory(dirKey, "dir-1", apiKey, version: 1, now: clock.UtcNowUnixSeconds, entryPointAppId: "com.ibuypower.control");
-            Assert.True(dirService.ApplySignedDirectory(signedDir, clock.UtcNowUnixSeconds).IsValid);
 
             var provenance = new StoreProvenanceStore(tempRoot);
             WriteTestApp(userRoot, "com.ibuypower.control", "1.0.0", supportAssist: true);
             WriteTestApp(userRoot, "com.example.sideload", "1.0.0", supportAssist: true);
 
             var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
-            var marketplace = new MarketplaceAppEligibilityChecker(registry, provenance, dirService, clock, storeSpki);
-            var devChecker = new DevAppEligibilityChecker(marketplace, dirService, clock, "com.ibuypower.control");
+            var marketplace = new MarketplaceAppEligibilityChecker(registry, provenance, storeSpki);
+            var devChecker = new DevAppEligibilityChecker(marketplace, "com.ibuypower.control");
 
             using var factory = _factory.WithWebHostBuilder(b =>
             {
                 b.ConfigureServices(services =>
                 {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(dirService);
-                    services.RemoveAll<IAssistClock>();
-                    services.AddSingleton<IAssistClock>(clock);
                     services.RemoveAll<StoreProvenanceStore>();
                     services.AddSingleton(provenance);
                     services.RemoveAll<MarketplaceAppEligibilityChecker>();
@@ -410,12 +367,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             }
 
             Assert.Equal((true, false), await StatusAsync());
-            Assert.False(devChecker.IsLocallyEligible("com.ibuypower.control", out _));
+            Assert.False(devChecker.IsAppEligible("com.ibuypower.control", out _));
 
             using (var okResp = await client.PostAsync("/assist/apps/com.ibuypower.control/approve", null))
                 Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
             Assert.Equal((true, true), await StatusAsync());
-            Assert.True(devChecker.IsLocallyEligible("com.ibuypower.control", out _));
+            Assert.True(devChecker.IsAppEligible("com.ibuypower.control", out _));
             Assert.False(provenance.TryGet("com.ibuypower.control", out _));
 
             using (var otherResp = await client.PostAsync("/assist/apps/com.example.sideload/approve", null))
@@ -424,7 +381,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             using (var revokeResp = await client.DeleteAsync("/assist/apps/com.ibuypower.control/approve"))
                 Assert.Equal(HttpStatusCode.OK, revokeResp.StatusCode);
             Assert.Equal((true, false), await StatusAsync());
-            Assert.False(devChecker.IsLocallyEligible("com.ibuypower.control", out _));
+            Assert.False(devChecker.IsAppEligible("com.ibuypower.control", out _));
         }
         finally
         {
@@ -689,61 +646,44 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     // =========================================================================
-    // M1: POST /assist/offers validates appId and local eligibility before fetch
+    // M1: POST /assist/offers validates appId and local eligibility before asking nexus-api
     // =========================================================================
 
     [Fact]
-    public async Task M1_Post_offers_validates_appId_and_local_eligibility_before_directory_fetch()
+    public async Task M1_Post_offers_validates_appId_and_local_eligibility_before_asking_the_api()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
 
-        var tempRoot = CreateTempDir();
-        try
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        using var factory = _factory.WithWebHostBuilder(b =>
         {
-            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            var pinnedKeys = new PinnedKeySet(new[]
+            b.ConfigureServices(services =>
             {
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+                services.RemoveAll<IAssistApiClient>();
+                services.AddSingleton<IAssistApiClient>(env.Api);
+                services.RemoveAll<IAppEligibilityChecker>();
+                services.AddSingleton<IAppEligibilityChecker>(FailClosedAppEligibilityChecker.Instance);
             });
-            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-            var countingFetcher = new CountingDirectoryFetcher();
+        });
 
-            using var factory = _factory.WithWebHostBuilder(b =>
-            {
-                b.ConfigureServices(services =>
-                {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(dirService);
-                    services.RemoveAll<IBrandDirectoryFetcher>();
-                    services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
-                    services.RemoveAll<IAppEligibilityChecker>();
-                    services.AddSingleton<IAppEligibilityChecker>(FailClosedAppEligibilityChecker.Instance);
-                });
-            });
+        using var client = factory.CreateClient();
+        var token = await PairDesktopTokenAsync(client);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-            using var client = factory.CreateClient();
-            var token = await PairDesktopTokenAsync(client);
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        // Invalid appId -> 400 and no API request
+        using var badResp = await client.PostAsync(
+            "/assist/offers",
+            new StringContent("{\"appId\":\"../escape\"}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+        Assert.Equal(0, env.Api.BrandRequests);
 
-            // Invalid appId -> 400 and ZERO fetches
-            using var badResp = await client.PostAsync(
-                "/assist/offers",
-                new StringContent("{\"appId\":\"../escape\"}", Encoding.UTF8, "application/json"));
-            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
-            Assert.Equal(0, countingFetcher.FetchCount);
-
-            // Valid appId and consentVersion but not locally eligible -> 403 and ZERO fetches
-            using var ineligibleResp = await client.PostAsync(
-                "/assist/offers",
-                new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json"));
-            Assert.Equal(HttpStatusCode.Forbidden, ineligibleResp.StatusCode);
-            Assert.Equal(0, countingFetcher.FetchCount);
-        }
-        finally
-        {
-            TryDeleteDir(tempRoot);
-        }
+        // Valid appId and consentVersion but not locally eligible -> 403 and no API request
+        using var ineligibleResp = await client.PostAsync(
+            "/assist/offers",
+            new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Forbidden, ineligibleResp.StatusCode);
+        Assert.Equal(0, env.Api.BrandRequests);
     }
 
     // =========================================================================
@@ -772,8 +712,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             {
                 services.RemoveAll<ILoopbackPeerResolver>();
                 services.AddSingleton<ILoopbackPeerResolver>(peerResolver);
-                services.RemoveAll<IBrandDirectoryService>();
-                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
                 services.RemoveAll<AssistSessionCoordinator>();
                 services.AddSingleton(env.Coordinator);
             });
@@ -827,7 +765,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task HostElement_AppStatus_ReturnsEligibilityFields_ValidatesAppId_AndMakesZeroNetworkFetches()
+    public async Task HostElement_AppStatus_ReturnsEligibilityFields_ValidatesAppId_AndAsksTheApiOnlyForApprovedApps()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -860,31 +798,19 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var sigBase64 = Convert.ToBase64String(storeKey.SignData(sigPayload, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
             provenance.RecordMarketplaceInstall(appId, "1.0.0", archiveSha, sigBase64, manifestSha, declaredSupportAssist: true);
 
-            // Create a provisioned directory service with NO loaded directory initially.
             await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
-            using var emptyDirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            var emptyPinnedKeys = new PinnedKeySet(new[]
-            {
-                new PinnedKeyEntry("dir-empty", emptyDirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
-            });
-            var emptyDirService = new BrandDirectoryService(
-                emptyPinnedKeys,
-                pinnedMinVersion: 1,
-                protectedDataRoot: Path.Combine(tempRoot, "empty-dir-cache"));
-
-            var countingFetcher = new CountingDirectoryFetcher();
             var smbiosMfg = "iBUYPOWER";
             var smbiosChecker = new SmbiosProofChecker(() => (smbiosMfg, "Y70"));
-            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, emptyDirService, env.Clock, storeSpkiBase64);
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, storeSpkiBase64);
 
             using var factory = _factory.WithWebHostBuilder(b =>
             {
                 b.ConfigureTestServices(services =>
                 {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(emptyDirService);
-                    services.RemoveAll<IBrandDirectoryFetcher>();
-                    services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
+                    services.RemoveAll<IAssistApiClient>();
+                    services.AddSingleton<IAssistApiClient>(env.Api);
+                    services.RemoveAll<IAssistClock>();
+                    services.AddSingleton<IAssistClock>(env.Clock);
                     services.RemoveAll<MarketplaceAppEligibilityChecker>();
                     services.AddSingleton(checker);
                     services.RemoveAll<ISmbiosProofChecker>();
@@ -898,14 +824,14 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var token = await PairDesktopTokenAsync(client);
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-            // 1. Invalid appId -> 400 and ZERO fetches
+            // 1. Invalid appId -> 400 and no API request
             using (var badResp = await client.GetAsync("/assist/apps/bad!id/status"))
             {
                 Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
             }
-            Assert.Equal(0, countingFetcher.FetchCount);
+            Assert.Equal(0, env.Api.BrandRequests);
 
-            // 2. Uninstalled app -> all false, directoryListed: null, ZERO fetches
+            // 2. Uninstalled app -> all false, availability: unknown, no API request
             using (var missingResp = await client.GetAsync("/assist/apps/com.unknown.app/status"))
             {
                 Assert.Equal(HttpStatusCode.OK, missingResp.StatusCode);
@@ -914,11 +840,11 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 Assert.False(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
                 Assert.False(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
                 Assert.False(doc.RootElement.GetProperty("approved").GetBoolean());
-                Assert.True(doc.RootElement.TryGetProperty("directoryListed", out var dl) && dl.ValueKind == JsonValueKind.Null);
+                Assert.Equal("unknown", doc.RootElement.GetProperty("availability").GetString());
             }
-            Assert.Equal(0, countingFetcher.FetchCount);
+            Assert.Equal(0, env.Api.BrandRequests);
 
-            // 3. Marketplace-verified app declaring support.assist, NOT yet approved, no directory loaded -> ZERO fetches
+            // 3. Marketplace-verified app declaring support.assist, NOT yet approved -> no API request
             using (var unapprovedResp = await client.GetAsync($"/assist/apps/{appId}/status"))
             {
                 Assert.Equal(HttpStatusCode.OK, unapprovedResp.StatusCode);
@@ -926,42 +852,20 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 Assert.True(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
                 Assert.True(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
                 Assert.False(doc.RootElement.GetProperty("approved").GetBoolean());
-                Assert.True(doc.RootElement.TryGetProperty("directoryListed", out var dl) && dl.ValueKind == JsonValueKind.Null);
+                Assert.Equal("unknown", doc.RootElement.GetProperty("availability").GetString());
             }
-            Assert.Equal(0, countingFetcher.FetchCount);
+            Assert.Equal(0, env.Api.BrandRequests);
 
-            // 4. Approve app + switch to loaded directory -> directoryListed: true, pcEligible: true, brandId/brandName populated, ZERO fetches
+            // 4. Approved -> one API request; available, pcEligible: true, brandId/brandName populated
             Assert.True(provenance.SetSupportAssistApproved(appId, approved: true));
-            var loadedChecker = new MarketplaceAppEligibilityChecker(registry, provenance, env.DirectoryService, env.Clock, storeSpkiBase64);
-            using var loadedFactory = _factory.WithWebHostBuilder(b =>
-            {
-                b.ConfigureTestServices(services =>
-                {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
-                    services.RemoveAll<IBrandDirectoryFetcher>();
-                    services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
-                    services.RemoveAll<MarketplaceAppEligibilityChecker>();
-                    services.AddSingleton(loadedChecker);
-                    services.RemoveAll<ISmbiosProofChecker>();
-                    services.AddSingleton<ISmbiosProofChecker>(smbiosChecker);
-                    services.RemoveAll<AssistSessionCoordinator>();
-                    services.AddSingleton(env.Coordinator);
-                });
-            });
-
-            using var loadedClient = loadedFactory.CreateClient();
-            var loadedToken = await PairDesktopTokenAsync(loadedClient);
-            loadedClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", loadedToken);
-
-            using (var okResp = await loadedClient.GetAsync($"/assist/apps/{appId}/status"))
+            using (var okResp = await client.GetAsync($"/assist/apps/{appId}/status"))
             {
                 Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
                 using var doc = JsonDocument.Parse(await okResp.Content.ReadAsStringAsync());
                 Assert.True(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
                 Assert.True(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
                 Assert.True(doc.RootElement.GetProperty("approved").GetBoolean());
-                Assert.True(doc.RootElement.GetProperty("directoryListed").GetBoolean());
+                Assert.Equal("available", doc.RootElement.GetProperty("availability").GetString());
                 Assert.True(doc.RootElement.GetProperty("pcEligible").GetBoolean());
                 Assert.Equal("ibuypower", doc.RootElement.GetProperty("brandId").GetString());
                 Assert.Equal("iBUYPOWER", doc.RootElement.GetProperty("brandName").GetString());
@@ -969,15 +873,40 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 
             // 5. Non-matching SMBIOS -> pcEligible: false
             smbiosMfg = "OtherVendor";
-            using (var mismatchResp = await loadedClient.GetAsync($"/assist/apps/{appId}/status"))
+            using (var mismatchResp = await client.GetAsync($"/assist/apps/{appId}/status"))
             {
                 Assert.Equal(HttpStatusCode.OK, mismatchResp.StatusCode);
                 using var doc = JsonDocument.Parse(await mismatchResp.Content.ReadAsStringAsync());
-                Assert.True(doc.RootElement.GetProperty("directoryListed").GetBoolean());
+                Assert.Equal("available", doc.RootElement.GetProperty("availability").GetString());
                 Assert.False(doc.RootElement.GetProperty("pcEligible").GetBoolean());
             }
 
-            Assert.Equal(0, countingFetcher.FetchCount);
+            Assert.Equal(1, env.Api.BrandRequests);
+
+            // 6. The answer is kept for an hour; then a 404 reads not_offered and an outage unavailable, both without a brand.
+            async Task<JsonElement> StatusAsync()
+            {
+                using var resp = await client.GetAsync($"/assist/apps/{appId}/status");
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                return doc.RootElement.Clone();
+            }
+
+            env.Api.Brand = null;
+            env.Clock.AdvanceSeconds(3599);
+            Assert.Equal("available", (await StatusAsync()).GetProperty("availability").GetString());
+            env.Clock.AdvanceSeconds(1);
+            var notOffered = await StatusAsync();
+            Assert.Equal("not_offered", notOffered.GetProperty("availability").GetString());
+            Assert.False(notOffered.TryGetProperty("brandName", out _));
+            Assert.False(notOffered.TryGetProperty("pcEligible", out _));
+
+            env.Api.FailBrand = true;
+            env.Clock.AdvanceSeconds(3600);
+            var unavailable = await StatusAsync();
+            Assert.Equal("unavailable", unavailable.GetProperty("availability").GetString());
+            Assert.True(unavailable.GetProperty("approved").GetBoolean());
+            Assert.False(unavailable.TryGetProperty("brandName", out _));
         }
         finally
         {
@@ -992,15 +921,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             return;
 
         await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
-        var countingFetcher = new CountingDirectoryFetcher();
         using var factory = _factory.WithWebHostBuilder(b =>
         {
             b.ConfigureTestServices(services =>
             {
-                services.RemoveAll<IBrandDirectoryService>();
-                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
-                services.RemoveAll<IBrandDirectoryFetcher>();
-                services.AddSingleton<IBrandDirectoryFetcher>(countingFetcher);
                 services.RemoveAll<IAppEligibilityChecker>();
                 services.AddSingleton<IAppEligibilityChecker>(new ToggleEligibilityChecker { IsEligible = true });
                 services.RemoveAll<AssistSessionCoordinator>();
@@ -1012,7 +936,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var token = await PairDesktopTokenAsync(client);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        // 1. Missing consentVersion -> 400 and ZERO fetches
+        // 1. Missing consentVersion -> 400 and no API request
         using (var missingResp = await client.PostAsync(
             "/assist/offers",
             new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json")))
@@ -1020,14 +944,14 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.BadRequest, missingResp.StatusCode);
         }
 
-        // 2. Invalid consentVersion formats -> 400 and ZERO fetches
+        // 2. Invalid consentVersion formats -> 400 and no API request
         foreach (var bad in new[] { "", "v1", "2026-12-15", "2026-13-01-v1", "2026-12-15-v0", "2026-12-15-v1;evil=1", "2026-12-15-v1234567890123456789012345" })
         {
             var json = JsonSerializer.Serialize(new { appId = "com.ibuypower.control", consentVersion = bad });
             using var badResp = await client.PostAsync("/assist/offers", new StringContent(json, Encoding.UTF8, "application/json"));
             Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
         }
-        Assert.Equal(0, countingFetcher.FetchCount);
+        Assert.Equal(0, env.Api.BrandRequests);
 
         // 3. Valid consentVersion -> 200 and recorded in OfferCreated local audit entry
         using (var okResp = await client.PostAsync(
@@ -1045,6 +969,26 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var offerEntry = receipt!.Entries.First(e => e.EventType == AuditEventTypes.OfferCreated);
             Assert.Contains("consent=2026-12-15-v1", offerEntry.RedactedSummary, StringComparison.Ordinal);
         }
+
+        // 4. nexus-api down -> 503 with a fixed error the page turns into plain words; a 404 refuses the offer
+        await env.Coordinator.CancelOfferAsync();
+        await env.WaitForEndedAsync();
+        const string valid = "{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}";
+        env.Api.FailBrand = true;
+        using (var downResp = await client.PostAsync("/assist/offers", new StringContent(valid, Encoding.UTF8, "application/json")))
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, downResp.StatusCode);
+            using var doc = JsonDocument.Parse(await downResp.Content.ReadAsStringAsync());
+            Assert.Equal("assist_unavailable", doc.RootElement.GetProperty("error").GetString());
+        }
+
+        env.Api.FailBrand = false;
+        env.Api.Brand = null;
+        using (var refusedResp = await client.PostAsync("/assist/offers", new StringContent(valid, Encoding.UTF8, "application/json")))
+            Assert.Equal(HttpStatusCode.Forbidden, refusedResp.StatusCode);
+
+        // Every offer start asked nexus-api again.
+        Assert.Equal(3, env.Api.BrandRequests);
     }
 
     [Fact]
@@ -1078,8 +1022,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         {
             b.ConfigureTestServices(services =>
             {
-                services.RemoveAll<IBrandDirectoryService>();
-                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
                 services.RemoveAll<IAssistClock>();
                 services.AddSingleton<IAssistClock>(env.Clock);
                 services.RemoveAll<ILocalAuditChainStore>();
@@ -1121,8 +1063,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         {
             b.ConfigureTestServices(services =>
             {
-                services.RemoveAll<IBrandDirectoryService>();
-                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
                 services.RemoveAll<AssistSessionCoordinator>();
                 services.AddSingleton(env.Coordinator);
             });
@@ -1167,7 +1107,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task HostElement_AppStatus_EdgeCases_SideloadedDevModeBundledBadSigTamperedAndNotListed()
+    public async Task HostElement_AppStatus_EdgeCases_SideloadedDevModeBundledBadSigTamperedAndNotOffered()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -1199,8 +1139,8 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             WriteTestApp(userRoot, "com.test.badsig", "1.0.0", supportAssist: true);
             // 5. Tampered manifest after provenance recording
             WriteTestApp(userRoot, "com.test.tampered", "1.0.0", supportAssist: true);
-            // 6. Valid Marketplace app, approved, but NOT listed in the loaded brand directory
-            WriteTestApp(userRoot, "com.test.notlisted", "1.0.0", supportAssist: true);
+            // 6. Valid Marketplace app, approved, but not a support app of any brand
+            WriteTestApp(userRoot, "com.test.notoffered", "1.0.0", supportAssist: true);
 
             var registry = new AppRegistry(() => new[]
             {
@@ -1221,20 +1161,20 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             provenance.RecordMarketplaceInstall("com.test.tampered", "1.0.0", archiveSha, SignApp("com.test.tampered", "1.0.0"), tamperedManifestSha, declaredSupportAssist: true);
             File.AppendAllText(tamperedManifestPath, "\n"); // tamper on-disk manifest
 
-            var notListedManifestSha = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(userRoot, "com.test.notlisted", "manifest.json"));
-            provenance.RecordMarketplaceInstall("com.test.notlisted", "1.0.0", archiveSha, SignApp("com.test.notlisted", "1.0.0"), notListedManifestSha, declaredSupportAssist: true);
-            Assert.True(provenance.SetSupportAssistApproved("com.test.notlisted", approved: true));
+            var notOfferedManifestSha = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(userRoot, "com.test.notoffered", "manifest.json"));
+            provenance.RecordMarketplaceInstall("com.test.notoffered", "1.0.0", archiveSha, SignApp("com.test.notoffered", "1.0.0"), notOfferedManifestSha, declaredSupportAssist: true);
+            Assert.True(provenance.SetSupportAssistApproved("com.test.notoffered", approved: true));
 
             await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
             var smbiosChecker = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70"));
-            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, env.DirectoryService, env.Clock, storeSpkiBase64);
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, storeSpkiBase64);
 
             using var factory = _factory.WithWebHostBuilder(b =>
             {
                 b.ConfigureTestServices(services =>
                 {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
+                    services.RemoveAll<IAssistApiClient>();
+                    services.AddSingleton<IAssistApiClient>(env.Api);
                     services.RemoveAll<MarketplaceAppEligibilityChecker>();
                     services.AddSingleton(checker);
                     services.RemoveAll<ISmbiosProofChecker>();
@@ -1248,7 +1188,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var token = await PairDesktopTokenAsync(client);
 
             // Query-string token must be refused on live HTTP (401/403).
-            using (var qResp = await client.GetAsync($"/assist/apps/com.test.notlisted/status?token={Uri.EscapeDataString(token)}"))
+            using (var qResp = await client.GetAsync($"/assist/apps/com.test.notoffered/status?token={Uri.EscapeDataString(token)}"))
             {
                 Assert.True(qResp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden, $"Got {qResp.StatusCode}");
             }
@@ -1264,8 +1204,8 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 Assert.False(doc.RootElement.GetProperty("approved").GetBoolean(), badApp);
             }
 
-            // Valid approved app NOT listed in loaded directory -> directoryListed: false, pcEligible/brandId/brandName omitted
-            using (var resp = await client.GetAsync("/assist/apps/com.test.notlisted/status"))
+            // Valid approved app nexus-api answers 404 for -> not_offered, pcEligible/brandId/brandName omitted
+            using (var resp = await client.GetAsync("/assist/apps/com.test.notoffered/status"))
             {
                 Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
                 var body = await resp.Content.ReadAsStringAsync();
@@ -1273,7 +1213,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 Assert.True(doc.RootElement.GetProperty("marketplaceVerified").GetBoolean());
                 Assert.True(doc.RootElement.GetProperty("declaresSupportAssist").GetBoolean());
                 Assert.True(doc.RootElement.GetProperty("approved").GetBoolean());
-                Assert.False(doc.RootElement.GetProperty("directoryListed").GetBoolean());
+                Assert.Equal("not_offered", doc.RootElement.GetProperty("availability").GetString());
                 Assert.False(doc.RootElement.TryGetProperty("pcEligible", out _), body);
                 Assert.False(doc.RootElement.TryGetProperty("brandId", out _), body);
                 Assert.False(doc.RootElement.TryGetProperty("brandName", out _), body);
@@ -1351,7 +1291,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task HostElement_GetReceipts_HostileRepName_ExpiredDirLegacy_AndNoSecrets()
+    public async Task HostElement_GetReceipts_HostileRepName_Legacy_AndNoSecrets()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -1420,8 +1360,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         {
             b.ConfigureTestServices(services =>
             {
-                services.RemoveAll<IBrandDirectoryService>();
-                services.AddSingleton<IBrandDirectoryService>(env.DirectoryService);
                 services.RemoveAll<IAssistClock>();
                 services.AddSingleton<IAssistClock>(env.Clock);
                 services.RemoveAll<ILocalAuditChainStore>();
@@ -1468,20 +1406,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             // Overlong (>64 chars) hostile rep_name in audit is sanitized and truncated to <= 64 chars on read.
             var overlongSummary = receipts.Single(r => r.GetProperty("localSessionId").GetString() == overlongLocalId);
             var overlongRep = overlongSummary.GetProperty("repDisplayName").GetString()!;
+            Assert.False(overlongSummary.TryGetProperty("brandName", out _)); // recorded without brand_name
             Assert.Equal(64, overlongRep.Length);
             Assert.DoesNotContain('\u0007', overlongRep);
             Assert.DoesNotContain('\u202E', overlongRep);
-        }
-
-        // Advance clock past directory expiry -> brandName omitted/null.
-        env.Clock.AdvanceSeconds(100_000);
-        using (var respExpired = await client.GetAsync("/assist/receipts"))
-        {
-            Assert.Equal(HttpStatusCode.OK, respExpired.StatusCode);
-            using var docExpired = JsonDocument.Parse(await respExpired.Content.ReadAsStringAsync());
-            var summary = docExpired.RootElement.GetProperty("receipts").EnumerateArray()
-                .Single(r => r.GetProperty("localSessionId").GetString() == startRes.LocalSessionId);
-            Assert.False(summary.TryGetProperty("brandName", out _));
         }
     }
 
@@ -1752,36 +1680,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
 
-        var tempRoot = CreateTempDir();
-        try
-        {
-            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            var pinnedKeys = new PinnedKeySet(new[]
-            {
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
-            });
-            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
+        using var client = _factory.CreateClient();
+        var desktopToken = await PairDesktopTokenAsync(client);
 
-            using var factory = _factory.WithWebHostBuilder(b =>
-            {
-                b.ConfigureServices(services =>
-                {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(dirService);
-                });
-            });
-
-            using var client = factory.CreateClient();
-            var desktopToken = await PairDesktopTokenAsync(client);
-
-            // Passing desktop token via ?token= query parameter without Authorization header MUST be rejected (401).
-            using var resp = await client.GetAsync($"/assist/status?token={Uri.EscapeDataString(desktopToken)}");
-            Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
-        }
-        finally
-        {
-            TryDeleteDir(tempRoot);
-        }
+        // Passing desktop token via ?token= query parameter without Authorization header MUST be rejected (401).
+        using var resp = await client.GetAsync($"/assist/status?token={Uri.EscapeDataString(desktopToken)}");
+        Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
     }
 
     // =========================================================================
@@ -1797,13 +1701,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var tempRoot = CreateTempDir();
         try
         {
-            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            var pinnedKeys = new PinnedKeySet(new[]
-            {
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
-            });
-            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-
             using var keyProvider = new ProtectedFileDeviceIdentityKeyStore(tempRoot);
             var auditStore = new LocalAuditChainStore(keyProvider, tempRoot);
             var tamperedId = Guid.NewGuid().ToString("D");
@@ -1826,8 +1723,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             {
                 b.ConfigureServices(services =>
                 {
-                    services.RemoveAll<IBrandDirectoryService>();
-                    services.AddSingleton<IBrandDirectoryService>(dirService);
                     services.RemoveAll<ILocalAuditChainStore>();
                     services.AddSingleton<ILocalAuditChainStore>(reloadedAuditStore);
                 });
@@ -1871,23 +1766,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Directory.CreateDirectory(userRoot);
             Directory.CreateDirectory(externalRoot);
 
-            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var storeSpki = Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo());
-            var clock = new FixedClock(1_780_000_000L);
-
-            var pinnedKeys = new PinnedKeySet(new[]
-            {
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
-            });
-            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-            var signedDir = CreateSignedDirectory(dirKey, "dir-1", apiKey, version: 1, now: clock.UtcNowUnixSeconds, entryPointAppId: "com.ibuypower.control");
-            Assert.True(dirService.ApplySignedDirectory(signedDir, clock.UtcNowUnixSeconds).IsValid);
 
             var provenance = new StoreProvenanceStore(tempRoot);
             var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
-            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, dirService, clock, storeSpki);
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, storeSpki);
 
             // 1. Symlink app directory -> rejected
             var externalApp = WriteTestApp(externalRoot, "com.ibuypower.control", "1.0.0", supportAssist: true);
@@ -1921,78 +1805,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             File.WriteAllText(provFile, "{ not valid json !!!");
             var reloaded = new StoreProvenanceStore(tempRoot);
             Assert.False(reloaded.TryGet("com.ibuypower.control", out _));
-        }
-        finally
-        {
-            TryDeleteDir(tempRoot);
-        }
-    }
-
-    // =========================================================================
-    // Untested Rule 7: HttpBrandDirectoryFetcher & BrandDirectoryPoller edge cases
-    // =========================================================================
-
-    [Fact]
-    public async Task UntestedRule7_Directory_fetcher_and_poller_edge_cases()
-    {
-        var tempRoot = CreateTempDir();
-        try
-        {
-            using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            var clock = new FixedClock(1_780_000_000L);
-            var pinnedKeys = new PinnedKeySet(new[]
-            {
-                new PinnedKeyEntry("dir-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
-            });
-            var dirService = new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot);
-
-            // 1. HTTP 3xx redirect refused
-            using (var http302 = new HttpClient(new StubHttpHandler(_ =>
-            {
-                var r = new HttpResponseMessage(HttpStatusCode.Found);
-                r.Headers.Location = new Uri("https://evil.example/dir.bin");
-                return r;
-            })))
-            using (var fetcher302 = new HttpBrandDirectoryFetcher(dirService, "https://dir.hellonexus.com/brand-directory.bin", clock, http302))
-            {
-                var res = await fetcher302.FetchAndApplyAsync();
-                Assert.False(res.IsValid);
-                Assert.Contains("302", res.Error ?? "");
-            }
-
-            // 2. >128 KiB response cap refused
-            using (var httpBig = new HttpClient(new StubHttpHandler(_ =>
-                new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[HttpBrandDirectoryFetcher.MaxDirectoryBytes + 1]) })))
-            using (var fetcherBig = new HttpBrandDirectoryFetcher(dirService, "https://dir.hellonexus.com/brand-directory.bin", clock, httpBig))
-            {
-                var res = await fetcherBig.FetchAndApplyAsync();
-                Assert.False(res.IsValid);
-                Assert.Contains("maximum allowed size", res.Error ?? "", StringComparison.OrdinalIgnoreCase);
-            }
-
-            // 3. HTTP 500 error handling
-            using (var http500 = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError))))
-            using (var fetcher500 = new HttpBrandDirectoryFetcher(dirService, "https://dir.hellonexus.com/brand-directory.bin", clock, http500))
-            {
-                var res = await fetcher500.FetchAndApplyAsync();
-                Assert.False(res.IsValid);
-                Assert.Contains("500", res.Error ?? "");
-            }
-
-            // 4. FocusNetworkGate.IsHeld skips poll
-            var countingFetcher = new CountingDirectoryFetcher();
-            var poller = new BrandDirectoryPoller(dirService, countingFetcher, () => true);
-            FocusNetworkGate.Set(true);
-            try
-            {
-                var polled = await poller.PollOnceAsync();
-                Assert.False(polled);
-                Assert.Equal(0, countingFetcher.FetchCount);
-            }
-            finally
-            {
-                FocusNetworkGate.Set(false);
-            }
         }
         finally
         {
@@ -2233,62 +2045,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         return Convert.ToBase64String(sig);
     }
 
-    private static byte[] CreateSignedDirectory(
-        ECDsa dirKey,
-        string dirKid,
-        ECDsa apiKey,
-        ulong version,
-        long now,
-        string entryPointAppId)
-    {
-        var apiSpkiB64 = AssistControlMessages.Base64UrlEncode(apiKey.ExportSubjectPublicKeyInfo());
-        var payloadJson = $$"""
-        {
-          "version": {{version}},
-          "issued_at": {{now - 10}},
-          "expires_at": {{now + 86400}},
-          "global_kill_switch": false,
-          "relay_allowlist": ["wss://relay.assist.test:8443/ws/support"],
-          "api_keys": [
-            {
-              "kid": "api-1",
-              "spki_der": "{{apiSpkiB64}}",
-              "not_before": 0,
-              "not_after": {{now + 86400}},
-              "purposes": ["rep_cred", "lease", "host_ticket", "revoke"]
-            }
-          ],
-          "revoked_api_kids": [],
-          "console_bundles": {
-            "min_security_version": 1,
-            "allowed_bundles": [
-              {
-                "web_commit": "0000000000000000000000000000000000000000",
-                "security_version": 1,
-                "bundle_integrity_digest": "sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-              }
-            ],
-            "revoked_web_commits": []
-          },
-          "brands": [
-            {
-              "brand_id": "ibuypower",
-              "brand_name": "iBUYPOWER",
-              "status": "active",
-              "entry_point_app_ids": ["{{entryPointAppId}}"],
-              "pc_proof": { "min_level": 1, "smbios_manufacturers": ["iBUYPOWER"], "attestation_pubkeys": [] },
-              "session_policy": { "default_duration_min": 60, "max_duration_min": 120, "allowed_change_groups": ["lighting"] }
-            }
-          ]
-        }
-        """;
-        return SignedEnvelope.Create(
-            AssistDomainSeparators.BrandDirectory,
-            dirKid,
-            Encoding.UTF8.GetBytes(payloadJson),
-            input => dirKey.SignData(input.Span, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-    }
-
     private static string CreateTempDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "nexus-assist-fix-" + Guid.NewGuid().ToString("N"));
@@ -2301,34 +2057,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
     }
 
-    private sealed class FixedClock : IAssistClock
-    {
-        private readonly long _utc;
-        public FixedClock(long utc) => _utc = utc;
-        public long MonotonicNowSeconds => 1000;
-        public ulong MonotonicNowMs => 1_000_000UL;
-        public long UtcNowUnixSeconds => _utc;
-        public ulong UtcNowUnixMs => (ulong)_utc * 1000UL;
-        public Task DelayAsync(TimeSpan delay, CancellationToken ct) => Task.Delay(delay, ct);
-    }
-
     private sealed class StubHttpHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _handler;
         public StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) => _handler = handler;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(_handler(request));
-    }
-
-    private sealed class CountingDirectoryFetcher : IBrandDirectoryFetcher
-    {
-        public int FetchCount { get; private set; }
-        public bool IsConfigured => true;
-        public Task<BrandDirectoryUpdateResult> FetchAndApplyAsync(CancellationToken ct = default)
-        {
-            FetchCount++;
-            return Task.FromResult(BrandDirectoryUpdateResult.Fail(BrandDirectoryFailure.MissingDirectory, "stub"));
-        }
     }
 
     private sealed class ToggleEligibilityChecker : IAppEligibilityChecker

@@ -195,6 +195,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/tryx/cloud/catalog"] = "fixed game store and service hosts",
         ["/tryx/cloud/cover/{id:int}"] = "fixed game store and service hosts",
         ["/tryx/cloud/install"] = "fixed game store and service hosts",
+        ["/assist/apps/{appId}/status"] = "fixed nexus-api host, and a rep may only read",
         ["/apps-api/proxy"] = "hosts come from the installed app's manifest, private addresses are refused, and a rep may only read",
         ["/apps-api/store/apps"] = "Nexus API and its download host",
         ["/apps-api/store/apps/{appId}"] = "Nexus API and its download host",
