@@ -1,3 +1,5 @@
+using Nexus.Service.Lighting.CustomEffects;
+
 namespace Nexus.Service.Mcp.Tools;
 
 /// <summary>What create_lighting_effect returns when called without a source. Tests compile every example through the real validator.</summary>
@@ -54,10 +56,10 @@ internal static class LightingEffectGuide
         "Set each slider's default to the color the user asked for. No hard-coded color constants (white highlights and black backdrop are fine).\n" +
         "SLIDERS: any other control is a float uniform on its own line with a range comment: uniform float u_width; // hint_range(0.05, 1.0, 0.01) = 0.3 (min, max, step, default; name starts with u_).\n\n" +
         "LIMITS (the same checks the Lighting Studio save runs; a violation is refused with its message):\n" +
-        "- ASCII only; header plus source at most 32768 characters; name at most 40 characters.\n" +
+        $"- ASCII only; header plus source at most {CustomEffectStore.MaxFragBytes} characters; name at most {CustomEffectStore.MaxNameLength} characters; you can keep at most {CreateLightingEffectTool.MaxEffects} effects.\n" +
         "- No # directives (#define, #if, #extension). No while or do. No inout or out parameters. No function prototypes: define a function before you call it.\n" +
-        "- for loops only as for (int i = 0; i < 5; i++) { ... } : integer literal bounds from -64 to 64, braces required, loop variable never assigned in the body, " +
-        "at most 64 iterations in total including nested loops, and a loop body may not call a function that itself contains a loop.\n" +
+        $"- for loops only as for (int i = 0; i < 5; i++) {{ ... }} : integer literal bounds from -{CustomEffectStore.MaxLoopIterations} to {CustomEffectStore.MaxLoopIterations}, braces required, loop variable never assigned in the body, " +
+        $"at most {CustomEffectStore.MaxLoopIterations} iterations in total including nested loops, and a loop body may not call a function that itself contains a loop.\n" +
         "- Functions return void, float, vec2, vec3, vec4, mat2, int or bool with plain parameters. No declarations inside a function body.\n" +
         "- No textures or samplers, no double types, no bit functions (OpenGL ES 3.00 only). Keep it cheap: it runs for every pixel on every frame.\n\n" +
         "EXAMPLE 1, spinning red and blue police beacon (two colors, rotates):\n" + Beacon + "\n" +

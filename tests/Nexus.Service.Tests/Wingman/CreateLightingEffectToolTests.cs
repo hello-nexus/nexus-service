@@ -14,6 +14,7 @@ using Nexus.Service.Models.Devices;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sockets;
 using Nexus.Service.Widgets;
+using Nexus.Service.Tests.Lighting.Sensors;
 using Nexus.Service.Widgets.AppActions;
 using Nexus.Service.Wingman;
 using Xunit;
@@ -292,6 +293,96 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         var result = await Run(new { name = "One too many", source = LightingEffectGuide.Sweep });
         Assert.True(result.IsError);
         Assert.Contains("at most " + CustomEffectStore.MaxEntries, result.Text);
+        Assert.DoesNotContain("Shader refused", result.Text);
+        Assert.Contains("ask the user to delete", result.Text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Wingman_keeps_at_most_its_own_cap_and_can_still_replace_one()
+    {
+        for (var i = 0; i < CreateLightingEffectTool.MaxEffects; i++)
+        {
+            Assert.Null(_store.Put(CreateLightingEffectTool.IdFor("Mine " + i), "Mine " + i, "", "#version 330 core\nvoid main() { }\n").Error);
+        }
+        var over = await Run(new { name = "One more", source = LightingEffectGuide.Sweep });
+        Assert.True(over.IsError);
+        Assert.DoesNotContain("Shader refused", over.Text);
+        Assert.Contains("delete one", over.Text);
+        var replace = await Run(new { name = "mine 3 ", source = LightingEffectGuide.Sweep });
+        Assert.False(replace.IsError, replace.Text);
+        Assert.Contains("\"replaced\"", replace.Text);
+    }
+
+    [Fact]
+    public async Task A_user_effect_does_not_count_toward_the_wingman_cap()
+    {
+        _store.Put("fxuser1", "Mine", "", "#version 330 core\nvoid main() { }\n");
+        for (var i = 0; i < CreateLightingEffectTool.MaxEffects - 1; i++)
+        {
+            _store.Put(CreateLightingEffectTool.IdFor("W" + i), "W" + i, "", "#version 330 core\nvoid main() { }\n");
+        }
+        Assert.False((await Run(new { name = "Last", source = LightingEffectGuide.Sweep })).IsError);
+    }
+
+    [Fact]
+    public void Different_names_get_different_valid_ids_and_one_name_keeps_one_id()
+    {
+        var names = new[] { "Fire 2", "Fire-2", "fire2", "\u041E\u0433\u043E\u043D\u044C", "\u0412\u043E\u0434\u0430", "\u708E", "\u6C34",
+            new string('a', 40), new string('a', 39) + "b", new string('a', 38) + "bb" };
+        var ids = names.Select(CreateLightingEffectTool.IdFor).ToList();
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+        Assert.All(ids, id => Assert.True(CustomEffectStore.IsValidId(id), id));
+        Assert.Equal(CreateLightingEffectTool.IdFor("Fire 2"), CreateLightingEffectTool.IdFor("  FIRE 2 "));
+        Assert.Equal(CreateLightingEffectTool.IdFor("\u041E\u0433\u043E\u043D\u044C"), CreateLightingEffectTool.IdFor("\u043E\u0433\u043E\u043D\u044C"));
+    }
+
+    [Theory]
+    [InlineData(3, "ERROR: 0:{0}: 'foo' : undeclared identifier", "line 3")]
+    [InlineData(4, "0({0}) : error C1008: undefined variable", "line 4")]
+    public void Compiler_line_numbers_count_from_the_models_source(int line, string format, string expected)
+    {
+        var raw = string.Format(format, CreateLightingEffectTool.Header.Count(c => c == '\n') + line);
+        Assert.Contains(expected, CreateLightingEffectTool.Sanitize(raw));
+    }
+
+    [Fact]
+    public void An_error_inside_the_header_is_named_as_the_header()
+    {
+        var text = CreateLightingEffectTool.Sanitize("ERROR: 0:5: 'u_x' : redefinition");
+        Assert.Contains("standard header", text);
+        Assert.DoesNotContain("0:5", text);
+    }
+
+    [Fact]
+    public void The_guides_numbers_come_from_the_validators_constants()
+    {
+        Assert.Contains(CustomEffectStore.MaxFragBytes.ToString(), LightingEffectGuide.Text);
+        Assert.Contains("at most " + CustomEffectStore.MaxNameLength + " characters", LightingEffectGuide.Text);
+        Assert.Contains("from -" + CustomEffectStore.MaxLoopIterations + " to " + CustomEffectStore.MaxLoopIterations, LightingEffectGuide.Text);
+        Assert.Contains("at most " + CreateLightingEffectTool.MaxEffects + " effects", LightingEffectGuide.Text);
+    }
+
+    [GlTheory]
+    [InlineData(nameof(LightingEffectGuide.Beacon))]
+    [InlineData(nameof(LightingEffectGuide.Sweep))]
+    [InlineData(nameof(LightingEffectGuide.Rings))]
+    public void The_guide_examples_compile_on_a_real_gl_context(string example)
+    {
+        var source = example switch
+        {
+            nameof(LightingEffectGuide.Beacon) => LightingEffectGuide.Beacon,
+            nameof(LightingEffectGuide.Sweep) => LightingEffectGuide.Sweep,
+            _ => LightingEffectGuide.Rings,
+        };
+        using var gpu = new GpuContext(160, 90);
+        lock (gpu.Lock)
+        {
+            gpu.EnsureInitializedLocked();
+        }
+        Assert.True(gpu.WaitForInit(TimeSpan.FromSeconds(30)) && gpu.Available, "GL context did not start");
+        Assert.Null(ShaderEffect.ValidateFragment(gpu, CreateLightingEffectTool.Header + source));
+        var broken = ShaderEffect.ValidateFragment(gpu, CreateLightingEffectTool.Header + "void main() { fragColor = notDeclared; }\n");
+        Assert.False(string.IsNullOrWhiteSpace(broken));
     }
 
     [Fact]

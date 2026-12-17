@@ -20,20 +20,18 @@ using Nexus.Service.Wingman;
 
 namespace Nexus.Service.Mcp.Tools;
 
-/// <summary>
-/// Wingman's scope only: saves a custom lighting effect from fragment shader code the model wrote, the same
-/// way the Lighting Studio's save route does. The source is untrusted, so it goes through exactly the route's
-/// checks, in the route's order: <see cref="CustomEffectStore.Validate"/> (size, ASCII, version line, loop and
-/// structure rules), the GL compile through <see cref="CustomFragCompiler"/>, then <see cref="CustomEffectStore.Put"/>
-/// (entry cap). Nothing here validates on its own. Without a source it returns the authoring guide.
-/// </summary>
+/// <summary>Wingman's scope only: saves a custom lighting effect from model-written shader code through the save route's own Validate, compile and Put; without a source it returns the authoring guide.</summary>
 public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 {
     /// <summary>Id prefix that marks an effect Wingman made, so a retry replaces only Wingman's own effect and never one the user built.</summary>
     public const string IdPrefix = "wm";
 
+    /// <summary>Effects Wingman may keep; its own cap so a looping model cannot fill the shared store.</summary>
+    public const int MaxEffects = 24;
+
     private const int MaxErrorChars = 700;
-    private const int MaxIdChars = 32;
+    private const int SlugChars = 16;
+    private const int HashChars = 12;
 
     /// <summary>What the tool puts ahead of the model's source: the Studio's own header, then two helpers it also emits.</summary>
     internal const string Header =
@@ -93,7 +91,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     public McpCapability Capability => McpCapability.Lighting;
     public bool ReadOnly => false;
 
-    /// <summary>The source can reach 32 KB; the audit trail keeps its length and a short hash instead.</summary>
+    /// <summary>The source is large and untrusted; the audit trail keeps its length and a short hash instead.</summary>
     public string AuditArgsJson(JsonElement? args)
     {
         if (args is not { ValueKind: JsonValueKind.Object } obj)
@@ -169,10 +167,16 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             return Refused(compileError);
         }
         var existed = _store.Get(id) is not null;
+        if (!existed && _store.List().Count(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal)) >= MaxEffects)
+        {
+            return McpToolExecutionResult.Error(
+                $"Nothing was saved: you already have {MaxEffects} custom effects. Reuse the name of one you made to replace it, or ask the user to delete one on the Lighting page.");
+        }
         var (entry, error) = _store.Put(id, name, "", frag);
         if (entry is null)
         {
-            return Refused(error ?? "rejected");
+            return McpToolExecutionResult.Error(
+                $"Nothing was saved: the custom effect list is full ({Sanitize(error ?? "rejected").TrimEnd('.')}). Ask the user to delete a custom effect on the Lighting page.");
         }
         var key = ShaderLibrary.CustomPrefix + id;
         _lighting.ReloadCustomEffect(key);
@@ -217,16 +221,13 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         return (false, $"Saved, but it was not applied: {Sanitize(why ?? "refused")}");
     }
 
-    /// <summary>The store id for a name: Wingman's prefix plus the name's letters and digits, so one name always maps to one effect.</summary>
+    /// <summary>The store id for a name: the prefix, a short ASCII slug for readability and a hash of the case-folded full name, so one name always maps to one id and two names never share one.</summary>
     internal static string IdFor(string name)
     {
-        var slug = new string(name.ToLowerInvariant().Where(c => c is >= 'a' and <= 'z' or >= '0' and <= '9').ToArray());
-        if (slug.Length == 0)
-        {
-            slug = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..8].ToLowerInvariant();
-        }
-        var id = IdPrefix + slug;
-        return id.Length > MaxIdChars ? id[..MaxIdChars] : id;
+        var folded = name.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant();
+        var slug = new string(folded.Where(c => c is >= 'a' and <= 'z' or >= '0' and <= '9').Take(SlugChars).ToArray());
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folded)))[..HashChars].ToLowerInvariant();
+        return IdPrefix + slug + hash;
     }
 
     private static McpToolExecutionResult Refused(string message) =>
@@ -234,13 +235,13 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
     private static readonly Regex PathLike = new(
         @"(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|var|tmp|private|opt|usr|etc|Library|mnt)/)[^\s'""]*", RegexOptions.CultureInvariant);
-    private static readonly Regex GlLine = new(@"\b0:(\d+)", RegexOptions.CultureInvariant);
+    private static readonly Regex GlLine = new(@"\b0[:(](\d+)\)?", RegexOptions.CultureInvariant);
 
     /// <summary>A compiler or validator message the model can act on: no host paths, line numbers counted from the model's own source, one capped paragraph.</summary>
     internal static string Sanitize(string message)
     {
         var text = GlLine.Replace(message, m =>
-            int.TryParse(m.Groups[1].Value, out var n) && n > HeaderLines ? $"line {n - HeaderLines}" : m.Value);
+            !int.TryParse(m.Groups[1].Value, out var n) ? m.Value : n > HeaderLines ? $"line {n - HeaderLines}" : "the standard header (not your code)");
         text = PathLike.Replace(text, "<path>");
         text = Regex.Replace(text, @"[\p{C}\s]+", " ").Trim();
         return text.Length <= MaxErrorChars ? text : text[..MaxErrorChars] + "...";
