@@ -669,4 +669,20 @@ public sealed class AppDataStoreTests : IDisposable
         _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}"""));
         Assert.Equal(new[] { "save" }, _store.ReadProfile(P)["com.test.app"].Keys);
     }
+
+    [Fact]
+    public void A_save_that_cannot_be_opened_is_logged_once_however_often_it_is_asked_for()
+    {
+        WriteRaw("""{"revision":1,"updatedAt":"t","data":1}""");
+
+        using (new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+            }
+        }
+
+        Assert.Single(Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n'), l => l.Contains(SavePath()));
+    }
 }

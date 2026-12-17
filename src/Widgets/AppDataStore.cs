@@ -538,7 +538,7 @@ public sealed class AppDataStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AppDataUnreadableException($"{Path.GetFileName(path)} could not be opened", ex);
+            throw Unreadable(path, $"could not be opened ({ex.GetType().Name}: {ex.Message})", ex);
         }
 
         AppDataFile? doc = null;
@@ -558,9 +558,21 @@ public sealed class AppDataStore
         var keepAs = KeptPath(profileId, appId, key);
         if ((LoadProblems.Report(path, json, [], keepAs) ?? LoadProblems.KeepCopy(keepAs, json)) is null)
         {
-            throw new AppDataUnreadableException($"{Path.GetFileName(path)} is not a document and could not be kept aside");
+            throw Unreadable(path, "is not a document and could not be kept aside");
         }
         return null;
+    }
+
+    // Once per file per run: the SDK retries a 503 for as long as the app is open.
+    private static readonly ConcurrentDictionary<string, byte> LoggedUnreadable = new(StringComparer.Ordinal);
+
+    private static AppDataUnreadableException Unreadable(string path, string why, Exception? inner = null)
+    {
+        if (LoggedUnreadable.TryAdd(path, 0))
+        {
+            Nexus.Service.Platform.ServiceLog.Warn($"[app-data] {path} {why}; it is left as it is, and reads, writes, exports and backups of it fail until it can be read");
+        }
+        return new AppDataUnreadableException($"{Path.GetFileName(path)} {why}", inner);
     }
 
     private const int ReplaceRetryDelayMs = 50;
