@@ -3576,11 +3576,13 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Assist.Session.AssistSessionCoordinator>(sp =>
         {
             var serviceVersion = BuildInfo.Version.TrimStart('v', 'V');
+            var webCommit = Nexus.Service.Assist.Session.WebBuildInfo.ResolveWebCommit(
+                sp.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>()?.WebRootPath);
 #if DEV_TOOLS
-            var webCommit = devHarness.WebCommit;
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Nexus.Service.Assist.Dev.AssistDevHarness.EnvWebCommit)))
+                webCommit = devHarness.WebCommit;
             var relayCred = devHarness.RelayBuildCredentialOverride ?? Nexus.Service.Common.ClientCredential.Token;
 #else
-            var webCommit = "0000000000000000000000000000000000000000";
             var relayCred = Nexus.Service.Common.ClientCredential.Token;
 #endif
             var options = new Nexus.Service.Assist.Session.AssistCoordinatorOptions(

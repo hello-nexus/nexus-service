@@ -25,7 +25,8 @@ public enum CobrowseSendResult
 /// The co-browse pipe. A <c>cb</c> frame is <c>{"t":"cb","d":"&lt;base64&gt;"}</c> on the sealed rest leg and one binary
 /// message on the page's local socket; the bytes inside are opaque to the service and forwarded unchanged in both
 /// directions. Memory is bounded by the message cap, a fixed number of frames in flight toward the rep (the page is not
-/// read while they are all in flight) and a fixed-depth drop-oldest queue toward the page.
+/// read while they are all in flight) and a byte-bounded queue toward the page that ends the stream on overflow
+/// instead of dropping input. The service is a FIFO in-order pipe in both directions and never classifies frames.
 /// </summary>
 public sealed partial class AssistSessionCoordinator
 {
@@ -44,17 +45,30 @@ public sealed partial class AssistSessionCoordinator
     /// <summary>The page sent a message over the cap.</summary>
     public const int CobrowseCloseMessageTooLarge = 4004;
 
-    private const int CobrowseCredits = 8;
-    private const int CobrowseInputQueueDepth = 256;
+    /// <summary>The page's socket was closed because rep input could not be queued for it (too large, or the page fell behind).</summary>
+    public const int CobrowseCloseRepOverflow = 4005;
 
-    private readonly SemaphoreSlim _cobrowseCredits = new(CobrowseCredits, CobrowseCredits);
-    private readonly Channel<byte[]> _cobrowseToPage = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(CobrowseInputQueueDepth)
+    /// <summary>Largest rep message (input, cursor, ping, resync) forwarded to the page.</summary>
+    public const int MaxRepCobrowseMessageBytes = 16_384;
+
+    /// <summary>Most rep messages and bytes held for a page that is not keeping up.</summary>
+    internal const int MaxRepCobrowseQueuedMessages = 256;
+    internal const int MaxRepCobrowseQueuedBytes = 1_048_576;
+
+    private const int CobrowseCredits = 8;
+
+    // Replaced at every session boundary so a frame lost to a dying writer can never shrink the next session's window.
+    private SemaphoreSlim _cobrowseCredits = new(CobrowseCredits, CobrowseCredits);
+    private readonly Channel<byte[]> _cobrowseToPage = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
     {
-        FullMode = BoundedChannelFullMode.DropOldest,
         SingleReader = true,
     });
+    private int _cobrowseQueuedMessages;
+    private int _cobrowseQueuedBytes;
     private int _cobrowsePumpStarted;
     private WebSocket? _cobrowseHost;
+
+    internal int CobrowseCreditsAvailableForTest => Volatile.Read(ref _cobrowseCredits).CurrentCount;
 
     private static int MaxCobrowseEncodedChars => (MaxCobrowseMessageBytes + 2) / 3 * 4;
 
@@ -152,15 +166,17 @@ public sealed partial class AssistSessionCoordinator
 
         string sessionId;
         ulong generation;
+        SemaphoreSlim credits;
         lock (_gate)
         {
             if (_state != AssistProtocolState.ActiveConnected || _restPhase != RestWirePhase.ActiveAead || _sessionId is null)
                 return CobrowseSendResult.NoSession;
             sessionId = _sessionId;
             generation = _resumptionGeneration;
+            credits = _cobrowseCredits;
         }
 
-        await _cobrowseCredits.WaitAsync(ct).ConfigureAwait(false);
+        await credits.WaitAsync(ct).ConfigureAwait(false);
         byte[] frame;
         try
         {
@@ -176,25 +192,39 @@ public sealed partial class AssistSessionCoordinator
         }
         catch
         {
-            _cobrowseCredits.Release();
+            credits.Release();
             throw;
         }
 
-        _ = Task.Run(async () =>
+        // Enqueue on the caller, in call order. Only the wait for the write moves to the background.
+        Task<bool> sent;
+        try
         {
-            try
-            {
-                await SendBulkFrameGatedAsync(frame, sessionId, generation, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-            }
-            finally
-            {
-                _cobrowseCredits.Release();
-            }
-        }, CancellationToken.None);
+            sent = EnqueueBulkFrameGated(frame, sessionId, generation);
+        }
+        catch
+        {
+            credits.Release();
+            throw;
+        }
+
+        _ = ReleaseCreditWhenSentAsync(sent, credits);
         return CobrowseSendResult.Sent;
+    }
+
+    private static async Task ReleaseCreditWhenSentAsync(Task<bool> sent, SemaphoreSlim credits)
+    {
+        try
+        {
+            await sent.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+        }
+        finally
+        {
+            credits.Release();
+        }
     }
 
     /// <summary>Reads <c>d</c> from a rep <c>cb</c> frame (or its <c>cb_in</c> alias) without looking inside it.</summary>
@@ -280,10 +310,47 @@ public sealed partial class AssistSessionCoordinator
         }
 
         if (accepted)
+            await EnqueueCobrowseToPageAsync(input).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Queues one rep message for the page. Input is never dropped silently: a message over the per-message cap, or a
+    /// page that has fallen a full queue behind, ends the co-browse stream (the page socket closes with
+    /// <see cref="CobrowseCloseRepOverflow"/>) and the session itself stays up. A page that reattaches starts clean and
+    /// the rep resyncs.
+    /// </summary>
+    private async Task EnqueueCobrowseToPageAsync(byte[] input)
+    {
+        bool overflow;
+        lock (_gate)
+        {
+            if (_cobrowseHost is null)
+                return;
+            overflow = input.Length > MaxRepCobrowseMessageBytes
+                || _cobrowseQueuedMessages >= MaxRepCobrowseQueuedMessages
+                || _cobrowseQueuedBytes + input.Length > MaxRepCobrowseQueuedBytes;
+            if (!overflow)
+            {
+                _cobrowseQueuedMessages++;
+                _cobrowseQueuedBytes += input.Length;
+            }
+        }
+
+        if (!overflow)
         {
             EnsureCobrowsePump();
             _cobrowseToPage.Writer.TryWrite(input);
+            return;
         }
+
+        WebSocket? host;
+        lock (_gate)
+        {
+            ResetCobrowseLocked();
+            host = TakeCobrowseHostLocked();
+        }
+        if (host is not null)
+            await CloseCobrowseSocketAsync(host, CobrowseCloseRepOverflow, "rep_overflow").ConfigureAwait(false);
     }
 
     private void EnsureCobrowsePump()
@@ -301,7 +368,10 @@ public sealed partial class AssistSessionCoordinator
             {
                 WebSocket? host;
                 lock (_gate)
+                {
                     host = _cobrowseHost;
+                    ReleaseQueuedAccountingLocked(message.Length);
+                }
                 if (host is null || host.State != WebSocketState.Open)
                     continue;
                 try
@@ -319,12 +389,21 @@ public sealed partial class AssistSessionCoordinator
         }
     }
 
-    /// <summary>Drops queued rep input so a new session never replays an old one's.</summary>
+    private void ReleaseQueuedAccountingLocked(int length)
+    {
+        _cobrowseQueuedMessages = Math.Max(0, _cobrowseQueuedMessages - 1);
+        _cobrowseQueuedBytes = Math.Max(0, _cobrowseQueuedBytes - length);
+    }
+
+    /// <summary>
+    /// Drops queued rep input so a new session never replays an old one's, and starts the next session (or epoch)
+    /// with a full credit window.
+    /// </summary>
     private void ResetCobrowseLocked()
     {
-        while (_cobrowseToPage.Reader.TryRead(out _))
-        {
-        }
+        while (_cobrowseToPage.Reader.TryRead(out var drained))
+            ReleaseQueuedAccountingLocked(drained.Length);
+        _cobrowseCredits = new SemaphoreSlim(CobrowseCredits, CobrowseCredits);
     }
 
     /// <summary>Detaches the page's socket when the session ends; the caller closes it outside the lock.</summary>
@@ -354,25 +433,43 @@ public sealed partial class AssistSessionCoordinator
     }
 
     /// <summary>Two-priority outbound queue: control and live-adjacent frames go ahead of bulk frames.</summary>
-    private sealed class RestOutbox
+    internal sealed class RestOutbox
     {
         private readonly ConcurrentQueue<OutboundRestRecord> _high = new();
         private readonly ConcurrentQueue<OutboundRestRecord> _bulk = new();
         private readonly SemaphoreSlim _signal = new(0);
-        private volatile bool _completed;
+        private readonly object _writeGate = new();
+        private bool _completed;
 
         public bool TryWrite(OutboundRestRecord record)
         {
-            if (_completed)
-                return false;
-            (record.IsBulk ? _bulk : _high).Enqueue(record);
+            lock (_writeGate)
+            {
+                if (_completed)
+                    return false;
+                (record.IsBulk ? _bulk : _high).Enqueue(record);
+            }
             _signal.Release();
             return true;
         }
 
         public void TryComplete()
         {
-            _completed = true;
+            lock (_writeGate)
+                _completed = true;
+            _signal.Release();
+        }
+
+        /// <summary>
+        /// Refuses further writes and fails every record still waiting, so a sender (and its credit) never waits on a
+        /// writer that has exited.
+        /// </summary>
+        public void CompleteAndFailPending()
+        {
+            lock (_writeGate)
+                _completed = true;
+            while (TryRead(out var leftover))
+                leftover.SentCompletion?.TrySetResult(false);
             _signal.Release();
         }
 
@@ -385,22 +482,22 @@ public sealed partial class AssistSessionCoordinator
                 await _signal.WaitAsync(ct).ConfigureAwait(false);
                 if (TryRead(out var record))
                     yield return record;
-                else if (_completed)
+                else if (Volatile.Read(ref _completed))
                     yield break;
             }
         }
     }
 
-    /// <summary>Queues one bulk frame after re-checking lease, ceilings and directory state, and waits until it is written.</summary>
-    private async Task<bool> SendBulkFrameGatedAsync(
+    /// <summary>
+    /// Queues one bulk frame, synchronously and in call order, after re-checking lease, ceilings and directory state.
+    /// The returned task completes true once the frame is written and false when it was refused or lost; it always
+    /// completes, because the writer fails whatever it still holds when it exits.
+    /// </summary>
+    private Task<bool> EnqueueBulkFrameGated(
         byte[] framePlaintextUtf8,
         string sessionId,
-        ulong generation,
-        CancellationToken ct)
+        ulong generation)
     {
-        if (ct.IsCancellationRequested)
-            return false;
-
         TaskCompletionSource<bool>? sentTcs = null;
         string? terminateReason = null;
         string? freezeReason = null;
@@ -415,14 +512,14 @@ public sealed partial class AssistSessionCoordinator
                 || _clockAnchor is null
                 || !string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
             {
-                return false;
+                return Task.FromResult(false);
             }
 
             var authSnap = _authSessionManager.GetSnapshot();
             if (authSnap.State != Auth.SupportSessionState.Active
                 || !string.Equals(authSnap.ActiveSessionId, sessionId, StringComparison.Ordinal))
             {
-                return false;
+                return Task.FromResult(false);
             }
 
             var nowMono = _clock.MonotonicNowSeconds;
@@ -469,7 +566,10 @@ public sealed partial class AssistSessionCoordinator
                     {
                         sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                         if (!_outboundQueue.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs, IsBulk: true)))
-                            return false;
+                            return Task.FromResult(false);
+
+                        // Co-browse traffic in either direction is activity: a rep who only watches is not idle.
+                        _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
                     }
                 }
             }
@@ -479,7 +579,7 @@ public sealed partial class AssistSessionCoordinator
         {
             var reason = terminateReason;
             _ = Task.Run(() => TerminateSessionAsync(reason, sendSealedEnd: true, notifyApiDeviceEnd: false));
-            return false;
+            return Task.FromResult(false);
         }
 
         if (freezeReason is not null)
@@ -487,19 +587,9 @@ public sealed partial class AssistSessionCoordinator
             var fReason = freezeReason;
             var fDeadline = freezeDeadlineMono;
             _ = Task.Run(() => FreezeForResumptionAsync(fReason, explicitReconnectDeadlineMono: fDeadline));
-            return false;
+            return Task.FromResult(false);
         }
 
-        if (sentTcs is null)
-            return false;
-
-        try
-        {
-            return await sentTcs.Task.WaitAsync(ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
+        return sentTcs?.Task ?? Task.FromResult(false);
     }
 }
