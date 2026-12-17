@@ -191,6 +191,16 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.Empty(_store.List());
     }
 
+    [Fact]
+    public async Task A_name_the_preview_reserves_is_refused_before_saving_with_a_rename_hint()
+    {
+        var result = await Run(new { name = "Koi", source = Wrapped("vec3 patch = vec3(1.0); fragColor = vec4(patch, 1.0);") });
+        Assert.True(result.IsError);
+        Assert.Contains("'patch' is a reserved word in OpenGL ES 3.00", result.Text);
+        Assert.Contains("Rename it", result.Text);
+        Assert.Empty(_store.List());
+    }
+
     public static IEnumerable<object[]> Refused() => new[]
     {
         new object[] { "while (true) { }", "'while' loops are not allowed" },

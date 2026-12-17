@@ -1,4 +1,6 @@
+using System.Text.RegularExpressions;
 using Nexus.Service.Lighting.Engine.Gpu;
+using Nexus.Service.Tests.Widgets.Wingman;
 using Xunit;
 
 namespace Nexus.Service.Tests.Lighting.Gpu;
@@ -139,5 +141,76 @@ public class GlslDialectTests
     public void Calling_the_builtin_fma_is_refused()
     {
         Assert.NotNull(GlslDialect.EsIncompatibility("#version 330 core\nfloat v = fma(1.0, 2.0, 3.0);\n"));
+    }
+
+    public static IEnumerable<object[]> ReservedWords() => GlslDialect.EsReservedWords.Select(w => new object[] { w });
+
+    [Theory]
+    [MemberData(nameof(ReservedWords))]
+    public void Every_es_reserved_word_used_as_a_name_is_refused_on_every_platform(string word)
+    {
+        var problem = GlslDialect.EsIncompatibility($"#version 330 core\nfloat {word} = 1.0;\n");
+
+        Assert.NotNull(problem);
+        Assert.Contains($"'{word}'", problem);
+    }
+
+    [Fact]
+    public void A_reserved_word_gets_a_message_that_says_to_rename_it()
+    {
+        Assert.Equal(
+            "'patch' is a reserved word in OpenGL ES 3.00, which the effect preview and the Windows lighting renderer use. Rename it",
+            GlslDialect.EsIncompatibility("#version 330 core\nvec3 patch = vec3(1.0);\n"));
+    }
+
+    [Theory]
+    [InlineData("float a__b = 1.0;", "'a__b'")]
+    [InlineData("float __x = 1.0;", "'__x'")]
+    public void A_name_with_two_underscores_in_a_row_is_refused(string line, string named)
+    {
+        Assert.Contains(named, GlslDialect.EsIncompatibility("#version 330 core\n" + line + "\n"));
+    }
+
+    [Theory]
+    [InlineData("// a patch of water\nfloat v = 1.0;")]
+    [InlineData("/* sample input */ float v = 1.0;")]
+    [InlineData("uniform float u_sample; float patches = 1.0; float sampled = u_sample;")]
+    [InlineData("float v = float(__VERSION__) + float(__LINE__);")]
+    [InlineData("float a_b = 1.0; float c_ = 2.0;")]
+    public void Reserved_words_in_comments_inside_longer_names_and_builtin_macros_are_accepted(string body)
+    {
+        Assert.Null(GlslDialect.EsIncompatibility("#version 330 core\n" + body + "\n"));
+    }
+
+    [Fact]
+    public void The_es_rewrite_renames_reserved_words_so_effects_saved_before_the_check_still_compile()
+    {
+        var src = "#version 330 core\nuniform float u_sample;\nvoid main() { vec3 patch = vec3(u_sample); vec3 kc = mix(patch, patch, 0.5); }\n";
+
+        var es = GlslDialect.ToEs300(src);
+
+        Assert.Contains("vec3 patch_es = vec3(u_sample); vec3 kc = mix(patch_es, patch_es, 0.5);", es);
+        Assert.Contains("uniform float u_sample;", es);
+        Assert.Equal(src.Split('\n').Length, es.Split('\n').Length);
+        Assert.Null(GlslDialect.EsIncompatibility(es.Replace("#version 300 es", "#version 330 core")));
+    }
+
+    [Fact]
+    public void Desktop_sources_keep_their_reserved_words()
+    {
+        var src = "#version 330 core\nvoid main() { vec3 patch = vec3(1.0); }\n";
+
+        Assert.Equal(src, GlslDialect.For(false, src));
+    }
+
+    [WebFact]
+    public void The_reserved_word_list_matches_the_web_preview_copy()
+    {
+        var ts = File.ReadAllText(Path.Combine(WebFactAttribute.FindWeb()!, "src", "lib", "glslEs.ts"));
+        var start = ts.IndexOf("ES_RESERVED_WORDS = [", StringComparison.Ordinal);
+        var end = ts.IndexOf("] as const", start, StringComparison.Ordinal);
+        var web = Regex.Matches(ts[start..end], "'(\\w+)'").Select(m => m.Groups[1].Value).ToArray();
+
+        Assert.Equal(GlslDialect.EsReservedWords, web);
     }
 }

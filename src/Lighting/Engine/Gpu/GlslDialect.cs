@@ -19,7 +19,7 @@ internal static class GlslDialect
 
     private const string Precision = "precision highp float; precision highp int; ";
 
-    /// <summary>The source for an OpenGL ES 3.00 context. Text that is not 3.30 core passes through so the driver reports its own error.</summary>
+    /// <summary>The source for an OpenGL ES 3.00 context, with ES-reserved words renamed so effects saved before the save check refused them still compile. Text that is not 3.30 core passes through so the driver reports its own error.</summary>
     public static string ToEs300(string source)
     {
         var m = VersionLine.Match(source);
@@ -32,8 +32,36 @@ internal static class GlslDialect
         // A directive must start its line, so precision cannot share a line with one;
         // that rare case pays one extra line instead.
         var directiveNext = rest.TrimStart(' ', '\t').StartsWith('#');
-        return head + Precision + (directiveNext ? "\n" : "") + rest;
+        return head + Precision + (directiveNext ? "\n" : "") + EsReservedWord.Replace(rest, m => m.Value + "_es");
     }
+
+    // GLSL ES 3.00 reserves these for future use and refuses them as names; 3.30 core takes
+    // most of them as plain identifiers. Same list as ANGLE's ES 3.00 front end (the WebGL2
+    // preview); nexus-web src/lib/glslEs.ts keeps a copy.
+    internal static readonly string[] EsReservedWords =
+    [
+        "attribute", "varying", "coherent", "volatile", "restrict", "readonly", "writeonly", "resource",
+        "atomic_uint", "noperspective", "patch", "sample", "subroutine", "common", "partition", "active",
+        "asm", "class", "union", "enum", "typedef", "template", "this", "goto", "inline", "noinline",
+        "public", "static", "extern", "external", "interface", "long", "short", "double", "half", "fixed",
+        "unsigned", "superp", "input", "output", "hvec2", "hvec3", "hvec4", "dvec2", "dvec3", "dvec4",
+        "fvec2", "fvec3", "fvec4", "sampler3DRect", "filter", "image1D", "image2D", "image3D", "imageCube",
+        "iimage1D", "iimage2D", "iimage3D", "iimageCube", "uimage1D", "uimage2D", "uimage3D", "uimageCube",
+        "image1DArray", "image2DArray", "iimage1DArray", "iimage2DArray", "uimage1DArray", "uimage2DArray",
+        "image1DShadow", "image2DShadow", "image1DArrayShadow", "image2DArrayShadow", "imageBuffer",
+        "iimageBuffer", "uimageBuffer", "sampler1D", "sampler1DShadow", "sampler1DArray",
+        "sampler1DArrayShadow", "isampler1D", "isampler1DArray", "usampler1D", "usampler1DArray",
+        "sampler2DRect", "sampler2DRectShadow", "isampler2DRect", "usampler2DRect", "samplerBuffer",
+        "isamplerBuffer", "usamplerBuffer", "sampler2DMS", "isampler2DMS", "usampler2DMS",
+        "sampler2DMSArray", "isampler2DMSArray", "usampler2DMSArray", "sizeof", "cast", "namespace", "using",
+    ];
+
+    // Renaming every occurrence keeps meaning: none of these words means anything in ES 3.00.
+    private static readonly Regex EsReservedWord = new(
+        $@"\b(?:{string.Join('|', EsReservedWords)})\b", RegexOptions.CultureInvariant);
+
+    private static readonly Regex DoubleUnderscoreName = new(
+        @"\b(?!__(?:LINE|FILE|VERSION)__\b)\w*__\w*", RegexOptions.CultureInvariant);
 
     /// <summary>The source for the given context: ES gets the rewrite, desktop GL is untouched.</summary>
     public static string For(bool es, string source) => es ? ToEs300(source) : source;
@@ -110,8 +138,18 @@ internal static class GlslDialect
         {
             return $"'{m.Value}' is not available in OpenGL ES 3.00, which the lighting renderer uses on Windows";
         }
-        return FmaCall.IsMatch(code) && !FmaDefinition.IsMatch(code)
-            ? "'fma' is not available in OpenGL ES 3.00, which the lighting renderer uses on Windows"
+        if (FmaCall.IsMatch(code) && !FmaDefinition.IsMatch(code))
+        {
+            return "'fma' is not available in OpenGL ES 3.00, which the lighting renderer uses on Windows";
+        }
+        var reserved = EsReservedWord.Match(code);
+        if (reserved.Success)
+        {
+            return $"'{reserved.Value}' is a reserved word in OpenGL ES 3.00, which the effect preview and the Windows lighting renderer use. Rename it";
+        }
+        var underscores = DoubleUnderscoreName.Match(code);
+        return underscores.Success
+            ? $"'{underscores.Value}' has two underscores in a row, which OpenGL ES 3.00 reserves. Rename it"
             : null;
     }
 }

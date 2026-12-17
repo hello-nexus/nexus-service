@@ -42,6 +42,15 @@ public class WingmanGuideSyncTests
     }
 
     [Fact]
+    public void The_guide_says_an_awaited_dispatch_gives_the_ok_result_envelope()
+    {
+        Assert.Contains("await dispatch(...) gives { ok, result }, never the result alone: check res?.ok, then read res.result.", WingmanWidgetLimits.Guide);
+        var actions = WingmanWidgetLimits.GuideSections.Where(s => s.Name.StartsWith("actions-", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(actions);
+        foreach (var s in actions) Assert.Contains("await dispatch(...) wraps it: { ok: true, result } on success, { ok: false, error } or null on failure.", s.Text);
+    }
+
+    [Fact]
     public void The_core_guide_and_every_section_stay_inside_the_byte_budget_the_mcp_cap_needs()
     {
         var l = WingmanWidgetLimits.Current;
