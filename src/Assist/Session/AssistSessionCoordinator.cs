@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
-using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Crypto;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
@@ -21,7 +20,7 @@ namespace Nexus.Service.Assist.Session;
 /// <summary>
 /// Owns at most one Nexus Assist v3 session at a time on the PC (Initiator A).
 /// Implements Spec Sections 0.2, 2.1-2.2, 3.5, 3.8, 4, 5.1-5.4, 6.1, 7.1, 7.2 (liveness),
-/// 7.5 (local audit chain), and Section 9 (abort table).
+/// and Section 9 (abort table).
 ///
 /// Concurrency invariant (Spec Sections 4 &amp; 7.2):
 /// - All state, epoch, generation, deadline, and liveness transitions serialize under _gate.
@@ -116,7 +115,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private readonly Lock _gate = new();
     private readonly IDeviceIdentityKeyProvider _deviceKeyProvider;
     private readonly ISmbiosProofChecker _smbiosProofChecker;
-    private readonly ILocalAuditChainStore _auditStore;
     private readonly IAssistApiClient _apiClient;
     private readonly ISupportRelayTransport _relayTransport;
     private readonly SupportSessionManager _authSessionManager;
@@ -216,8 +214,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private long _livenessDeadlineMono;
     private long _nextLivenessProbeMono;
 
-    private readonly Lock _auditLifecycleLock = new();
     private int _liveFramesReceivedForTest;
+    private int _rejectedLeaseUpdatesForTest;
+    internal int RejectedLeaseUpdatesForTest => Volatile.Read(ref _rejectedLeaseUpdatesForTest);
     internal event Action? ProgressChangedForTest;
     internal int LiveFramesReceivedForTest => Volatile.Read(ref _liveFramesReceivedForTest);
 
@@ -235,7 +234,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     public AssistSessionCoordinator(
         IDeviceIdentityKeyProvider deviceKeyProvider,
         ISmbiosProofChecker smbiosProofChecker,
-        ILocalAuditChainStore auditStore,
         IAssistApiClient apiClient,
         ISupportRelayTransport relayTransport,
         SupportSessionManager authSessionManager,
@@ -249,7 +247,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         : this(
             deviceKeyProvider,
             smbiosProofChecker,
-            auditStore,
             apiClient,
             relayTransport,
             authSessionManager,
@@ -267,7 +264,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     internal AssistSessionCoordinator(
         IDeviceIdentityKeyProvider deviceKeyProvider,
         ISmbiosProofChecker smbiosProofChecker,
-        ILocalAuditChainStore auditStore,
         IAssistApiClient apiClient,
         ISupportRelayTransport relayTransport,
         SupportSessionManager authSessionManager,
@@ -282,7 +278,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     {
         _deviceKeyProvider = deviceKeyProvider ?? throw new ArgumentNullException(nameof(deviceKeyProvider));
         _smbiosProofChecker = smbiosProofChecker ?? throw new ArgumentNullException(nameof(smbiosProofChecker));
-        _auditStore = auditStore ?? throw new ArgumentNullException(nameof(auditStore));
         _apiClient = apiClient ?? throw new ArgumentNullException(nameof(apiClient));
         _relayTransport = relayTransport ?? throw new ArgumentNullException(nameof(relayTransport));
         _authSessionManager = authSessionManager ?? throw new ArgumentNullException(nameof(authSessionManager));
@@ -345,16 +340,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        // Boot must never depend on audit recovery. When recovery cannot run (device key unavailable, unreadable
-        // audit folder) Remote Assist reports the cause when an offer is started instead.
-        try
-        {
-            _auditStore.RecoverUnclosedSessions(_clock.MonotonicNowMs, _clock.UtcNowUnixMs);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            Console.Error.WriteLine($"[assist] audit recovery skipped at startup: {ex.GetType().Name}: {ex.Message}");
-        }
         return Task.CompletedTask;
     }
 
@@ -484,14 +469,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     {
         if (string.IsNullOrWhiteSpace(appId))
             return StartOfferResult.Fail("appId is required.");
-        string? normalizedConsentVersion = null;
-        if (consentVersion is not null)
-        {
-            var trimmed = consentVersion.Trim();
-            if (!IsValidConsentVersion(trimmed))
-                return StartOfferResult.Fail("Invalid consentVersion format.");
-            normalizedConsentVersion = trimmed;
-        }
+        if (consentVersion is not null && !IsValidConsentVersion(consentVersion.Trim()))
+            return StartOfferResult.Fail("Invalid consentVersion format.");
 
         CancellationTokenSource startCts;
         lock (_gate)
@@ -542,10 +521,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             var proof = _smbiosProofChecker.Check(brand);
             if (!proof.IsMatched)
                 return StartOfferResult.Fail(proof.FailureReason ?? "PC did not match brand SMBIOS proof policy.");
-
-            // 4. Fail closed if local audit chain integrity is compromised.
-            if (_auditStore.IsChainIntegrityCompromised)
-                return StartOfferResult.Fail("Local audit chain integrity is compromised (fail closed).");
 
             if (!_deviceKeyProvider.TryGetOrCreateKey(out var deviceKey, out var keyStatus) || deviceKey is null)
                 return StartOfferResult.Fail($"Device identity key unavailable: {keyStatus.Reason ?? keyStatus.State.ToString()}.");
@@ -653,7 +628,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 OfferExpiresAtMonoSeconds: offerDeadlineMono,
                 OfferTtlSeconds: effectiveTtl);
 
-            // 11. Commit state and start local audit chain (offer_created) only after all checks pass.
+            // 11. Commit state only after all checks pass.
             lock (_gate)
             {
                 if (Volatile.Read(ref _disposed) != 0 || _state is not (AssistProtocolState.Off or AssistProtocolState.Ended))
@@ -671,23 +646,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 {
                     return StartOfferResult.Fail(finalAppErr ?? "Calling app is no longer eligible for Remote Assist.");
                 }
-
-                var offerSummary = normalizedConsentVersion is null
-                    ? $"brand={brand.BrandId};locator={offerResp.Locator4}"
-                    : $"brand={brand.BrandId};locator={offerResp.Locator4};consent={normalizedConsentVersion}";
-                var safeBrandName = brand.SanitizedDisplayName.Replace(';', ' ').Trim();
-                if (safeBrandName.Length > 0)
-                    offerSummary += $";brand_name={safeBrandName}";
-                if (AuditReceiptOwner.Tag(ownerUserId) is { } ownerTag)
-                    offerSummary += $";owner={ownerTag}";
-                _auditStore.StartSession(
-                    localSessionId,
-                    new AuditEntryInput(
-                        EventType: AuditEventTypes.OfferCreated,
-                        TimestampMonoMs: _clock.MonotonicNowMs,
-                        TimestampUtcMs: _clock.UtcNowUnixMs,
-                        SessionId: offerResp.SessionId,
-                        RedactedSummary: offerSummary));
 
                 ResetSessionFieldsLocked();
                 _state = AssistProtocolState.OfferOpen;
@@ -760,7 +718,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
     /// <summary>
     /// Customer cancels an open offer ("Cancel" or "New code", Spec Section 2.2).
-    /// Immediately wipes PRS, closes parked relay link, finalizes audit chain, and sends
+    /// Immediately wipes PRS, closes parked relay link, and sends
     /// authenticated DELETE /assist/offers/:session_id to nexus-api.
     /// </summary>
     public async Task CancelOfferAsync(CancellationToken ct = default)
@@ -820,8 +778,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     public async Task<bool> SubmitIdentityDecisionAsync(string approvalId, bool allowed, CancellationToken ct = default)
     {
         string? sessionId;
-        string? localSessionId;
-        byte[]? transcriptHash;
         long leaseDeadlineMono;
         long localMaxSessionMono;
         string? appId;
@@ -847,8 +803,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 _pendingApprovalId = null;
                 timedOut = true;
                 sessionId = null;
-                localSessionId = null;
-                transcriptHash = null;
                 leaseDeadlineMono = 0;
                 localMaxSessionMono = 0;
                 appId = null;
@@ -858,8 +812,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             {
                 _pendingApprovalId = null;
                 sessionId = _sessionId;
-                localSessionId = _localSessionId;
-                transcriptHash = _transcriptHash?.ToArray();
                 leaseDeadlineMono = _leaseDeadlineMono;
                 localMaxSessionMono = _localMaxSessionMono;
                 appId = _appId;
@@ -875,30 +827,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
         if (!allowed)
         {
-            try
-            {
-                if (!string.IsNullOrEmpty(localSessionId))
-                {
-                    lock (_auditLifecycleLock)
-                    {
-                        _auditStore.Append(
-                            localSessionId,
-                            new AuditEntryInput(
-                                EventType: AuditEventTypes.IdentityDecision,
-                                TimestampMonoMs: _clock.MonotonicNowMs,
-                                TimestampUtcMs: _clock.UtcNowUnixMs,
-                                SessionId: sessionId ?? string.Empty,
-                                TranscriptHash: transcriptHash,
-                                RedactedSummary: "declined"),
-                            forceCheckpoint: true);
-                    }
-                }
-            }
-            catch
-            {
-                // Still terminate cleanly on decline.
-            }
-
             await TerminateSessionAsync("identity_declined", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
             return true;
         }
@@ -920,7 +848,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             return false;
         }
 
-        // Re-verify app eligibility and deadlines after HTTP round-trip, then flush durable audit checkpoint BEFORE entering ACTIVE_CONNECTED.
+        // Re-verify app eligibility and deadlines after HTTP round-trip, before entering ACTIVE_CONNECTED.
         var monoAfterActivate = _clock.MonotonicNowSeconds;
         if (monoAfterActivate >= Math.Min(leaseDeadlineMono, localMaxSessionMono))
         {
@@ -930,29 +858,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         if (!_appEligibility.IsAppEligible(appId!, ownerUserId, out _))
         {
             await TerminateSessionAsync("local_error", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
-            return false;
-        }
-
-        // Spec Section 7.5: flush signed audit checkpoint BEFORE acknowledging identity_decision.
-        try
-        {
-            lock (_auditLifecycleLock)
-            {
-                _auditStore.Append(
-                    localSessionId!,
-                    new AuditEntryInput(
-                        EventType: AuditEventTypes.IdentityDecision,
-                        TimestampMonoMs: _clock.MonotonicNowMs,
-                        TimestampUtcMs: _clock.UtcNowUnixMs,
-                        SessionId: sessionId!,
-                        TranscriptHash: transcriptHash,
-                        RedactedSummary: "allowed"),
-                    forceCheckpoint: true);
-            }
-        }
-        catch
-        {
-            await TerminateSessionAsync("audit_flush_failed", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
             return false;
         }
 
@@ -1199,14 +1104,12 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private async Task<ExtendSessionResult> ExtendSessionByCustomerCoreAsync(bool alreadyMarkedInFlight, CancellationToken ct)
     {
         string? sessionId = null;
-        string localSessionId;
         string brandId;
         long oldMaxExp;
         long newMaxExp;
         long pendingLocalMaxMono;
         string? extNonce = null;
         long iatUnix;
-        byte[]? transcriptHash;
         bool holdsInFlight = alreadyMarkedInFlight;
 
         try
@@ -1241,9 +1144,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     extNonce = _pendingExtensionNonce!;
                     iatUnix = _pendingExtensionIatUnix;
                     sessionId = _sessionId;
-                    localSessionId = _localSessionId;
                     brandId = _brand.BrandId;
-                    transcriptHash = _transcriptHash?.ToArray();
                     _pendingExtensionInFlight = true;
                     holdsInFlight = true;
                 }
@@ -1272,9 +1173,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     extNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
                     iatUnix = _clockAnchor.EstimateServerNow(nowMono);
                     sessionId = _sessionId;
-                    localSessionId = _localSessionId;
                     brandId = _brand.BrandId;
-                    transcriptHash = _transcriptHash?.ToArray();
 
                     // Stage PENDING_COMMIT without advancing _localMaxSessionMono or _leaseDeadlineMono yet.
                     _extensionState = ExtensionState.PendingCommit;
@@ -1385,30 +1284,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 else
                 {
                     return ExtendSessionResult.Fail("Extension state was invalidated before confirmation.");
-                }
-            }
-
-            if (committedNow)
-            {
-                try
-                {
-                    lock (_auditLifecycleLock)
-                    {
-                        _auditStore.Append(
-                            localSessionId,
-                            new AuditEntryInput(
-                                EventType: AuditEventTypes.SessionExtended,
-                                TimestampMonoMs: _clock.MonotonicNowMs,
-                                TimestampUtcMs: _clock.UtcNowUnixMs,
-                                SessionId: sessionId,
-                                TranscriptHash: transcriptHash,
-                                RedactedSummary: $"new_max_session_exp={newMaxExp}"),
-                            forceCheckpoint: true);
-                    }
-                }
-                catch
-                {
-                    // Best-effort audit append after confirmed commit; next checkpoint covers it.
                 }
             }
 
@@ -1585,7 +1460,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         _completedClientNonces.Add(timedOutNonce);
                         _inFlightAttempt.Dispose();
                         _inFlightAttempt = null;
-                        AppendAuditBestEffortLocked(AuditEventTypes.HandshakeFailed, "attempt_timeout");
                         if (_cpaceAttempts >= MaxCPaceAttempts)
                         {
                             burnOffer = true;
@@ -2440,14 +2314,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                             restAead = _restAead;
                                             writerGen = _resumptionGeneration;
                                             startWriter = true;
-
-                                            var safeRepName = (attempt.RepCredential.SanitizedRepDisplayName ?? string.Empty).Replace(';', ' ').Trim();
-                                            var hsSummary = string.IsNullOrEmpty(safeRepName)
-                                                ? $"rep={attempt.RepCredential.RepId};epoch=0"
-                                                : $"rep={attempt.RepCredential.RepId};epoch=0;rep_name={safeRepName}";
-                                            AppendAuditBestEffortLocked(
-                                                AuditEventTypes.HandshakeComplete,
-                                                hsSummary);
                                         }
                                     }
                                 }
@@ -2686,7 +2552,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     }
                     else if (!AssistControlMessages.TryBase64UrlDecode(msg.LeaseBase64Url, out var leaseBytes))
                     {
-                        AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, "rejected:invalid_base64url");
+                        Interlocked.Increment(ref _rejectedLeaseUpdatesForTest);
                     }
                     else
                     {
@@ -2694,7 +2560,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         if (!AssistProtocolPayloadParser.TryVerifyAndParseLease(leaseBytes, _brand.ApiKey, estNow, out var newLease, out var parseErr) ||
                             newLease is null)
                         {
-                            AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"rejected:parse_failed");
+                            Interlocked.Increment(ref _rejectedLeaseUpdatesForTest);
                         }
                         else
                         {
@@ -2714,7 +2580,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
                             if (!val.IsValid)
                             {
-                                AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"rejected:seq={newLease.Sequence}");
+                                Interlocked.Increment(ref _rejectedLeaseUpdatesForTest);
                             }
                             else if (!val.IsDuplicateIdentical)
                             {
@@ -2729,11 +2595,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                     _pendingExtensionNonce = null;
                                     _pendingExtensionIatUnix = 0;
                                     _pendingExtensionInFlight = false;
-                                    AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={newLease.MaxSessionExpUnixSeconds}");
                                 }
                                 _activeLease = newLease;
                                 _leaseDeadlineMono = val.LeaseDeadlineMonoSeconds;
-                                AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"seq={newLease.Sequence}");
                             }
                         }
                     }
@@ -3206,11 +3070,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                         _pendingExtensionNonce = null;
                         _pendingExtensionIatUnix = 0;
                         _pendingExtensionInFlight = false;
-                        AppendAuditBestEffortLocked(AuditEventTypes.SessionExtended, $"new_max_session_exp={staged.Lease.MaxSessionExpUnixSeconds};via=resumption");
                     }
                     _activeLease = staged.Lease;
                     _leaseDeadlineMono = staged.LeaseValidation.LeaseDeadlineMonoSeconds;
-                    AppendAuditBestEffortLocked(AuditEventTypes.LeaseUpdate, $"seq={staged.Lease.Sequence};via=resumption");
                 }
 
                 _restAead?.Dispose();
@@ -3283,7 +3145,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                             _state = AssistProtocolState.ActiveConnected;
                             _restPhase = RestWirePhase.ActiveAead;
                             IssueLivenessChallengeLocked(nowMono, isInitialOrPostResume: true);
-                            AppendAuditBestEffortLocked(AuditEventTypes.Resumption, $"epoch={_currentEpoch}");
                             epochCt = _epochIoCts?.Token ?? CancellationToken.None;
                             sessionId = _sessionId;
                             ready = true;
@@ -3634,8 +3495,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         CancellationTokenSource? epochCts;
         CancellationTokenSource? lifetimeCts;
         string? sessionId;
-        string? localSessionId;
-        byte[]? transcriptHash;
         string? pendingApprovalId;
         string? pendingExtApprovalId = null;
         bool drainWriterForEnd = false;
@@ -3661,8 +3520,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 epochCts = null;
                 lifetimeCts = null;
                 sessionId = null;
-                localSessionId = null;
-                transcriptHash = null;
                 pendingApprovalId = null;
             }
             else
@@ -3673,8 +3530,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 cobrowseHost = TakeCobrowseHostLocked();
 
                 sessionId = _sessionId;
-                localSessionId = _localSessionId;
-                transcriptHash = _transcriptHash?.ToArray();
                 pendingApprovalId = _pendingApprovalId;
                 _pendingApprovalId = null;
                 pendingExtApprovalId = _pendingExtensionApprovalId;
@@ -3800,28 +3655,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 try { await deadlineTask.WaitAsync(deadlineWaitCts.Token).ConfigureAwait(false); } catch { }
             }
 
-            // Finalize local audit chain with K_dev-signed terminal session_end checkpoint.
-            if (!string.IsNullOrEmpty(localSessionId))
-            {
-                try
-                {
-                    lock (_auditLifecycleLock)
-                    {
-                        _auditStore.FinalizeSession(
-                            localSessionId,
-                            _clock.MonotonicNowMs,
-                            _clock.UtcNowUnixMs,
-                            sessionId ?? string.Empty,
-                            transcriptHash,
-                            reason);
-                    }
-                }
-                catch
-                {
-                    // Audit store may already be closed or failed.
-                }
-            }
-
             // Best-effort K_dev-signed device End to nexus-api (Spec Section 5.1).
             if (notifyApiDeviceEnd && !string.IsNullOrEmpty(sessionId))
             {
@@ -3885,7 +3718,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             _inFlightAttempt.Dispose();
             _inFlightAttempt = null;
         }
-        AppendAuditBestEffortLocked(AuditEventTypes.HandshakeFailed, reason);
         shouldBurn = _cpaceAttempts >= MaxCPaceAttempts;
     }
 
@@ -3920,42 +3752,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         {
             CryptographicOperations.ZeroMemory(_prsBytes);
             _prsBytes = null;
-        }
-    }
-
-    private void AppendAuditBestEffortLocked(
-        string eventType,
-        string redactedSummary,
-        string routeTemplate = "",
-        string routeClass = AuditRouteClasses.None,
-        ushort resultCode = 0)
-    {
-        if (string.IsNullOrEmpty(_localSessionId))
-            return;
-
-        try
-        {
-            lock (_auditLifecycleLock)
-            {
-                _auditStore.Append(
-                    _localSessionId,
-                    new AuditEntryInput(
-                        EventType: eventType,
-                        TimestampMonoMs: _clock.MonotonicNowMs,
-                        TimestampUtcMs: _clock.UtcNowUnixMs,
-                        SessionId: _sessionId ?? string.Empty,
-                        TranscriptHash: _transcriptHash?.ToArray(),
-                        RouteTemplate: routeTemplate,
-                        RouteClass: routeClass,
-                        GrantEpoch: 0,
-                        ChangeSeq: 0,
-                        ResultCode: resultCode,
-                        RedactedSummary: redactedSummary));
-            }
-        }
-        catch
-        {
-            // Non-checkpoint audit events are best-effort; checkpointed transitions handle errors explicitly.
         }
     }
 

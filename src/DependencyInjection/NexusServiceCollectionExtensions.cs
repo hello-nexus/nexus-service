@@ -3528,10 +3528,6 @@ public static class NexusServiceCollectionExtensions
             return new Nexus.Service.Assist.Enrollment.SmbiosProofChecker(oemInfo);
         });
 
-        services.AddSingleton<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(sp =>
-            new Nexus.Service.Assist.Audit.LocalAuditChainStore(
-                sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>()));
-
         services.AddSingleton<Nexus.Service.Assist.Session.IAssistApiClient>(sp =>
         {
 #if DEV_TOOLS
@@ -3627,7 +3623,6 @@ public static class NexusServiceCollectionExtensions
             var coordinator = new Nexus.Service.Assist.Session.AssistSessionCoordinator(
                 deviceKeyProvider: sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(),
                 smbiosProofChecker: sp.GetRequiredService<Nexus.Service.Assist.Enrollment.ISmbiosProofChecker>(),
-                auditStore: sp.GetRequiredService<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(),
                 apiClient: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistApiClient>(),
                 relayTransport: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportRelayTransport>(),
                 authSessionManager: sp.GetRequiredService<SupportSessionManager>(),

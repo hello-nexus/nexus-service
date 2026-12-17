@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Session;
@@ -76,23 +75,6 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("extensionPending")] bool ExtensionPending = false,
     [property: JsonPropertyName("pendingApproval")] AssistPendingApprovalDto? PendingApproval = null);
 
-public sealed record AssistReceiptSummaryDto(
-    [property: JsonPropertyName("localSessionId")] string LocalSessionId,
-    [property: JsonPropertyName("sessionId")] string SessionId,
-    [property: JsonPropertyName("isClosed")] bool IsClosed,
-    [property: JsonPropertyName("startedAtUtcMs")] ulong StartedAtUtcMs,
-    [property: JsonPropertyName("endedAtUtcMs")] ulong? EndedAtUtcMs,
-    [property: JsonPropertyName("entryCount")] int EntryCount,
-    [property: JsonPropertyName("checkpointCount")] int CheckpointCount,
-    [property: JsonPropertyName("endReason")] string? EndReason,
-    [property: JsonPropertyName("repDisplayName")] string? RepDisplayName = null,
-    [property: JsonPropertyName("brandName")] string? BrandName = null,
-    [property: JsonPropertyName("consentVersion")] string? ConsentVersion = null);
-
-public sealed record AssistReceiptListResponse(
-    [property: JsonPropertyName("receipts")] List<AssistReceiptSummaryDto> Receipts,
-    [property: JsonPropertyName("integrityCompromised")] bool IntegrityCompromised);
-
 public sealed record AssistApprovalDecisionRequest(
     [property: JsonPropertyName("approvalId")] string? ApprovalId,
     [property: JsonPropertyName("allowed")] bool Allowed);
@@ -111,8 +93,6 @@ public sealed record AssistPendingApprovalDto(
 [JsonSerializable(typeof(AssistActionResponse))]
 [JsonSerializable(typeof(AssistExtendResponseDto))]
 [JsonSerializable(typeof(AssistStatusResponse))]
-[JsonSerializable(typeof(AssistReceiptSummaryDto))]
-[JsonSerializable(typeof(AssistReceiptListResponse))]
 [JsonSerializable(typeof(AssistApprovalDecisionRequest))]
 [JsonSerializable(typeof(AssistPendingApprovalDto))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -304,87 +284,6 @@ public static class AssistRoutes
                 new AssistExtendResponseDto(Ok: true, Pending: true),
                 AssistRouteJsonContext.Default.AssistExtendResponseDto,
                 statusCode: StatusCodes.Status202Accepted);
-        }).LocalhostOnly();
-
-        app.MapGet("/assist/receipts", (
-            HttpContext ctx,
-            ILocalAuditChainStore auditStore,
-            AssistSessionCoordinator coordinator) =>
-        {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
-                return denied;
-            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
-                return wrongOwner;
-
-            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
-            var sessions = auditStore.ListSessions();
-            var list = new List<AssistReceiptSummaryDto>(sessions.Count);
-            for (var i = 0; i < sessions.Count; i++)
-            {
-                var r = sessions[i];
-                if (!IsReceiptOf(r, userId))
-                    continue;
-                var first = r.Entries.Count > 0 ? r.Entries[0] : null;
-                var last = r.Entries.Count > 0 ? r.Entries[^1] : null;
-                ExtractReceiptMetadata(r.Entries, out var repDisplayName, out var brandName, out var consentVersion);
-                list.Add(new AssistReceiptSummaryDto(
-                    LocalSessionId: r.LocalSessionId,
-                    SessionId: r.SessionId,
-                    IsClosed: r.IsClosed,
-                    StartedAtUtcMs: first?.TimestampUtcMs ?? 0UL,
-                    EndedAtUtcMs: r.IsClosed ? last?.TimestampUtcMs : null,
-                    EntryCount: r.Entries.Count,
-                    CheckpointCount: r.Checkpoints.Count,
-                    EndReason: r.IsClosed ? last?.RedactedSummary : null,
-                    RepDisplayName: repDisplayName,
-                    BrandName: brandName,
-                    ConsentVersion: consentVersion));
-            }
-
-            return Results.Json(
-                new AssistReceiptListResponse(list, auditStore.IsChainIntegrityCompromised),
-                AssistRouteJsonContext.Default.AssistReceiptListResponse);
-        }).LocalhostOnly();
-
-        app.MapGet("/assist/receipts/{localSessionId}/export", (
-            string localSessionId,
-            HttpContext ctx,
-            ILocalAuditChainStore auditStore,
-            AssistSessionCoordinator coordinator) =>
-        {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
-                return denied;
-            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
-                return wrongOwner;
-
-            if (!StrictJsonReader.IsCanonicalUuid(localSessionId))
-            {
-                return Results.Json(
-                    new AssistActionResponse(Ok: false, Error: "Invalid localSessionId."),
-                    AssistRouteJsonContext.Default.AssistActionResponse,
-                    statusCode: StatusCodes.Status400BadRequest);
-            }
-
-            try
-            {
-                if (auditStore.LoadSession(localSessionId) is not { } receipt || !IsReceiptOf(receipt, PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId))
-                    return Results.NotFound();
-
-                var jsonBytes = auditStore.ExportReceiptJson(localSessionId);
-                ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"assist-receipt-{localSessionId}.json\"";
-                return Results.Bytes(jsonBytes, "application/json; charset=utf-8");
-            }
-            catch (FileNotFoundException)
-            {
-                return Results.NotFound();
-            }
-            catch (InvalidOperationException ex)
-            {
-                return Results.Json(
-                    new AssistActionResponse(Ok: false, Error: ex.Message),
-                    AssistRouteJsonContext.Default.AssistActionResponse,
-                    statusCode: StatusCodes.Status409Conflict);
-            }
         }).LocalhostOnly();
 
         app.MapGet("/assist/apps/{appId}/status", async (
@@ -635,67 +534,5 @@ public static class AssistRoutes
 
     internal static bool IsValidConsentVersion(string? value)
         => AssistSessionCoordinator.IsValidConsentVersion(value);
-
-    /// <summary>True when this OS user opened the recorded session; a receipt without an owner belongs to nobody.</summary>
-    private static bool IsReceiptOf(AuditSessionReceipt receipt, string userId)
-        => receipt.Entries.Count > 0
-            && TryGetSummaryField(receipt.Entries[0].RedactedSummary, "owner", out var owner)
-            && string.Equals(owner, AuditReceiptOwner.Tag(userId), StringComparison.Ordinal);
-
-    private static void ExtractReceiptMetadata(
-        IReadOnlyList<AuditEntry> entries,
-        out string? repDisplayName,
-        out string? brandName,
-        out string? consentVersion)
-    {
-        repDisplayName = null;
-        brandName = null;
-        consentVersion = null;
-
-        for (int i = 0; i < entries.Count; i++)
-        {
-            var e = entries[i];
-            if (string.Equals(e.EventType, AuditEventTypes.OfferCreated, StringComparison.Ordinal))
-            {
-                if (brandName is null && TryGetSummaryField(e.RedactedSummary, "brand_name", out var b) && !string.IsNullOrWhiteSpace(b))
-                    brandName = StrictJsonReader.SanitizeDisplayText(b, 64);
-                if (consentVersion is null && TryGetSummaryField(e.RedactedSummary, "consent", out var c) && IsValidConsentVersion(c))
-                    consentVersion = c;
-            }
-            else if (string.Equals(e.EventType, AuditEventTypes.HandshakeComplete, StringComparison.Ordinal))
-            {
-                if (repDisplayName is null && TryGetSummaryField(e.RedactedSummary, "rep_name", out var rawName) && !string.IsNullOrWhiteSpace(rawName))
-                {
-                    var sanitized = StrictJsonReader.SanitizeDisplayText(rawName, 64);
-                    if (!string.IsNullOrWhiteSpace(sanitized))
-                        repDisplayName = sanitized;
-                }
-            }
-        }
-    }
-
-    private static bool TryGetSummaryField(string? summary, string key, out string? value)
-    {
-        value = null;
-        if (string.IsNullOrEmpty(summary))
-            return false;
-
-        int pos = 0;
-        while (pos < summary.Length)
-        {
-            int semi = summary.IndexOf(';', pos);
-            var segment = semi < 0 ? summary.AsSpan(pos) : summary.AsSpan(pos, semi - pos);
-            int eq = segment.IndexOf('=');
-            if (eq > 0 && segment.Slice(0, eq).Equals(key.AsSpan(), StringComparison.Ordinal))
-            {
-                value = segment.Slice(eq + 1).ToString();
-                return true;
-            }
-            if (semi < 0)
-                break;
-            pos = semi + 1;
-        }
-        return false;
-    }
 }
 #endif

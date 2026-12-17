@@ -176,7 +176,7 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
                 && tpmProbe == ProbeOutcome.KeyAbsent)
             {
                 // The TPM answered and the key is gone (a TPM clear or reset). Provision a fresh TPM key and
-                // overwrite the recorded state; the audit store archives receipts signed by the old key.
+                // overwrite the recorded state.
                 // Never falls back to Software CNG here.
                 _log($"[assist-identity] Previously provisioned TPM key {persisted.FingerprintHex} is gone; provisioning a new TPM key.");
                 return TryCreateAndCache(
@@ -280,19 +280,6 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
                 out key,
                 out status,
                 out _);
-        }
-    }
-
-    public IReadOnlyCollection<string> PreviousKeyFingerprintsHex
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return TryLoadPersistedProviderState(out var state, out _) && state is not null
-                    ? state.PreviousFingerprintsHex
-                    : Array.Empty<string>();
-            }
         }
     }
 

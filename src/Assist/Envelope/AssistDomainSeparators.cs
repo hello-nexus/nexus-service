@@ -20,5 +20,4 @@ public static class AssistDomainSeparators
     public const string SessionActivate = "nexus-assist-session-activate-v3";
     public const string DeviceEnd = "nexus-assist-device-end-v3";
     public const string RelayHostPop = "nexus-assist-relay-host-v3";
-    public const string AuditEntry = "nexus-assist-audit-entry-v3";
 }

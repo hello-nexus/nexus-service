@@ -8,7 +8,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Envelope;
 
 namespace Nexus.Service.Assist.Session;
@@ -408,75 +407,6 @@ public sealed partial class AssistSessionCoordinator
         var host = _cobrowseHost;
         _cobrowseHost = null;
         return host;
-    }
-
-    /// <summary>A rep change is signed at most once per this many milliseconds; the entries between are covered by the next signature.</summary>
-    private const ulong RepChangeCheckpointWindowMs = 3000;
-
-    internal const long RepChangeCheckpointWindowSecondsForTest = (long)(RepChangeCheckpointWindowMs / 1000);
-
-    private string? _repCheckpointLocalSessionId;
-    private ulong _repCheckpointMonoMs;
-
-    /// <summary>
-    /// Records one rep-marked request that reached the service, so the receipt shows what the rep did. Only the
-    /// method, the route template and the status are written. Every request is appended at once, in order, with its
-    /// own timestamp. A successful change carries a signed checkpoint over the chain head at most once per window;
-    /// the session end and crash recovery add the final checkpoint that covers any trailing entries.
-    /// </summary>
-    public void AuditRepRequest(string method, string routeTemplate, int status)
-    {
-        var isChange = !(string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(method, "OPTIONS", StringComparison.OrdinalIgnoreCase));
-        var resultCode = (ushort)Math.Clamp(status, 0, ushort.MaxValue);
-        string? localSessionId;
-        string sessionId;
-        byte[]? transcriptHash;
-        lock (_gate)
-        {
-            if (_state != AssistProtocolState.ActiveConnected)
-                return;
-            localSessionId = _localSessionId;
-            sessionId = _sessionId ?? string.Empty;
-            transcriptHash = _transcriptHash?.ToArray();
-        }
-        if (string.IsNullOrEmpty(localSessionId))
-            return;
-
-        // Signing can be a TPM round trip, so it runs outside the state gate; the lifecycle lock keeps the entries in order.
-        try
-        {
-            lock (_auditLifecycleLock)
-            {
-                var nowMono = _clock.MonotonicNowMs;
-                var sign = isChange && status is >= 200 and < 300
-                    && (!string.Equals(_repCheckpointLocalSessionId, localSessionId, StringComparison.Ordinal)
-                        || nowMono - _repCheckpointMonoMs >= RepChangeCheckpointWindowMs);
-                _auditStore.Append(
-                    localSessionId,
-                    new AuditEntryInput(
-                        EventType: AuditEventTypes.RouteRequest,
-                        TimestampMonoMs: nowMono,
-                        TimestampUtcMs: _clock.UtcNowUnixMs,
-                        SessionId: sessionId,
-                        TranscriptHash: transcriptHash,
-                        RouteTemplate: routeTemplate,
-                        RouteClass: isChange ? AuditRouteClasses.Change : AuditRouteClasses.View,
-                        ResultCode: resultCode,
-                        RedactedSummary: $"{method} {routeTemplate}"),
-                    forceCheckpoint: sign);
-                if (sign)
-                {
-                    _repCheckpointLocalSessionId = localSessionId;
-                    _repCheckpointMonoMs = nowMono;
-                }
-            }
-        }
-        catch
-        {
-            // A failed append or signature leaves the chain as it was; the session end checkpoint covers every earlier entry.
-        }
     }
 
     /// <summary>Two-priority outbound queue: control and live-adjacent frames go ahead of bulk frames.</summary>

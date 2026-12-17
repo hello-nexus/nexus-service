@@ -20,7 +20,7 @@ dashboard, the on-device panels, the phone companions, and
 | **Activity** | Screen time, app detection, installed-game catalog with per-game FPS sessions, focus modes, per-app volume mixer, media sessions, and the Steam, Discord, OBS, Twitch and Home Assistant integrations. |
 | **Diagnostics** | SMART/NVMe health, Windows event-log incidents, GPU throttling, pump and fan stall detection, rolled up into per-component health verdicts with a support-bundle export. |
 | **Remote** | Pairing (local TLS, SPKI pinning, pair codes), a regional relay for the phone away from the LAN with a WebRTC direct upgrade, and phone-as-webcam. |
-| **Remote Assist** | End-to-end encrypted co-browsing support sessions for verified Marketplace apps, with in-app identity and extension approvals, rep action denylist enforcement, and signed local audit receipts. |
+| **Remote Assist** | End-to-end encrypted co-browsing support sessions for verified Marketplace apps, with in-app identity and extension approvals, and rep action denylist enforcement. |
 | **Cloud** | Optional Nexus account: profile backup and sync, device reporting, fleet telemetry, OTA self-update. Disabled in unofficial builds (see Build). |
 | **AI** | In-process MCP (Model Context Protocol) server, off by default, exposing telemetry, diagnostics, history and control behind per-capability consent and an audit log. Dev-tools builds add a local Ollama-backed assistant. |
 | **Lifecycle** | Windows service and tray, macOS launchd, Linux systemd daemon. Single instance, self-elevation, migration from Nexus 2 and FanControl. |
@@ -112,7 +112,7 @@ src/
   Steam/ Discord/ Obs/ Twitch/ Klipy/ Integrations/   # third-party integrations (Klipy/ = GIF catalog, Integrations/ = Home Assistant)
   Diagnostics/         # event-log monitor, SMART/NVMe, GPU/cooling/memory checks, health model, support bundle
   Relay/  Rtc/         # off-LAN relay client and sealed channels; WebRTC direct transport
-  Assist/              # Remote Assist: app eligibility, device key, CPace/AEAD session, co-browse pipe, in-app approvals, signed audit receipts
+  Assist/              # Remote Assist: app eligibility, device key, CPace/AEAD session, co-browse pipe, in-app approvals
   Webcam/  Transfer/   # phone-as-webcam backends; phone-to-PC file transfer inbox
   Discovery/  Net/     # mDNS advertising; local network helpers
   Cloud/  Telemetry/   # account client, profile sync, device reporting; fleet telemetry
@@ -223,15 +223,13 @@ written to disk, and a session keeps the key it started with.
 | Method & path | Request | Response |
 | --- | --- | --- |
 | `GET /assist/apps/{appId}/status` | none | `{ "appId", "marketplaceVerified", "declaresSupportAssist", "approved", "availability", "pcEligible"?, "brandId"?, "brandName"? }` (`availability` is `unknown` until the user approved the app, then `available`, `not_offered`, or `unavailable` when nexus-api cannot answer; the optional fields come only with `available`; refused for non-desktop callers and non-owner OS callers while a session is active) |
-| `POST /assist/offers` | `{ "appId": "com.ibuypower.control", "consentVersion": "2026-12-15-v1" }` | `{ "ok": true, "localSessionId", "sessionId", "brandId", "brandName", "locator4", "displayCode", "offerTtlSeconds", "offerRemainingSeconds" }` (`consentVersion` required in `YYYY-MM-DD-vN` format and recorded in local audit receipt; `400` on invalid input, `403` if ineligible, `503` with `"error": "assist_unavailable"` when nexus-api cannot answer) |
+| `POST /assist/offers` | `{ "appId": "com.ibuypower.control", "consentVersion": "2026-12-15-v1" }` | `{ "ok": true, "localSessionId", "sessionId", "brandId", "brandName", "locator4", "displayCode", "offerTtlSeconds", "offerRemainingSeconds" }` (`consentVersion` required in `YYYY-MM-DD-vN` format; `400` on invalid input, `403` if ineligible, `503` with `"error": "assist_unavailable"` when nexus-api cannot answer) |
 | `POST /assist/offers/cancel` | none | `{ "ok": true }` |
 | `GET /assist/status` | none | `{ "state", "localSessionId", "sessionId", "brandId", "brandName", "displayCode", "offerRemainingSeconds", "repDisplayName", "repId", "elapsedSeconds", "remainingSessionSeconds", "mode", "canExtend", "extended", "extensionPending", "pendingApproval"? }` (`displayCode` only while `offer_open`; `repDisplayName`/`repId` only after identity approval) |
 | `POST /assist/approval/decide` | `{ "approvalId", "allowed": true\|false }` | `{ "ok": true }` (submits the user's identity or extension approval decision for the current `pendingApproval`, or `409` with `{ "ok": false, "error" }`) |
 | `POST /assist/session/end` | none | `{ "ok": true }` |
 | `POST /assist/session/extend` | none | `202` `{ "ok": true, "pending": true }` (triggers a single-use in-app approval prompt for a 30-minute extension, or `403`/`409` with `{ "ok": false, "error" }`) |
 | `GET /assist/cobrowse` (WebSocket) | one binary message per co-browse `cb` frame, at most 190000 bytes | the rep's frames as binary messages, forwarded unchanged; the socket closes with `4001` (replaced by a newer dashboard document), `4002` (session ended), `4003` (no active session) or `4004` (message over the cap) |
-| `GET /assist/receipts` | none | `{ "receipts": [{ "localSessionId", "sessionId", "isClosed", "startedAtUtcMs", "endedAtUtcMs", "entryCount", "checkpointCount", "endReason", "repDisplayName"?, "brandName"?, "consentVersion"? }], "integrityCompromised" }` (only sessions the calling OS user opened) |
-| `GET /assist/receipts/{localSessionId}/export` | none | Signed local audit receipt JSON (`application/json`, `Content-Disposition: attachment`), `404` when missing or opened by another OS user, or `409` |
 | `POST /assist/apps/{appId}/approve` | none | `{ "ok": true }` (records the calling OS user's approval for a Marketplace app's `support.assist` capability; it counts for that user only) |
 | `DELETE /assist/apps/{appId}/approve` | none | `{ "ok": true }` (withdraws the calling OS user's approval and ends that user's active session for the app; other users keep theirs) |
 
