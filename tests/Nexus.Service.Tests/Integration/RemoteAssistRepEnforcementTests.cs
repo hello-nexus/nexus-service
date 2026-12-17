@@ -120,6 +120,21 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     [InlineData("POST", "/cloud/sync/now")]
     [InlineData("POST", "/keeb/macro/0")]
     [InlineData("PUT", "/keeb/macro/0")]
+    [InlineData("POST", "/keeb/layer/0/key")]
+    [InlineData("POST", "/profiles/import")]
+    [InlineData("POST", "/profiles/import/inspect")]
+    [InlineData("POST", "/api/obs/config")]
+    [InlineData("POST", "/api/obs/connect")]
+    [InlineData("POST", "/home-assistant/config")]
+    [InlineData("POST", "/api/calendar/probe")]
+    [InlineData("POST", "/api/calendar/calendars")]
+    [InlineData("PATCH", "/api/calendar/calendars/one")]
+    [InlineData("POST", "/smart-lights/pair")]
+    [InlineData("POST", "/devices/openrgb/manual-devices/e131")]
+    [InlineData("POST", "/devices/openrgb/manual-devices/import")]
+    [InlineData("POST", "/streamdeck/elgato/profiles/one/import")]
+    [InlineData("POST", "/panel/devices/one/factory-reset")]
+    [InlineData("POST", "/panel/devices/one/reset-hardware")]
     public async Task Rep_marked_write_to_a_denylisted_route_is_refused_during_a_session(string method, string path)
     {
         _session.Activate(SessionId);
@@ -328,6 +343,51 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
 
         Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/apps-api/proxy", Json(Proxy("POST")))).StatusCode);
         Assert.NotEqual(HttpStatusCode.Forbidden, (await rep.PostAsync("/apps-api/proxy", Json(Proxy("GET")))).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/clipboard/history")]
+    [InlineData("/streamdeck/elgato/profiles")]
+    [InlineData("/webcam/status")]
+    [InlineData("/deck/site-icon?url=https://example.com")]
+    public async Task Rep_marked_read_that_reaches_outside_Nexus_is_refused(string path)
+    {
+        using var rep = Client(rep: true);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.GetAsync(path)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_new_site_icon_is_not_fetched_for_anyone_during_a_session()
+    {
+        var resolver = new CountingSiteIconResolver();
+        using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<Nexus.Service.Deck.ISiteIconResolver>();
+            services.AddSingleton<Nexus.Service.Deck.ISiteIconResolver>(resolver);
+        }));
+        using var customer = factory.CreateClient();
+        customer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", factory.Services.GetRequiredService<TokenService>().Token);
+        var session = factory.Services.GetRequiredService<SupportSessionManager>();
+
+        session.Activate(SessionId);
+        Assert.Equal(HttpStatusCode.NotFound, (await customer.GetAsync("/deck/site-icon?url=https://example.com")).StatusCode);
+        Assert.Equal(0, resolver.Calls);
+
+        session.EndSession(SessionId);
+        Assert.Equal(HttpStatusCode.OK, (await customer.GetAsync("/deck/site-icon?url=https://example.com")).StatusCode);
+        Assert.Equal(1, resolver.Calls);
+    }
+
+    private sealed class CountingSiteIconResolver : Nexus.Service.Deck.ISiteIconResolver
+    {
+        public int Calls;
+
+        public Task<(byte[] Bytes, string ContentType)> ResolveAsync(string url, CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult((new byte[] { 1 }, "image/png"));
+        }
     }
 
     private const string DeckWidgetLayout =
