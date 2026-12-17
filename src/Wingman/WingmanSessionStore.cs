@@ -2,21 +2,27 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using Nexus.Service.Lighting.CustomEffects;
+using Nexus.Service.Lighting.Engine.Gpu;
 using Nexus.Service.Persistence;
 using Nexus.Service.Widgets.Wingman;
 
 namespace Nexus.Service.Wingman;
 
 /// <summary>
-/// One Wingman session per widget, keyed by the widget id, each its own capped stream file under the
-/// Wingman data folder. A session that has not created a widget yet is a draft (<c>draft-</c> plus a
-/// client-chosen token); the exchange that creates its first widget moves it onto that widget's id.
+/// One Wingman session per widget or lighting effect, keyed by the widget id or <c>effect-&lt;id&gt;</c>,
+/// each its own capped stream file under the Wingman data folder. A session that has not created its
+/// widget or effect yet is a draft (<c>draft-</c> or <c>draft-effect-</c> plus a client-chosen token);
+/// the exchange that saves its first item moves it onto that item's key.
 /// The history a provider sees for an ask is only the asked session's own exchanges.
 /// </summary>
 public sealed partial class WingmanSessionStore
 {
     public const string DraftPrefix = "draft-";
+    public const string EffectDraftPrefix = "draft-effect-";
+    public const string EffectPrefix = "effect-";
     private static readonly TimeSpan DraftMaxAge = TimeSpan.FromDays(7);
     private const string MigratedMarker = ".migrated";
 
@@ -26,7 +32,7 @@ public sealed partial class WingmanSessionStore
     private readonly Dictionary<string, WingmanStreamStore> _stores = new(StringComparer.Ordinal);
     private bool _migrated;
     private readonly Dictionary<string, string> _attached = new(StringComparer.Ordinal);
-    // Widgets removed since this process started. Their stores stay closed until Reset, so a write that raced
+    // Items removed since this process started. Their stores stay closed until Reset, so a write that raced
     // the delete cannot bring the session back. In memory only: a restart has no racing writer, and the files are gone.
     private readonly HashSet<string> _removed = new(StringComparer.Ordinal);
 
@@ -41,14 +47,39 @@ public sealed partial class WingmanSessionStore
         _main = main;
     }
 
-    [GeneratedRegex("^draft-[A-Za-z0-9]{8,64}$")]
-    private static partial Regex DraftPattern();
+    [GeneratedRegex("^draft-[A-Za-z0-9]{8,64}\\z")]
+    private static partial Regex WidgetDraftPattern();
 
-    public static bool IsDraft(string key) => DraftPattern().IsMatch(key);
+    [GeneratedRegex("^draft-effect-[A-Za-z0-9]{8,64}\\z")]
+    private static partial Regex EffectDraftPattern();
 
-    /// <summary>A key this store accepts: a Wingman widget id or a draft token. Never a path.</summary>
+    public static bool IsWidgetDraft(string key) => WidgetDraftPattern().IsMatch(key);
+
+    public static bool IsEffectDraft(string key) => EffectDraftPattern().IsMatch(key);
+
+    public static bool IsDraft(string key) => IsWidgetDraft(key) || IsEffectDraft(key);
+
+    public static string EffectKey(string effectId) => EffectPrefix + effectId;
+
+    public static bool IsEffectKey(string key) =>
+        key.StartsWith(EffectPrefix, StringComparison.Ordinal) && CustomEffectStore.IsValidId(key[EffectPrefix.Length..]);
+
+    public static string? EffectIdOf(string key) => IsEffectKey(key) ? key[EffectPrefix.Length..] : null;
+
+    public static bool IsWidgetKey(string key) =>
+        WingmanWidgetIds.IsWingmanId(key) && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_');
+
+    /// <summary>A key this store accepts: a Wingman widget id, a lighting effect key, or a draft token. Never a path.</summary>
     public static bool IsValidKey(string? key) =>
-        key is not null && (IsDraft(key) || (WingmanWidgetIds.IsWingmanId(key) && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')));
+        key is not null && (IsDraft(key) || IsWidgetKey(key) || IsEffectKey(key));
+
+    /// <summary>Which session kind a key represents: Chat for the main stream (null), Effect for lighting effect keys and drafts, Widget otherwise.</summary>
+    public static WingmanSessionKind KindOf(string? key) => key switch
+    {
+        null => WingmanSessionKind.Chat,
+        _ when IsEffectKey(key) || IsEffectDraft(key) => WingmanSessionKind.Effect,
+        _ => WingmanSessionKind.Widget,
+    };
 
     /// <summary>The session's stream; empty when nothing was said in it yet.</summary>
     public WingmanStreamStore Get(string key)
@@ -184,14 +215,70 @@ public sealed partial class WingmanSessionStore
     [GeneratedRegex("\"id\"\\s*:\\s*\"([^\"]+)\"")]
     private static partial Regex SummaryId();
 
-    /// <summary>Moves a draft session onto the widget its newest exchange created (the first one, when it
-    /// created several). Returns the widget id, or null when the exchange created nothing.</summary>
-    public string? AttachDraft(string draftKey, WingmanExchange exchange, Func<string, bool> widgetExists)
+    /// <summary>The ids of lighting effects this exchange saved via create_lighting_effect, in call order, without repeats.</summary>
+    public static List<string> CreatedEffectIds(WingmanExchange exchange)
+    {
+        var ids = new List<string>();
+        foreach (var action in exchange.Actions)
+        {
+            if (!action.Ok || action.Tool != "create_lighting_effect")
+            {
+                continue;
+            }
+            var id = EffectIdFromSummary(action.Summary);
+            if (id is not null && !ids.Contains(id))
+            {
+                ids.Add(id);
+            }
+        }
+        return ids;
+    }
+
+    /// <summary>Parses a create_lighting_effect save reply (<c>{"ok":true,"key":"custom:&lt;id&gt;"...}</c>); guide lookups
+    /// start with plain text and are rejected. Falls back to an anchored prefix check when Summarize truncated a trailing note.</summary>
+    internal static string? EffectIdFromSummary(string? summary)
+    {
+        if (string.IsNullOrEmpty(summary) || summary[0] != '{')
+        {
+            return null;
+        }
+        try
+        {
+            using var doc = JsonDocument.Parse(summary);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+                && doc.RootElement.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String
+                && key.GetString() is { } keyText
+                && keyText.StartsWith(ShaderLibrary.CustomPrefix, StringComparison.Ordinal))
+            {
+                var id = keyText[ShaderLibrary.CustomPrefix.Length..];
+                return CustomEffectStore.IsValidId(id) ? id : null;
+            }
+            return null;
+        }
+        catch (JsonException)
+        {
+            var match = SummaryCustomKey().Match(summary);
+            return match.Success && CustomEffectStore.IsValidId(match.Groups[1].Value) ? match.Groups[1].Value : null;
+        }
+    }
+
+    [GeneratedRegex("^\\{\"ok\"\\s*:\\s*true\\s*,\\s*\"key\"\\s*:\\s*\"custom:([a-z0-9]{1,32})\"(?=[,}])")]
+    private static partial Regex SummaryCustomKey();
+
+    /// <summary>Moves a draft session onto the widget or lighting effect its newest exchange saved (the first one, when it
+    /// saved several). Returns the target session key, or null when the exchange saved nothing matching the draft kind.</summary>
+    public string? AttachDraft(string draftKey, WingmanExchange exchange, Func<string, bool> exists)
     {
         // One lock for the check, the merge and the alias: a delete cannot slip between them.
         lock (_lock)
         {
-            var created = CreatedWidgetIds(exchange).FirstOrDefault(id => !_removed.Contains(id) && widgetExists(id));
+            var candidates = IsEffectDraft(draftKey)
+                ? CreatedEffectIds(exchange).Select(EffectKey)
+                : IsWidgetDraft(draftKey)
+                    ? CreatedWidgetIds(exchange)
+                    : Enumerable.Empty<string>();
+            var created = candidates.FirstOrDefault(key => !_removed.Contains(key) && exists(key));
             if (created is null)
             {
                 return null;

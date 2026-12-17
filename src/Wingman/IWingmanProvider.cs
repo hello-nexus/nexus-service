@@ -68,10 +68,13 @@ public static class WingmanReasons
     };
 }
 
+/// <summary>Which conversation a Wingman job belongs to: the main chat stream, a widget chat, or a lighting effect chat.</summary>
+public enum WingmanSessionKind { Chat, Widget, Effect }
+
 /// <summary>Everything a provider needs. Tool calls must go through
 /// <see cref="Tools"/> so consent and audit apply.</summary>
 /// <param name="AuthoringToken">The per-job token a provider's MCP client sends in <see cref="WingmanAuthoringGate.JobHeader"/>; null when the provider cannot author.</param>
-/// <param name="WidgetSession">True for an ask made in a widget's own chat, false for the main stream.</param>
+/// <param name="SessionKind">Which session kind this ask belongs to: main chat, widget chat, or lighting effect chat.</param>
 public sealed record WingmanJob(
     string Question,
     string SystemPrompt,
@@ -82,7 +85,7 @@ public sealed record WingmanJob(
     string? Snapshot = null,
     IReadOnlyList<IMcpTool>? AdvertisedTools = null,
     string? AuthoringToken = null,
-    bool WidgetSession = false)
+    WingmanSessionKind SessionKind = WingmanSessionKind.Chat)
 {
     /// <summary>The tools to advertise to the model; every registered tool when the caller set no scope.</summary>
     public IReadOnlyList<IMcpTool> ToolsToAdvertise => AdvertisedTools ?? Tools.Tools.ToList();

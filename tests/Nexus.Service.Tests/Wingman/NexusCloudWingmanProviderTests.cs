@@ -58,12 +58,12 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
             return Task.CompletedTask;
         });
 
-    private WingmanJob Job(string question = "How hot is my CPU?", bool widget = false, IReadOnlyList<WingmanTurn>? history = null)
+    private WingmanJob Job(string question = "How hot is my CPU?", WingmanSessionKind sessionKind = WingmanSessionKind.Chat, IReadOnlyList<WingmanTurn>? history = null)
     {
         var registry = new McpToolRegistry(new IMcpTool[] { _lights, _sensors }, _store, new NullAudit());
         return new WingmanJob(
             question, "You are Wingman.", history ?? Array.Empty<WingmanTurn>(), NexusCloudWingmanProvider.ModelId, "medium", registry,
-            Snapshot: "CPU 41 C", AdvertisedTools: new IMcpTool[] { _lights, _sensors }, WidgetSession: widget);
+            Snapshot: "CPU 41 C", AdvertisedTools: new IMcpTool[] { _lights, _sensors }, SessionKind: sessionKind);
     }
 
     // ── event builders ──────────────────────────────────────────────────
@@ -177,9 +177,19 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
     {
         _server.EnqueueStream(Start(), Text(0, "ok"), End("end_turn"));
 
-        await Provider().RunAsync(Job(widget: true), CancellationToken.None);
+        await Provider().RunAsync(Job(sessionKind: WingmanSessionKind.Widget), CancellationToken.None);
 
         Assert.Equal("wingman.widget", Body(0).GetProperty("feature").GetString());
+    }
+
+    [Fact]
+    public async Task An_effect_session_asks_under_the_effect_feature()
+    {
+        _server.EnqueueStream(Start(), Text(0, "ok"), End("end_turn"));
+
+        await Provider().RunAsync(Job(sessionKind: WingmanSessionKind.Effect), CancellationToken.None);
+
+        Assert.Equal("wingman.effect", Body(0).GetProperty("feature").GetString());
     }
 
     // ── tools ───────────────────────────────────────────────────────────

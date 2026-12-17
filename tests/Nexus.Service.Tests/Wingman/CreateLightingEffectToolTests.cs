@@ -715,4 +715,42 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.True(WingmanToolScope.Contains("create_lighting_effect"));
         Assert.StartsWith("Saves a custom", WingmanToolScope.DescriptionFor(_tool));
     }
+
+    [Fact]
+    public async Task Creating_a_new_effect_resets_any_stale_or_removed_session_while_replacing_keeps_it()
+    {
+        var sessions = new WingmanSessionStore(Path.Combine(_dir, "sessions"), new WingmanStreamStore(Path.Combine(_dir, "main.json")));
+        var hub = new MultiplexHub();
+        var registry = new AppActionRegistry();
+        LightingEffectActions.RegisterAll(registry);
+        LightingDeviceActions.RegisterAll(registry);
+        var services = new ServiceCollection()
+            .AddSingleton<ILightingProvider>(_provider)
+            .AddSingleton<IConfigStore>(_config)
+            .AddSingleton(hub)
+            .AddSingleton(new FeatureGates(_config))
+            .AddSingleton<ILightingDeviceProvider>(new Devices())
+            .AddSingleton(_store)
+            .AddSingleton(new DevicePinTracker(_config))
+            .AddSingleton(sp => new AppDeviceIds(sp.GetRequiredService<IConfigStore>()))
+            .BuildServiceProvider();
+        var tool = new CreateLightingEffectTool(_store, frag => ShaderEffect.ValidateFragment(_gpu, frag), _provider, hub, registry, services, new WingmanAuthoringGate(), sessions);
+
+        var id = CreateLightingEffectTool.IdFor("Aurora");
+        var sessionKey = WingmanSessionStore.EffectKey(id);
+        sessions.Get(sessionKey).Append(new WingmanExchange { Id = "stale", Ts = DateTimeOffset.UnixEpoch, Question = "old", Answer = "old", Provider = "p", Model = "m", Effort = "medium" });
+        sessions.Remove(sessionKey);
+
+        // Creating a brand-new effect resets the removed/stale session so a fresh draft can attach to it.
+        var created = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { name = "Aurora", source = LightingEffectGuide.Sweep }), CancellationToken.None);
+        Assert.False(created.IsError, created.Text);
+        Assert.Empty(sessions.Get(sessionKey).Recent(10));
+        sessions.Get(sessionKey).Append(new WingmanExchange { Id = "live", Ts = DateTimeOffset.UtcNow, Question = "keep", Answer = "ok", Provider = "p", Model = "m", Effort = "medium" });
+        Assert.Single(sessions.Get(sessionKey).Recent(10));
+
+        // Replacing the existing effect preserves its live chat history.
+        var replaced = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { name = "Aurora", source = LightingEffectGuide.Sweep }), CancellationToken.None);
+        Assert.False(replaced.IsError, replaced.Text);
+        Assert.Equal(new[] { "live" }, sessions.Get(sessionKey).Recent(10).Select(e => e.Id));
+    }
 }

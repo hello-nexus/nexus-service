@@ -156,17 +156,29 @@ public sealed class WingmanCloudAskTests : IDisposable
     }
 
     [Fact]
-    public async Task Only_an_ask_from_a_widget_session_is_marked_as_one()
+    public async Task Session_kind_distinguishes_main_chat_widget_sessions_and_effect_sessions()
     {
         var sessions = new WingmanSessionStore(Path.Combine(_dir, "sessions"), _stream);
         var service = Service(sessions);
 
         await service.AskAsync("main stream", CancellationToken.None);
-        Assert.False(_cloud.LastJob!.WidgetSession);
+        Assert.Equal(WingmanSessionKind.Chat, _cloud.LastJob!.SessionKind);
 
-        var outcome = await service.AskAsync("in a widget chat", CancellationToken.None, sessionId: "local.wingman.cpu");
-        Assert.Equal(WingmanAskKind.Done, outcome.Kind);
-        Assert.True(_cloud.LastJob!.WidgetSession);
+        var widget = await service.AskAsync("in a widget chat", CancellationToken.None, sessionId: "local.wingman.cpu");
+        Assert.Equal(WingmanAskKind.Done, widget.Kind);
+        Assert.Equal(WingmanSessionKind.Widget, _cloud.LastJob!.SessionKind);
+
+        var widgetDraft = await service.AskAsync("new widget", CancellationToken.None, sessionId: "draft-abc12345");
+        Assert.Equal(WingmanAskKind.Done, widgetDraft.Kind);
+        Assert.Equal(WingmanSessionKind.Widget, _cloud.LastJob!.SessionKind);
+
+        var effect = await service.AskAsync("in an effect chat", CancellationToken.None, sessionId: "effect-wmaurora");
+        Assert.Equal(WingmanAskKind.Done, effect.Kind);
+        Assert.Equal(WingmanSessionKind.Effect, _cloud.LastJob!.SessionKind);
+
+        var effectDraft = await service.AskAsync("new effect", CancellationToken.None, sessionId: "draft-effect-abc12345");
+        Assert.Equal(WingmanAskKind.Done, effectDraft.Kind);
+        Assert.Equal(WingmanSessionKind.Effect, _cloud.LastJob!.SessionKind);
     }
 
     private sealed class NullAudit : IMcpAuditSink

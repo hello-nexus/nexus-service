@@ -33,6 +33,7 @@ public sealed class WingmanService
     private readonly WingmanAuthoringGate _gate;
     private readonly WingmanSessionStore? _sessions;
     private readonly Nexus.Service.Widgets.Wingman.WingmanWidgetStore? _widgets;
+    private readonly Nexus.Service.Lighting.CustomEffects.CustomEffectStore? _effects;
     private int _busy;
     private WingmanPending? _pending;
     private CancellationTokenSource? _jobCts;
@@ -41,10 +42,13 @@ public sealed class WingmanService
 
     public WingmanService(
         IEnumerable<IWingmanProvider> providers, IConfigStore store, McpToolRegistry tools, WingmanStreamStore stream,
-        WingmanAuthoringGate? gate = null, WingmanSessionStore? sessions = null, Nexus.Service.Widgets.Wingman.WingmanWidgetStore? widgets = null)
+        WingmanAuthoringGate? gate = null, WingmanSessionStore? sessions = null,
+        Nexus.Service.Widgets.Wingman.WingmanWidgetStore? widgets = null,
+        Nexus.Service.Lighting.CustomEffects.CustomEffectStore? effects = null)
     {
         _sessions = sessions;
         _widgets = widgets;
+        _effects = effects;
         _gate = gate ?? new WingmanAuthoringGate();
         _providers = providers.ToList();
         _store = store;
@@ -56,26 +60,45 @@ public sealed class WingmanService
 
     public WingmanSessionStore? Sessions => _sessions;
 
-    /// <summary>Names the widget a session belongs to, so "make it bigger" in an empty session still has a target.
-    /// A draft has no widget yet and adds nothing.</summary>
-    private string? WithSessionWidget(string? snapshot, string? sessionId)
+    /// <summary>Names the widget or lighting effect a session belongs to, so "make it faster" in a bare or empty session
+    /// still has a target. A draft has no item yet and adds nothing.</summary>
+    private string? WithSessionTarget(string? snapshot, string? sessionId)
     {
         if (sessionId is null || WingmanSessionStore.IsDraft(sessionId))
         {
             return snapshot;
         }
-        var name = _widgets is not null && _widgets.TryGet(sessionId, out var entry)
-            ? new string(entry.Manifest.Name.Where(c => !char.IsControl(c)).ToArray())
-            : null;
-        var line = name is { Length: > 0 }
-            ? $"This chat is about the Wingman widget \"{name}\" (id {sessionId}). Changes asked for here mean this widget."
-            : $"This chat is about the Wingman widget with id {sessionId}. Changes asked for here mean this widget.";
+        string line;
+        if (WingmanSessionStore.EffectIdOf(sessionId) is { } effectId)
+        {
+            var effectName = _effects?.Get(effectId) is { } effect
+                ? new string(effect.Name.Where(c => !char.IsControl(c)).ToArray())
+                : null;
+            line = effectName is { Length: > 0 }
+                ? $"This chat is about the lighting effect \"{effectName}\" (id {effectId}). Changes asked for here mean this lighting effect."
+                : $"This chat is about the lighting effect with id {effectId}. Changes asked for here mean this lighting effect.";
+        }
+        else
+        {
+            var name = _widgets is not null && _widgets.TryGet(sessionId, out var entry)
+                ? new string(entry.Manifest.Name.Where(c => !char.IsControl(c)).ToArray())
+                : null;
+            line = name is { Length: > 0 }
+                ? $"This chat is about the Wingman widget \"{name}\" (id {sessionId}). Changes asked for here mean this widget."
+                : $"This chat is about the Wingman widget with id {sessionId}. Changes asked for here mean this widget.";
+        }
         return string.IsNullOrEmpty(snapshot) ? line : line + "\n" + snapshot;
     }
 
     private bool WidgetExists(string id) => _widgets is null || _widgets.TryGet(id, out _);
 
-    /// <summary>A widget's session stream (migrating the old shared history first), or null for an unusable key.</summary>
+    private bool EffectExists(string id) => _effects is null || _effects.Get(id) is not null;
+
+    private bool SessionOwnerExists(string key) => WingmanSessionStore.EffectIdOf(key) is { } effectId
+        ? EffectExists(effectId)
+        : WidgetExists(key);
+
+    /// <summary>A widget or lighting effect's session stream (migrating the old shared history first), or null for an unusable key.</summary>
     public WingmanStreamStore? SessionStream(string? key)
     {
         if (_sessions is null || !WingmanSessionStore.IsValidKey(key))
@@ -84,8 +107,8 @@ public sealed class WingmanService
         }
         _sessions.EnsureMigrated(WidgetExists);
         var resolved = _sessions.ResolveKey(key!);
-        // A widget that does not exist has no session to open, and no store is cached for it.
-        return WingmanSessionStore.IsDraft(resolved) || WidgetExists(resolved) ? _sessions.Get(resolved) : null;
+        // A widget or effect that does not exist has no session to open, and no store is cached for it.
+        return WingmanSessionStore.IsDraft(resolved) || SessionOwnerExists(resolved) ? _sessions.Get(resolved) : null;
     }
 
     /// <summary>Cancels the ask <paramref name="askId"/> names, if it is the one in flight. A no-op when
@@ -346,7 +369,7 @@ public sealed class WingmanService
         {
             return new(WingmanAskKind.Invalid, null, "AI Integration is turned off. Enable it in settings to use Wingman.");
         }
-        // A widget session asks against its own history only; no session id is the main stream.
+        // A widget or lighting effect session asks against its own history only; no session id is the main stream.
         var target = _stream;
         if (sessionId is not null && _sessions is not null && WingmanSessionStore.IsValidKey(sessionId))
         {
@@ -355,9 +378,9 @@ public sealed class WingmanService
         if (sessionId is not null)
         {
             var session = SessionStream(sessionId);
-            if (session is null || (!WingmanSessionStore.IsDraft(sessionId) && !WidgetExists(sessionId)))
+            if (session is null || (!WingmanSessionStore.IsDraft(sessionId) && !SessionOwnerExists(sessionId)))
             {
-                return new(WingmanAskKind.Invalid, null, "No such Wingman widget session.");
+                return new(WingmanAskKind.Invalid, null, "No such Wingman session.");
             }
             target = session;
         }
@@ -385,9 +408,11 @@ public sealed class WingmanService
             Volatile.Write(ref _pending, new WingmanPending { Id = id, Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow, SessionId = sessionId });
             var history = WingmanPrompt.BuildContext(target.Recent(WingmanPrompt.MaxContextExchanges * 2), limitAge: sessionId is null);
             var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
-            snapshot = WithSessionWidget(snapshot, sessionId);
+            snapshot = WithSessionTarget(snapshot, sessionId);
             var authoringToken = provider.SupportsAuthoring ? _gate.Open() : null;
-            var job = new WingmanJob(text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools), authoringToken, sessionId is not null);
+            var job = new WingmanJob(
+                text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot,
+                WingmanToolScope.Select(_tools), authoringToken, WingmanSessionStore.KindOf(sessionId));
             var started = Stopwatch.StartNew();
             WingmanJobResult result;
             try
@@ -458,11 +483,11 @@ public sealed class WingmanService
             else if (WingmanSessionStore.IsDraft(sessionId))
             {
                 target.Append(exchange);
-                finalSession = _sessions!.AttachDraft(sessionId, exchange, WidgetExists) ?? sessionId;
+                finalSession = _sessions!.AttachDraft(sessionId, exchange, SessionOwnerExists) ?? sessionId;
             }
-            else if (WidgetExists(sessionId))
+            else if (SessionOwnerExists(sessionId))
             {
-                // A widget deleted while the ask ran keeps no session behind.
+                // A widget or effect deleted while the ask ran keeps no session behind.
                 target.Append(exchange);
             }
             return new(WingmanAskKind.Done, exchange, null, SessionId: finalSession);

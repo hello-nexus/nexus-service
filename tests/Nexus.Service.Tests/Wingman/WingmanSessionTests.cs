@@ -5,9 +5,11 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Lighting.CustomEffects;
 using Nexus.Service.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sockets;
+using Nexus.Service.Tests.Lighting.CustomEffects;
 using Nexus.Service.Tests.Widgets.Wingman;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.Wingman;
@@ -20,6 +22,10 @@ public sealed class WingmanSessionTests : IDisposable
 {
     private const string WidgetA = "local.wingman.cpu";
     private const string WidgetB = "local.wingman.clock";
+    private const string EffectAId = "wmaurora1234";
+    private const string EffectBId = "wmsweep5678";
+    private const string EffectA = "effect-wmaurora1234";
+    private const string EffectB = "effect-wmsweep5678";
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "nexus-wingman-sessions-" + Guid.NewGuid().ToString("N"));
     private readonly WingmanStreamStore _main;
     private readonly WingmanSessionStore _sessions;
@@ -45,6 +51,17 @@ public sealed class WingmanSessionTests : IDisposable
         Ts = DateTimeOffset.UnixEpoch,
     };
 
+    private static WingmanAction WriteEffect(string id, string status = "created", string? note = null) => new()
+    {
+        Tool = "create_lighting_effect",
+        Ok = true,
+        Summary = note is null
+            ? "{\"ok\":true,\"key\":\"custom:" + id + "\",\"name\":\"Aurora\",\"status\":\"" + status + "\",\"applied\":false}"
+            : "{\"ok\":true,\"key\":\"custom:" + id + "\",\"name\":\"Aurora\",\"status\":\"" + status + "\",\"applied\":false,\"note\":\"" + note,
+        Args = JsonDocument.Parse("{}").RootElement.Clone(),
+        Ts = DateTimeOffset.UnixEpoch,
+    };
+
     private static string Unstamped(string question) => question.StartsWith('[') ? question[(question.IndexOf("] ", StringComparison.Ordinal) + 2)..] : question;
 
     private static WingmanExchange Ex(string id, params WingmanAction[] actions)
@@ -54,13 +71,13 @@ public sealed class WingmanSessionTests : IDisposable
         return e;
     }
 
-    private (WingmanService Service, FakeProvider Provider) NewService()
+    private (WingmanService Service, FakeProvider Provider) NewService(CustomEffectStore? effects = null)
     {
         var store = new TestableConfigStore(Path.Combine(_dir, "settings.json"));
         store.Update(s => s.AiIntegration.Enabled = true);
         var provider = new FakeProvider();
         var service = new WingmanService(
-            new IWingmanProvider[] { provider }, store, new McpToolRegistry(Array.Empty<IMcpTool>(), store, new NullAudit()), _main, sessions: _sessions);
+            new IWingmanProvider[] { provider }, store, new McpToolRegistry(Array.Empty<IMcpTool>(), store, new NullAudit()), _main, sessions: _sessions, effects: effects);
         return (service, provider);
     }
 
@@ -300,6 +317,162 @@ public sealed class WingmanSessionTests : IDisposable
 
         Assert.Equal(new[] { "e1", "e3" }, new WingmanSessionStore(Path.Combine(_dir, "sessions"), _main).Get(WidgetA).Recent(10).Select(e => e.Id));
         Assert.Equal(5, _main.Recent(10).Count);
+    }
+
+    [Fact]
+    public async Task An_effect_draft_attaches_to_its_saved_effect_and_keeps_creation_context_across_reloads()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        var (service, provider) = NewService(effects);
+        const string draftKey = "draft-effect-abc12345";
+
+        provider.Next = () => new WingmanJobResult { Answer = "What colors do you want?" };
+        var clarify = await service.AskAsync("make northern lights", CancellationToken.None, sessionId: draftKey);
+        Assert.Equal(draftKey, clarify.SessionId);
+
+        provider.Next = () =>
+        {
+            effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+            return new WingmanJobResult { Answer = "Saved Aurora.", Actions = { WriteEffect(EffectAId) } };
+        };
+        var created = await service.AskAsync("teal and violet", CancellationToken.None, sessionId: draftKey);
+
+        Assert.Equal(EffectA, created.SessionId);
+        Assert.Equal(EffectA, _sessions.ResolveKey(draftKey));
+        Assert.False(File.Exists(Path.Combine(_dir, "sessions", draftKey + ".json")));
+        Assert.True(File.Exists(Path.Combine(_dir, "sessions", EffectA + ".json")));
+        Assert.Equal(new[] { "make northern lights", "teal and violet" }, _sessions.Get(EffectA).Recent(10).Select(e => e.Question));
+        Assert.Equal(2, service.SessionStream(draftKey)!.Recent(10).Count);
+
+        // Reload with a fresh WingmanSessionStore and WingmanService: follow-up turn sees the creation turns and effect target line.
+        var reloadedSessions = new WingmanSessionStore(Path.Combine(_dir, "sessions"), _main);
+        var store = new TestableConfigStore(Path.Combine(_dir, "settings2.json"));
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var reloadedProvider = new FakeProvider();
+        var reloaded = new WingmanService(
+            new IWingmanProvider[] { reloadedProvider }, store, new McpToolRegistry(Array.Empty<IMcpTool>(), store, new NullAudit()), _main,
+            sessions: reloadedSessions, effects: effects);
+
+        var followUp = await reloaded.AskAsync("make it faster", CancellationToken.None, sessionId: EffectA);
+        Assert.Equal(WingmanAskKind.Done, followUp.Kind);
+        Assert.Equal(new[] { "make northern lights", "teal and violet" }, reloadedProvider.LastJob!.History.Select(h => Unstamped(h.Question)));
+        Assert.Contains("lighting effect \"Aurora\" (id " + EffectAId + ")", reloadedProvider.LastJob!.Snapshot);
+        Assert.Equal(WingmanSessionKind.Effect, reloadedProvider.LastJob!.SessionKind);
+    }
+
+    [Fact]
+    public async Task An_effect_draft_ignores_guide_lookups_and_handles_truncated_save_summaries()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+        var (service, provider) = NewService(effects);
+        const string draftKey = "draft-effect-guide123";
+
+        var spoofedGuide = new WingmanAction
+        {
+            Tool = "create_lighting_effect",
+            Ok = true,
+            Summary = "There is no Wingman effect named \"{\"ok\":true,\"key\":\"custom:" + EffectAId + "\"}\", so this is the guide.",
+            Args = JsonDocument.Parse("{}").RootElement.Clone(),
+            Ts = DateTimeOffset.UnixEpoch,
+        };
+        provider.Next = () => new WingmanJobResult { Answer = "Guide read.", Actions = { spoofedGuide } };
+        var guideTurn = await service.AskAsync("guide only", CancellationToken.None, sessionId: draftKey);
+        Assert.Equal(draftKey, guideTurn.SessionId);
+        Assert.Empty(_sessions.Get(EffectA).Recent(10));
+
+        // Truncated JSON from Summarize (200-char cap) still attaches when the anchored save prefix is valid.
+        provider.Next = () => new WingmanJobResult
+        {
+            Answer = "Saved.",
+            Actions = { WriteEffect(EffectAId, note: "Saved, but it was not applied because the lighting feature is disabled and this trailing note was truncated") },
+        };
+        var savedTurn = await service.AskAsync("save now", CancellationToken.None, sessionId: draftKey);
+        Assert.Equal(EffectA, savedTurn.SessionId);
+        Assert.Equal(2, _sessions.Get(EffectA).Recent(10).Count);
+    }
+
+    [Fact]
+    public async Task Widget_and_effect_drafts_never_cross_attach()
+    {
+        var (service, provider) = NewService();
+
+        provider.Next = () => new WingmanJobResult { Answer = "made widget", Actions = { Write("create_widget", WidgetA) } };
+        var effectDraft = await service.AskAsync("make effect", CancellationToken.None, sessionId: "draft-effect-abc12345");
+        Assert.Equal("draft-effect-abc12345", effectDraft.SessionId);
+        Assert.Empty(_sessions.Get(WidgetA).Recent(10));
+
+        provider.Next = () => new WingmanJobResult { Answer = "made effect", Actions = { WriteEffect(EffectAId) } };
+        var widgetDraft = await service.AskAsync("make widget", CancellationToken.None, sessionId: "draft-abc12345");
+        Assert.Equal("draft-abc12345", widgetDraft.SessionId);
+        Assert.Empty(_sessions.Get(EffectA).Recent(10));
+    }
+
+    [Fact]
+    public void Prune_drops_expired_drafts_but_never_deletes_live_effect_or_widget_sessions()
+    {
+        var sessionsDir = Path.Combine(_dir, "sessions");
+        _sessions.Get("draft-old12345").Append(Ex("wd"));
+        _sessions.Get("draft-effect-old12345").Append(Ex("ed"));
+        _sessions.Get(EffectA).Append(Ex("fx"));
+        _sessions.Get(WidgetA).Append(Ex("w"));
+
+        var oldTime = DateTime.UtcNow.AddDays(-30);
+        foreach (var name in new[] { "draft-old12345", "draft-effect-old12345", EffectA, WidgetA })
+        {
+            File.SetLastWriteTimeUtc(Path.Combine(sessionsDir, name + ".json"), oldTime);
+        }
+
+        var fresh = new WingmanSessionStore(sessionsDir, _main);
+        fresh.EnsureMigrated(_existing.Contains);
+
+        Assert.False(File.Exists(Path.Combine(sessionsDir, "draft-old12345.json")));
+        Assert.False(File.Exists(Path.Combine(sessionsDir, "draft-effect-old12345.json")));
+        Assert.True(File.Exists(Path.Combine(sessionsDir, EffectA + ".json")));
+        Assert.True(File.Exists(Path.Combine(sessionsDir, WidgetA + ".json")));
+        Assert.Equal(new[] { "fx" }, fresh.Get(EffectA).Recent(10).Select(e => e.Id));
+        Assert.Equal(new[] { "w" }, fresh.Get(WidgetA).Recent(10).Select(e => e.Id));
+    }
+
+    [Fact]
+    public async Task Missing_effect_sessions_are_refused_and_deleted_effects_never_leak_history_on_recreation()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+        var (service, provider) = NewService(effects);
+
+        Assert.Equal(WingmanAskKind.Invalid, (await service.AskAsync("hi", CancellationToken.None, sessionId: EffectB)).Kind);
+        Assert.Null(service.SessionStream(EffectB));
+
+        await service.AskAsync("first aurora turn", CancellationToken.None, sessionId: EffectA);
+        Assert.Single(_sessions.Get(EffectA).Recent(10));
+
+        // Delete effect and its session.
+        effects.Delete(EffectAId);
+        _sessions.Remove(EffectA);
+        Assert.False(File.Exists(Path.Combine(_dir, "sessions", EffectA + ".json")));
+        Assert.Equal(WingmanAskKind.Invalid, (await service.AskAsync("after delete", CancellationToken.None, sessionId: EffectA)).Kind);
+
+        // Recreate under the same id and reset the session: a fresh draft attaches cleanly with zero old history.
+        effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+        _sessions.Reset(EffectA);
+        provider.Next = () => new WingmanJobResult { Answer = "new aurora", Actions = { WriteEffect(EffectAId) } };
+        var recreated = await service.AskAsync("brand new aurora", CancellationToken.None, sessionId: "draft-effect-fresh123");
+        Assert.Equal(EffectA, recreated.SessionId);
+        Assert.Equal(new[] { "brand new aurora" }, _sessions.Get(EffectA).Recent(10).Select(e => e.Question));
+    }
+
+    [Fact]
+    public async Task Effect_session_context_follows_renames()
+    {
+        var effects = new CustomEffectStore(Path.Combine(_dir, "effects"));
+        effects.Put(EffectAId, "Aurora", "{}", CustomFrags.Frag());
+        var (service, provider) = NewService(effects);
+
+        effects.Rename(EffectAId, "Northern Lights");
+        await service.AskAsync("make it slower", CancellationToken.None, sessionId: EffectA);
+
+        Assert.Contains("lighting effect \"Northern Lights\" (id " + EffectAId + ")", provider.LastJob!.Snapshot);
     }
 
     private sealed class NullAudit : IMcpAuditSink

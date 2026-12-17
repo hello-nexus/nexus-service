@@ -33,6 +33,11 @@ public sealed class CustomEffectAppFactory : NexusAppFactory
         {
             services.RemoveAll<CustomEffectStore>();
             services.AddSingleton(new CustomEffectStore(Dir));
+#if WINGMAN
+            services.RemoveAll<Nexus.Service.Wingman.WingmanSessionStore>();
+            services.AddSingleton(sp => new Nexus.Service.Wingman.WingmanSessionStore(
+                Path.Combine(Dir, "sessions"), sp.GetRequiredService<Nexus.Service.Wingman.WingmanStreamStore>()));
+#endif
             services.RemoveAll<CustomFragCompiler>();
             services.AddSingleton<CustomFragCompiler>(_ =>
             {
@@ -523,7 +528,7 @@ public sealed class CustomEffectRoutesTests : IClassFixture<CustomEffectAppFacto
         Assert.Equal(HttpStatusCode.BadRequest, (await Patch(http, b, RenameBody("   "))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Patch(http, b, RenameBody(new string('n', CustomEffectStore.MaxNameLength + 1)))).StatusCode);
         var clash = await Patch(http, b, RenameBody("  taken " + a.ToUpperInvariant() + " "));
-        Assert.Equal(HttpStatusCode.BadRequest, clash.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, clash.StatusCode);
         Assert.Contains("already uses", (await Read(clash)).GetProperty("msg").GetString());
         Assert.Equal(HttpStatusCode.NotFound, (await Patch(http, CustomFrags.NewId(), RenameBody("Nothing"))).StatusCode);
         // Its own name stays savable.
@@ -535,4 +540,46 @@ public sealed class CustomEffectRoutesTests : IClassFixture<CustomEffectAppFacto
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await Patch(_factory.CreateClient(), "abc", RenameBody("n"))).StatusCode);
     }
+
+#if WINGMAN
+    [Fact]
+    public async Task Delete_removes_the_effects_wingman_session_and_recreating_it_starts_clean()
+    {
+        var id = CustomFrags.NewId();
+        var sessionKey = Nexus.Service.Wingman.WingmanSessionStore.EffectKey(id);
+        var sessions = _factory.Services.GetRequiredService<Nexus.Service.Wingman.WingmanSessionStore>();
+        var http = Desktop();
+
+        Assert.Equal(HttpStatusCode.OK, (await http.PutAsync(Url(id), Body("Session " + id, "", CustomFrags.Frag()))).StatusCode);
+        sessions.Get(sessionKey).Append(new Nexus.Service.Wingman.WingmanExchange
+        {
+            Id = "ex-1",
+            Ts = DateTimeOffset.UtcNow,
+            Question = "old question",
+            Answer = "old answer",
+            Provider = "p",
+            Model = "m",
+            Effort = "medium",
+        });
+        Assert.Single(sessions.Get(sessionKey).Recent(10));
+
+        Assert.Equal(HttpStatusCode.OK, (await http.DeleteAsync(Url(id))).StatusCode);
+        Assert.Empty(sessions.Get(sessionKey).Recent(10));
+
+        // Recreating under the same id resets the session so it becomes writable again with no old history.
+        Assert.Equal(HttpStatusCode.OK, (await http.PutAsync(Url(id), Body("Session " + id, "", CustomFrags.Frag()))).StatusCode);
+        Assert.Empty(sessions.Get(sessionKey).Recent(10));
+        sessions.Get(sessionKey).Append(new Nexus.Service.Wingman.WingmanExchange
+        {
+            Id = "ex-2",
+            Ts = DateTimeOffset.UtcNow,
+            Question = "new question",
+            Answer = "new answer",
+            Provider = "p",
+            Model = "m",
+            Effort = "medium",
+        });
+        Assert.Equal(new[] { "ex-2" }, sessions.Get(sessionKey).Recent(10).Select(e => e.Id));
+    }
+#endif
 }

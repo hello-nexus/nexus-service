@@ -29,6 +29,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
     public const string EntitlementFeature = "wingman_cloud";
     public const string FeatureChat = "wingman.chat";
     public const string FeatureWidget = "wingman.widget";
+    public const string FeatureEffect = "wingman.effect";
     public const int MaxRounds = 30;
 
     private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(10);
@@ -131,7 +132,12 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         using var toolCts = new CancellationTokenSource(JobTimeout);
 
         var advertised = job.ToolsToAdvertise;
-        var feature = job.WidgetSession ? FeatureWidget : FeatureChat;
+        var feature = job.SessionKind switch
+        {
+            WingmanSessionKind.Widget => FeatureWidget,
+            WingmanSessionKind.Effect => FeatureEffect,
+            _ => FeatureChat,
+        };
         var messages = new List<Message>();
         foreach (var turn in job.History)
         {

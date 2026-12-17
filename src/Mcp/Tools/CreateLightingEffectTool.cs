@@ -79,9 +79,10 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     private readonly AppActionRegistry _actions;
     private readonly IServiceProvider _services;
     private readonly WingmanAuthoringGate _jobs;
+    private readonly WingmanSessionStore? _sessions;
 
     public CreateLightingEffectTool(CustomEffectStore store, CustomFragCompiler compile, ILightingProvider lighting, MultiplexHub hub,
-        AppActionRegistry actions, IServiceProvider services, WingmanAuthoringGate jobs)
+        AppActionRegistry actions, IServiceProvider services, WingmanAuthoringGate jobs, WingmanSessionStore? sessions = null)
     {
         _store = store;
         _compile = compile;
@@ -90,6 +91,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         _actions = actions;
         _services = services;
         _jobs = jobs;
+        _sessions = sessions ?? services.GetService<WingmanSessionStore>();
     }
 
     public string Name => "create_lighting_effect";
@@ -197,6 +199,11 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         {
             return McpToolExecutionResult.Error(
                 $"Nothing was saved: the custom effect list is full ({Sanitize(error ?? "rejected").TrimEnd('.')}). Ask the user to delete a custom effect on the Lighting page.");
+        }
+        // A new effect reusing the id of a deleted one must start with an empty, writable session so a draft can attach to it.
+        if (!existed)
+        {
+            _sessions?.Reset(WingmanSessionStore.EffectKey(id));
         }
         var key = ShaderLibrary.CustomPrefix + id;
         _lighting.ReloadCustomEffect(key);

@@ -716,7 +716,7 @@ public static class LightingRoutes
         app.MapPut("/lighting/custom-effects/{id}", (string id, Nexus.Service.Models.Lighting.CustomEffectPutBody? body,
             Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom,
             Nexus.Service.Lighting.CustomEffects.CustomFragCompiler compile,
-            ILightingProvider l, MultiplexHub hub) =>
+            ILightingProvider l, MultiplexHub hub, IServiceProvider sp) =>
         {
             if (!custom.EnsureAvailable())
             {
@@ -737,10 +737,15 @@ public static class LightingRoutes
             {
                 return CustomEffectError(compileError);
             }
+            var existed = custom.Get(id) is not null;
             var (entry, error) = custom.Put(id, body.Name!, body.Recipe ?? "", body.Frag!, body.MarketId, body.MarketAuthor, body.Downloaded);
             if (entry is null)
             {
                 return CustomEffectError(error ?? "rejected");
+            }
+            if (!existed)
+            {
+                sp.GetService<Nexus.Service.Wingman.WingmanSessionStore>()?.Reset(Nexus.Service.Wingman.WingmanSessionStore.EffectKey(id));
             }
             l.ReloadCustomEffect(ShaderLibrary.CustomPrefix + id);
             PanelTopics.BroadcastLighting(hub);
@@ -766,14 +771,16 @@ public static class LightingRoutes
             }
             if (entry is null)
             {
-                return CustomEffectError(error ?? "rejected");
+                return error == Nexus.Service.Lighting.CustomEffects.CustomEffectStore.NameTakenMessage
+                    ? Results.Json(ApiResponse.Fail(error), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict)
+                    : CustomEffectError(error ?? "rejected");
             }
             PanelTopics.BroadcastLighting(hub);
             return Results.Json(ToResponse(entry), AppJsonContext.Default.CustomEffectResponse);
         });
         app.MapDelete("/lighting/custom-effects/{id}", (string id,
             Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom,
-            ILightingProvider l, MultiplexHub hub, Nexus.Service.Persistence.IConfigStore config) =>
+            ILightingProvider l, MultiplexHub hub, Nexus.Service.Persistence.IConfigStore config, IServiceProvider sp) =>
         {
             if (!custom.EnsureAvailable())
             {
@@ -783,6 +790,7 @@ public static class LightingRoutes
             {
                 return Results.NotFound();
             }
+            sp.GetService<Nexus.Service.Wingman.WingmanSessionStore>()?.Remove(Nexus.Service.Wingman.WingmanSessionStore.EffectKey(id));
             var key = ShaderLibrary.CustomPrefix + id;
             l.DropCustomEffect(key);
             // Recents live in settings and every client reads them, so the entries go here, not in one client.

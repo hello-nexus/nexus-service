@@ -548,6 +548,8 @@ public sealed class CustomEffectStore
         return (Clone(saved), null);
     }
 
+    public const string NameTakenMessage = "another effect already uses this name";
+
     /// <summary>Changes only the name of a stored effect: its source, recipe and market link are untouched. Missing is true when no such effect exists.</summary>
     public (CustomEffectEntry? Entry, string? Error, bool Missing) Rename(string id, string name)
     {
@@ -566,7 +568,7 @@ public sealed class CustomEffectStore
             var key = NameKey(name);
             if (_entries.Any(x => x.Id != id && NameKey(x.Name) == key))
             {
-                return (null, "another effect already uses this name", false);
+                return (null, NameTakenMessage, false);
             }
             var next = new List<CustomEffectEntry>(_entries);
             var saved = Clone(next[idx]);
