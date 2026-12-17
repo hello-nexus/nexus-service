@@ -174,4 +174,23 @@ public class AtomicJsonFileTests : IDisposable
 
         Assert.Equal(0, missing);
     }
+
+    [Fact]
+    public void Write_by_rename_replaces_a_target_held_open_with_delete_sharing()
+    {
+        var path = Path.Combine(_tempDir, "held.json");
+        File.WriteAllText(path, "old");
+
+        // Scanners and indexers open files this way; on Windows only a POSIX rename gets past them.
+        using (var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            AtomicJsonFile.Write(path, "new", renameOver: true);
+
+            using var reader = new StreamReader(holder);
+            Assert.Equal("old", reader.ReadToEnd());
+        }
+
+        Assert.Equal("new", File.ReadAllText(path));
+        Assert.False(File.Exists(AtomicJsonFile.TempPathFor(path)));
+    }
 }

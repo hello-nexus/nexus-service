@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace Nexus.Service.Persistence;
 
@@ -14,7 +15,8 @@ namespace Nexus.Service.Persistence;
 ///
 /// On Windows File.Replace is several steps, and a stop between them can leave the target
 /// missing with the complete new version still at "&lt;path&gt;.tmp". A caller that must never see
-/// that passes <c>renameOver</c>.
+/// that passes <c>renameOver</c>, which falls back to File.Replace only where the file system has no
+/// POSIX rename (before Windows 10 1709, FAT, some network shares).
 ///
 /// On Unix, when <c>flushToDisk</c> is true, also <c>fsync</c>s the parent directory
 /// after the rename so the directory entry itself survives power loss.
@@ -30,7 +32,7 @@ public static partial class AtomicJsonFile
 
     /// <param name="keepBackup">Keeps the replaced version at <see cref="BackupPathFor"/>.</param>
     /// <param name="flushToDisk">False only for rebuildable caches.</param>
-    /// <param name="renameOver">Replaces an existing target with one rename instead of File.Replace. The result carries the temp file's ACL, not the target's, and no backup is kept.</param>
+    /// <param name="renameOver">Replaces an existing target with one rename instead of File.Replace, also while another process holds it open with delete sharing. The result carries the temp file's ACL, not the target's, and no backup is kept.</param>
     /// <param name="restrictToOwner">On Unix, creates the temp file with 0600 mode (no TOCTOU window) and fails closed if mode cannot be applied.</param>
     public static void Write(
         string path,
@@ -93,7 +95,7 @@ public static partial class AtomicJsonFile
         Retry(() =>
         {
             if (renameOver)
-                File.Move(tmp, path, overwrite: true);
+                RenameOver(tmp, path);
             else if (File.Exists(path))
                 File.Replace(tmp, path, keepBackup ? BackupPathFor(path) : null);
             else
@@ -109,6 +111,94 @@ public static partial class AtomicJsonFile
             }
         }
     }
+
+    private static void RenameOver(string tmp, string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            File.Move(tmp, path, overwrite: true);
+            return;
+        }
+        if (TryPosixRename(tmp, path))
+        {
+            return;
+        }
+        if (File.Exists(path))
+            File.Replace(tmp, path, null);
+        else
+            File.Move(tmp, path);
+    }
+
+    private const uint DeleteAccess = 0x00010000;
+    private const uint SynchronizeAccess = 0x00100000;
+    private const uint ShareAll = 0x7;
+    private const uint OpenExisting = 3;
+    private const int FileRenameInfoEx = 22;
+    private const uint RenameReplaceIfExists = 0x1;
+    private const uint RenamePosixSemantics = 0x2;
+
+    private struct FileRenameInfo
+    {
+        public uint Flags;
+        public IntPtr RootDirectory;
+        public uint FileNameLength;
+        public char FileName;
+    }
+
+    /// <summary>
+    /// One rename that replaces <paramref name="path"/> even while another process has it open with delete sharing, as
+    /// scanners and indexers do; MoveFileEx and ReplaceFile refuse or wait on that. False when the file system does not
+    /// offer it.
+    /// </summary>
+    private static unsafe bool TryPosixRename(string tmp, string path)
+    {
+        using var handle = CreateFileW(tmp, DeleteAccess | SynchronizeAccess, ShareAll, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            throw WindowsError(Marshal.GetLastPInvokeError(), tmp);
+        }
+        var target = Path.GetFullPath(path);
+        FileRenameInfo layout;
+        var nameOffset = (int)((byte*)&layout.FileName - (byte*)&layout);
+        var buffer = new byte[sizeof(FileRenameInfo) + target.Length * sizeof(char)];
+        fixed (byte* p = buffer)
+        {
+            var info = (FileRenameInfo*)p;
+            info->Flags = RenameReplaceIfExists | RenamePosixSemantics;
+            info->FileNameLength = (uint)(target.Length * sizeof(char));
+            target.AsSpan().CopyTo(new Span<char>(p + nameOffset, target.Length));
+            if (SetFileInformationByHandle(handle, FileRenameInfoEx, p, (uint)buffer.Length))
+            {
+                return true;
+            }
+        }
+        var error = Marshal.GetLastPInvokeError();
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER: no FileRenameInfoEx on this OS or file system.
+        if (error is 1 or 50 or 87)
+        {
+            return false;
+        }
+        throw WindowsError(error, path);
+    }
+
+    private static Exception WindowsError(int error, string path)
+    {
+        var message = $"{Marshal.GetPInvokeErrorMessage(error)} ({Path.GetFileName(path)})";
+        return error switch
+        {
+            2 => new FileNotFoundException(message, path),
+            3 => new DirectoryNotFoundException(message),
+            5 => new UnauthorizedAccessException(message),
+            _ => new IOException(message, unchecked((int)0x80070000 | error)),
+        };
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial SafeFileHandle CreateFileW(string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool SetFileInformationByHandle(SafeFileHandle file, int fileInformationClass, void* fileInformation, uint bufferSize);
 
     private static void FsyncDirectoryUnix(string dirPath)
     {
