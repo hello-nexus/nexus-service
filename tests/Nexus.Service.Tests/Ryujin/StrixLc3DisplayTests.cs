@@ -149,12 +149,28 @@ public class StrixLc3DisplayTests
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 100 }, lc3));
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 0 }, lc3));
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90 }, lc3));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 180 }, lc3));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 270 }, lc3));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenMode = "monitor" }, lc3));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 0 }, lc3));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 101 }, lc3));
-        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 180 }, lc3));
-        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 270 }, lc3));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 45 }, lc3));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 360 }, lc3));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { SensorCount = 2 }, lc3));
+
+        // Extreme stays 0/90 only; White and Ryujin II reject rotation.
+        var extreme = RyujinDisplayProfile.Extreme;
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 0 }, extreme));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90 }, extreme));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 180 }, extreme));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 270 }, extreme));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 0 }, RyujinDisplayProfile.White));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 0 }, RyujinDisplayProfile.Ryujin2));
+
+        // Stored 270 survives for STRIX and normalizes to 0 if the user swaps to Extreme.
+        var stored270 = new RyujinDisplaySettings { Rotation = 270 };
+        Assert.Equal(270, DevicesRoutes.BuildRyujinDisplayState(stored270, connected: true, profile: lc3, productId: RyujinCoolingProtocol.ProductIdStrixLc3).Rotation);
+        Assert.Equal(0, DevicesRoutes.BuildRyujinDisplayState(stored270, connected: true, profile: extreme, productId: RyujinCoolingProtocol.ProductId).Rotation);
 
         var state = DevicesRoutes.BuildRyujinDisplayState(new RyujinDisplaySettings(), connected: true, profile: lc3, productId: RyujinCoolingProtocol.ProductIdStrixLc3);
         Assert.Equal("strix-lc3", state.Model);
@@ -247,6 +263,143 @@ public class StrixLc3DisplayTests
         Assert.Equal(0, rot0);
         var write0 = Assert.Single(link.HidWrites, w => w[1] == 0x5C);
         Assert.Equal(Report("EC 5C 01 00 00 64 00 00 00 64 14 00 00 00 00 64 14"), write0);
+    }
+
+    [Fact]
+    public void Rotation_write_from_270_to_0_clears_byte_4()
+    {
+        var at270 = Report("EC 5C 00 0E 01 1F 00 00 00 1F 14 00 00 00 00 1F 14");
+        var write0 = StrixLc3Protocol.EncodeRotationWrite(at270, 0);
+        Assert.Equal(Report("EC 5C 01 00 00 1F 00 00 00 1F 14 00 00 00 00 1F 14"), write0);
+
+        var write90 = StrixLc3Protocol.EncodeRotationWrite(at270, 90);
+        Assert.Equal(Report("EC 5C 01 5A 00 1F 00 00 00 1F 14 00 00 00 00 1F 14"), write90);
+    }
+
+    [Theory]
+    [InlineData(0, "00 00")]
+    [InlineData(90, "5A 00")]
+    [InlineData(180, "B4 00")]
+    [InlineData(270, "0E 01")]
+    public void Rotation_encode_and_decode_match_capture_bytes_for_all_four_angles(int degrees, string expectedRotHex)
+    {
+        var status = Report($"EC 5C 00 {expectedRotHex} 1F 00 00 00 1F 14 00 00 00 00 1F 14");
+        Assert.Equal(degrees, StrixLc3Protocol.Rotation(status));
+
+        var baseline = Report("EC 5C 00 00 00 1F 00 00 00 1F 14 00 00 00 00 1F 14");
+        var encoded = StrixLc3Protocol.EncodeRotationWrite(baseline, degrees);
+        Assert.Equal(Report($"EC 5C 01 {expectedRotHex} 1F 00 00 00 1F 14 00 00 00 00 1F 14"), encoded);
+
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: 31, initialRotation: 270);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
+        Assert.Equal(RyujinWhiteWrite.Ok, display.SetRotation(degrees, out int? actual));
+        Assert.Equal(degrees, actual);
+        var write = Assert.Single(link.HidWrites, w => w[1] == 0x5C);
+        Assert.Equal(Report($"EC 5C 01 {expectedRotHex} 1F 00 00 00 1F 14 00 00 00 00 1F 14"), write);
+    }
+
+    [Fact]
+    public void Out_of_range_rotation_readback_returns_null_and_later_choice_clears_both_bytes()
+    {
+        Assert.Null(StrixLc3Protocol.Rotation(Report("EC 5C 00 00 01 1F 00 00 00 1F 14 00 00 00 00 1F 14")));
+        Assert.Null(StrixLc3Protocol.Rotation(Report("EC 5C 00 5A 01 1F 00 00 00 1F 14 00 00 00 00 1F 14")));
+        Assert.Null(StrixLc3Protocol.Rotation(Report("EC 5C 00 2D 00 1F 00 00 00 1F 14 00 00 00 00 1F 14")));
+
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: 31, initialRotation: 256);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
+        Assert.Equal(RyujinWhiteWrite.Ok, display.SetRotation(0, out int? actual));
+        Assert.Equal(0, actual);
+        var write = Assert.Single(link.HidWrites, w => w[1] == 0x5C);
+        Assert.Equal(Report("EC 5C 01 00 00 1F 00 00 00 1F 14 00 00 00 00 1F 14"), write);
+    }
+
+    [Fact]
+    public void Brightness_write_at_270_preserves_rotation_bytes()
+    {
+        var link = new FakeStrixLc3Link(initialMode: StrixLc3Protocol.ModePlayImage, initialBrightness: 31, initialRotation: 270);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add, RyujinDisplayProfile.StrixLc3);
+
+        Assert.Equal(RyujinWhiteWrite.Ok, display.SetBrightness(50, out int? actual));
+        Assert.Equal(50, actual);
+        var writes = link.HidWrites.Where(w => w[1] == 0x5C).ToList();
+        Assert.Equal(3, writes.Count);
+        Assert.Equal(Report("EC 5C 01 0E 01 1F 00 00 00 1F 14 00 00 00 00 1F 14"), writes[0]);
+        Assert.Equal(Report("EC 5C 01 0E 01 1F 00 00 00 1F 14 00 00 00 00 32 14"), writes[1]);
+        Assert.Equal(Report("EC 5C 01 0E 01 32 00 00 00 32 14 00 00 00 00 32 14"), writes[2]);
+    }
+
+    [Fact]
+    public async Task Worker_reapplies_270_after_resume_and_does_not_report_out_of_range_as_zero()
+    {
+        var firstHandle = new StrixResponderHidDevice(initialBrightness: 31, initialRotation: 256);
+        var secondHandle = new StrixResponderHidDevice(initialBrightness: 31, initialRotation: 0);
+        var thirdHandle = new StrixResponderHidDevice(initialBrightness: 31, initialRotation: 270);
+        var handles = new Queue<IHidDevice>(new IHidDevice[] { firstHandle, secondHandle, thirdHandle });
+        int openCount = 0;
+        var hid = new SequentialStrixEnumerator(() =>
+        {
+            Interlocked.Increment(ref openCount);
+            return handles.Count > 0 ? handles.Dequeue() : thirdHandle;
+        });
+        var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductIdStrixLc3);
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            var d = s.Devices.RyujinDisplay;
+            d.ScreenMode = RyujinCoolingWorker.ModeDefault;
+            d.Brightness = 31;
+            d.Rotation = 0;
+        });
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(usb), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+            ReconnectDelayMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 1, 5000));
+            // Out-of-range 256 (00 01) on screen must stay null, not 0.
+            Assert.Null(hub.ReadBackRotation);
+
+            // Choosing 0 still writes both bytes 3-4 to clear byte 4.
+            hub.NoteRotationRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hub.ReadBackRotation == 0, 5000));
+            Assert.Contains(firstHandle.SnapshotWrites(), w => w[1] == 0x5C && w[3] == 0x00 && w[4] == 0x00);
+
+            // Now set 270 and verify resume re-applies 0E 01 when cooler resets to 0.
+            store.Update(s => s.Devices.RyujinDisplay.Rotation = 270);
+            hub.NoteRotationRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hub.ReadBackRotation == 270, 5000));
+            Assert.Contains(firstHandle.SnapshotWrites(), w => w[1] == 0x5C && w[3] == 0x0E && w[4] == 0x01);
+
+            hub.OnSystemResumed();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 2 && hub.ReadBackRotation == 270, 5000));
+            Assert.Contains(secondHandle.SnapshotWrites(), w => w[1] == 0x5C && w[3] == 0x0E && w[4] == 0x01);
+
+            // Resume when cooler already reports 270 writes no 0x5C report.
+            hub.OnSystemResumed();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 3 && hub.ReadBackRotation == 270, 5000));
+            int cycles = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 5000));
+            Assert.DoesNotContain(thirdHandle.SnapshotWrites(), w => w[1] == 0x5C);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Detach();
+        }
     }
 
     [Fact]
@@ -874,7 +1027,8 @@ public class StrixLc3DisplayTests
             _rejectStatus = rejectStatus;
             _eraseEventStatus = eraseEventStatus;
             _status = Report("EC 5C 00 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14");
-            _status[3] = (byte)(initialRotation == 90 ? 0x5A : 0x00);
+            _status[3] = (byte)(initialRotation & 0xFF);
+            _status[4] = (byte)((initialRotation >> 8) & 0xFF);
             _status[5] = _status[9] = _status[15] = (byte)initialBrightness;
         }
 
@@ -1078,7 +1232,8 @@ public class StrixLc3DisplayTests
             _rejectPlaySlot0 = rejectPlaySlot0;
             _rejectPlaySlot1 = rejectPlaySlot1;
             _status = Report("EC 5C 00 00 00 1E 00 00 00 1E 14 00 00 00 00 1E 14");
-            _status[3] = (byte)(initialRotation == 90 ? 0x5A : 0x00);
+            _status[3] = (byte)(initialRotation & 0xFF);
+            _status[4] = (byte)((initialRotation >> 8) & 0xFF);
             _status[5] = _status[9] = _status[15] = (byte)initialBrightness;
         }
 

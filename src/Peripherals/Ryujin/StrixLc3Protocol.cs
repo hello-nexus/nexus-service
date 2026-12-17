@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 
 namespace Nexus.Service.Peripherals.Ryujin;
@@ -34,8 +35,7 @@ internal static class StrixLc3Protocol
     /// <summary>Custom animation file index in <c>EC 72 01 00 01</c>, <c>EC 5D ... 14 01 01 ... 01</c>, and <c>EC 51 14 01 01</c> (Capture 3).</summary>
     public const byte AnimationFileIndex = 0x01;
 
-    public const byte Rotation0 = 0x00;
-    public const byte Rotation90 = 0x5A;
+    public static bool IsValidRotation(int degrees) => degrees is 0 or 90 or 180 or 270;
 
     public const byte ModeHeaderByte = 0x31;
     public const byte ModePlayImage = 0x11;
@@ -56,8 +56,16 @@ internal static class StrixLc3Protocol
     /// <summary>Brightness percent in the 17-byte status report (bytes 5, 9, 15 hold the same percent in steady state).</summary>
     public static int Brightness(ReadOnlySpan<byte> status) => status.Length >= StatusLength ? status[5] : 0;
 
-    /// <summary>Rotation degrees in byte 3 of the 17-byte status report (<c>0x00</c> = 0 deg, <c>0x5A</c> = 90 deg).</summary>
-    public static int Rotation(ReadOnlySpan<byte> status) => status.Length >= StatusLength && status[3] == Rotation90 ? 90 : 0;
+    /// <summary>Raw u16 LE rotation degrees in bytes 3-4 of the 17-byte status report, or -1 if truncated.</summary>
+    public static int RawRotation(ReadOnlySpan<byte> status) =>
+        status.Length >= StatusLength ? BinaryPrimitives.ReadUInt16LittleEndian(status.Slice(3, 2)) : -1;
+
+    /// <summary>Rotation degrees in bytes 3-4 of the 17-byte status report (0, 90, 180, or 270), or null if outside those four.</summary>
+    public static int? Rotation(ReadOnlySpan<byte> status)
+    {
+        int raw = RawRotation(status);
+        return IsValidRotation(raw) ? raw : null;
+    }
 
     /// <summary>Step 1 of Armoury Crate's brightness write: echoes the 17-byte status unchanged with write flag <c>0x01</c>.</summary>
     public static byte[] EncodeDisplayStatusWrite(ReadOnlySpan<byte> before)
@@ -89,11 +97,12 @@ internal static class StrixLc3Protocol
         return report;
     }
 
-    /// <summary>Read-modify-write for rotation: updates byte 3 (<c>0x00</c> = 0 deg, <c>0x5A</c> = 90 deg) while preserving all other bytes.</summary>
+    /// <summary>Read-modify-write for rotation: sets bytes 3-4 as u16 LE (0, 90, 180, or 270) while preserving all other bytes.</summary>
     public static byte[] EncodeRotationWrite(ReadOnlySpan<byte> before, int rotationDegrees)
     {
         var report = EncodeDisplayStatusWrite(before);
-        report[3] = rotationDegrees == 90 ? Rotation90 : Rotation0;
+        ushort degrees = IsValidRotation(rotationDegrees) ? (ushort)rotationDegrees : (ushort)0;
+        BinaryPrimitives.WriteUInt16LittleEndian(report.AsSpan(3, 2), degrees);
         return report;
     }
 

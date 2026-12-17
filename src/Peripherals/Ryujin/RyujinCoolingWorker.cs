@@ -163,11 +163,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private async Task RunSessionAsync(CancellationToken ct)
     {
         var display = _store.Load().Devices.RyujinDisplay;
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
         _appliedBrightness = display.Brightness;
-        _appliedRotation = display.Rotation;
+        _appliedRotation = profile.NormalizeRotation(display.Rotation);
         _appliedCount = RyujinMonitorSensors.NormalizeCount(display.SensorCount);
         _appliedSlots = RyujinMonitorSensors.NormalizeSlots(display.Slots);
-        var profile = RyujinDisplayProfile.For(_hub.ProductId);
         if (profile.UsesStoredDisplay)
         {
             bool started;
@@ -187,7 +187,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         else
         {
-            if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), display.Rotation, display.Brightness, _appliedCount)))
+            if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), _appliedRotation, display.Brightness, _appliedCount)))
             {
                 ServiceLog.Warn($"[asus-ryujin-cooling] startup sequence write failed (Win32 error {_hub.Device?.LastWriteError ?? 0})");
                 return;
@@ -373,7 +373,14 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         if (profile.HasRotation && profile.IsStrixLc3)
         {
-            _hub.ReadBackRotation = StrixLc3Protocol.Rotation(status);
+            if (StrixLc3Protocol.Rotation(status) is { } onScreenRotation)
+            {
+                _hub.ReadBackRotation = onScreenRotation;
+            }
+            else
+            {
+                ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports rotation {StrixLc3Protocol.RawRotation(status)}, outside the angles Nexus sets; not shown as its setting");
+            }
         }
         if (!profile.HasCooling && _strixReopenPending)
         {
@@ -530,7 +537,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
-    private void ApplyStrixRotation(RyujinDisplaySettings wanted, bool requested)
+    private void ApplyStrixRotation(RyujinDisplaySettings wanted, bool requested, RyujinDisplayProfile profile)
     {
         if (_whiteHid is not { } white)
         {
@@ -544,17 +551,22 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             return;
         }
-        if (_hub.ReadBackRotation == wanted.Rotation)
+        int wantedRotation = profile.NormalizeRotation(wanted.Rotation);
+        if (_hub.ReadBackRotation == wantedRotation)
         {
             _rotationPending = false;
             return;
         }
-        var writeResult = white.SetRotation(wanted.Rotation, out int? actual);
+        var writeResult = white.SetRotation(wantedRotation, out int? actual);
         if (actual is { } reported)
         {
             _hub.ReadBackRotation = reported;
         }
-        if (writeResult == RyujinWhiteWrite.Ok || (!white.LinkFailed && actual == wanted.Rotation))
+        else if (writeResult == RyujinWhiteWrite.Mismatch)
+        {
+            _hub.ReadBackRotation = null;
+        }
+        if (writeResult == RyujinWhiteWrite.Ok || (!white.LinkFailed && actual == wantedRotation))
         {
             _rotationPending = false;
         }
@@ -661,7 +673,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private bool SelectMonitor(RyujinDisplaySettings wanted)
     {
-        if (!_hub.Send(RyujinMonitorProtocol.EncodeRotationChange(Now(), wanted.Rotation, wanted.Brightness, _appliedCount)))
+        int rotation = RyujinDisplayProfile.For(_hub.ProductId).NormalizeRotation(wanted.Rotation);
+        if (!_hub.Send(RyujinMonitorProtocol.EncodeRotationChange(Now(), rotation, wanted.Brightness, _appliedCount)))
         {
             return false;
         }
@@ -876,19 +889,20 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             if (profile.HasRotation)
             {
-                ApplyStrixRotation(wanted, rotationRequested);
+                ApplyStrixRotation(wanted, rotationRequested, profile);
             }
             return false;
         }
+        int wantedRotation = profile.NormalizeRotation(wanted.Rotation);
         int wantedCount = RyujinMonitorSensors.NormalizeCount(wanted.SensorCount);
         var wantedSlots = RyujinMonitorSensors.NormalizeSlots(wanted.Slots);
         bool sensorsChanged = wantedCount != _appliedCount || !wantedSlots.AsSpan().SequenceEqual(_appliedSlots);
-        if (wanted.Rotation != _appliedRotation || sensorsChanged)
+        if (wantedRotation != _appliedRotation || sensorsChanged)
         {
-            if (_hub.Send(RyujinMonitorProtocol.EncodeRotationChange(Now(), wanted.Rotation, wanted.Brightness, wantedCount)))
+            if (_hub.Send(RyujinMonitorProtocol.EncodeRotationChange(Now(), wantedRotation, wanted.Brightness, wantedCount)))
             {
-                ServiceLog.Info($"[asus-ryujin-cooling] display rotation {_appliedRotation} -> {wanted.Rotation}, brightness {_appliedBrightness} -> {wanted.Brightness}, sensors {_appliedCount} [{string.Join(",", _appliedSlots)}] -> {wantedCount} [{string.Join(",", wantedSlots)}]");
-                _appliedRotation = wanted.Rotation;
+                ServiceLog.Info($"[asus-ryujin-cooling] display rotation {_appliedRotation} -> {wantedRotation}, brightness {_appliedBrightness} -> {wanted.Brightness}, sensors {_appliedCount} [{string.Join(",", _appliedSlots)}] -> {wantedCount} [{string.Join(",", wantedSlots)}]");
+                _appliedRotation = wantedRotation;
                 _appliedBrightness = wanted.Brightness;
                 _appliedCount = wantedCount;
                 _appliedSlots = wantedSlots;

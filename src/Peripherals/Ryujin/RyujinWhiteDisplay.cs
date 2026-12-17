@@ -201,7 +201,7 @@ internal sealed class RyujinWhiteDisplay
     }
 
     /// <summary>
-    /// STRIX LC III rotation write: read-modify-write byte 3 (<c>0x00</c> = 0 deg, <c>0x5A</c> = 90 deg), then read-back.
+    /// STRIX LC III rotation write: read-modify-write bytes 3-4 as u16 LE (0, 90, 180, or 270), then read-back.
     /// </summary>
     public RyujinWhiteWrite SetRotation(int rotationDegrees, out int? actual)
     {
@@ -211,7 +211,7 @@ internal sealed class RyujinWhiteDisplay
         {
             return RyujinWhiteWrite.Failed;
         }
-        int initialRotation = StrixLc3Protocol.Rotation(before);
+        int? initialRotation = StrixLc3Protocol.Rotation(before);
         actual = initialRotation;
         var write = StrixLc3Protocol.EncodeRotationWrite(before, rotationDegrees);
         if (!WriteStatusReport(write))
@@ -229,7 +229,7 @@ internal sealed class RyujinWhiteDisplay
             _warn($"[asus-ryujin-cooling] display status read-back differs from the rotation write: wrote {Hex(write)}, read {Hex(after)}");
             return RyujinWhiteWrite.Mismatch;
         }
-        _info($"[asus-ryujin-cooling] display rotation {initialRotation} -> {rotationDegrees}, status {Hex(after)}");
+        _info($"[asus-ryujin-cooling] display rotation {(initialRotation is { } init ? init.ToString(CultureInfo.InvariantCulture) : "?")} -> {rotationDegrees}, status {Hex(after)}");
         return RyujinWhiteWrite.Ok;
     }
 

@@ -192,7 +192,7 @@ public static partial class DevicesRoutes
         IsConnected = connected,
         Model = profile.Key,
         Brightness = readBackBrightness ?? settings.Brightness,
-        Rotation = readBackRotation ?? settings.Rotation,
+        Rotation = readBackRotation ?? profile.NormalizeRotation(settings.Rotation),
         SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
         Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
         AvailableSensors = new List<string>(RyujinMonitorSensors.Available),
@@ -236,9 +236,9 @@ public static partial class DevicesRoutes
         {
             return $"brightness must be {RyujinMonitorProtocol.MinBrightness} to {RyujinMonitorProtocol.MaxBrightness}";
         }
-        if (body.Rotation is int rotation && rotation is not (0 or 90))
+        if (body.Rotation is int rotation && !profile.IsValidRotation(rotation))
         {
-            return "rotation must be 0 or 90";
+            return profile.IsStrixLc3 ? "rotation must be 0, 90, 180, or 270" : "rotation must be 0 or 90";
         }
         if (profile.HasHardwareMonitor && body.ScreenMode is { } mode && mode is not (RyujinCoolingWorker.ModeMonitor or RyujinCoolingWorker.ModeImage))
         {

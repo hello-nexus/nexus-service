@@ -38,6 +38,11 @@ internal sealed record RyujinDisplayProfile(
 
     public bool UsesStoredDisplay => IsWhite || IsStrixLc3;
 
+    public bool IsValidRotation(int degrees) =>
+        HasRotation && (IsStrixLc3 ? StrixLc3Protocol.IsValidRotation(degrees) : degrees is 0 or 90);
+
+    public int NormalizeRotation(int degrees) => IsValidRotation(degrees) ? degrees : 0;
+
     public string MediaFileName => "media." + Container;
 
     public static RyujinDisplayProfile For(int productId) => productId switch
