@@ -203,7 +203,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
             {
-                _strixReopenPending = false;
                 _brightnessPending = false;
                 _rotationPending = false;
                 ServiceLog.Info("[asus-ryujin-cooling] session ends: Nexus control of the cooler was turned off");
@@ -211,7 +210,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             if (!profile.HasCooling && _hub.TakeResumeRequest())
             {
-                _strixReopenPending = true;
                 ServiceLog.Info("[asus-ryujin-cooling] session ends: host resumed from sleep; reopening handle");
                 return;
             }
@@ -247,7 +245,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 if (linkFailed)
                 {
-                    _strixReopenPending = true;
                     ServiceLog.Warn("[asus-ryujin-cooling] session ends: HID read/write failed; reopening handle");
                     return;
                 }
@@ -323,7 +320,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private string _failedPlay = "";
     private bool _brightnessPending;
     private bool _rotationPending;
-    private bool _strixReopenPending;
 
     /// <summary>
     /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
@@ -381,12 +377,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports rotation {StrixLc3Protocol.RawRotation(status)}, outside the angles Nexus sets; not shown as its setting");
             }
-        }
-        if (!profile.HasCooling && _strixReopenPending)
-        {
-            _strixReopenPending = false;
-            _brightnessPending = true;
-            _rotationPending = true;
         }
         return true;
     }

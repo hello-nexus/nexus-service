@@ -332,11 +332,89 @@ public class StrixLc3DisplayTests
     }
 
     [Fact]
-    public async Task Worker_reapplies_270_after_resume_and_does_not_report_out_of_range_as_zero()
+    public async Task Worker_does_not_overwrite_unset_brightness_or_rotation_on_resume_or_reopen()
+    {
+        var firstHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        var secondHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        var thirdHandle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        var handles = new Queue<IHidDevice>(new IHidDevice[] { firstHandle, secondHandle, thirdHandle });
+        int openCount = 0;
+        var hid = new SequentialStrixEnumerator(() =>
+        {
+            Interlocked.Increment(ref openCount);
+            return handles.Count > 0 ? handles.Dequeue() : thirdHandle;
+        });
+        var usb = new ToggleUsbEnumerator(RyujinCoolingProtocol.ProductIdStrixLc3);
+        // Default settings: brightness and rotation were never set in Nexus (40% and 0 deg).
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(usb), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+            ReconnectDelayMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 1, 5000));
+            Assert.Equal(30, hub.ReadBackBrightness);
+            Assert.Equal(270, hub.ReadBackRotation);
+            Assert.DoesNotContain(firstHandle.SnapshotWrites(), w => w[1] == 0x5C);
+
+            // Host resume must not write default brightness/rotation over the screen's 30% / 270 deg.
+            hub.OnSystemResumed();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 2 && hub.IsConnected, 5000));
+            int cyclesAfterResume = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cyclesAfterResume + 3, 5000));
+            Assert.DoesNotContain(secondHandle.SnapshotWrites(), w => w[1] == 0x5C);
+            var stateAfterResume = DevicesRoutes.BuildRyujinDisplayState(
+                store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload,
+                RyujinDisplayProfile.StrixLc3, hub.ReadBackBrightness, hub.ProductId, hub.ReadBackRotation);
+            Assert.Equal(30, stateAfterResume.Brightness);
+            Assert.Equal(270, stateAfterResume.Rotation);
+
+            // Handle reopen after a link failure must also leave 30% / 270 deg untouched.
+            secondHandle.FailWrites = true;
+            store.Update(s =>
+            {
+                var d = s.Devices.RyujinDisplay;
+                d.ScreenMode = RyujinCoolingWorker.ModeImage;
+                d.MediaSha = "AABB";
+                d.UploadedSha = "AABB";
+                d.MediaPid = RyujinCoolingProtocol.ProductIdStrixLc3;
+                d.StoredSlot = StrixLc3Protocol.SlotImage;
+            });
+            hub.Wake.Release();
+
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 3
+                && thirdHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
+            int cyclesAfterReopen = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cyclesAfterReopen + 3, 5000));
+            Assert.DoesNotContain(thirdHandle.SnapshotWrites(), w => w[1] == 0x5C);
+            var stateAfterReopen = DevicesRoutes.BuildRyujinDisplayState(
+                store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload,
+                RyujinDisplayProfile.StrixLc3, hub.ReadBackBrightness, hub.ProductId, hub.ReadBackRotation);
+            Assert.Equal(30, stateAfterReopen.Brightness);
+            Assert.Equal(270, stateAfterReopen.Rotation);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task Worker_applies_pending_270_after_stale_reopen_and_skips_rewriting_acknowledged_on_resume()
     {
         var firstHandle = new StrixResponderHidDevice(initialBrightness: 31, initialRotation: 256);
         var secondHandle = new StrixResponderHidDevice(initialBrightness: 31, initialRotation: 0);
-        var thirdHandle = new StrixResponderHidDevice(initialBrightness: 31, initialRotation: 270);
+        var thirdHandle = new StrixResponderHidDevice(initialBrightness: 31, initialRotation: 0);
         var handles = new Queue<IHidDevice>(new IHidDevice[] { firstHandle, secondHandle, thirdHandle });
         int openCount = 0;
         var hid = new SequentialStrixEnumerator(() =>
@@ -377,23 +455,23 @@ public class StrixLc3DisplayTests
             Assert.True(SpinWait.SpinUntil(() => hub.ReadBackRotation == 0, 5000));
             Assert.Contains(firstHandle.SnapshotWrites(), w => w[1] == 0x5C && w[3] == 0x00 && w[4] == 0x00);
 
-            // Now set 270 and verify resume re-applies 0E 01 when cooler resets to 0.
+            // A 270 request that fails on a stale handle is applied once after reopen.
+            firstHandle.FailWrites = true;
             store.Update(s => s.Devices.RyujinDisplay.Rotation = 270);
             hub.NoteRotationRequest();
             hub.Wake.Release();
-            Assert.True(SpinWait.SpinUntil(() => hub.ReadBackRotation == 270, 5000));
-            Assert.Contains(firstHandle.SnapshotWrites(), w => w[1] == 0x5C && w[3] == 0x0E && w[4] == 0x01);
-
-            hub.OnSystemResumed();
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 2 && hub.ReadBackRotation == 270, 5000));
-            Assert.Contains(secondHandle.SnapshotWrites(), w => w[1] == 0x5C && w[3] == 0x0E && w[4] == 0x01);
+            var write270 = Assert.Single(secondHandle.SnapshotWrites(), w => w[1] == 0x5C);
+            Assert.Equal(0x0E, write270[3]);
+            Assert.Equal(0x01, write270[4]);
 
-            // Resume when cooler already reports 270 writes no 0x5C report.
+            // Once acknowledged, a subsequent host resume writes no EC 5C report even if read-back differs.
             hub.OnSystemResumed();
-            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 3 && hub.ReadBackRotation == 270, 5000));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 3 && hub.IsConnected, 5000));
             int cycles = worker.Cycles;
             Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 5000));
             Assert.DoesNotContain(thirdHandle.SnapshotWrites(), w => w[1] == 0x5C);
+            Assert.Equal(0, hub.ReadBackRotation);
         }
         finally
         {
@@ -536,15 +614,18 @@ public class StrixLc3DisplayTests
                 && hub.ReadBackRotation == 90, 5000));
             Assert.Equal(4, secondHandle.SnapshotWrites().Count(w => w[1] == 0x5C));
 
-            // Simulate host resume when cooler reset brightness/rotation: worker reopens and re-applies both.
+            // Simulate host resume after brightness and rotation were already acknowledged:
+            // worker reopens, replays the stored image, and writes no EC 5C settings reports.
             hub.OnSystemResumed();
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 3
-                && thirdHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage)
-                && hub.ReadBackBrightness == 100
-                && hub.ReadBackRotation == 90, 5000));
-            Assert.Equal(4, thirdHandle.SnapshotWrites().Count(w => w[1] == 0x5C));
+                && thirdHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
+            int cyclesAfterThird = worker.Cycles;
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cyclesAfterThird + 3, 5000));
+            Assert.DoesNotContain(thirdHandle.SnapshotWrites(), w => w[1] == 0x5C);
+            Assert.Equal(30, hub.ReadBackBrightness);
+            Assert.Equal(0, hub.ReadBackRotation);
 
-            // Simulate host resume when cooler already reports matching brightness/rotation: zero settings writes.
+            // Simulate host resume when cooler reports matching brightness/rotation: zero settings writes, image still replayed.
             hub.OnSystemResumed();
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref openCount) >= 4
                 && fourthHandle.SnapshotWrites().Any(w => w[1] == 0x51 && w[2] == StrixLc3Protocol.ModePlayImage), 5000));
