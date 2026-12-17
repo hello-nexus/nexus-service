@@ -231,7 +231,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     }
 
     private static McpToolExecutionResult Refused(string message) =>
-        McpToolExecutionResult.Error("Shader refused, nothing was saved: " + Sanitize(message) + " Fix the source and call create_lighting_effect again.");
+        McpToolExecutionResult.Error("Shader refused, nothing was saved: " + Sanitize(message).TrimEnd('.') + ". Fix the source and call create_lighting_effect again.");
 
     private static readonly Regex PathLike = new(
         @"(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|var|tmp|private|opt|usr|etc|Library|mnt)/)[^\s'""]*", RegexOptions.CultureInvariant);

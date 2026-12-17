@@ -185,6 +185,8 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         var result = await Run(new { name = "Dbl", source = Wrapped("double d = 1.0; fragColor = vec4(1.0);") });
         Assert.True(result.IsError);
         Assert.Contains("OpenGL ES", result.Text);
+        Assert.Contains(". Fix the source", result.Text);
+        Assert.DoesNotContain("..", result.Text);
         Assert.Empty(_store.List());
     }
 
