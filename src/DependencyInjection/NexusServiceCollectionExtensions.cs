@@ -3632,7 +3632,8 @@ public static class NexusServiceCollectionExtensions
                 approval: sp.GetRequiredService<Nexus.Service.Assist.Session.IApprovalService>(),
                 environmentMonitor: sp.GetRequiredService<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(),
                 appEligibility: sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>(),
-                clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>());
+                clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>(),
+                history: new Nexus.Service.Assist.Session.AssistSessionHistory());
 
             var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
             coordinator.AttachProvenanceStore(provenance);

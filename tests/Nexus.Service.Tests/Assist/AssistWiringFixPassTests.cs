@@ -733,12 +733,13 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.OK, respA.StatusCode);
         }
 
-        // Pair User B -> status, app status, cancel, end, extend ALL return 403!
+        // Pair User B -> status, history, app status, cancel, end, extend ALL return 403!
         peerResolver.CurrentPeer = userBPeer;
         var tokenB = await PairDesktopTokenAsync(client);
         foreach (var (method, path) in new[]
         {
             (HttpMethod.Get, "/assist/status"),
+            (HttpMethod.Get, "/assist/history"),
             (HttpMethod.Get, "/assist/apps/com.ibuypower.control/status"),
             (HttpMethod.Post, "/assist/offers/cancel"),
             (HttpMethod.Post, "/assist/session/end"),
@@ -836,6 +837,16 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.OK, (await As(userA, HttpMethod.Delete, $"/assist/apps/{appId}/approve")).Status);
             await env.WaitForEndedAsync("app_capability_revoked");
 
+            // Only A sees the session in the history.
+            var historyA = await As(userA, HttpMethod.Get, "/assist/history");
+            Assert.Equal(HttpStatusCode.OK, historyA.Status);
+            using (var doc = JsonDocument.Parse(historyA.Body))
+            {
+                var session = Assert.Single(doc.RootElement.GetProperty("sessions").EnumerateArray().ToList());
+                Assert.Equal("Jane D.", session.GetProperty("repDisplayName").GetString());
+                Assert.Equal(3, session.EnumerateObject().Count());
+            }
+            Assert.Equal("{\"sessions\":[]}", (await As(userB, HttpMethod.Get, "/assist/history")).Body);
         }
         finally
         {

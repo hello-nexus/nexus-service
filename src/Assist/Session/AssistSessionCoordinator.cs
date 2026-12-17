@@ -125,6 +125,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private readonly IAppEligibilityChecker _appEligibility;
     private readonly IAssistClock _clock;
     private readonly Func<bool> _isWindows;
+    private readonly AssistSessionHistory? _history;
     private static readonly TimeSpan TeardownDrainTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PostAbortDrainTimeout = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan TerminalSessionEndSendTimeout = TimeSpan.FromMilliseconds(300);
@@ -181,6 +182,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private long _identityPromptDeadlineMono;
     private string? _pendingApprovalId;
     private long _activeStartedAtMono;
+    private long _activeStartedAtUtcMs;
 
     // Single customer-approved extension state (Spec Sections 5.2, 5.3, 7.3)
     private const int ExtensionPromptTimeoutSeconds = 60;
@@ -243,7 +245,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         IApprovalService? approval = null,
         ISessionEnvironmentMonitor? environmentMonitor = null,
         IAppEligibilityChecker? appEligibility = null,
-        IAssistClock? clock = null)
+        IAssistClock? clock = null,
+        AssistSessionHistory? history = null)
         : this(
             deviceKeyProvider,
             smbiosProofChecker,
@@ -257,7 +260,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             environmentMonitor,
             appEligibility,
             clock,
-            isWindows: null)
+            isWindows: null,
+            history)
     {
     }
 
@@ -274,7 +278,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         ISessionEnvironmentMonitor? environmentMonitor,
         IAppEligibilityChecker? appEligibility,
         IAssistClock? clock,
-        Func<bool>? isWindows)
+        Func<bool>? isWindows,
+        AssistSessionHistory? history = null)
     {
         _deviceKeyProvider = deviceKeyProvider ?? throw new ArgumentNullException(nameof(deviceKeyProvider));
         _smbiosProofChecker = smbiosProofChecker ?? throw new ArgumentNullException(nameof(smbiosProofChecker));
@@ -289,6 +294,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         _appEligibility = appEligibility ?? FailClosedAppEligibilityChecker.Instance;
         _clock = clock ?? SystemAssistClock.Instance;
         _isWindows = isWindows ?? OperatingSystem.IsWindows;
+        _history = history;
 
         _environmentMonitor.EnvironmentTriggered += OnEnvironmentTriggered;
     }
@@ -340,8 +346,13 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        _history?.DeleteLegacyAuditData();
         return Task.CompletedTask;
     }
+
+    /// <summary>The calling OS user's past sessions, newest first; empty when no history store is attached.</summary>
+    public IReadOnlyList<AssistHistoryEntry> GetHistory(string userId) =>
+        _history?.Get(userId) ?? [];
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
@@ -878,6 +889,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     _state = AssistProtocolState.ActiveConnected;
                     _restPhase = RestWirePhase.ActiveAead;
                     _activeStartedAtMono = nowMono;
+                    _activeStartedAtUtcMs = (long)_clock.UtcNowUnixMs;
                     _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
                     _authSessionManager.Activate(sessionId!);
 
@@ -3500,6 +3512,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         bool drainWriterForEnd = false;
         TaskCompletionSource? terminationTcs = null;
         Task? existingTermination = null;
+        string? historyOwner = null;
+        AssistHistoryEntry? historyEntry = null;
 
         lock (_gate)
         {
@@ -3535,6 +3549,14 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 pendingExtApprovalId = _pendingExtensionApprovalId;
                 _pendingExtensionApprovalId = null;
                 _extensionPromptDeadlineMono = 0;
+                if (_activeStartedAtUtcMs > 0 && !string.IsNullOrEmpty(_ownerUserId) && _repCredential is not null)
+                {
+                    historyOwner = _ownerUserId;
+                    historyEntry = new AssistHistoryEntry(
+                        _activeStartedAtUtcMs,
+                        Math.Max(0L, _clock.MonotonicNowSeconds - _activeStartedAtMono),
+                        _repCredential.SanitizedRepDisplayName);
+                }
                 _ownerUserId = null;
                 _ownerSessionId = null;
                 ClearPendingExtensionLocked();
@@ -3600,6 +3622,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 await existingTermination.ConfigureAwait(false);
             return false;
         }
+
+        if (historyOwner is not null && historyEntry is not null)
+            _history?.Add(historyOwner, historyEntry);
 
         ProgressChangedForTest?.Invoke();
 
@@ -3799,6 +3824,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         _identityPromptDeadlineMono = 0;
         _pendingApprovalId = null;
         _activeStartedAtMono = 0;
+        _activeStartedAtUtcMs = 0;
         ClearPendingExtensionLocked();
         _confirmedExtensionMaxExpUnix = 0;
         _pendingExtensionApprovalId = null;

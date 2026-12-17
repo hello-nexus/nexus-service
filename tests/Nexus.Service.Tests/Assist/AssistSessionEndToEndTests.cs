@@ -32,6 +32,37 @@ public sealed class AssistSessionEndToEndTests
     private const string ValidRelayUrl = "wss://relay.hellonexus.com:443/ws/support";
 
     [Fact]
+    public async Task History_lists_allowed_sessions_for_their_owner_only_with_a_sanitized_rep_name()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        env.Api.RepDisplayNameOverride = "\u0007\u202EJane\nSupport";
+
+        // A declined session is not listed.
+        var declined = await env.Coordinator.StartOfferAsync("com.ibuypower.control", ownerUserId: "user-a");
+        Assert.True(declined.Succeeded, declined.FailureReason);
+        var declinedConsole = env.CreateConsole(declined.Code!.SessionId, declined.Code.Locator4);
+        await declinedConsole.CompleteInitialHandshakeAsync(ExtractPrsFromDisplayCode(declined.Code.DisplayCode));
+        await env.WaitForIdentityPromptAsync();
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: false));
+        await env.WaitForEndedAsync();
+        Assert.Empty(env.Coordinator.GetHistory("user-a"));
+
+        var allowedAtMs = (long)env.Clock.UtcNowUnixMs;
+        _ = await env.StartActiveSessionAsync("user-a");
+        env.Clock.AdvanceSeconds(10);
+        Assert.Empty(env.Coordinator.GetHistory("user-a"));
+
+        await env.Coordinator.EndSessionByCustomerAsync();
+        await env.WaitForEndedAsync();
+
+        var entry = Assert.Single(env.Coordinator.GetHistory("user-a"));
+        Assert.Equal(allowedAtMs, entry.StartedAtUtcMs);
+        Assert.Equal(10, entry.DurationSeconds);
+        Assert.Equal("JaneSupport", entry.RepDisplayName);
+        Assert.Empty(env.Coordinator.GetHistory("user-b"));
+    }
+
+    [Fact]
     public async Task EndToEnd_HappyPath_HandshakeViewOnlyAuthAndLeaseRenewal()
     {
         await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
@@ -608,7 +639,8 @@ public sealed class AssistSessionEndToEndTests
                 approval: effectiveApproval,
                 environmentMonitor: environmentMonitorOverride ?? envMonitor,
                 appEligibility: eligibility,
-                clock: clock);
+                clock: clock,
+                history: new AssistSessionHistory(tempRoot));
             coordinator.ProgressChangedForTest += signals.Notify;
 
             harnessRef = new TestHarness(

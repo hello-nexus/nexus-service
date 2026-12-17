@@ -79,6 +79,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/end")]
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("POST", "/assist/approval/decide")]
+    [InlineData("GET", "/assist/history")]
     [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
@@ -167,6 +168,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/end")]
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("POST", "/assist/approval/decide")]
+    [InlineData("GET", "/assist/history")]
     [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
@@ -253,7 +255,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             }
         });
         Assert.NotEqual(StatusCodes.Status401Unauthorized, desktopCtx.Response.StatusCode);
-        if (path == "/assist/status" || path == "/assist/offers/cancel" || path == "/assist/session/end" || path == "/assist/apps/com.ibuypower.control/approve" && method == "DELETE")
+        if (path == "/assist/status" || path == "/assist/history" || path == "/assist/offers/cancel" || path == "/assist/session/end" || path == "/assist/apps/com.ibuypower.control/approve" && method == "DELETE")
         {
             Assert.Equal(StatusCodes.Status200OK, desktopCtx.Response.StatusCode);
         }

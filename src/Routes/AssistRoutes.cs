@@ -87,6 +87,9 @@ public sealed record AssistPendingApprovalDto(
     [property: JsonPropertyName("repId")] string RepId,
     [property: JsonPropertyName("extensionMinutes")] int ExtensionMinutes);
 
+public sealed record AssistHistoryResponse(
+    [property: JsonPropertyName("sessions")] IReadOnlyList<AssistHistoryEntry> Sessions);
+
 [JsonSerializable(typeof(AssistStartOfferRequest))]
 [JsonSerializable(typeof(AssistAppEligibilityResponse))]
 [JsonSerializable(typeof(AssistStartOfferResponse))]
@@ -95,6 +98,7 @@ public sealed record AssistPendingApprovalDto(
 [JsonSerializable(typeof(AssistStatusResponse))]
 [JsonSerializable(typeof(AssistApprovalDecisionRequest))]
 [JsonSerializable(typeof(AssistPendingApprovalDto))]
+[JsonSerializable(typeof(AssistHistoryResponse))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 {
@@ -245,6 +249,21 @@ public static class AssistRoutes
                     ? new AssistPendingApprovalDto(p.Kind, p.ApprovalId, p.BrandName, p.RepDisplayName, p.RepId, p.ExtensionMinutes)
                     : null);
             return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
+        }).LocalhostOnly();
+
+        app.MapGet("/assist/history", (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
+            return Results.Json(
+                new AssistHistoryResponse(coordinator.GetHistory(userId)),
+                AssistRouteJsonContext.Default.AssistHistoryResponse);
         }).LocalhostOnly();
 
         app.MapPost("/assist/session/end", async (
