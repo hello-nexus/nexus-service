@@ -436,6 +436,13 @@ public static class AppRoutes
         // capabilities.dispatch allowlist.
         app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore, Nexus.Service.Persistence.IConfigStore settings) =>
         {
+            // Another account's app data is not served, and neither is an empty stand-in: a widget would start over on it
+            // and, once the question is answered, save its new start over the data it hid. The SDK retries this status.
+            if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings))
+            {
+                return Results.Json(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+            }
+
             var gate = CheckAppDataAccess(appId, key, registry);
             if (gate is not null) return gate;
 
@@ -445,10 +452,7 @@ public static class AppRoutes
             System.Text.Json.JsonElement? data;
             try
             {
-                // Another account's app data is not served: the widget gets an empty document.
-                (revision, updatedAt, data) = Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings)
-                    ? (0, "", (System.Text.Json.JsonElement?)null)
-                    : appDataStore.Get(profileId, appId, key);
+                (revision, updatedAt, data) = appDataStore.Get(profileId, appId, key);
             }
             catch (AppDataUnreadableException)
             {

@@ -112,13 +112,14 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
     }
 
     [Fact]
-    public async Task Get_serves_an_empty_document_while_the_library_belongs_to_another_account()
+    public async Task Get_never_serves_a_document_while_the_library_belongs_to_another_account()
     {
         var client = AuthedClient();
         var settings = _factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
-        var put = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending",
-            new { baseRevision = 0, data = new { note = "private to the previous account" } });
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var path = Path.Combine(_factory.DataRoot, "profiles", _factory.ActiveProfile, AppDataRoutesFactory.AppId, "notes-pending.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """{"revision":5,"updatedAt":"t","data":{"note":"private to the previous account"}}""");
+        HttpResponseMessage hidden, write;
         try
         {
             settings.Update(s =>
@@ -128,10 +129,9 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
                 s.Auth.ActiveCloudAccountId = "acct-a";
             });
 
-            var hidden = await client.GetFromJsonAsync<JsonElement>($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
-
-            Assert.Equal(0, hidden.GetProperty("revision").GetInt32());
-            Assert.False(hidden.TryGetProperty("data", out var leaked) && leaked.ValueKind != JsonValueKind.Null);
+            hidden = await client.GetAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
+            write = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending",
+                new { baseRevision = 0, data = new { note = "a fresh start" } });
         }
         finally
         {
@@ -142,8 +142,26 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
             });
         }
 
+        // Not a 200 with revision 0: that is the empty document a widget starts over on. 409 is retried by the SDK.
+        Assert.Equal(HttpStatusCode.Conflict, hidden.StatusCode);
+        var body = await hidden.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("library_decision_pending", body.GetProperty("msg").GetString());
+        Assert.False(body.TryGetProperty("data", out _));
+        Assert.False(body.TryGetProperty("revision", out _));
+        Assert.Equal(HttpStatusCode.Conflict, write.StatusCode);
+
+        // Answered: the retried read gets the stored save, and a write based on nothing is refused with it.
         var visible = await client.GetFromJsonAsync<JsonElement>($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
-        Assert.Equal(1, visible.GetProperty("revision").GetInt32());
+        Assert.Equal(5, visible.GetProperty("revision").GetInt32());
+        HttpResponseMessage stale;
+        do
+        {
+            stale = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending",
+                new { baseRevision = 0, data = new { note = "a fresh start" } });
+        } while (stale.StatusCode == HttpStatusCode.TooManyRequests && await Task.Delay(1100).ContinueWith(_ => true));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal(5, (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("revision").GetInt32());
+        Assert.Contains("private to the previous account", File.ReadAllText(path));
     }
 
     [Fact]
