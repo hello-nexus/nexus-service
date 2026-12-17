@@ -519,7 +519,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             await releaseActivate.Task.WaitAsync(ct);
         };
 
-        var decisionTask = env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true);
+        var decisionTask = env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true);
         await enteredActivate.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
         // Flip eligibility to false while ActivateSessionAsync is in flight.
@@ -1065,7 +1065,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var console = env.CreateConsole(startRes.Code.SessionId, startRes.Code.Locator4);
         await console.CompleteInitialHandshakeAsync(prs);
         await env.WaitForIdentityPromptAsync();
-        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true));
         await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active connected");
 
         _ = await console.ReadNextSealedJsonAsync();
@@ -1154,8 +1154,8 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         }
 
         // 3. Decline native extension prompt -> extensionPending returns to false
-        Assert.NotNull(env.NativeApproval.LastExtensionPrompt);
-        var decision = await env.Coordinator.SubmitExtensionDecisionAsync(env.NativeApproval.LastExtensionPrompt!.ApprovalId, allowed: false);
+        Assert.NotNull(env.Approval.LastExtensionPrompt);
+        var decision = await env.Coordinator.SubmitExtensionDecisionAsync(env.Approval.LastExtensionPrompt!.ApprovalId, allowed: false);
         Assert.False(decision.Succeeded);
 
         using (var resp = await client.GetAsync("/assist/status"))
@@ -1370,7 +1370,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var console = env.CreateConsole(startRes.Code.SessionId, locator4);
         await console.CompleteInitialHandshakeAsync(prs);
         await env.WaitForIdentityPromptAsync();
-        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true));
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true));
         await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active connected");
 
         _ = await console.ReadNextSealedJsonAsync(); // identity_decision
@@ -1507,7 +1507,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             // 1b. Request again -> approve with 5xx failure -> extensionPending returns to false, PENDING_COMMIT kept (canExtend still true)
             env.Api.OnExtendSessionAsync = (_, _, _) => throw new AssistApiException(503, "Transient 503");
             Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
-            var id5xx = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+            var id5xx = env.Approval.LastExtensionPrompt!.ApprovalId;
             var res5xx = await env.Coordinator.SubmitExtensionDecisionAsync(id5xx, allowed: true);
             Assert.False(res5xx.Succeeded);
             var snap5xx = env.Coordinator.GetHostStatusSnapshot();
@@ -1518,7 +1518,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             // 1c. Request again -> approve with 4xx rejection -> extensionPending returns to false, PENDING_COMMIT cleared
             env.Api.OnExtendSessionAsync = (_, _, _) => throw new AssistApiException(409, "Rejected 409");
             Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
-            var id4xx = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+            var id4xx = env.Approval.LastExtensionPrompt!.ApprovalId;
             var res4xx = await env.Coordinator.SubmitExtensionDecisionAsync(id4xx, allowed: true);
             Assert.False(res4xx.Succeeded);
             var snap4xx = env.Coordinator.GetHostStatusSnapshot();
@@ -1541,7 +1541,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             };
 
             Assert.True(env.Coordinator.RequestSessionExtensionApproval().Succeeded);
-            var idCommit = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+            var idCommit = env.Approval.LastExtensionPrompt!.ApprovalId;
             Assert.True(env.Coordinator.GetHostStatusSnapshot().ExtensionPending);
 
             bool sawFalseGap = false;
@@ -1593,10 +1593,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     [Fact]
     public async Task M2_Extension_without_native_approval_refused_and_single_use_approval_id_completes_it()
     {
-        // Part 1: FailClosedNativeApprovalService refuses extension request (Windows fail-closed).
+        // Part 1: FailClosedApprovalService refuses extension request (Windows fail-closed).
         var failClosedExtApproval = new IdentityOnlyFailClosedExtensionApproval();
         await using (var envFailClosed = await AssistSessionEndToEndTests.TestHarness.CreateAsync(
-            nativeApprovalOverride: failClosedExtApproval))
+            approvalOverride: failClosedExtApproval))
         {
             var offerRes = await envFailClosed.Coordinator.StartOfferAsync("com.ibuypower.control");
             Assert.True(offerRes.Succeeded, offerRes.FailureReason);
@@ -1614,7 +1614,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.True(reqRes.IsForbidden);
         }
 
-        // Part 2: With INativeApprovalService wired, RequestSessionExtensionApproval returns pending,
+        // Part 2: With IApprovalService wired, RequestSessionExtensionApproval returns pending,
         // wrong approval_id is refused, valid approval_id completes extension, and replay is refused.
         await using (var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync())
         {
@@ -1624,10 +1624,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var reqRes = env.Coordinator.RequestSessionExtensionApproval();
             Assert.True(reqRes.Succeeded);
             Assert.True(reqRes.Pending);
-            Assert.NotNull(env.NativeApproval.LastExtensionPrompt);
+            Assert.NotNull(env.Approval.LastExtensionPrompt);
             Assert.False(env.Coordinator.GetHostStatusSnapshot().Extended);
 
-            var approvalId = env.NativeApproval.LastExtensionPrompt!.ApprovalId;
+            var approvalId = env.Approval.LastExtensionPrompt!.ApprovalId;
 
             // Wrong approval_id refused
             var wrongRes = await env.Coordinator.SubmitExtensionDecisionAsync("wrong-id", allowed: true);
@@ -2007,8 +2007,8 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     [Fact]
     public async Task Review2_M1_Extension_prompt_timeout_calls_CancelPrompt_outside_gate()
     {
-        var probeApproval = new GateDeadlockProbeNativeApprovalService();
-        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(nativeApprovalOverride: probeApproval);
+        var probeApproval = new GateDeadlockProbeApprovalService();
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(approvalOverride: probeApproval);
         probeApproval.Coordinator = env.Coordinator;
 
         var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
@@ -2356,27 +2356,27 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         }
     }
 
-    private sealed class IdentityOnlyFailClosedExtensionApproval : INativeApprovalService
+    private sealed class IdentityOnlyFailClosedExtensionApproval : IApprovalService
     {
-        public NativeIdentityPromptRequest? LastPrompt { get; private set; }
-        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastPrompt = request;
+        public IdentityPromptRequest? LastPrompt { get; private set; }
+        public void ShowIdentityPrompt(IdentityPromptRequest request) => LastPrompt = request;
         public void CancelPrompt(string approvalId, string reason) { }
-        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request) => false;
+        public bool ShowExtensionPrompt(ExtensionPromptRequest request) => false;
     }
 
-    private sealed class GateDeadlockProbeNativeApprovalService : INativeApprovalService
+    private sealed class GateDeadlockProbeApprovalService : IApprovalService
     {
         public AssistSessionCoordinator? Coordinator { get; set; }
-        public NativeIdentityPromptRequest? LastIdentityPrompt { get; private set; }
-        public NativeExtensionPromptRequest? LastExtensionPrompt { get; private set; }
+        public IdentityPromptRequest? LastIdentityPrompt { get; private set; }
+        public ExtensionPromptRequest? LastExtensionPrompt { get; private set; }
         public bool CancelPromptCalled { get; private set; }
         public string? LastCancelledApprovalId { get; private set; }
         public string? LastCancelledReason { get; private set; }
         public bool GateWasUnlockedDuringCancelPrompt { get; private set; }
 
-        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) => LastIdentityPrompt = request;
+        public void ShowIdentityPrompt(IdentityPromptRequest request) => LastIdentityPrompt = request;
 
-        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
+        public bool ShowExtensionPrompt(ExtensionPromptRequest request)
         {
             LastExtensionPrompt = request;
             return true;

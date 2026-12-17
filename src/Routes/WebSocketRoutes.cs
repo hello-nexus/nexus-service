@@ -27,13 +27,6 @@ public static class WebSocketRoutes
                 await ctx.Response.WriteAsync("{\"error\":true,\"msg\":\"WebSocket expected\"}");
                 return;
             }
-            if (SupportSessionContext.TryGetPrincipal(ctx, out var supportPrincipal) && supportPrincipal is not null)
-            {
-                using WebSocket supportSocket = await ctx.WebSockets.AcceptWebSocketAsync();
-                var supportHub = ctx.RequestServices.GetRequiredService<MultiplexHub>();
-                await RunUntilShutdownAsync(ctx, ct => supportHub.HandleSupportClientAsync(supportSocket, supportPrincipal.SessionId, ct));
-                return;
-            }
             var phoneSessionId = ctx.Items.TryGetValue("PhoneSessionId", out var raw) ? raw as string : null;
             using WebSocket socket = await ctx.WebSockets.AcceptWebSocketAsync();
             var hub = ctx.RequestServices.GetRequiredService<MultiplexHub>();

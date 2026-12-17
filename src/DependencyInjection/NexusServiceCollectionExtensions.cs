@@ -50,7 +50,6 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<DesktopCallerAuthority>();
         services.AddSingleton<SupportSessionManager>();
         services.AddSingleton<ISupportSessionState>(sp => sp.GetRequiredService<SupportSessionManager>());
-        services.AddSingleton<Nexus.Service.Assist.Session.SupportHttpDispatcher>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureGates>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureReconciler>();
 
@@ -3554,15 +3553,25 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(sp =>
             sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>());
 #else
-        services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(
-            Nexus.Service.Assist.Session.NullSessionEnvironmentMonitor.Instance);
+        services.AddSingleton<Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor>(sp =>
+        {
+            var monitor = new Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor(
+                sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
+                sp.GetService<Nexus.Service.Update.UpdateService>(),
+                isLocked: OperatingSystem.IsMacOS() ? Nexus.Service.Platform.Mac.MacSessionLock.IsLocked : null,
+                pollWake: OperatingSystem.IsMacOS());
+            if (OperatingSystem.IsLinux() && sp.GetService<Nexus.Service.Platform.Linux.LinuxResumeListener>() is { } resume)
+                resume.Suspending += monitor.OnSuspending;
+            return monitor;
+        });
+        services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor>());
 #endif
         services.AddSingleton<Nexus.Service.Assist.Session.ISupportHostUiSink>(
             Nexus.Service.Assist.Session.NullSupportHostUiSink.Instance);
         services.AddSingleton<Nexus.Service.Assist.Session.InAppApprovalService>();
-        services.AddSingleton<Nexus.Service.Assist.Session.INativeApprovalService>(sp =>
+        services.AddSingleton<Nexus.Service.Assist.Session.IApprovalService>(sp =>
             sp.GetRequiredService<Nexus.Service.Assist.Session.InAppApprovalService>());
-        services.AddSingleton<Nexus.Service.Assist.Session.AssistViewingState>();
 
         services.AddSingleton<Nexus.Service.Assist.Session.AssistSessionCoordinator>(sp =>
         {
@@ -3586,23 +3595,21 @@ public static class NexusServiceCollectionExtensions
                 auditStore: sp.GetRequiredService<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(),
                 apiClient: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistApiClient>(),
                 relayTransport: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportRelayTransport>(),
-                httpDispatcher: sp.GetRequiredService<Nexus.Service.Assist.Session.SupportHttpDispatcher>(),
                 authSessionManager: sp.GetRequiredService<SupportSessionManager>(),
                 options: options,
                 multiplexHub: sp.GetRequiredService<MultiplexHub>(),
                 uiSink: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportHostUiSink>(),
-                nativeApproval: sp.GetRequiredService<Nexus.Service.Assist.Session.INativeApprovalService>(),
+                approval: sp.GetRequiredService<Nexus.Service.Assist.Session.IApprovalService>(),
                 environmentMonitor: sp.GetRequiredService<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(),
                 appEligibility: sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>(),
                 clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>());
 
             var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
             coordinator.AttachProvenanceStore(provenance);
-            coordinator.AttachViewing(
-                sp.GetRequiredService<Nexus.Service.Assist.Session.AssistViewingState>(),
-                sp.GetRequiredService<Nexus.Service.Sockets.LightingOutputHub>());
 #if WINDOWS
             sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>().AttachCoordinator(coordinator);
+#else
+            sp.GetRequiredService<Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor>().AttachCoordinator(coordinator);
 #endif
 
             return coordinator;

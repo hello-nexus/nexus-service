@@ -66,7 +66,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
         Assert.NotNull(sp.GetService<ISupportRelayTransport>());
         Assert.NotNull(sp.GetService<IAppEligibilityChecker>());
         Assert.NotNull(sp.GetService<ISessionEnvironmentMonitor>());
-        Assert.NotNull(sp.GetService<INativeApprovalService>());
+        Assert.NotNull(sp.GetService<IApprovalService>());
         Assert.NotNull(sp.GetService<AssistSessionCoordinator>());
         Assert.NotNull(sp.GetService<BrandDirectoryPoller>());
 
@@ -79,6 +79,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("GET", "/assist/status")]
     [InlineData("POST", "/assist/offers")]
     [InlineData("POST", "/assist/offers/cancel")]
+    [InlineData("GET", "/assist/cobrowse")]
     [InlineData("POST", "/assist/session/end")]
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("GET", "/assist/receipts")]
@@ -116,13 +117,13 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
         foreach (var ep in assistEndpoints)
         {
-            var isRepRoute = (ep.RoutePattern.RawText ?? "").StartsWith("/assist/support/", StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(isRepRoute, !RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
-            if (!isRepRoute)
-                Assert.NotNull(ep.Metadata.GetMetadata<LocalhostOnlyAccess>());
+            Assert.True(RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
+            Assert.NotNull(ep.Metadata.GetMetadata<LocalhostOnlyAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPanelAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPublicAccess>());
-            Assert.Null(ep.Metadata.GetMetadata<AllowQueryTokenAccess>());
+            // A browser WebSocket cannot send an Authorization header, so the co-browse socket alone takes ?token=.
+            var takesQueryToken = string.Equals(ep.RoutePattern.RawText, "/assist/cobrowse", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(takesQueryToken, ep.Metadata.GetMetadata<AllowQueryTokenAccess>() is not null);
         }
     }
 
@@ -137,7 +138,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
         var devTypes = asm.GetTypes()
             .Where(t => t.FullName is not null && (
                 t.FullName.Contains("AssistDev", StringComparison.Ordinal) ||
-                t.FullName.Contains("DevNativeApprovalService", StringComparison.Ordinal) ||
+                t.FullName.Contains("DevApprovalService", StringComparison.Ordinal) ||
                 t.FullName.Contains("DevAppEligibilityChecker", StringComparison.Ordinal)))
             .ToList();
 
@@ -163,6 +164,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("GET", "/assist/status")]
     [InlineData("POST", "/assist/offers")]
     [InlineData("POST", "/assist/offers/cancel")]
+    [InlineData("GET", "/assist/cobrowse")]
     [InlineData("POST", "/assist/session/end")]
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("GET", "/assist/receipts")]
@@ -233,21 +235,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             });
             Assert.Equal(StatusCodes.Status403Forbidden, relayCtx.Response.StatusCode);
 
-            // 4. Support lane dispatch -> 403 (denylisted)
-            var supportMgr = provisionedFactory.Services.GetRequiredService<SupportSessionManager>();
-            supportMgr.Activate("11111111-1111-1111-1111-111111111111");
-            var supportCtx = await server.SendAsync(ctx =>
-            {
-                ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
-                ctx.Request.Host = new HostString("localhost", 9400);
-                ctx.Request.Method = method;
-                ctx.Request.Path = path;
-                SupportSessionContext.AttachPrincipal(ctx, new SupportSessionPrincipal("11111111-1111-1111-1111-111111111111", "ibuypower", "rep-1"));
-            });
-            Assert.Equal(StatusCodes.Status403Forbidden, supportCtx.Response.StatusCode);
-            supportMgr.EndSession();
-
-            // 5. Opaque-origin SDK worker (Origin: null even with desktop token) -> 403
+            // 4. Opaque-origin SDK worker (Origin: null even with desktop token) -> 403
             var opaqueCtx = await server.SendAsync(ctx =>
             {
                 ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -601,7 +589,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     // =========================================================================
 
     [Fact]
-    public async Task Windows_refuses_offers_when_environment_monitor_is_null_or_approval_service_is_fail_closed()
+    public async Task Windows_refuses_offers_when_environment_monitor_is_null()
     {
         var tempRoot = CreateTempDir();
         try
@@ -610,18 +598,17 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             using var keyProvider = new ProtectedFileDeviceIdentityKeyStore(tempRoot);
             var auditStore = new LocalAuditChainStore(keyProvider, tempRoot);
             using var authMgr = new SupportSessionManager();
-            var dispatcher = new SupportHttpDispatcher(_factory.Services);
             var options = new AssistCoordinatorOptions("2.0.0", new string('0', 40), "cred");
             var smbios = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70"));
             var apiClient = new ThrowingAssistApiClient();
             var relay = new ThrowingRelayTransport();
 
-            // Case 1: Windows + NullSessionEnvironmentMonitor + real/fake approval -> refused
+            // Windows + NullSessionEnvironmentMonitor -> refused
             await using var coordNullMonitor = new AssistSessionCoordinator(
-                dirService, keyProvider, smbios, auditStore, apiClient, relay, dispatcher, authMgr, options,
+                dirService, keyProvider, smbios, auditStore, apiClient, relay, authMgr, options,
                 multiplexHub: null,
                 uiSink: NullSupportHostUiSink.Instance,
-                nativeApproval: new DummyNativeApprovalService(),
+                approval: new DummyApprovalService(),
                 environmentMonitor: NullSessionEnvironmentMonitor.Instance,
                 appEligibility: new AlwaysEligibleChecker(),
                 clock: new FixedAssistClock(1_780_000_000L),
@@ -630,21 +617,6 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             var r1 = await coordNullMonitor.StartOfferAsync("com.ibuypower.control");
             Assert.False(r1.Succeeded);
             Assert.Contains("environment monitor", r1.FailureReason!, StringComparison.OrdinalIgnoreCase);
-
-            // Case 2: Windows + real/fake monitor + FailClosedNativeApprovalService -> refused
-            await using var coordFailClosedApproval = new AssistSessionCoordinator(
-                dirService, keyProvider, smbios, auditStore, apiClient, relay, dispatcher, authMgr, options,
-                multiplexHub: null,
-                uiSink: NullSupportHostUiSink.Instance,
-                nativeApproval: FailClosedNativeApprovalService.Instance,
-                environmentMonitor: new DummyEnvironmentMonitor(),
-                appEligibility: new AlwaysEligibleChecker(),
-                clock: new FixedAssistClock(1_780_000_000L),
-                isWindows: () => true);
-
-            var r2 = await coordFailClosedApproval.StartOfferAsync("com.ibuypower.control");
-            Assert.False(r2.Succeeded);
-            Assert.Contains("approval service", r2.FailureReason!, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -988,9 +960,9 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             => Task.FromResult(_handler(request));
     }
 
-    private sealed class DummyNativeApprovalService : INativeApprovalService
+    private sealed class DummyApprovalService : IApprovalService
     {
-        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) { }
+        public void ShowIdentityPrompt(IdentityPromptRequest request) { }
         public void CancelPrompt(string approvalId, string reason) { }
     }
 

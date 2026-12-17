@@ -462,6 +462,13 @@ public static class PanelRoutes
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
             }
+            if (body.Layout is not null && RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(
+                    body.Layout,
+                    body.Rotation.HasValue || body.Flip180.HasValue || body.Portrait.HasValue ? null : registry.Get(id)?.Layout))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             if (body.RestrictedMode.HasValue && !HasServiceToken(ctx, tokens))
                 return Results.Json(ApiResponse.Fail("restricted_mode_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
             if (body.Font is not null && !Nexus.Service.Panel.PanelFontValue.TryNormalize(body.Font, out _))
@@ -609,6 +616,13 @@ public static class PanelRoutes
             var read = Nexus.Service.Profiles.PresetPackage.Read(body, Nexus.Service.Profiles.PresetPackageKind.Panel, record.Capabilities?.Surface);
             if (!read.Ok)
                 return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && (Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Panel!.Layout, stored: null)
+                    || Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest.Panel.PortraitLayout, stored: null)))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
 
             Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets);
 

@@ -369,6 +369,11 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is not registered" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 404);
             }
+            if (actions.IsOsTouching(body.Action) && Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = "assist_rep_os_action" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
             if (!limiter.TryAcquire(body.AppId))

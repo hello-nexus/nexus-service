@@ -80,8 +80,6 @@ internal static class PathAuthMiddleware
     internal static bool IsTrustedRelayDispatch(HttpContext ctx, out string sessionId)
     {
         sessionId = string.Empty;
-        if (SupportSessionContext.IsSupportDispatch(ctx))
-            return false;
         if (!ctx.Items.TryGetValue(RelayHttpDispatcher.TrustedRelayDispatchKey, out var marker)
             || !ReferenceEquals(marker, RelayHttpDispatcher.TrustedMarker))
         {
@@ -101,70 +99,14 @@ internal static class PathAuthMiddleware
     public static IApplicationBuilder UseNexusPathAuth(this IApplicationBuilder app) =>
         app.Use(async (ctx, next) =>
         {
-            // Support-session auth lane: evaluated BEFORE OPTIONS and all other lanes,
-            // and never falls through to public, SPA fallback, relay, desktop, or phone lanes.
-            if (SupportSessionContext.IsSupportDispatch(ctx))
-            {
-                if (!SupportSessionContext.TryGetPrincipal(ctx, out var supportPrincipal)
-                    || supportPrincipal is null)
-                {
-                    await AuthErrorResponse.WriteAsync(ctx, StatusCodes.Status403Forbidden, "SupportForbidden", "Invalid support session principal.");
-                    return;
-                }
-
-                var supportState = ctx.RequestServices.GetService<ISupportSessionState>()
-                    ?? InactiveSupportSessionState.Instance;
-                var authResult = SupportAuthPolicy.Evaluate(ctx, supportPrincipal, supportState);
-                if (authResult.Decision != SupportAuthDecision.Allow)
-                {
-                    var (status, code, message) = authResult.Decision switch
-                    {
-                        SupportAuthDecision.DenySessionInactive =>
-                            (StatusCodes.Status403Forbidden, "SupportSessionInactive", "No active support session."),
-                        _ =>
-                            (StatusCodes.Status403Forbidden, "SupportForbidden", "This route is not permitted in a support session."),
-                    };
-                    await AuthErrorResponse.WriteAsync(ctx, status, code, message);
-                    return;
-                }
-
-                if (authResult.RequestCancellationToken.CanBeCanceled)
-                {
-                    var originalAborted = ctx.RequestAborted;
-                    using var linkedCts = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(
-                        originalAborted,
-                        authResult.RequestCancellationToken);
-                    ctx.RequestAborted = linkedCts.Token;
-                    try
-                    {
-                        await next(ctx);
-                    }
-                    finally
-                    {
-                        ctx.RequestAborted = originalAborted;
-                    }
-                }
-                else
-                {
-                    await next(ctx);
-                }
-                return;
-            }
-
             if (string.Equals(ctx.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
             {
                 await next(ctx);
                 return;
             }
 
-            // Co-browse: the customer's page marks requests it issues while replaying rep input;
-            // those obey the remote-assist denylist like a tunneled rep request.
-            if (ctx.Request.Headers.ContainsKey("X-Nexus-Assist-Rep")
-                && RemoteAssistDenylist.IsRouteDenied((ctx.GetEndpoint() as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText))
-            {
-                await AuthErrorResponse.WriteAsync(ctx, StatusCodes.Status403Forbidden, "SupportForbidden", "This route is not permitted in a support session.");
+            if (await RemoteAssistRequest.EnforceAsync(ctx))
                 return;
-            }
 
             var path = ctx.Request.Path.Value ?? string.Empty;
 

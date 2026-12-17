@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -50,12 +51,12 @@ public sealed class AssistSessionEndToEndTests
         await console.CompleteInitialHandshakeAsync(prs);
         await env.WaitForIdentityPromptAsync();
         Assert.False(env.Coordinator.IsPrsPresentInMemory);
-        Assert.NotNull(env.NativeApproval.LastPrompt);
-        Assert.Equal("iBUYPOWER", env.NativeApproval.LastPrompt!.BrandName);
-        Assert.Equal("Jane D.", env.NativeApproval.LastPrompt.RepDisplayName);
+        Assert.NotNull(env.Approval.LastPrompt);
+        Assert.Equal("iBUYPOWER", env.Approval.LastPrompt!.BrandName);
+        Assert.Equal("Jane D.", env.Approval.LastPrompt.RepDisplayName);
 
         // Customer approves identity
-        var approved = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt.ApprovalId, allowed: true);
+        var approved = await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt.ApprovalId, allowed: true);
         Assert.True(approved);
         Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
         Assert.True(env.Api.ActivateCalled);
@@ -72,37 +73,26 @@ public sealed class AssistSessionEndToEndTests
             liveness.RootElement.GetProperty("challenge_id").GetString()!,
             liveness.RootElement.GetProperty("nonce").GetString()!);
 
-        // Route succeeds and secret-named fields are redacted before leaving
-        var viewResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 1, Method = "GET", Path = "/e2e/view" });
-        Assert.Equal(200, viewResp.Status);
-        Assert.Contains("\"ok\":true", viewResp.Body);
-        Assert.DoesNotContain("acct-secret-e2e", viewResp.Body);
+        // A rep cb frame reaches the customer's page socket unchanged
+        env.AttachCobrowseHost();
+        await console.SendCobrowseAsync(new byte[] { 6, 1, 2, 3 });
+        await env.WaitForAsync(() => env.CobrowseToPage.Count == 1, "cb frame delivered to the page socket");
+        Assert.Equal(Convert.ToBase64String(new byte[] { 6, 1, 2, 3 }), env.CobrowseToPage.Single());
 
-        // rid_live + MultiplexHub + denylist: ordinary topic ("cpu") delivered, denied topic ("assist/x") blocked
-        await console.AttachLiveAsync();
-        await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\",\"assist/x\"]}");
-        await env.WaitForTopicSubscriberAsync("cpu");
-        await env.LiveHub!.BroadcastTopicAsync("assist/x", Encoding.UTF8.GetBytes("{\"topic\":\"assist/x\",\"secret\":1}"));
-        await env.LiveHub.BroadcastTopicAsync("cpu", Encoding.UTF8.GetBytes("{\"topic\":\"cpu\",\"temp\":42}"));
-        var liveMsg = await console.ReadNextLiveSealedTextAsync();
-        Assert.Contains("\"topic\":\"cpu\"", liveMsg);
-        Assert.DoesNotContain("assist/x", liveMsg);
+        // A page message reaches the rep byte-identical
+        var pageBytes = new byte[] { 1, 0xFF, 0x00, 0x7F, 0x80 };
+        env.CobrowseHost!.SendFromPage(pageBytes);
+        var toRep = await console.ReadNextSealedJsonAsync();
+        Assert.Equal("cb", toRep.RootElement.GetProperty("t").GetString());
+        Assert.Equal(pageBytes, Convert.FromBase64String(toRep.RootElement.GetProperty("d").GetString()!));
 
-        // Change routes work once the customer has allowed the session
-        var changeResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 2, Method = "POST", Path = "/e2e/change" });
-        Assert.Equal(200, changeResp.Status);
+        // A message over the cap closes the socket with the too-large code
+        env.CobrowseHost.SendFromPage(new byte[AssistSessionCoordinator.MaxCobrowseMessageBytes + 1]);
+        await env.CobrowseHostRun!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(AssistSessionCoordinator.CobrowseCloseMessageTooLarge, env.CobrowseHost.CloseCode);
 
-        // Denylisted route denied with 403
-        var deniedResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 3, Method = "GET", Path = "/system/open-path" });
-        Assert.Equal(403, deniedResp.Status);
-
-        // A body larger than one frame streams as chunks and reassembles whole
-        await console.SendSealedAsync(TunnelTestWire.Req(new RelayHttpRequest { Id = 4, Method = "GET", Path = "/e2e/large" }));
-        var (largeResp, largeBytes, frameTypes) = await TunnelTestWire.ReadResponseAsync(console.ReadNextSealedJsonAsync, console.SendSealedAsync);
-        Assert.Equal(200, largeResp.Status);
-        Assert.Equal(SupportTunnelWire.ChunkMaxRawBytes * 3 + 512, largeBytes.Length);
-        Assert.Equal(4, frameTypes.Count(t => t == SupportTunnelTypes.Chunk));
-        Assert.Equal(SupportTunnelTypes.End, frameTypes[^1]);
+        // A rep-marked request the gate saw is audited into the verified chain
+        env.Coordinator.AuditRepRequest("POST", "/e2e/change", 200);
 
         // Lease renewal (seq = 2) advances lease_deadline_mono
         var oldDeadline = env.Coordinator.LeaseDeadlineMonoSeconds;
@@ -201,11 +191,91 @@ public sealed class AssistSessionEndToEndTests
     }
 
     [Fact]
+    public async Task Cobrowse_socket_opened_without_an_active_session_is_closed_with_the_no_session_code()
+    {
+        await using var env = await TestHarness.CreateAsync();
+
+        var socket = env.AttachCobrowseHost();
+        await env.CobrowseHostRun!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(AssistSessionCoordinator.CobrowseCloseNoSession, socket.CloseCode);
+        Assert.Equal(CobrowseSendResult.NoSession, await env.Coordinator.SendCobrowseToRepAsync(new byte[] { 1 }, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_newer_cobrowse_socket_replaces_the_older_and_ending_the_session_closes_the_current()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (_, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+
+        var first = env.AttachCobrowseHost();
+        var firstRun = env.CobrowseHostRun!;
+        var second = env.AttachCobrowseHost();
+
+        await firstRun.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(AssistSessionCoordinator.CobrowseCloseHostReplaced, first.CloseCode);
+        Assert.Null(second.CloseCode);
+
+        await env.Coordinator.EndSessionByCustomerAsync();
+        await env.CobrowseHostRun!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(AssistSessionCoordinator.CobrowseCloseSessionEnded, second.CloseCode);
+    }
+
+    [Fact]
+    public async Task Cobrowse_in_flight_frames_are_bounded_and_the_page_is_not_read_past_them()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (_, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync();
+
+        var writerInSend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pausedOnce = 0;
+        env.Relay.OnHostRestSendAsync = async () =>
+        {
+            if (Interlocked.Exchange(ref pausedOnce, 1) == 0)
+            {
+                writerInSend.TrySetResult();
+                await releaseWriter.Task;
+            }
+        };
+
+        var sends = Enumerable.Range(0, 12)
+            .Select(i => env.Coordinator.SendCobrowseToRepAsync(new byte[] { 1, (byte)i }, CancellationToken.None))
+            .ToList();
+        await writerInSend.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(500);
+
+        Assert.Equal(8, sends.Count(t => t.IsCompleted));
+
+        releaseWriter.TrySetResult();
+        var results = await Task.WhenAll(sends);
+        Assert.All(results, r => Assert.Equal(CobrowseSendResult.Sent, r));
+    }
+
+    [Fact]
+    public async Task A_rep_marked_request_is_audited_with_method_route_and_status()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (offerRes, _) = await env.StartActiveSessionAsync();
+
+        env.Coordinator.AuditRepRequest("POST", "/system/open-url", 403);
+
+        var entry = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Entries
+            .Single(e => e.EventType == AuditEventTypes.RouteRequest);
+        Assert.Equal("/system/open-url", entry.RouteTemplate);
+        Assert.Equal(403, entry.ResultCode);
+        Assert.Equal("POST /system/open-url", entry.RedactedSummary);
+    }
+
+    [Fact]
     public async Task EndToEnd_ReplayAndCounterSkip_FreezeAndResumeCleanly()
     {
         await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
         var (offerRes, console) = await env.StartActiveSessionAsync();
         await console.AttachLiveAsync();
+        env.AttachCobrowseHost();
 
         // Capture a valid sealed frame (counter 0 -> liveness_response)
         var liveness = await console.ReadNextSealedJsonAsync();
@@ -248,13 +318,13 @@ public sealed class AssistSessionEndToEndTests
         // Now test counter skip: seal two frames, drop the first, send the second (counter gap -> freeze!)
         var prevRestHost2 = env.Relay.GetHostConnection(env.Api.LastRidRest!);
         var skippedFrame = console.RestAead!.Seal(AssistControlMessages.SerializeLivenessResponse(1, "skip", "skip"));
-        var nextFrame = console.RestAead.Seal(TunnelTestWire.Req(new RelayHttpRequest { Id = 77, Method = "GET", Path = "/e2e/view" }));
+        var nextFrame = console.RestAead.Seal(console.CobrowseFrame(new byte[] { 6, 9 }));
         Assert.NotEmpty(skippedFrame);
         await console.RestConn!.SendBinaryAsync(nextFrame, CancellationToken.None);
 
         await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen after counter skip");
-        // Assert skipped frame's HTTP request (Id = 77) was NOT executed (weak test #4 fix).
-        Assert.Equal(0, env.ViewRouteCallCount);
+        // The cb frame sent after the counter gap was NOT delivered.
+        Assert.Empty(env.CobrowseToPage);
         await env.WaitForAsync(() =>
             !ReferenceEquals(env.Relay.GetHostConnection(env.Api.LastRidRest!), prevRestHost2) &&
             env.Relay.IsRestHostOpen(env.Api.LastRidRest!), "fresh rid_rest host open epoch 2");
@@ -265,9 +335,8 @@ public sealed class AssistSessionEndToEndTests
         await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 2, "active epoch 2");
         _ = await console.ReadNextSealedJsonAsync(); // post-resume liveness_challenge
 
-        var viewResp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = 88, Method = "GET", Path = "/e2e/view" });
-        Assert.Equal(200, viewResp.Status);
-        Assert.Equal(1, env.ViewRouteCallCount);
+        await console.SendCobrowseAsync(new byte[] { 6, 8 });
+        await env.WaitForAsync(() => env.CobrowseToPage.Count == 1, "cb frame delivered on epoch 2");
     }
 
     [Fact]
@@ -452,11 +521,9 @@ public sealed class AssistSessionEndToEndTests
     internal sealed class TestHarness : IAsyncDisposable
     {
         private readonly string _tempRoot;
-        private readonly WebApplication _app;
         private readonly ECDsa _dirKey;
         private readonly ECDsa _apiKey;
         private readonly ECDsa _devEcdsa;
-        private int _viewRouteCalls;
 
         public FakeAssistClock Clock { get; }
         public BrandDirectoryService DirectoryService { get; }
@@ -466,12 +533,23 @@ public sealed class AssistSessionEndToEndTests
         public InMemorySupportRelay Relay { get; }
         public MultiplexHub? LiveHub { get; }
         public FakeUiSink UiSink { get; }
-        public FakeNativeApprovalService NativeApproval { get; }
+        public FakeApprovalService Approval { get; }
         public FakeEnvironmentMonitor EnvironmentMonitor { get; }
         public SupportSessionManager AuthSessionManager { get; }
         public AssistSessionCoordinator Coordinator { get; }
         public SignalBus Signals { get; }
-        public int ViewRouteCallCount => Volatile.Read(ref _viewRouteCalls);
+        public System.Collections.Concurrent.ConcurrentQueue<string> CobrowseToPage { get; } = new();
+        public FakeCobrowseSocket? CobrowseHost { get; private set; }
+        public Task? CobrowseHostRun { get; private set; }
+
+        /// <summary>Opens the page's co-browse socket against the coordinator; frames it receives land in <see cref="CobrowseToPage"/> as base64.</summary>
+        public FakeCobrowseSocket AttachCobrowseHost()
+        {
+            var socket = new FakeCobrowseSocket(bytes => { CobrowseToPage.Enqueue(Convert.ToBase64String(bytes)); Signals.Notify(); });
+            CobrowseHost = socket;
+            CobrowseHostRun = Coordinator.RunCobrowseHostAsync(socket, CancellationToken.None);
+            return socket;
+        }
         public string TempRoot => _tempRoot;
 
         public Task WaitForAsync(Func<bool> predicate, string? description = null, TimeSpan? timeout = null) =>
@@ -487,7 +565,7 @@ public sealed class AssistSessionEndToEndTests
         public Task WaitForIdentityPromptAsync(Func<bool>? promptPresent = null, TimeSpan? timeout = null) =>
             Signals.WaitForAsync(
                 () => Coordinator.State == AssistProtocolState.AwaitingIdentityApproval &&
-                      (promptPresent is not null ? promptPresent() : NativeApproval.LastPrompt is not null),
+                      (promptPresent is not null ? promptPresent() : Approval.LastPrompt is not null),
                 timeout,
                 "identity approval prompt");
 
@@ -499,7 +577,6 @@ public sealed class AssistSessionEndToEndTests
 
         private TestHarness(
             string tempRoot,
-            WebApplication app,
             ECDsa dirKey,
             ECDsa apiKey,
             ECDsa devEcdsa,
@@ -511,14 +588,13 @@ public sealed class AssistSessionEndToEndTests
             InMemorySupportRelay relay,
             MultiplexHub? liveHub,
             FakeUiSink uiSink,
-            FakeNativeApprovalService nativeApproval,
+            FakeApprovalService approval,
             FakeEnvironmentMonitor envMonitor,
             SupportSessionManager authMgr,
             AssistSessionCoordinator coordinator,
             SignalBus signals)
         {
             _tempRoot = tempRoot;
-            _app = app;
             _dirKey = dirKey;
             _apiKey = apiKey;
             _devEcdsa = devEcdsa;
@@ -530,7 +606,7 @@ public sealed class AssistSessionEndToEndTests
             Relay = relay;
             LiveHub = liveHub;
             UiSink = uiSink;
-            NativeApproval = nativeApproval;
+            Approval = approval;
             EnvironmentMonitor = envMonitor;
             AuthSessionManager = authMgr;
             Coordinator = coordinator;
@@ -542,11 +618,10 @@ public sealed class AssistSessionEndToEndTests
             Func<IDeviceIdentityKeyProvider, string, ILocalAuditChainStore>? auditStoreFactory = null,
             int brandMaxDurationMin = 120,
             IAppEligibilityChecker? eligibilityOverride = null,
-            INativeApprovalService? nativeApprovalOverride = null,
+            IApprovalService? approvalOverride = null,
             ISupportHostUiSink? uiSinkOverride = null,
             ISessionEnvironmentMonitor? environmentMonitorOverride = null,
-            FakeAssistClock? clockOverride = null,
-            Action<WebApplication>? mapExtraRoutes = null)
+            FakeAssistClock? clockOverride = null)
         {
             var tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-e2e-" + Guid.NewGuid().ToString("N"));
             System.IO.Directory.CreateDirectory(tempRoot);
@@ -565,41 +640,7 @@ public sealed class AssistSessionEndToEndTests
             ApplyDirectory(dirService, dirKey, apiKey, version: 1, globalKillSwitch: false, BaseUnixNow, brandMaxDurationMin: brandMaxDurationMin);
 
             var authMgr = new SupportSessionManager();
-            var builder = WebApplication.CreateSlimBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Services.AddSingleton<ISupportSessionState>(authMgr);
-            builder.Services.AddSingleton<SupportHttpDispatcher>();
-            var app = builder.Build();
-
-            var dispatcher = app.Services.GetRequiredService<SupportHttpDispatcher>();
-            app.Use(async (ctx, next) =>
-            {
-                if (!dispatcher.IsReady)
-                    dispatcher.SetPipeline(c => next(c));
-                await next(ctx);
-            });
-            app.UseRouting();
-            app.UseNexusPathAuth();
-
             TestHarness? harnessRef = null;
-            app.MapGet("/e2e/view", () =>
-            {
-                if (harnessRef is not null)
-                    Interlocked.Increment(ref harnessRef._viewRouteCalls);
-                return Results.Text("{\"ok\":true,\"apiKey\":\"acct-secret-e2e\"}", "application/json");
-            });
-            app.MapPost("/e2e/change", () => Results.Ok());
-            app.MapGet("/system/open-path", () => Results.Ok());
-            app.MapGet("/e2e/large", () => Results.Text(new string('A', SupportTunnelWire.ChunkMaxRawBytes * 3 + 512), "text/plain"));
-            mapExtraRoutes?.Invoke(app);
-
-            await app.StartAsync();
-            var primeCtx = new DefaultHttpContext { RequestServices = app.Services };
-            primeCtx.Request.Method = "GET";
-            primeCtx.Request.Path = "/__prime__";
-            primeCtx.Response.Body = Stream.Null;
-            SupportSessionContext.AttachPrincipal(primeCtx, new SupportSessionPrincipal("prime", "prime", "prime"));
-            await ((IApplicationBuilder)app).Build()(primeCtx);
 
             var signals = new SignalBus();
             clock.OnDelayRegistered += signals.Notify;
@@ -612,16 +653,16 @@ public sealed class AssistSessionEndToEndTests
             if (liveHub is not null)
                 liveHub.OnTopicFirstSubscriber += _ => signals.Notify();
             var uiSink = new FakeUiSink(signals);
-            var nativeApproval = new FakeNativeApprovalService(signals);
+            var approval = new FakeApprovalService(signals);
             var envMonitor = new FakeEnvironmentMonitor();
             var eligibility = eligibilityOverride ?? new AlwaysEligibleChecker();
 
             ISupportHostUiSink effectiveUiSink = uiSinkOverride is not null
                 ? new SignalingUiSinkProxy(uiSinkOverride, signals)
                 : uiSink;
-            INativeApprovalService effectiveNativeApproval = nativeApprovalOverride is not null
-                ? new SignalingNativeApprovalProxy(nativeApprovalOverride, signals)
-                : nativeApproval;
+            IApprovalService effectiveApproval = approvalOverride is not null
+                ? new SignalingApprovalProxy(approvalOverride, signals)
+                : approval;
 
             var coordinator = new AssistSessionCoordinator(
                 dirService,
@@ -630,20 +671,19 @@ public sealed class AssistSessionEndToEndTests
                 auditStore,
                 api,
                 relay,
-                dispatcher,
                 authMgr,
                 new AssistCoordinatorOptions("2.4.0", ValidWebCommit, "test-build-cred", ReconnectBackoffBaseMs: 15),
                 multiplexHub: liveHub,
                 uiSink: effectiveUiSink,
-                nativeApproval: effectiveNativeApproval,
+                approval: effectiveApproval,
                 environmentMonitor: environmentMonitorOverride ?? envMonitor,
                 appEligibility: eligibility,
                 clock: clock);
             coordinator.ProgressChangedForTest += signals.Notify;
 
             harnessRef = new TestHarness(
-                tempRoot, app, dirKey, apiKey, devEcdsa, clock, dirService, devKey,
-                auditStore, api, relay, liveHub, uiSink, nativeApproval, envMonitor, authMgr, coordinator, signals);
+                tempRoot, dirKey, apiKey, devEcdsa, clock, dirService, devKey,
+                auditStore, api, relay, liveHub, uiSink, approval, envMonitor, authMgr, coordinator, signals);
             return harnessRef;
         }
 
@@ -669,7 +709,7 @@ public sealed class AssistSessionEndToEndTests
             var console = CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
             await console.CompleteInitialHandshakeAsync(prs);
             await WaitForIdentityPromptAsync();
-            var ok = await Coordinator.SubmitIdentityDecisionAsync(NativeApproval.LastPrompt!.ApprovalId, allowed: true);
+            var ok = await Coordinator.SubmitIdentityDecisionAsync(Approval.LastPrompt!.ApprovalId, allowed: true);
             Assert.True(ok);
             var idDec = await console.ReadNextSealedJsonAsync();
             Assert.Equal("identity_decision", idDec.RootElement.GetProperty("t").GetString());
@@ -745,7 +785,6 @@ public sealed class AssistSessionEndToEndTests
         {
             await Coordinator.DisposeAsync();
             AuthSessionManager.Dispose();
-            await _app.DisposeAsync();
             _dirKey.Dispose();
             _apiKey.Dispose();
             _devEcdsa.Dispose();
@@ -1018,32 +1057,69 @@ public sealed class AssistSessionEndToEndTests
             return JsonDocument.Parse(pt);
         }
 
-        public async Task<RelayHttpResponse> SendRestRequestAsync(RelayHttpRequest req)
+        public byte[] CobrowseFrame(byte[] message)
         {
-            await SendSealedAsync(TunnelTestWire.Req(req));
-            var (response, _, _) = await TunnelTestWire.ReadResponseAsync(ReadNextSealedJsonAsync, SendSealedAsync);
-            return response;
+            using var ms = new MemoryStream();
+            using (var w = new Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteString("t", "cb");
+                w.WriteBase64String("d", message);
+                w.WriteEndObject();
+            }
+            return ms.ToArray();
         }
 
-        /// <summary>Reads only this request's frames, ignoring frames of other streams.</summary>
-        public async Task<RelayHttpResponse> SendRestRequestAsyncWhileStalled(RelayHttpRequest req)
+        public Task SendCobrowseAsync(byte[] message) => SendSealedAsync(CobrowseFrame(message));
+    }
+
+    internal sealed class FakeCobrowseSocket : System.Net.WebSockets.WebSocket
+    {
+        private readonly Action<byte[]> _onSend;
+        private readonly Channel<byte[]?> _inbound = Channel.CreateUnbounded<byte[]?>();
+        private System.Net.WebSockets.WebSocketState _state = System.Net.WebSockets.WebSocketState.Open;
+        private System.Net.WebSockets.WebSocketCloseStatus? _closeStatus;
+
+        public FakeCobrowseSocket(Action<byte[]> onSend) => _onSend = onSend;
+
+        public void SendFromPage(byte[] message) => _inbound.Writer.TryWrite(message);
+
+        public void ClosePage() => _inbound.Writer.TryWrite(null);
+
+        public int? CloseCode => _closeStatus is { } status ? (int)status : null;
+
+        public override async Task<System.Net.WebSockets.WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
         {
-            await SendSealedAsync(TunnelTestWire.Req(req));
-            while (true)
-            {
-                using var doc = await ReadNextSealedJsonAsync();
-                var root = doc.RootElement;
-                if (root.GetProperty("t").GetString() == SupportTunnelTypes.Res && root.GetProperty("id").GetInt32() == req.Id)
-                {
-                    return new RelayHttpResponse
-                    {
-                        Id = req.Id,
-                        Status = root.GetProperty("status").GetInt32(),
-                        Body = root.TryGetProperty("body", out var b) ? Encoding.UTF8.GetString(b.GetBytesFromBase64()) : string.Empty,
-                    };
-                }
-            }
+            var message = await _inbound.Reader.ReadAsync(cancellationToken);
+            if (message is null)
+                return new System.Net.WebSockets.WebSocketReceiveResult(0, System.Net.WebSockets.WebSocketMessageType.Close, true);
+            message.CopyTo(buffer.Array!, buffer.Offset);
+            return new System.Net.WebSockets.WebSocketReceiveResult(message.Length, System.Net.WebSockets.WebSocketMessageType.Binary, true);
         }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, System.Net.WebSockets.WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+        {
+            _onSend(buffer.ToArray());
+            return Task.CompletedTask;
+        }
+
+        public override Task CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            _closeStatus = closeStatus;
+            _state = System.Net.WebSockets.WebSocketState.CloseSent;
+            _inbound.Writer.TryWrite(null);
+            return Task.CompletedTask;
+        }
+
+        public override Task CloseAsync(System.Net.WebSockets.WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) =>
+            CloseOutputAsync(closeStatus, statusDescription, cancellationToken);
+
+        public override System.Net.WebSockets.WebSocketState State => _state;
+        public override System.Net.WebSockets.WebSocketCloseStatus? CloseStatus => _closeStatus;
+        public override string? CloseStatusDescription => null;
+        public override string? SubProtocol => null;
+        public override void Abort() => _state = System.Net.WebSockets.WebSocketState.Aborted;
+        public override void Dispose() { }
     }
 
     internal sealed class FakeAssistClock : IAssistClock
@@ -1627,19 +1703,19 @@ public sealed class AssistSessionEndToEndTests
         public void OnSessionEnded(string? sessionId, string reason) { _inner.OnSessionEnded(sessionId, reason); _signals.Notify(); }
     }
 
-    internal sealed class FakeNativeApprovalService : INativeApprovalService
+    internal sealed class FakeApprovalService : IApprovalService
     {
         private readonly SignalBus? _signals;
-        public FakeNativeApprovalService(SignalBus? signals = null) => _signals = signals;
-        public NativeIdentityPromptRequest? LastPrompt { get; private set; }
-        public NativeExtensionPromptRequest? LastExtensionPrompt { get; private set; }
+        public FakeApprovalService(SignalBus? signals = null) => _signals = signals;
+        public IdentityPromptRequest? LastPrompt { get; private set; }
+        public ExtensionPromptRequest? LastExtensionPrompt { get; private set; }
         public List<(string ApprovalId, string Reason)> CancelledPrompts { get; } = new();
-        public void ShowIdentityPrompt(NativeIdentityPromptRequest request)
+        public void ShowIdentityPrompt(IdentityPromptRequest request)
         {
             LastPrompt = request;
             _signals?.Notify();
         }
-        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
+        public bool ShowExtensionPrompt(ExtensionPromptRequest request)
         {
             LastExtensionPrompt = request;
             _signals?.Notify();
@@ -1652,17 +1728,17 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
-    internal sealed class SignalingNativeApprovalProxy : INativeApprovalService
+    internal sealed class SignalingApprovalProxy : IApprovalService
     {
-        private readonly INativeApprovalService _inner;
+        private readonly IApprovalService _inner;
         private readonly SignalBus _signals;
-        public SignalingNativeApprovalProxy(INativeApprovalService inner, SignalBus signals)
+        public SignalingApprovalProxy(IApprovalService inner, SignalBus signals)
         {
             _inner = inner;
             _signals = signals;
         }
-        public void ShowIdentityPrompt(NativeIdentityPromptRequest request) { _inner.ShowIdentityPrompt(request); _signals.Notify(); }
-        public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
+        public void ShowIdentityPrompt(IdentityPromptRequest request) { _inner.ShowIdentityPrompt(request); _signals.Notify(); }
+        public bool ShowExtensionPrompt(ExtensionPromptRequest request)
         {
             var result = _inner.ShowExtensionPrompt(request);
             _signals.Notify();

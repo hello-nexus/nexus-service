@@ -40,27 +40,7 @@ public static class SystemRoutes
         // to finish (~1-3 s) and returns fully-populated CPU/motherboard/GPU
         // names. Subsequent calls hit the cache and return in microseconds.
         app.MapGet("/system/specs", async (SystemSpecsCollector collector, HttpContext ctx) =>
-        {
-            var specs = await collector.GetAsync(ctx.RequestAborted).ConfigureAwait(false);
-            if (!SupportSessionContext.TryGetPrincipal(ctx, out _))
-                return specs;
-
-            return new SystemSpecsResponse
-            {
-                PcName = "<pc>",
-                OsBuild = specs.OsBuild,
-                Processor = specs.Processor,
-                Motherboard = specs.Motherboard,
-                Memory = specs.Memory,
-                Storage = specs.Storage,
-                GraphicsCard = specs.GraphicsCard,
-                PrimaryGpu = specs.PrimaryGpu,
-                Monitor = specs.Monitor,
-                SoundCard = specs.SoundCard,
-                NetworkCard = specs.NetworkCard,
-                HardwareIds = specs.HardwareIds,
-            };
-        }).AllowPanel();
+            await collector.GetAsync(ctx.RequestAborted).ConfigureAwait(false)).AllowPanel();
 
         // Installed font families of this PC for the panel font picker. Family names only, so panel sessions may read it.
         // Empty on failure or an unsupported OS. ?peek=true never enumerates and reports whether a

@@ -3,17 +3,27 @@ using System;
 namespace Nexus.Service.Auth;
 
 /// <summary>
-/// The whole Remote Assist route and topic policy beyond the customer's Allow: everything outside Nexus
-/// (files, processes, shell, input, capture, power, firmware) plus auth, pairing, account and assist routes.
+/// What a rep may not write while a session is active: everything outside Nexus (files, processes, shell, input,
+/// capture, power, firmware) plus auth, pairing, account, billing, update, service control, side-loading and assist routes.
 /// </summary>
 public static class RemoteAssistDenylist
 {
+    /// <summary>Header the customer's page adds to requests issued while it replays rep input.</summary>
+    public const string ActorHeader = "X-Nexus-Assist-Actor";
+
+    public const string ActorRep = "rep";
+
+    private const int MaxDecodePasses = 3;
+
     // Matched against the route template, case-insensitively, with a leading slash.
     private static readonly string[] DeniedRoutePrefixes =
     {
         // Pairing, accounts, auth and the assist control plane (the rep's own sync routes are exempted below).
         "/assist", "/pair", "/panel/phone", "/panel/streams", "/cloud", "/session", "/rtc", "/secure-tunnel",
-        "/telemetry", "/openapi", "/mcp",
+        "/telemetry", "/openapi", "/mcp", "/subscription", "/billing",
+
+        // Side-loading apps; Marketplace installs (/apps-api/store/install) stay allowed.
+        "/apps-api/install",
 
         // SPA fallbacks.
         "/{", "/system/{", "/store/{",
@@ -23,9 +33,10 @@ public static class RemoteAssistDenylist
         "/transfer",
 
         // Processes, launch, shell and input.
+        "/diagnostics/open-logs", "/diagnostics/events/open-viewer", "/diagnostics/events/clear", "/diagnostics/devices/open-manager", "/sentry",
         "/monitoring/process-kill", "/monitoring/process-open-location", "/conflicts/kill", "/shortcuts/launch",
         "/system/launch-uri", "/system/open-url", "/system/open-settings", "/system/open-task-manager",
-        "/system/input", "/panel/deck/dispatch", "/deck/nexus-action", "/deck/recent-apps/activate",
+        "/system/input", "/panel/deck/dispatch", "/deck/nexus-action", "/deck/recent-apps/activate", "/streamdeck/dev",
 
         // Screen and webcam capture.
         "/system/screen-capture", "/lighting/screen/preview", "/webcam",
@@ -40,29 +51,14 @@ public static class RemoteAssistDenylist
     // Any route whose last segment hands off to the OS.
     private static readonly string[] DeniedRouteSuffixes = { "/launch", "/open" };
 
-    private static readonly string[] AllowedUnderDeniedPrefixes = { "/assist/support/" };
-
-    private static readonly string[] DeniedTopicPrefixes =
-    {
-        "panel/phone", "pair", "cloud", "account", "assist", "transfer", "desktopWallpaper", "aiAssistant", "update",
-    };
-
-    // The only LocalhostOnly routes a support session may reach.
-    private static readonly string[] LocalhostOnlyExemptRoutes =
-    {
-        "/diagnostics/support-bundle/download", "/diagnostics/report.pdf",
-    };
+    // Routes that run a stored deck action by their slot path.
+    private static readonly string[] DeniedRouteSegments = { "/test-press/" };
 
     public static bool IsRouteDenied(string? template)
     {
         if (string.IsNullOrEmpty(template))
             return true;
         var t = Normalize(template);
-        foreach (var allowed in AllowedUnderDeniedPrefixes)
-        {
-            if (t.StartsWith(allowed, StringComparison.OrdinalIgnoreCase))
-                return false;
-        }
         foreach (var prefix in DeniedRoutePrefixes)
         {
             if (MatchesSegmentPrefix(t, prefix))
@@ -73,44 +69,52 @@ public static class RemoteAssistDenylist
             if (t.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-        return false;
-    }
-
-    public static bool IsLocalhostOnlyExempt(string? template)
-    {
-        if (string.IsNullOrEmpty(template))
-            return false;
-        var t = Normalize(template);
-        foreach (var route in LocalhostOnlyExemptRoutes)
+        foreach (var segment in DeniedRouteSegments)
         {
-            if (string.Equals(t, route, StringComparison.OrdinalIgnoreCase))
+            if (t.Contains(segment, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
     }
 
-    public static bool IsTopicDenied(string? topic)
+    /// <summary>Matches a concrete request path after <see cref="NormalizePath"/>, so encoded, dotted or doubled segments cannot slip past the template match.</summary>
+    public static bool IsPathDenied(string? rawPath)
     {
-        if (string.IsNullOrWhiteSpace(topic))
-            return true;
-        foreach (var prefix in DeniedTopicPrefixes)
-        {
-            if (topic.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
+        var normalized = NormalizePath(rawPath);
+        return normalized.Length == 0 || IsRouteDenied(normalized);
     }
 
-    internal static string NormalizePath(string? raw)
+    /// <summary>Percent-decodes until stable, folds backslashes, collapses repeated slashes, resolves dot segments and drops a trailing slash.</summary>
+    public static string NormalizePath(string? raw)
     {
         if (string.IsNullOrEmpty(raw))
             return string.Empty;
-        var p = raw.Replace('\\', '/');
-        while (p.Contains("//", StringComparison.Ordinal))
-            p = p.Replace("//", "/", StringComparison.Ordinal);
-        if (p.Length > 1 && p[^1] == '/')
-            p = p[..^1];
-        return p;
+        var p = raw;
+        for (var i = 0; i < MaxDecodePasses && p.Contains('%'); i++)
+        {
+            string decoded;
+            try { decoded = Uri.UnescapeDataString(p); }
+            catch (UriFormatException) { break; }
+            if (decoded == p)
+                break;
+            p = decoded;
+        }
+        var segments = new System.Collections.Generic.List<string>();
+        foreach (var segment in p.Replace('\\', '/').Split('/'))
+        {
+            if (segment.Length == 0 || segment == ".")
+                continue;
+            if (segment == "..")
+            {
+                if (segments.Count > 0)
+                    segments.RemoveAt(segments.Count - 1);
+                continue;
+            }
+            var trimmed = segment.TrimEnd(' ', '.');
+            if (trimmed.Length > 0)
+                segments.Add(trimmed);
+        }
+        return "/" + string.Join('/', segments);
     }
 
     private static string Normalize(string template) => template[0] == '/' ? template : "/" + template;

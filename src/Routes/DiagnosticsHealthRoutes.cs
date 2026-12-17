@@ -141,7 +141,6 @@ public static class DiagnosticsHealthRoutes
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
         app.MapGet("/diagnostics/support-bundle/download", async (
-            HttpContext ctx,
             CancellationToken requestAborted,
             DiagnosticsHealthModel healthModel,
             EventLogMonitor events,
@@ -259,14 +258,12 @@ public static class DiagnosticsHealthRoutes
                 AccountNames = identity.AccountNames,
                 OtherHostNames = identity.HostNames,
                 MachineName = Environment.MachineName,
-                IsSupportSession = SupportSessionContext.TryGetPrincipal(ctx, out _),
             }, requestAborted);
             var fileName = $"nexus-support-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
         }).LocalhostOnly();
 
         app.MapGet("/diagnostics/report.pdf", async (
-            HttpContext ctx,
             DiagnosticsHealthModel healthModel,
             SystemSpecsCollector specs,
             SmartHealthMonitor smart,
@@ -280,15 +277,8 @@ public static class DiagnosticsHealthRoutes
             var smartSnapshot = smart.Snapshot();
             var ignored = store.Load().Diagnostics.IgnoredComponents ?? new List<string>();
             var snapshot = await DiagnosticsReportBuilder.GatherAsync(health, specs, smartSnapshot, gpu, events, memDiag, pnp, ignored);
-            var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
-            if (isSupport)
-            {
-                snapshot = snapshot with { MachineName = "<pc>" };
-            }
             var pdfBytes = DiagnosticsReportBuilder.Build(snapshot);
-            var fileName = isSupport
-                ? $"nexus-diagnostics-report-{DateTime.Now:yyyyMMdd-HHmm}.pdf"
-                : $"nexus-diagnostics-report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf";
+            var fileName = $"nexus-diagnostics-report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf";
             return Results.File(pdfBytes, "application/pdf", fileName);
         }).LocalhostOnly();
 

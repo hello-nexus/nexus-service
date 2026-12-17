@@ -652,16 +652,11 @@ if (!testHost)
 // pass below; the closure is a no-op on every subsequent request.
 {
     var relayHttpDispatcher = app.Services.GetRequiredService<Nexus.Service.Relay.RelayHttpDispatcher>();
-    var supportHttpDispatcher = app.Services.GetRequiredService<Nexus.Service.Assist.Session.SupportHttpDispatcher>();
     app.Use(async (ctx, next) =>
     {
         if (!relayHttpDispatcher.IsReady)
         {
             relayHttpDispatcher.SetPipeline(c => next(c));
-        }
-        if (!supportHttpDispatcher.IsReady)
-        {
-            supportHttpDispatcher.SetPipeline(c => next(c));
         }
         await next(ctx);
     });
@@ -686,7 +681,6 @@ app.Use(async (ctx, next) =>
 app.Use(async (ctx, next) =>
 {
     if (!Nexus.Service.Auth.PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _)
-        && !Nexus.Service.Auth.SupportSessionContext.IsSupportDispatch(ctx)
         && !Nexus.Service.Auth.AuthRequestPolicy.IsAllowedHostHeader(ctx))
     {
         ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -742,29 +736,23 @@ app.Use(async (ctx, next) =>
     await next(ctx);
 });
 
-// Support dispatches must never be served static files before UseNexusPathAuth.
-app.UseWhen(
-    ctx => !Nexus.Service.Auth.SupportSessionContext.IsSupportDispatch(ctx),
-    staticApp =>
+app.UseDefaultFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
     {
-        staticApp.UseDefaultFiles();
-        staticApp.UseStaticFiles(new StaticFileOptions
-        {
-            OnPrepareResponse = ctx =>
-            {
-                var path = ctx.Context.Request.Path;
-                if (!path.StartsWithSegments("/assets")) return;
-                // Vite's bundles under /assets are content-hashed, so they can be
-                // immutable. The device and brand icons are copied there unhashed from
-                // nexus-web/public and must revalidate, or a redrawn icon never
-                // reaches an install that already cached it.
-                ctx.Context.Response.Headers.CacheControl =
-                    path.StartsWithSegments("/assets/devices") || path.StartsWithSegments("/assets/brands")
-                        ? "no-cache"
-                        : "public, max-age=31536000, immutable";
-            },
-        });
-    });
+        var path = ctx.Context.Request.Path;
+        if (!path.StartsWithSegments("/assets")) return;
+        // Vite's bundles under /assets are content-hashed, so they can be
+        // immutable. The device and brand icons are copied there unhashed from
+        // nexus-web/public and must revalidate, or a redrawn icon never
+        // reaches an install that already cached it.
+        ctx.Context.Response.Headers.CacheControl =
+            path.StartsWithSegments("/assets/devices") || path.StartsWithSegments("/assets/brands")
+                ? "no-cache"
+                : "public, max-age=31536000, immutable";
+    },
+});
 
 app.UseRouting();
 
@@ -775,27 +763,22 @@ app.UseRouting();
 // origins - this is what lets the hosted web app detect and drive a local Nexus
 // from the desktop browser. Only set for an allowed Origin on a PNA preflight.
 var pnaAllowedOrigins = new HashSet<string>(allowedOrigins, StringComparer.OrdinalIgnoreCase);
-app.UseWhen(
-    ctx => !Nexus.Service.Auth.SupportSessionContext.IsSupportDispatch(ctx),
-    corsApp =>
+app.Use(async (ctx, next) =>
+{
+    if (ctx.Request.Method == "OPTIONS"
+        && ctx.Request.Headers["Access-Control-Request-Private-Network"].ToString() == "true"
+        && pnaAllowedOrigins.Contains(ctx.Request.Headers["Origin"].ToString()))
     {
-        corsApp.Use(async (ctx, next) =>
+        ctx.Response.OnStarting(() =>
         {
-            if (ctx.Request.Method == "OPTIONS"
-                && ctx.Request.Headers["Access-Control-Request-Private-Network"].ToString() == "true"
-                && pnaAllowedOrigins.Contains(ctx.Request.Headers["Origin"].ToString()))
-            {
-                ctx.Response.OnStarting(() =>
-                {
-                    ctx.Response.Headers["Access-Control-Allow-Private-Network"] = "true";
-                    return Task.CompletedTask;
-                });
-            }
-            await next(ctx);
+            ctx.Response.Headers["Access-Control-Allow-Private-Network"] = "true";
+            return Task.CompletedTask;
         });
+    }
+    await next(ctx);
+});
 
-        corsApp.UseCors();
-    });
+app.UseCors();
 
 app.UseNexusPathAuth();
 Nexus.Service.Lifecycle.BootTimer.Mark("after middleware wire");

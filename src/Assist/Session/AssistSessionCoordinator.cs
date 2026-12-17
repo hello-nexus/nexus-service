@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Channels;
@@ -115,11 +116,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private readonly ILocalAuditChainStore _auditStore;
     private readonly IAssistApiClient _apiClient;
     private readonly ISupportRelayTransport _relayTransport;
-    private readonly SupportHttpDispatcher _httpDispatcher;
     private readonly SupportSessionManager _authSessionManager;
     private readonly MultiplexHub? _multiplexHub;
     private readonly ISupportHostUiSink _uiSink;
-    private readonly INativeApprovalService _nativeApproval;
+    private readonly IApprovalService _approval;
     private readonly ISessionEnvironmentMonitor _environmentMonitor;
     private readonly IAppEligibilityChecker _appEligibility;
     private readonly IAssistClock _clock;
@@ -214,16 +214,13 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private long _nextLivenessProbeMono;
 
     private readonly Lock _auditLifecycleLock = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, TunnelStream> _tunnelStreams = new();
     private int _liveFramesReceivedForTest;
     internal event Action? ProgressChangedForTest;
     internal int LiveFramesReceivedForTest => Volatile.Read(ref _liveFramesReceivedForTest);
-    internal int ActiveTunnelStreamsForTest => _tunnelStreams.Count;
 
     // Transport & background loops
     private ISupportRelayConnection? _restConn;
     private ISupportRelayConnection? _liveConn;
-    private SupportLiveWebSocketAdapter? _liveAdapter;
     private RestOutbox? _outboundQueue;
     private Task? _restWriterTask;
     private CancellationTokenSource? _epochIoCts;
@@ -239,12 +236,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         ILocalAuditChainStore auditStore,
         IAssistApiClient apiClient,
         ISupportRelayTransport relayTransport,
-        SupportHttpDispatcher httpDispatcher,
         SupportSessionManager authSessionManager,
         AssistCoordinatorOptions options,
         MultiplexHub? multiplexHub = null,
         ISupportHostUiSink? uiSink = null,
-        INativeApprovalService? nativeApproval = null,
+        IApprovalService? approval = null,
         ISessionEnvironmentMonitor? environmentMonitor = null,
         IAppEligibilityChecker? appEligibility = null,
         IAssistClock? clock = null)
@@ -255,12 +251,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             auditStore,
             apiClient,
             relayTransport,
-            httpDispatcher,
             authSessionManager,
             options,
             multiplexHub,
             uiSink,
-            nativeApproval,
+            approval,
             environmentMonitor,
             appEligibility,
             clock,
@@ -275,12 +270,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         ILocalAuditChainStore auditStore,
         IAssistApiClient apiClient,
         ISupportRelayTransport relayTransport,
-        SupportHttpDispatcher httpDispatcher,
         SupportSessionManager authSessionManager,
         AssistCoordinatorOptions options,
         MultiplexHub? multiplexHub,
         ISupportHostUiSink? uiSink,
-        INativeApprovalService? nativeApproval,
+        IApprovalService? approval,
         ISessionEnvironmentMonitor? environmentMonitor,
         IAppEligibilityChecker? appEligibility,
         IAssistClock? clock,
@@ -292,12 +286,11 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         _auditStore = auditStore ?? throw new ArgumentNullException(nameof(auditStore));
         _apiClient = apiClient ?? throw new ArgumentNullException(nameof(apiClient));
         _relayTransport = relayTransport ?? throw new ArgumentNullException(nameof(relayTransport));
-        _httpDispatcher = httpDispatcher ?? throw new ArgumentNullException(nameof(httpDispatcher));
         _authSessionManager = authSessionManager ?? throw new ArgumentNullException(nameof(authSessionManager));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _multiplexHub = multiplexHub;
         _uiSink = uiSink ?? NullSupportHostUiSink.Instance;
-        _nativeApproval = nativeApproval ?? FailClosedNativeApprovalService.Instance;
+        _approval = approval ?? new InAppApprovalService();
         _environmentMonitor = environmentMonitor ?? NullSessionEnvironmentMonitor.Instance;
         _appEligibility = appEligibility ?? FailClosedAppEligibilityChecker.Instance;
         _clock = clock ?? SystemAssistClock.Instance;
@@ -360,89 +353,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         await TerminateSessionAsync("service_stop", sendSealedEnd: true, notifyApiDeviceEnd: true, apiEndCancellationToken: cancellationToken).ConfigureAwait(false);
-    }
-
-    private AssistViewingState? _viewing;
-    private Nexus.Service.Sockets.LightingOutputHub? _lightingHub;
-    private SupportLightingSocket? _lightingFeed;
-
-    internal void AttachViewing(AssistViewingState viewing, Nexus.Service.Sockets.LightingOutputHub lightingHub)
-    {
-        _viewing = viewing;
-        _lightingHub = lightingHub;
-        viewing.AttachSender(frame =>
-        {
-            lock (_gate)
-            {
-                if (_state == AssistProtocolState.ActiveConnected && _restPhase == RestWirePhase.ActiveAead)
-                    EnqueueOutboundLocked(frame);
-            }
-        });
-    }
-
-    /// <summary>Local multiplex topic the customer's page subscribes to for the rep's replayed input.</summary>
-    internal const string CobrowseInputTopic = "assist/cobrowse";
-
-    private void HandleUiFrame(SupportUiFrame f)
-    {
-        var viewing = _viewing;
-        if (viewing is null)
-            return;
-        if (f.Type == "cb_in")
-        {
-            if (f.Value is { Length: > 0 and <= AssistViewingState.MaxValueChars } input && _multiplexHub is { } hub
-                && hub.TopicHasSubscribers(CobrowseInputTopic))
-            {
-                var buffer = new System.Buffers.ArrayBufferWriter<byte>(input.Length + 48);
-                using (var w = new System.Text.Json.Utf8JsonWriter(buffer, new System.Text.Json.JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-                {
-                    w.WriteStartObject();
-                    w.WriteString("t", CobrowseInputTopic);
-                    w.WriteString("d", input);
-                    w.WriteEndObject();
-                }
-                _ = hub.BroadcastTopicAsync(CobrowseInputTopic, buffer.WrittenSpan.ToArray());
-            }
-            return;
-        }
-        var sentCustomerPage = f.Seq > 0 && viewing.NoteRepFrame(f.Seq);
-        switch (f.Type)
-        {
-            case "ui_nav":
-                if (!sentCustomerPage && AssistViewingState.IsSafePath(f.Route))
-                    viewing.SetFromRep(f.Route!);
-                break;
-            case "ui_state":
-                if (AssistViewingState.IsValidKey(f.Key) && (f.Value is null || f.Value.Length <= AssistViewingState.MaxValueChars))
-                    viewing.ApplyRepChange(f.Key!, f.Value);
-                break;
-            case "ping":
-                if (f.Target is { Length: <= 400 } target && !target.Any(char.IsControl)
-                    && f.Dx is >= 0 and <= 1 && f.Dy is >= 0 and <= 1)
-                {
-                    viewing.Ping(target, f.Dx, f.Dy);
-                }
-                break;
-            case "lighting":
-                SetLightingFeed(f.On);
-                break;
-        }
-    }
-
-    private void SetLightingFeed(bool on)
-    {
-        SupportLightingSocket? old;
-        SupportLightingSocket? started = null;
-        lock (_gate)
-        {
-            old = _lightingFeed;
-            _lightingFeed = null;
-            if (on && _state == AssistProtocolState.ActiveConnected && _liveAdapter is { } live && _lightingHub is not null)
-                _lightingFeed = started = new SupportLightingSocket(live);
-        }
-        old?.Stop();
-        if (started is not null)
-            _ = _lightingHub!.HandleClientAsync(started);
     }
 
     internal void AttachProvenanceStore(Nexus.Service.Store.StoreProvenanceStore provenance)
@@ -598,15 +508,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
         try
         {
-            // 0. Windows fail-closed guard: offers MUST be refused on Windows if native approval
-            //    or OS session environment monitoring is not wired (null/fail-closed stubs).
-            if (_isWindows())
-            {
-                if (_environmentMonitor is NullSessionEnvironmentMonitor)
-                    return StartOfferResult.Fail("Session environment monitor is not configured on Windows (fail closed).");
-                if (_nativeApproval is FailClosedNativeApprovalService)
-                    return StartOfferResult.Fail("Native approval service is not configured on Windows (fail closed).");
-            }
+            // 0. Windows fail-closed guard: offers MUST be refused on Windows if OS session
+            //    environment monitoring is not wired (null stub).
+            if (_isWindows() && _environmentMonitor is NullSessionEnvironmentMonitor)
+                return StartOfferResult.Fail("Session environment monitor is not configured on Windows (fail closed).");
 
             // 1. App eligibility (Marketplace StoreSignature + support.assist capability).
             if (!_appEligibility.IsAppEligible(appId, out var appErr))
@@ -1129,13 +1034,12 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     }
 
     /// <summary>
-    /// Initiates a customer-requested session extension by prompting through <see cref="INativeApprovalService"/>
+    /// Initiates a customer-requested session extension by prompting through <see cref="IApprovalService"/>
     /// with a single-use 128-bit CSPRNG approval_id (Spec Sections 5.2, 7.3, 7.4).
-    /// Fails closed when native approval is not wired (e.g. FailClosedNativeApprovalService on Windows).
     /// </summary>
     public RequestExtensionResult RequestSessionExtensionApproval()
     {
-        NativeExtensionPromptRequest promptRequest;
+        ExtensionPromptRequest promptRequest;
         string approvalId;
         lock (_gate)
         {
@@ -1154,9 +1058,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 ClearPendingExtensionLocked();
                 return RequestExtensionResult.Fail("Session or lease has already expired.");
             }
-
-            if (_nativeApproval is FailClosedNativeApprovalService)
-                return RequestExtensionResult.Forbidden("Native approval service is not configured (fail closed).");
 
             if (!string.IsNullOrEmpty(_pendingExtensionApprovalId) && nowMono < _extensionPromptDeadlineMono)
                 return RequestExtensionResult.Fail("An extension approval prompt is already pending.");
@@ -1189,7 +1090,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             approvalId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
             _pendingExtensionApprovalId = approvalId;
             _extensionPromptDeadlineMono = checked(nowMono + ExtensionPromptTimeoutSeconds);
-            promptRequest = new NativeExtensionPromptRequest(
+            promptRequest = new ExtensionPromptRequest(
                 ApprovalId: approvalId,
                 SessionId: _sessionId,
                 BrandName: _brand.SanitizedDisplayName,
@@ -1200,7 +1101,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 TimeoutSeconds: ExtensionPromptTimeoutSeconds);
         }
 
-        if (!_nativeApproval.ShowExtensionPrompt(promptRequest))
+        if (!_approval.ShowExtensionPrompt(promptRequest))
         {
             lock (_gate)
             {
@@ -1210,7 +1111,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     _extensionPromptDeadlineMono = 0;
                 }
             }
-            return RequestExtensionResult.Forbidden("Native approval service refused extension prompt (fail closed).");
+            return RequestExtensionResult.Forbidden("The approval prompt refused the extension request (fail closed).");
         }
 
         return RequestExtensionResult.PendingApproval();
@@ -1780,7 +1681,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
         if (!string.IsNullOrEmpty(expiredExtApprovalId))
         {
-            _nativeApproval.CancelPrompt(expiredExtApprovalId, "extension_prompt_timeout");
+            _approval.CancelPrompt(expiredExtApprovalId, "extension_prompt_timeout");
         }
 
         if (burnOffer)
@@ -2554,7 +2455,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
     private async Task HandleClientFinishAckFrameAsync(byte[] frame)
     {
-        NativeIdentityPromptRequest? promptToShow = null;
+        IdentityPromptRequest? promptToShow = null;
         string? sessionIdForUi = null;
         bool terminate = false;
         string termReason = "client_ready_invalid";
@@ -2601,7 +2502,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                             _identityPromptDeadlineMono = checked(nowMono + IdentityPromptTimeoutSeconds);
                             _authSessionManager.TransitionToAwaitingApproval(_sessionId!);
 
-                            promptToShow = new NativeIdentityPromptRequest(
+                            promptToShow = new IdentityPromptRequest(
                                 ApprovalId: _pendingApprovalId,
                                 SessionId: _sessionId!,
                                 BrandName: _brand.SanitizedDisplayName,
@@ -2626,7 +2527,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         else if (promptToShow is not null)
         {
             _uiSink.OnSessionStateChanged(AssistProtocolState.AwaitingIdentityApproval, sessionIdForUi);
-            _nativeApproval.ShowIdentityPrompt(promptToShow);
+            _approval.ShowIdentityPrompt(promptToShow);
         }
     }
 
@@ -2652,15 +2553,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             return;
         }
 
-        if (SupportTunnelWire.TryParse(plaintext, out var tunnelFrame) && tunnelFrame is not null)
+        if (TryParseCobrowseFrame(plaintext, out var cobrowseInput))
         {
-            await HandleTunnelFrameAsync(tunnelFrame, ct).ConfigureAwait(false);
-            return;
-        }
-
-        if (SupportUiWire.TryParse(plaintext, out var uiFrame) && uiFrame is not null)
-        {
-            HandleUiFrame(uiFrame);
+            await HandleRepCobrowseFrameAsync(cobrowseInput, ct).ConfigureAwait(false);
             return;
         }
 
@@ -2815,7 +2710,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     {
         ISupportRelayConnection? oldRest;
         ISupportRelayConnection? oldLive;
-        SupportLiveWebSocketAdapter? oldAdapter;
         SupportAeadChannel? oldRestAead;
         SupportAeadChannel? oldLiveAead;
         Task? oldWriterTask;
@@ -2845,12 +2739,12 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             cancelledExtApprovalId = _pendingExtensionApprovalId;
             _pendingExtensionApprovalId = null;
             _extensionPromptDeadlineMono = 0;
-            CancelAllTunnelStreams();
+            ResetCobrowseLocked();
 
             _stagedResumption?.Dispose();
             _stagedResumption = null;
 
-            // Extract old epoch AEAD channels for disposal AFTER writer/adapter drain (C1).
+            // Extract old epoch AEAD channels for disposal AFTER writer drain (C1).
             // Keep _currentEpochKeys for resumption_secret_{N-1} / resume_auth_key_{N-1}.
             oldRestAead = _restAead;
             _restAead = null;
@@ -2869,15 +2763,13 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             _restConn = null;
             oldLive = _liveConn;
             _liveConn = null;
-            oldAdapter = _liveAdapter;
-            _liveAdapter = null;
 
             shouldReconnect = nowMono < ComputeCombinedResumptionDeadlineLocked() && _currentEpoch < MaxReconnectEpochs;
         }
 
         if (!string.IsNullOrEmpty(cancelledExtApprovalId))
         {
-            _nativeApproval.CancelPrompt(cancelledExtApprovalId, "frozen_for_resumption");
+            _approval.CancelPrompt(cancelledExtApprovalId, "frozen_for_resumption");
         }
 
         // Cancel epoch IO and wait for serialized senders to drain within a fixed bound BEFORE disposing AEAD keys (C1, H1).
@@ -2886,7 +2778,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             try { oldEpochCts.Cancel(); } catch { }
         }
         await DrainRestWriterBoundedAsync(oldWriterTask, oldRest).ConfigureAwait(false);
-        await DrainLiveAdapterBoundedAsync(oldAdapter, oldLive).ConfigureAwait(false);
 
         oldRestAead?.Dispose();
         oldLiveAead?.Dispose();
@@ -3512,9 +3403,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
     private async Task AttachLiveChannelAsync(CancellationToken epochCt)
     {
-        if (_multiplexHub is null)
-            return;
-
         string? relayUrl;
         string? sessionId;
         string? ridLive;
@@ -3560,14 +3448,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     TrustedNowUnixSeconds: trustedNow),
                 epochCt).ConfigureAwait(false);
 
-            var adapter = new SupportLiveWebSocketAdapter(
-                liveConn,
-                liveAead,
-                reason => _ = Task.Run(() => FreezeForResumptionAsync(reason)),
-                validateActiveGate: () => ValidateActiveLiveGate(generation),
-                onTerminate: termReason => _ = Task.Run(() => TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: false)),
-                epochCt: epochCt);
-
             bool attached = false;
             lock (_gate)
             {
@@ -3575,7 +3455,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 {
                     _liveAead = liveAead;
                     _liveConn = liveConn;
-                    _liveAdapter = adapter;
                     liveAead = null; // ownership transferred to _liveAead (M3)
                     attached = true;
                 }
@@ -3583,18 +3462,15 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
             if (!attached)
             {
-                await DrainLiveAdapterBoundedAsync(adapter, liveConn).ConfigureAwait(false);
                 liveAead?.Dispose();
                 await liveConn.DisposeAsync().ConfigureAwait(false);
                 return;
             }
 
             var attachedAead = _liveAead!;
-            var hubTask = _multiplexHub.HandleSupportClientAsync(adapter, sessionId, epochCt);
-            var recvTask = RunLiveReceiveLoopAsync(liveConn, attachedAead, adapter, generation, epochCt);
-            await Task.WhenAny(hubTask, recvTask).ConfigureAwait(false);
+            await RunLiveReceiveLoopAsync(liveConn, attachedAead, generation, epochCt).ConfigureAwait(false);
 
-            // If either hubTask or recvTask exited unexpectedly while still active in this generation, freeze both legs (M3).
+            // If the receive loop exited unexpectedly while still active in this generation, freeze both legs (M3).
             if (!epochCt.IsCancellationRequested)
             {
                 bool shouldFreeze;
@@ -3630,7 +3506,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private async Task RunLiveReceiveLoopAsync(
         ISupportRelayConnection conn,
         SupportAeadChannel aead,
-        SupportLiveWebSocketAdapter adapter,
         ulong generation,
         CancellationToken ct)
     {
@@ -3648,7 +3523,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     continue;
                 }
 
-                // Spec Section 5.3 step 4: synchronous lease/ceiling/idle/directory guard on every /ws frame (H6).
+                // Spec Section 5.3 step 4: synchronous lease/ceiling/idle/directory guard on every live frame (H6).
                 var (allowed, termReason) = ValidateActiveLiveGate(generation);
                 if (!allowed)
                 {
@@ -3660,7 +3535,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 }
 
                 var plaintext = aead.Open(incoming.Payload);
-                await adapter.EnqueueInboundPlaintextAsync(plaintext, ct).ConfigureAwait(false);
+                if (TryParseCobrowseFrame(plaintext, out var liveInput))
+                    await HandleRepCobrowseFrameAsync(liveInput, ct).ConfigureAwait(false);
                 Interlocked.Increment(ref _liveFramesReceivedForTest);
                 ProgressChangedForTest?.Invoke();
             }
@@ -3672,10 +3548,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         catch
         {
             // AEAD or socket error triggers freeze below.
-        }
-        finally
-        {
-            adapter.CompleteInbound();
         }
 
         bool shouldFreeze;
@@ -3726,8 +3598,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     {
         ISupportRelayConnection? restConn;
         ISupportRelayConnection? liveConn;
-        SupportLiveWebSocketAdapter? liveAdapter;
         SupportAeadChannel? restAeadToDispose;
+        WebSocket? cobrowseHost = null;
         SupportAeadChannel? liveAeadToDispose;
         Task? writerTask;
         Task? deadlineTask;
@@ -3754,7 +3626,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 existingTermination = _activeTerminationTask;
                 restConn = null;
                 liveConn = null;
-                liveAdapter = null;
                 restAeadToDispose = null;
                 liveAeadToDispose = null;
                 writerTask = null;
@@ -3770,9 +3641,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             {
                 terminationTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _activeTerminationTask = terminationTcs.Task;
-                _lightingFeed?.Stop();
-                _lightingFeed = null;
-                _viewing?.Reset();
+                ResetCobrowseLocked();
+                cobrowseHost = TakeCobrowseHostLocked();
 
                 sessionId = _sessionId;
                 localSessionId = _localSessionId;
@@ -3816,7 +3686,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 _currentEpochKeys?.Dispose();
                 _currentEpochKeys = null;
 
-                // Extract AEAD channels to dispose AFTER writer and live adapter have completely drained (C1).
+                // Extract AEAD channels to dispose AFTER writer has completely drained (C1).
                 restAeadToDispose = _restAead;
                 _restAead = null;
                 liveAeadToDispose = _liveAead;
@@ -3836,8 +3706,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 _restConn = null;
                 liveConn = _liveConn;
                 _liveConn = null;
-                liveAdapter = _liveAdapter;
-                _liveAdapter = null;
 
                 _authSessionManager.EndSession(sessionId);
             }
@@ -3852,15 +3720,18 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
         ProgressChangedForTest?.Invoke();
 
+        if (cobrowseHost is not null)
+            await CloseCobrowseSocketAsync(cobrowseHost, CobrowseCloseSessionEnded, "session_ended").ConfigureAwait(false);
+
         try
         {
             if (!string.IsNullOrEmpty(pendingApprovalId))
             {
-                _nativeApproval.CancelPrompt(pendingApprovalId, reason);
+                _approval.CancelPrompt(pendingApprovalId, reason);
             }
             if (!string.IsNullOrEmpty(pendingExtApprovalId))
             {
-                _nativeApproval.CancelPrompt(pendingExtApprovalId, reason);
+                _approval.CancelPrompt(pendingExtApprovalId, reason);
             }
 
             // Wait for sole outbound writer to drain queued frames including terminal session_end BEFORE cancelling epochCts (C1, M1).
@@ -3879,9 +3750,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 try { lifetimeCts.Cancel(); } catch { }
             }
 
-            // Ensure writer and live adapter have stopped or been aborted within a fixed bound before disposing keys (C1, H1, M1).
+            // Ensure writer has stopped or been aborted within a fixed bound before disposing keys (C1, H1, M1).
             await DrainRestWriterBoundedAsync(writerTask, restConn).ConfigureAwait(false);
-            await DrainLiveAdapterBoundedAsync(liveAdapter, liveConn).ConfigureAwait(false);
 
             restAeadToDispose?.Dispose();
             liveAeadToDispose?.Dispose();
@@ -3901,8 +3771,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 using var deadlineWaitCts = new CancellationTokenSource(TeardownDrainTimeout);
                 try { await deadlineTask.WaitAsync(deadlineWaitCts.Token).ConfigureAwait(false); } catch { }
             }
-
-            CancelAllTunnelStreams();
 
             // Finalize local audit chain with K_dev-signed terminal session_end checkpoint.
             if (!string.IsNullOrEmpty(localSessionId))
@@ -4110,7 +3978,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         _transcriptHash = null;
         _activeLease = null;
         _leaseDeadlineMono = 0;
-        CancelAllTunnelStreams();
+        ResetCobrowseLocked();
         _localMaxSessionMono = 0;
         _initialMaxSessionExpUnix = 0;
         _sessionStartExpBaseUnix = 0;
@@ -4155,34 +4023,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         {
             using var postAbortCts = new CancellationTokenSource(PostAbortDrainTimeout);
             try { await writerTask.WaitAsync(postAbortCts.Token).ConfigureAwait(false); } catch { }
-        }
-    }
-
-    private static async Task DrainLiveAdapterBoundedAsync(SupportLiveWebSocketAdapter? liveAdapter, ISupportRelayConnection? liveConn)
-    {
-        if (liveAdapter is null)
-            return;
-
-        bool drained = false;
-        using (var drainCts = new CancellationTokenSource(TeardownDrainTimeout))
-        {
-            try
-            {
-                await liveAdapter.CloseAndDrainAsync(drainCts.Token).ConfigureAwait(false);
-                drained = true;
-            }
-            catch
-            {
-                // Bound elapsed while rid_live was stalled.
-            }
-        }
-
-        if (!drained)
-        {
-            // Abort the live connection (do not gracefully close) when the drain bound passes (H1).
-            liveConn?.Abort();
-            using var postAbortCts = new CancellationTokenSource(PostAbortDrainTimeout);
-            try { await liveAdapter.CloseAndDrainAsync(postAbortCts.Token).ConfigureAwait(false); } catch { }
         }
     }
 

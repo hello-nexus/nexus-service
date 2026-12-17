@@ -12,8 +12,9 @@ using Nexus.Service.Tests.Integration;
 namespace Nexus.Service.Tests;
 
 /// <summary>
-/// The denylist is the whole Remote Assist policy, so a route that touches the OS and is reachable by assist must fail here.
-/// A route is reachable unless it is denylisted, LocalhostOnly or RequireAdmin.
+/// The denylist is the whole Remote Assist policy, so a route that touches the OS and is reachable by a rep must fail here.
+/// A rep acts through the customer's own dashboard, so every route not denylisted is reachable: LocalhostOnly and RequireAdmin do not exempt a route.
+/// Interface and virtual calls are followed into every implementation in the service assembly.
 /// </summary>
 public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFactory>
 {
@@ -121,6 +122,16 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/apps-api/page-opened/{appId}"] = "SDK app page lifecycle",
         ["/tryx/sleep-when-locked"] = "Tryx display setting",
         ["/devices/lianli-wireless/lock"] = "Lian Li receiver lock setting",
+        ["/lighting/lock-blackout"] = "lighting setting for the lock screen",
+        ["/system/accent"] = "reads the OS accent color",
+        ["/streamdeck/decks"] = "lists decks; the Mac enumerator runs a fixed read-only command",
+        ["/deck/presets"] = "stores Nexus presets; the Mac shortcut reader runs a fixed plist read, and OS-touching actions are refused by DeckActionPolicy",
+        ["/deck/templates"] = "lists bundled templates; the Mac shortcut reader runs a fixed plist read",
+        ["/displays/{id}/rotation"] = "Nexus display rotation setting",
+        ["/displays/identify"] = "flashes Nexus's own identify overlay",
+        ["/api/media/{source}/control"] = "media transport control",
+        ["/api/media/{source}/seek"] = "media transport control",
+        ["/api/media/{source}/album-art"] = "reads album art through a fixed command",
     };
 
     private readonly NexusAppFactory _factory;
@@ -193,6 +204,20 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/panel/phone/pair-code/start")]
     [InlineData("/assist/status")]
     [InlineData("/assist/approval/decide")]
+    [InlineData("/assist/cobrowse")]
+    [InlineData("/pair/request")]
+    [InlineData("/cloud/logout")]
+    [InlineData("/cloud/account")]
+    [InlineData("/session/accounts")]
+    [InlineData("/subscription/checkout")]
+    [InlineData("/billing/portal")]
+    [InlineData("/update/start")]
+    [InlineData("/service/restart")]
+    [InlineData("/apps-api/install")]
+    [InlineData("/shortcuts/launch")]
+    [InlineData("/system/open-url")]
+    [InlineData("/api/steam/launch")]
+    [InlineData("/streamdeck/decks/{serial}/test-press/{slotPath}")]
     public void Known_OS_and_auth_routes_are_denylisted(string template)
     {
         Assert.True(RemoteAssistDenylist.IsRouteDenied(template));
@@ -201,6 +226,9 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [Theory]
     [InlineData("/lighting/global-brightness")]
     [InlineData("/apps-api/installed/{id}/asset/{**path}")]
+    [InlineData("/apps-api/store/install")]
+    [InlineData("/apps-api/installed")]
+    [InlineData("/hotkeys/{id}")]
     public void Nexus_internal_routes_stay_reachable(string template)
     {
         Assert.False(RemoteAssistDenylist.IsRouteDenied(template));
@@ -209,10 +237,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     private IEnumerable<RouteEndpoint> ReachableEndpoints()
         => _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints
             .OfType<RouteEndpoint>()
-            .Where(ep => !RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText))
-            .Where(ep => ep.Metadata.GetMetadata<RequireAdminAccess>() is null)
-            .Where(ep => ep.Metadata.GetMetadata<LocalhostOnlyAccess>() is null
-                || RemoteAssistDenylist.IsLocalhostOnlyExempt(ep.RoutePattern.RawText));
+            .Where(ep => !RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
 
     private static string Template(RouteEndpoint ep) => "/" + (ep.RoutePattern.RawText ?? string.Empty).TrimStart('/');
 
@@ -240,12 +265,57 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
 
         foreach (var callee in Callees(method))
         {
-            if (callee.DeclaringType?.Assembly != typeof(RemoteAssistDenylist).Assembly)
+            if (callee.DeclaringType?.Assembly != ServiceAssembly)
                 continue;
             if (FindForbiddenCall(callee, depth - 1, visited) is { } deeper)
                 return deeper;
+            foreach (var implementation in Implementations(callee))
+            {
+                if (FindForbiddenCall(implementation, depth - 1, visited) is { } viaImplementation)
+                    return viaImplementation;
+            }
         }
         return null;
+    }
+
+    private static readonly Assembly ServiceAssembly = typeof(RemoteAssistDenylist).Assembly;
+
+    private static readonly Lazy<Type[]> ServiceTypes = new(() =>
+    {
+        try { return ServiceAssembly.GetTypes(); }
+        catch (ReflectionTypeLoadException ex) { return ex.Types.Where(t => t is not null).ToArray()!; }
+    });
+
+    /// <summary>A call through an interface or virtual method has no body; the bodies that can run are every override or implementation in the service assembly.</summary>
+    private static IEnumerable<MethodBase> Implementations(MethodBase callee)
+    {
+        if (callee is not MethodInfo { DeclaringType: { } declaring } target || !(declaring.IsInterface || target.IsAbstract || target.IsVirtual))
+            yield break;
+        foreach (var type in ServiceTypes.Value)
+        {
+            if (type.IsInterface || !Derives(type, declaring))
+                continue;
+            foreach (var candidate in type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                var name = candidate.Name;
+                if ((name == target.Name || name.EndsWith("." + target.Name, StringComparison.Ordinal))
+                    && candidate.GetParameters().Length == target.GetParameters().Length
+                    && !candidate.IsAbstract)
+                {
+                    yield return candidate;
+                }
+            }
+        }
+    }
+
+    private static bool Derives(Type type, Type declaring)
+    {
+        if (declaring.IsInterface)
+        {
+            return type.GetInterfaces().Any(i => i == declaring
+                || (i.IsGenericType && declaring.IsGenericType && i.GetGenericTypeDefinition() == declaring.GetGenericTypeDefinition()));
+        }
+        return type != declaring && type.IsSubclassOf(declaring);
     }
 
     private static bool IsFfmpegRunner(MethodBase m)
@@ -321,5 +391,32 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
                 table[(ushort)op.Value] = op;
         }
         return table;
+    }
+
+    [Theory]
+    [InlineData("/System/Open-Url")]
+    [InlineData("//system//open-url")]
+    [InlineData("/system/open-url/")]
+    [InlineData("/system/./open-url")]
+    [InlineData("/system/x/../open-url")]
+    [InlineData("/system/%6Fpen-url")]
+    [InlineData("/system/%256Fpen-url")]
+    [InlineData("/%73ystem/open-url")]
+    [InlineData("\\system\\open-url")]
+    [InlineData("/system/open-url.")]
+    [InlineData("/cloud/../cloud/login")]
+    [InlineData("/ASSIST/cobrowse/")]
+    public void Obfuscated_paths_to_denylisted_routes_are_denied_after_normalization(string path)
+    {
+        Assert.True(RemoteAssistDenylist.IsPathDenied(path));
+    }
+
+    [Theory]
+    [InlineData("/lighting/global-brightness")]
+    [InlineData("/apps-api/store/install")]
+    [InlineData("/system/volume")]
+    public void Ordinary_paths_stay_allowed_after_normalization(string path)
+    {
+        Assert.False(RemoteAssistDenylist.IsPathDenied(path));
     }
 }

@@ -163,25 +163,13 @@ public sealed class MultiplexHub
     public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, CancellationToken cancellationToken = default)
         => HandleClientAsync(socket, phoneSessionId, ClientTransport.Lan, cancellationToken);
 
-    /// <summary>
-    /// Accept a multiplexed WebSocket for an authenticated Remote Assist support session.
-    /// Subscriptions are gated by <see cref="SupportTopicAllowlist"/> (default deny) and
-    /// isolated from both desktop and phone-session tracking.
-    /// </summary>
-    public Task HandleSupportClientAsync(WebSocket socket, string supportSessionId, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(supportSessionId))
-            throw new ArgumentException("Support session id is required.", nameof(supportSessionId));
-        return HandleClientCoreAsync(socket, phoneSessionId: null, supportSessionId, ClientTransport.Relay, cancellationToken);
-    }
-
     public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken = default)
-        => HandleClientCoreAsync(socket, phoneSessionId, supportSessionId: null, transport, cancellationToken);
+        => HandleClientCoreAsync(socket, phoneSessionId, transport, cancellationToken);
 
-    private async Task HandleClientCoreAsync(WebSocket socket, string? phoneSessionId, string? supportSessionId, ClientTransport transport, CancellationToken cancellationToken)
+    private async Task HandleClientCoreAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid();
-        var client = new SubscribedClient(socket, phoneSessionId, supportSessionId, transport);
+        var client = new SubscribedClient(socket, phoneSessionId, transport);
         _clients[id] = client;
 
         try
@@ -282,20 +270,6 @@ public sealed class MultiplexHub
     /// remote-control killswitch is toggled off and on "Remove all sessions".
     /// Parallel for the same reason as <see cref="KickPhoneSessionsAsync"/>.
     /// </summary>
-    public Task KickSupportSessionAsync(string supportSessionId)
-    {
-        if (string.IsNullOrWhiteSpace(supportSessionId))
-            return Task.CompletedTask;
-
-        var tasks = new List<Task>();
-        foreach (var (_, client) in _clients)
-        {
-            if (string.Equals(client.SupportSessionId, supportSessionId, StringComparison.Ordinal))
-                tasks.Add(CloseClientSafeAsync(client));
-        }
-        return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
-    }
-
     public Task KickAllPhoneAsync()
     {
         var tasks = new List<Task>();
@@ -442,15 +416,8 @@ public sealed class MultiplexHub
                     var topic = item.GetString();
                     if (topic is null)
                         continue;
-                    if (client.SupportSessionId is not null)
-                    {
-                        if (Auth.RemoteAssistDenylist.IsTopicDenied(topic))
-                            continue;
-                    }
-                    else if (client.PhoneSessionId is not null && DesktopOnlyTopics.Contains(topic))
-                    {
+                    if (client.PhoneSessionId is not null && DesktopOnlyTopics.Contains(topic))
                         continue;
-                    }
 
                     bool wasFirst = !TopicHasSubscribers(topic);
                     client.Subscribe(topic);
@@ -510,16 +477,13 @@ public sealed class MultiplexHub
         /// </summary>
         public string? PhoneSessionId { get; }
 
-        public string? SupportSessionId { get; }
-
         /// <summary>Wire this client reached the hub on (LAN /ws vs relay bridge).</summary>
         public ClientTransport Transport { get; }
 
-        public SubscribedClient(WebSocket socket, string? phoneSessionId = null, string? supportSessionId = null, ClientTransport transport = ClientTransport.Lan)
+        public SubscribedClient(WebSocket socket, string? phoneSessionId = null, ClientTransport transport = ClientTransport.Lan)
         {
             _socket = socket;
             PhoneSessionId = phoneSessionId;
-            SupportSessionId = supportSessionId;
             Transport = transport;
         }
 

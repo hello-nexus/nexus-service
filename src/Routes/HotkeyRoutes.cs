@@ -1,4 +1,6 @@
+using Nexus.Service.Deck;
 using Nexus.Service.Hotkeys;
+using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 using Nexus.Service.Auth;
 
@@ -17,7 +19,7 @@ public static class HotkeyRoutes
         app.MapGet("/hotkeys", (HotkeyService hotkeys) =>
             Results.Json(hotkeys.BuildResponse(), AppJsonContext.Default.HotkeysResponse));
 
-        app.MapPut("/hotkeys/{id}", async (string id, HotkeyBinding body, HotkeyService hotkeys) =>
+        app.MapPut("/hotkeys/{id}", async (string id, HotkeyBinding body, HotkeyService hotkeys, HttpContext ctx, IConfigStore store) =>
         {
             if (!string.IsNullOrEmpty(body.Id) && body.Id != id)
             {
@@ -33,6 +35,11 @@ public static class HotkeyRoutes
             if (HotkeyService.Validate(body) is { } error)
             {
                 return Fail(error.Code, error.Msg, 400);
+            }
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && DeckActionPolicy.IntroducesOsTouching(body, store.Load().Hotkeys.Bindings.Find(b => b.Id == id)))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
             }
             if (!await hotkeys.UpsertAsync(body).ConfigureAwait(false))
             {

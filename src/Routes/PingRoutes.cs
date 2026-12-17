@@ -45,14 +45,13 @@ public static class PingRoutes
         app.MapGet("/ping", (HttpContext ctx, PanelPhonePairingService pairing) =>
         {
             var isLoopback = AuthRequestPolicy.IsLoopbackRemote(ctx);
-            var isSupport = SupportSessionContext.TryGetPrincipal(ctx, out _);
             return new PingResponse
             {
                 Service = "nexus-service",
-                Version = isLoopback || isSupport ? BuildInfo.Version : null,
+                Version = isLoopback ? BuildInfo.Version : null,
                 Initialized = true,
                 Platform = platform,
-                MachineName = isLoopback && !isSupport ? pairing.MachineName : null,
+                MachineName = isLoopback ? pairing.MachineName : null,
             };
         }).AllowPublic();
 

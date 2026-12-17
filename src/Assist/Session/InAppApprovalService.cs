@@ -19,7 +19,7 @@ public sealed record PendingAssistApproval(
 /// coordinator owns approval_id validity, single use and the default-deny timeout; this
 /// only exposes what to show and forgets it once decided or cancelled.
 /// </summary>
-public sealed class InAppApprovalService : INativeApprovalService
+public sealed class InAppApprovalService : IApprovalService
 {
     public const string KindIdentity = "identity";
     public const string KindExtension = "extension";
@@ -33,7 +33,7 @@ public sealed class InAppApprovalService : INativeApprovalService
         get { lock (_gate) return _identity ?? _extension; }
     }
 
-    public void ShowIdentityPrompt(NativeIdentityPromptRequest request)
+    public void ShowIdentityPrompt(IdentityPromptRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         var pending = new PendingAssistApproval(
@@ -47,7 +47,7 @@ public sealed class InAppApprovalService : INativeApprovalService
         lock (_gate) _identity = pending;
     }
 
-    public bool ShowExtensionPrompt(NativeExtensionPromptRequest request)
+    public bool ShowExtensionPrompt(ExtensionPromptRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         var pending = new PendingAssistApproval(

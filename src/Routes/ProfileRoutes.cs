@@ -271,13 +271,17 @@ public static class ProfileRoutes
                 AppJsonContext.Default.ProfileInspectResponse);
         });
 
-        app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub,
+        app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub, IConfigStore store,
             AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts, bool? replace, string? appData) =>
         {
             var parsed = ProfileBundle.Parse(await ReadBodyAsync(req));
             if (!parsed.Ok)
             {
                 return Results.BadRequest(ApiResponse.Fail(parsed.Error!));
+            }
+            if (RemoteAssistRequest.IsRepMarked(req.HttpContext) && ProfileJsonIntroducesOsTouching(parsed.ProfileJson!, store.Load()))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
             }
             var skipAppData = string.Equals(appData, "skip", StringComparison.OrdinalIgnoreCase);
 
@@ -797,6 +801,20 @@ public static class ProfileRoutes
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
             return ApiResponse.Ok();
         }).AllowPanel();
+    }
+
+    private static bool ProfileJsonIntroducesOsTouching(string json, NexusSettings current)
+    {
+        try
+        {
+            var settings = System.Text.Json.JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileExport)?.Settings
+                ?? System.Text.Json.JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
+            return Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(settings, current);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return true;
+        }
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpRequest req)

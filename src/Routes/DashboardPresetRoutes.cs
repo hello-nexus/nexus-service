@@ -114,6 +114,12 @@ public static class DashboardPresetRoutes
             if (!read.Ok)
                 return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
 
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Dashboard?.Layout, stored: null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+
             var imported = false;
             DashboardPresetsResponse result = new();
             store.Update(s =>

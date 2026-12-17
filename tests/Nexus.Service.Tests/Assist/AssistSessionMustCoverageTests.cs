@@ -47,11 +47,8 @@ public sealed class AssistSessionMustCoverageTests
         var sendTasks = new List<Task>();
         for (var i = 1; i <= 6; i++)
         {
-            var id = i;
-            sendTasks.Add(console.SendSealedAsync(TunnelTestWire.Req(
-                new RelayHttpRequest { Id = id, Method = "GET", Path = "/e2e/view" })));
+            sendTasks.Add(env.Coordinator.SendCobrowseToRepAsync(new byte[] { 1, (byte)i }, CancellationToken.None));
         }
-        await Task.WhenAll(sendTasks);
         await writerInSend.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var termTasks = new[]
@@ -64,6 +61,7 @@ public sealed class AssistSessionMustCoverageTests
         Assert.All(termTasks, t => Assert.False(t.IsCompleted));
         releaseWriter.TrySetResult();
         await Task.WhenAll(termTasks);
+        await Task.WhenAll(sendTasks);
         Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
 
         // Drain all frames sent by PC: SupportAeadChannel.Open enforces exact sequential counters 0, 1, 2, ...
@@ -385,7 +383,7 @@ public sealed class AssistSessionMustCoverageTests
             await console.CompleteInitialHandshakeAsync(prs);
             await env.WaitForIdentityPromptAsync();
 
-            var declined = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: false);
+            var declined = await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: false);
             Assert.True(declined);
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
 
@@ -720,12 +718,13 @@ public sealed class AssistSessionMustCoverageTests
         }
 
         // 1b. local_max_session_mono hard cap termination (60-minute default ceiling).
-        await using (var env = await TestHarness.CreateAsync())
+        await using (var env = await TestHarness.CreateAsync(enableLiveHub: true))
         {
             var (offerRes, console) = await env.StartActiveSessionAsync();
             _ = await console.ReadNextSealedJsonAsync();
+            env.AttachCobrowseHost();
 
-            // Advance in 100s steps renewing lease and issuing interactive REST calls so neither lease nor idle fires first.
+            // Advance in 100s steps renewing lease and sending interactive rep frames so neither lease nor idle fires first.
             for (ulong seq = 2; seq <= 36; seq++)
             {
                 var prevDeadline = env.Coordinator.LeaseDeadlineMonoSeconds;
@@ -734,8 +733,8 @@ public sealed class AssistSessionMustCoverageTests
                 await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(nextLease));
                 if (seq < 36)
                     await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline, $"lease_update ceiling seq={seq}");
-                var resp = await console.SendRestRequestAsync(new RelayHttpRequest { Id = (int)seq, Method = "GET", Path = "/e2e/view" });
-                Assert.Equal(200, resp.Status);
+                await console.SendCobrowseAsync(new byte[] { 6, (byte)seq });
+                await env.WaitForAsync(() => env.CobrowseToPage.Count == (int)seq - 1, $"cb frame seq={seq}");
             }
             // Total elapsed = 3500s; advance 105s => 3605s (> 3598s local_max_session_mono) -> session_limit_reached!
             env.Clock.AdvanceSeconds(105);
@@ -812,7 +811,7 @@ public sealed class AssistSessionMustCoverageTests
             await console.CompleteInitialHandshakeAsync(prs);
             await env.WaitForIdentityPromptAsync();
 
-            var activated = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true);
+            var activated = await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true);
             Assert.False(activated);
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
             Assert.True(env.Api.DeviceEndCalled);
@@ -828,7 +827,7 @@ public sealed class AssistSessionMustCoverageTests
             await console.CompleteInitialHandshakeAsync(prs);
             await env.WaitForIdentityPromptAsync();
 
-            var activated = await env.Coordinator.SubmitIdentityDecisionAsync(env.NativeApproval.LastPrompt!.ApprovalId, allowed: true);
+            var activated = await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true);
             Assert.False(activated);
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
             Assert.Equal("audit_flush_failed", env.UiSink.LastEndedReason);
@@ -852,86 +851,6 @@ public sealed class AssistSessionMustCoverageTests
     // =========================================================================
     // H1 & M1: Stalled rid_live abort on teardown, no deadline self-wait, bounded session_end
     // =========================================================================
-
-    [Fact]
-    public async Task H1_StalledRidLiveRelay_AbortsWithinBoundZeroesKeysAndWritesAuditEnd()
-    {
-        // 1. E2E: Relay on rid_live never reads (SendBinaryAsync stalls ignoring CT until Abort()).
-        //    Termination MUST complete within a fixed bound, abort liveConn (not gracefully close),
-        //    zero/dispose keys, and write the terminal audit session_end entry.
-        await using (var env = await TestHarness.CreateAsync(enableLiveHub: true))
-        {
-            var (offerRes, console) = await env.StartActiveSessionAsync();
-            _ = await console.ReadNextSealedJsonAsync();
-            await console.AttachLiveAsync();
-
-            await console.SendLiveSealedTextAsync("{\"sub\":[\"cpu\"]}");
-            await env.WaitForTopicSubscriberAsync("cpu");
-
-            var liveHostConn = env.Relay.GetHostConnection(env.Api.LastRidLive!);
-            Assert.NotNull(liveHostConn);
-
-            var liveSendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            liveHostConn!.CustomSendHandler = async (_, _, abortCt) =>
-            {
-                liveSendEntered.TrySetResult();
-                // Simulate a half-open TCP socket to a relay that never reads: ignores caller CT, unblocks only on Abort().
-                await Task.Delay(Timeout.Infinite, abortCt).ConfigureAwait(false);
-            };
-
-            var broadcastTask = env.LiveHub!.BroadcastTopicAsync("cpu", Encoding.UTF8.GetBytes("{\"topic\":\"cpu\",\"temp\":55}"));
-            await liveSendEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            await env.Coordinator.EndSessionByCustomerAsync();
-            sw.Stop();
-
-            Assert.True(sw.ElapsedMilliseconds < 2000, $"Termination stalled for {sw.ElapsedMilliseconds} ms on unresponsive rid_live.");
-            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-            Assert.True(liveHostConn.Aborted, "Stalled rid_live connection must be aborted when drain bound passes.");
-            Assert.False(liveHostConn.GracefulCloseCalled, "Aborted rid_live connection must not be gracefully closed.");
-            Assert.False(env.Coordinator.HasLiveAeadForTest);
-            Assert.False(env.Coordinator.HasEpochKeysForTest);
-
-            var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
-            Assert.NotNull(receipt);
-            Assert.True(receipt!.IsClosed);
-            Assert.Contains(receipt.Entries, e => e.EventType == AuditEventTypes.SessionEnd);
-
-            try { await broadcastTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
-        }
-
-        // 2. Unit: SupportLiveWebSocketAdapter links epochCt/CloseAndDrain into SendBinaryAsync even when caller passes CancellationToken.None,
-        //    and CloseAndDrainAsync honors its own CancellationToken bound if SendBinaryAsync does not unblock.
-        {
-            var sendKey = RandomNumberGenerator.GetBytes(32);
-            var recvKey = RandomNumberGenerator.GetBytes(32);
-            using var aead = new SupportAeadChannel(sendKey, recvKey, Guid.NewGuid().ToString("D"), SupportLeg.Live, SupportDirection.HostToClient, 0);
-            var conn = new InMemoryRelayPeerConnection("ridlive_test_12345678", SupportLeg.Live);
-            var observedCt = default(CancellationToken);
-            var sendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            conn.CustomSendHandler = async (_, ct, abortCt) =>
-            {
-                observedCt = ct;
-                sendEntered.TrySetResult();
-                await Task.Delay(Timeout.Infinite, abortCt).ConfigureAwait(false);
-            };
-
-            using var epochCts = new CancellationTokenSource();
-            using var adapter = new SupportLiveWebSocketAdapter(conn, aead, _ => { }, epochCt: epochCts.Token);
-
-            var sendTask = adapter.SendAsync(new ArraySegment<byte>("{\"ok\":1}"u8.ToArray()), System.Net.WebSockets.WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
-            await sendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            Assert.True(observedCt.CanBeCanceled, "SupportLiveWebSocketAdapter must pass a cancellable token even when MultiplexHub passes CancellationToken.None.");
-
-            using var drainCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => adapter.CloseAndDrainAsync(drainCts.Token));
-            Assert.True(observedCt.IsCancellationRequested);
-
-            conn.Abort();
-            try { await sendTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
-        }
-    }
 
     [Fact]
     public async Task M1_NoDeadlineSelfWaitAndBoundedCancellableTerminalSessionEnd()
@@ -1092,7 +1011,7 @@ public sealed class AssistSessionMustCoverageTests
             var counter1Ready = console.RestAead.Seal(AssistControlMessages.SerializeClientReady(0));
             await console.RestConn!.SendBinaryAsync(counter1Ready, CancellationToken.None);
             await env.WaitForEndedAsync();
-            Assert.Null(env.NativeApproval.LastPrompt);
+            Assert.Null(env.Approval.LastPrompt);
         }
 
         // 4. Wrong epoch (!= 0) on client_ready at counter 0 -> ENDED.
@@ -1105,7 +1024,7 @@ public sealed class AssistSessionMustCoverageTests
 
             await console.SendSealedAsync(AssistControlMessages.SerializeClientReady(1));
             await env.WaitForEndedAsync();
-            Assert.Null(env.NativeApproval.LastPrompt);
+            Assert.Null(env.Approval.LastPrompt);
         }
     }
 
@@ -1248,7 +1167,7 @@ public sealed class AssistSessionMustCoverageTests
             await console.SendRawHandshakeAsync(strayClientInit);
 
             await env.WaitForEndedAsync();
-            Assert.Null(env.NativeApproval.LastPrompt);
+            Assert.Null(env.Approval.LastPrompt);
         }
 
         // 3. Section 3.8 E2E: RunOutboundRestWriterAsync approaching per-key cap automatically emits rekey_required and freezes rid_rest.
@@ -1262,9 +1181,8 @@ public sealed class AssistSessionMustCoverageTests
             env.Coordinator.SetRestSendCountersForTest(headroomBoundary, 0);
             console.RestAead!.SetRecvCountersForTest(headroomBoundary, 0);
 
-            // Trigger an outbound REST response through the coordinator's RunOutboundRestWriterAsync.
-            var reqBytes = TunnelTestWire.Req(new RelayHttpRequest { Id = 77, Method = "GET", Path = "/e2e/read" });
-            await console.SendSealedAsync(reqBytes);
+            // Trigger an outbound REST frame through the coordinator's RunOutboundRestWriterAsync.
+            _ = env.Coordinator.SendCobrowseToRepAsync(new byte[] { 1 }, CancellationToken.None);
 
             var rekeyDoc = await console.ReadNextSealedJsonAsync();
             Assert.Equal("rekey_required", rekeyDoc.RootElement.GetProperty("t").GetString());

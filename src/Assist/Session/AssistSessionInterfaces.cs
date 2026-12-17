@@ -50,10 +50,10 @@ public sealed class NullSupportHostUiSink : ISupportHostUiSink
 }
 
 /// <summary>
-/// Native identity approval prompt payload (Spec Section 7.4).
+/// Identity approval prompt payload (Spec Section 7.4).
 /// BrandName MUST be directory-owned (from K_dir), never taken from untrusted inputs.
 /// </summary>
-public sealed record NativeIdentityPromptRequest(
+public sealed record IdentityPromptRequest(
     string ApprovalId,
     string SessionId,
     string BrandName,
@@ -62,10 +62,10 @@ public sealed record NativeIdentityPromptRequest(
     int TimeoutSeconds);
 
 /// <summary>
-/// Native session extension approval prompt payload (Spec Sections 5.2, 7.3, 7.4).
+/// Session extension approval prompt payload (Spec Sections 5.2, 7.3, 7.4).
 /// BrandName MUST be directory-owned (from K_dir), never taken from untrusted inputs.
 /// </summary>
-public sealed record NativeExtensionPromptRequest(
+public sealed record ExtensionPromptRequest(
     string ApprovalId,
     string SessionId,
     string BrandName,
@@ -76,23 +76,14 @@ public sealed record NativeExtensionPromptRequest(
     int TimeoutSeconds);
 
 /// <summary>
-/// Interface to the native Windows helper/tray approval service (Spec Section 7.4).
-/// Real Windows named-pipe integration lands in a later track; this track defines the interface
-/// and tests against a fake.
+/// Shows the customer's Allow or Deny prompt (Spec Section 7.4). The in-app dashboard prompt is the only
+/// implementation; tests substitute a recording fake.
 /// </summary>
-public interface INativeApprovalService
+public interface IApprovalService
 {
-    void ShowIdentityPrompt(NativeIdentityPromptRequest request);
+    void ShowIdentityPrompt(IdentityPromptRequest request);
     void CancelPrompt(string approvalId, string reason);
-    bool ShowExtensionPrompt(NativeExtensionPromptRequest request) => false;
-}
-
-public sealed class FailClosedNativeApprovalService : INativeApprovalService
-{
-    public static readonly FailClosedNativeApprovalService Instance = new();
-    public void ShowIdentityPrompt(NativeIdentityPromptRequest request) { }
-    public void CancelPrompt(string approvalId, string reason) { }
-    public bool ShowExtensionPrompt(NativeExtensionPromptRequest request) => false;
+    bool ShowExtensionPrompt(ExtensionPromptRequest request) => false;
 }
 
 /// <summary>

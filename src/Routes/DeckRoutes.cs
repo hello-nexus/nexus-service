@@ -49,8 +49,17 @@ public static class DeckRoutes
                 return Results.Json(ApiResponse.Fail("specify at most one of deck, templateId, copyOfPresetId, fresh"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
             var isDesktopCreate = ServiceTokenRequests.HasServiceToken(ctx, tokens);
+            if (RemoteAssistRequest.IsRepMarked(ctx) && DeckActionPolicy.IntroducesOsTouching(body.Deck, stored: null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             if (body.TemplateId is not null)
             {
+                if (RemoteAssistRequest.IsRepMarked(ctx) && catalog.Open(body.TemplateId)?.Manifest is { } templateManifest
+                    && DeckActionPolicy.IntroducesOsTouching(templateManifest.Deck, stored: null))
+                {
+                    return RemoteAssistRequest.RefuseOsAction();
+                }
                 return CreateFromTemplate(body.TemplateId, isDesktopCreate, store, hub, catalog, shortcuts, listed.Snapshot());
             }
             if (body.Deck is not null && !isDesktopCreate
@@ -156,6 +165,10 @@ public static class DeckRoutes
                 && DeckLayoutPolicy.IntroducesPrivilegedActions(body.Deck, existing.Deck, listed.Snapshot()))
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
+            }
+            if (body.Deck is not null && RemoteAssistRequest.IsRepMarked(ctx) && DeckActionPolicy.IntroducesOsTouching(body.Deck, existing.Deck))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
             }
 
             var nameTaken = false;
@@ -397,6 +410,11 @@ public static class DeckRoutes
                 return Results.Json(ApiResponse.Fail(read.Error!), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
             var manifest = read.Manifest!;
+
+            if (RemoteAssistRequest.IsRepMarked(ctx) && DeckActionPolicy.IntroducesOsTouching(manifest.Deck, stored: null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
 
             var allowPrivileged = ctx.Request.Query["allowPrivileged"] == "1";
             if (!allowPrivileged && DeckLayoutPolicy.PrivilegedActions(manifest.Deck, listed.Snapshot()).Any())

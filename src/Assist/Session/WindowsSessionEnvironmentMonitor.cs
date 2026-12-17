@@ -74,6 +74,11 @@ public sealed class SessionEnvironmentMonitorCore : ISessionEnvironmentMonitor
         EnvironmentTriggered?.Invoke(SessionEnvironmentEvent.Sleep, "power_suspend");
     }
 
+    public void OnScreenLocked()
+    {
+        EnvironmentTriggered?.Invoke(SessionEnvironmentEvent.Lock, "screen_locked");
+    }
+
     public void OnServiceStopping()
     {
         EnvironmentTriggered?.Invoke(SessionEnvironmentEvent.ServiceStopping, "service_stop");

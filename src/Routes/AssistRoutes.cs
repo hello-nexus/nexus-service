@@ -75,26 +75,7 @@ public sealed record AssistStatusResponse(
     [property: JsonPropertyName("canExtend")] bool CanExtend,
     [property: JsonPropertyName("extended")] bool Extended,
     [property: JsonPropertyName("extensionPending")] bool ExtensionPending = false,
-    [property: JsonPropertyName("pendingApproval")] AssistPendingApprovalDto? PendingApproval = null,
-    [property: JsonPropertyName("viewingPath")] string? ViewingPath = null,
-    [property: JsonPropertyName("ping")] AssistPingDto? Ping = null,
-    [property: JsonPropertyName("viewingSeq")] long ViewingSeq = 0,
-    [property: JsonPropertyName("viewingOrigin")] string? ViewingOrigin = null,
-    [property: JsonPropertyName("uiSeq")] long UiSeq = 0,
-    [property: JsonPropertyName("ui")] Dictionary<string, string?>? Ui = null);
-
-public sealed record AssistCustomerViewingRequest(
-    [property: JsonPropertyName("path")] string? Path);
-
-public sealed record AssistUiStateRequest(
-    [property: JsonPropertyName("snapshot")] Dictionary<string, string>? Snapshot,
-    [property: JsonPropertyName("changes")] Dictionary<string, string?>? Changes);
-
-public sealed record AssistPingDto(
-    [property: JsonPropertyName("seq")] long Seq,
-    [property: JsonPropertyName("target")] string Target,
-    [property: JsonPropertyName("x")] double X,
-    [property: JsonPropertyName("y")] double Y);
+    [property: JsonPropertyName("pendingApproval")] AssistPendingApprovalDto? PendingApproval = null);
 
 public sealed record AssistReceiptSummaryDto(
     [property: JsonPropertyName("localSessionId")] string LocalSessionId,
@@ -135,11 +116,6 @@ public sealed record AssistPendingApprovalDto(
 [JsonSerializable(typeof(AssistReceiptListResponse))]
 [JsonSerializable(typeof(AssistApprovalDecisionRequest))]
 [JsonSerializable(typeof(AssistPendingApprovalDto))]
-[JsonSerializable(typeof(AssistPingDto))]
-[JsonSerializable(typeof(Dictionary<string, string?>))]
-[JsonSerializable(typeof(Dictionary<string, string>))]
-[JsonSerializable(typeof(AssistCustomerViewingRequest))]
-[JsonSerializable(typeof(AssistUiStateRequest))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 {
@@ -149,7 +125,7 @@ internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 /// Customer-facing Nexus Assist routes for the host-owned ui-support-assist element.
 ///
 /// Security invariants:
-/// - Every route is LocalhostOnly (refused on LAN, phone, panel and relay) and under the denylisted /assist prefix, except /assist/support/*.
+/// - Every route is LocalhostOnly (refused on LAN, phone, panel and relay) and under the denylisted /assist prefix.
 /// - Every route requires an OS-verified interactive desktop caller (DesktopCallerAuthority) and rejects opaque origins.
 /// - Every route returns 404 when the service is unprovisioned (empty pinned K_dir keyset).
 /// </summary>
@@ -279,8 +255,7 @@ public static class AssistRoutes
             HttpContext ctx,
             IBrandDirectoryService directory,
             AssistSessionCoordinator coordinator,
-            InAppApprovalService approvals,
-            AssistViewingState viewing) =>
+            InAppApprovalService approvals) =>
         {
             if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
                 return denied;
@@ -288,7 +263,6 @@ public static class AssistRoutes
                 return wrongOwner;
 
             var snap = coordinator.GetHostStatusSnapshot();
-            (Dictionary<string, string?>? Ui, long Seq) repUi = snap.State == AssistProtocolState.ActiveConnected ? viewing.RepUi : (null, 0L);
             var dto = new AssistStatusResponse(
                 State: FormatState(snap.State),
                 LocalSessionId: snap.LocalSessionId,
@@ -310,15 +284,7 @@ public static class AssistRoutes
                         ? snap.State == AssistProtocolState.ActiveConnected
                         : snap.State == AssistProtocolState.AwaitingIdentityApproval)
                     ? new AssistPendingApprovalDto(p.Kind, p.ApprovalId, p.BrandName, p.RepDisplayName, p.RepId, p.ExtensionMinutes)
-                    : null,
-                ViewingPath: snap.State == AssistProtocolState.ActiveConnected ? viewing.Path : null,
-                ViewingSeq: viewing.Current.Seq,
-                ViewingOrigin: viewing.Current.Origin,
-                Ping: snap.State == AssistProtocolState.ActiveConnected && viewing.RecentPing(TimeSpan.FromSeconds(4)) is { } ping
-                    ? new AssistPingDto(ping.Seq, ping.Target, ping.X, ping.Y)
-                    : null,
-                UiSeq: repUi.Seq,
-                Ui: repUi.Ui);
+                    : null);
             return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
         }).LocalhostOnly();
 
@@ -346,7 +312,7 @@ public static class AssistRoutes
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
 
-            // Spec Sections 5.2, 7.3, 7.4: session extension MUST go through INativeApprovalService
+            // Spec Sections 5.2, 7.3, 7.4: session extension MUST go through IApprovalService
             // with a single-use approval_id; the HTTP route only triggers the native prompt and returns pending.
             var result = coordinator.RequestSessionExtensionApproval();
             if (!result.Succeeded)
@@ -616,78 +582,26 @@ public static class AssistRoutes
                 statusCode: ok ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
         }).LocalhostOnly();
 
-        // The customer's Nexus reports the page it has open; the rep's dashboard follows it.
-        app.MapPost("/assist/viewing", async (
+        // Co-browse: one binary WebSocket message per cb frame in both directions; the service forwards the bytes unchanged.
+        app.MapGet("/assist/cobrowse", async (
             HttpContext ctx,
             IBrandDirectoryService directory,
-            AssistSessionCoordinator coordinator,
-            AssistViewingState viewing,
-            CancellationToken ct) =>
+            AssistSessionCoordinator coordinator) =>
         {
             if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
                 return denied;
-            AssistCustomerViewingRequest? body;
-            try { body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistCustomerViewingRequest, ct).ConfigureAwait(false); }
-            catch { body = null; }
-            var path = body?.Path ?? "";
-            if (!AssistViewingState.IsSafePath(path))
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+            if (!ctx.WebSockets.IsWebSocketRequest)
                 return Results.BadRequest();
-            viewing.SetFromCustomer(path);
-            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly();
 
-        // The customer's Nexus publishes its browser-local UI state so the rep's dashboard matches it.
-        app.MapPost("/assist/ui-state", async (
-            HttpContext ctx,
-            IBrandDirectoryService directory,
-            AssistViewingState viewing,
-            CancellationToken ct) =>
-        {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
-                return denied;
-            AssistUiStateRequest? body;
-            try { body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistUiStateRequest, ct).ConfigureAwait(false); }
-            catch { body = null; }
-            if (body is null || (body.Snapshot is null) == (body.Changes is null))
-                return Results.BadRequest();
-            if (body.Snapshot is { } snapshot)
-            {
-                if (snapshot.Count > AssistViewingState.MaxKeys
-                    || snapshot.Any(kv => !AssistViewingState.IsValidKey(kv.Key) || kv.Value.Length > AssistViewingState.MaxValueChars))
-                    return Results.BadRequest();
-                viewing.ApplyCustomerSnapshot(snapshot);
-            }
-            else if (body.Changes is { } changes)
-            {
-                if (changes.Count > AssistViewingState.MaxKeys
-                    || changes.Any(kv => !AssistViewingState.IsValidKey(kv.Key) || kv.Value?.Length > AssistViewingState.MaxValueChars))
-                    return Results.BadRequest();
-                viewing.ApplyCustomerChanges(changes);
-            }
-            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
-        }).LocalhostOnly();
-
-        // Co-browse: the customer's page posts opaque recorder chunks, forwarded to the rep as cb frames.
-        app.MapPost("/assist/cobrowse", async (
-            HttpContext ctx,
-            IBrandDirectoryService directory,
-            AssistViewingState viewing,
-            CancellationToken ct) =>
-        {
-            if (RejectIfUnprovisionedOrUnauthorized(ctx, directory) is { } denied)
-                return denied;
-            if (ctx.Request.ContentLength is > MaxCobrowseChunkBytes)
-                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-            using var reader = new System.IO.StreamReader(ctx.Request.Body, System.Text.Encoding.UTF8);
-            var chunk = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
-            if (chunk.Length == 0 || chunk.Length > MaxCobrowseChunkBytes)
-                return Results.BadRequest();
-            viewing.SendCobrowse(chunk);
-            return Results.NoContent();
-        }).LocalhostOnly();
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            var stopping = ctx.RequestServices.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>().ApplicationStopping;
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, stopping);
+            await coordinator.RunCobrowseHostAsync(socket, cts.Token);
+            return Results.Empty;
+        }).LocalhostOnly().AllowQueryToken();
     }
-
-    private const int MaxCobrowseChunkBytes = 120_000;
 
     /// <summary>
     /// Enforces both provisioning (non-empty pinned K_dir) and OS-verified interactive desktop caller
@@ -698,8 +612,7 @@ public static class AssistRoutes
         if (!directory.HasPinnedRootKeys)
             return Results.NotFound();
 
-        if (SupportSessionContext.IsSupportDispatch(ctx)
-            || PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _))
+        if (PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _))
         {
             return Results.Json(
                 new AssistActionResponse(Ok: false, Error: "Remote Assist customer controls require the local interactive desktop caller."),

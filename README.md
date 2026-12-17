@@ -210,9 +210,9 @@ The host-owned `ui-support-assist` element in `nexus-web` drives Remote Assist
 through the local service's desktop REST API (`fetchService` / `postService`
 with the OS-bound desktop bearer token from `GET /pair`). These routes are
 compiled only into `OFFICIAL_BUILD` or `DEV_TOOLS` builds, are marked
-`LocalhostOnly` and `SupportNever`, require an OS-verified interactive desktop
-caller (`DesktopCallerAuthority`, refusing phone, panel, relay, MCP, opaque-origin
-SDK workers and the support lane), and return `404` when unprovisioned (empty
+`LocalhostOnly`, require an OS-verified interactive desktop
+caller (`DesktopCallerAuthority`, refusing phone, panel, relay, MCP and opaque-origin
+SDK workers), and return `404` when unprovisioned (empty
 pinned `K_dir` root keyset).
 
 | Method & path | Request | Response |
@@ -222,11 +222,19 @@ pinned `K_dir` root keyset).
 | `POST /assist/offers/cancel` | none | `{ "ok": true }` |
 | `GET /assist/status` | none | `{ "state", "localSessionId", "sessionId", "brandId", "brandName", "displayCode", "offerRemainingSeconds", "repDisplayName", "repId", "elapsedSeconds", "remainingSessionSeconds", "mode", "canExtend", "extended", "extensionPending", "activeExport"?, "completedExports"? }` (`displayCode` only while `offer_open`; `repDisplayName`/`repId` only after identity approval) |
 | `POST /assist/session/end` | none | `{ "ok": true }` |
-| `POST /assist/session/extend` | none | `202` `{ "ok": true, "pending": true }` (triggers single-use native approval prompt for a 30-minute extension, or `403`/`409` with `{ "ok": false, "error" }`) |
+| `POST /assist/session/extend` | none | `202` `{ "ok": true, "pending": true }` (triggers a single-use in-app approval prompt for a 30-minute extension, or `403`/`409` with `{ "ok": false, "error" }`) |
+| `GET /assist/cobrowse` (WebSocket) | one binary message per co-browse `cb` frame, at most 190000 bytes | the rep's frames as binary messages, forwarded unchanged; the socket closes with `4001` (replaced by a newer dashboard document), `4002` (session ended), `4003` (no active session) or `4004` (message over the cap) |
 | `GET /assist/receipts` | none | `{ "receipts": [{ "localSessionId", "sessionId", "isClosed", "startedAtUtcMs", "endedAtUtcMs", "entryCount", "checkpointCount", "endReason", "repDisplayName"?, "brandName"?, "consentVersion"?, "exports"? }], "integrityCompromised" }` |
 | `GET /assist/receipts/{localSessionId}/export` | none | Signed local audit receipt JSON (`application/json`, `Content-Disposition: attachment`), or `404`/`409` |
 | `POST /assist/apps/{appId}/approve` | none | `{ "ok": true }` (records explicit user approval for a Marketplace app's `support.assist` capability) |
 | `DELETE /assist/apps/{appId}/approve` | none | `{ "ok": true }` (withdraws `support.assist` approval and terminates any active session for that app) |
+
+Co-browse: the service forwards `cb` frames between the customer's dashboard and the rep without
+reading them. Only the local dashboard (a full-scope desktop token on loopback) may open the co-browse socket. While a session is active, a
+non-GET request carrying `X-Nexus-Assist-Actor: rep` (added by the page while it replays rep input) gets
+`403` on a route in `RemoteAssistDenylist` or when a save would add or change a deck action that touches
+the OS (`DeckActionPolicy`, and `OsTouching` actions on `/apps-api/dispatch`); each is audited by method,
+route template and status. Without an active session the header is ignored.
 
 In `DEV_TOOLS` builds only (`-p:DevTools=true`), `GET /assist/dev/pending-approval`
 and `POST /assist/dev/identity-decision` (`{ "approvalId"?, "allowed": true|false }`)
