@@ -166,6 +166,46 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ResolveConflict_choice_cloud_changes_nothing_while_a_local_save_cannot_be_read()
+    {
+        SeedAccount("acct-1", "refresh-1");
+        var profileId = _profiles.GetActiveEntry()!.Id;
+        _appData.Put(profileId, "com.test.app", "save", 0, J("1"));
+        var baseHash = CloudProfileSyncService.HashPayload(_profiles.ExportProfileForSync(profileId)!, _appData.ReadProfile(profileId));
+        _store.Update(s => s.Auth!.CloudAccounts[0].ProfileSync[profileId] = new CloudProfileSyncRecord { Revision = 1, LastSyncedHash = baseHash });
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.3f);
+        _store.FlushNow();
+        _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>
+        {
+            new() { InstallId = OwnId, ProfileId = profileId, Name = "Default", Revision = 2, UpdatedAt = "t", UpdatedByInstallId = "other" },
+        });
+        await _sync.RunSyncPassAsync("acct-1", CancellationToken.None);
+        Assert.Single(_sync.GetStatus().Conflicts);
+        var cloudSettings = new NexusSettings();
+        cloudSettings.Lighting.GlobalBrightness = 0.9f;
+        _api.OnGetProfile = (_, _, _) => CloudApiResult<CloudProfileDto>.Ok(new CloudProfileDto
+        {
+            ProfileId = profileId,
+            Name = "Default",
+            Revision = 2,
+            Payload = new ProfileExport { Name = "Default", Settings = cloudSettings },
+        });
+        var save = Directory.GetFiles(Path.Combine(_tempDir, "app-data"), "save.json", SearchOption.AllDirectories).Single();
+
+        CloudActionResult result;
+        using (new FileStream(save, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            result = await _sync.ResolveConflictAsync(profileId, "cloud", CancellationToken.None);
+        }
+
+        Assert.Equal("app_data_unreadable", result.ErrorCode);
+        Assert.Single(_sync.GetStatus().Conflicts);
+        Assert.Equal(0.3f, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal(1, _appData.Get(profileId, "com.test.app", "save").Revision);
+        Assert.Equal(1, _store.Load().Auth!.CloudAccounts[0].ProfileSync[profileId].Revision);
+    }
+
+    [Fact]
     public async Task ResolveConflict_invalid_choice_is_rejected()
     {
         SeedAccount("acct-1", "refresh-1");

@@ -187,7 +187,10 @@ public sealed class CloudProfileSyncService : BackgroundService
             }
             if (string.Equals(choice, "cloud", StringComparison.OrdinalIgnoreCase))
             {
-                await PullAsync(accountId, profileId, ct).ConfigureAwait(false);
+                if (!await PullAsync(accountId, profileId, ct).ConfigureAwait(false))
+                {
+                    return CloudActionResult.Fail("app_data_unreadable", "Some app data could not be read. Try again.", 503);
+                }
                 _conflicts.TryRemove(profileId, out _);
                 _dirtySince.TryRemove(profileId, out _);
                 return CloudActionResult.Ok();
@@ -805,7 +808,12 @@ public sealed class CloudProfileSyncService : BackgroundService
                     break;
 
                 case CloudSyncAction.Pull:
-                    await PullAsync(accountId, id, ct).ConfigureAwait(false);
+                    if (!await PullAsync(accountId, id, ct).ConfigureAwait(false))
+                    {
+                        _pushFailure = new PushFailure("app_data_unreadable", 503, "Some app data could not be read. Try again.");
+                        anyPending = true;
+                        break;
+                    }
                     _conflicts.TryRemove(id, out _);
                     _dirtySince.TryRemove(id, out _);
                     break;
@@ -940,12 +948,13 @@ public sealed class CloudProfileSyncService : BackgroundService
         return true;
     }
 
-    private async Task PullAsync(string accountId, string profileId, CancellationToken ct)
+    /// <summary>False when a local save could not be read; the pull then changed nothing, unless a save became unreadable while it ran.</summary>
+    private async Task<bool> PullAsync(string accountId, string profileId, CancellationToken ct)
     {
         var result = await _accounts.WithAuthAsync(accountId, token => _api.GetProfileAsync(token, OwnInstallId(), profileId, ct), ct).ConfigureAwait(false);
         if (!result.Success || result.Value?.Payload?.Settings is null)
         {
-            return;
+            return true;
         }
 
         var dto = result.Value;
@@ -955,21 +964,29 @@ public sealed class CloudProfileSyncService : BackgroundService
         var name = string.IsNullOrEmpty(dto.Name) ? (dto.Payload!.Name ?? "Imported") : dto.Name;
         try
         {
+            // Checked before the settings are written, so a save the replace below could not read leaves the profile as it was.
+            _appData.ThrowIfUnreadable(profileId);
             _profiles.ImportProfileWithId(profileId, name, dto.Payload!.Settings!);
             // The pull awaited the network: if another account became active meanwhile, this app data must not reach its session.
             if (_accounts.ActiveAccountId != accountId || CloudLibraryOwnership.IsForeign(_store, accountId))
             {
-                return;
+                return true;
             }
             _appData.ReplaceProfile(profileId, cloudAppData);
+        }
+        catch (AppDataUnreadableException ex)
+        {
+            Console.Error.WriteLine($"[cloud-sync] pull {profileId} not applied: {ex.Message}");
+            return false;
         }
         catch (InvalidOperationException ex)
         {
             Console.Error.WriteLine($"[cloud-sync] pull {profileId} skipped: {ex.Message}");
-            return;
+            return true;
         }
 
         SetSyncRecord(accountId, profileId, dto.Revision, hash);
+        return true;
     }
 
     /// <summary>The profile was deleted locally after having synced - tell the cloud. Leaves the sync record in place on failure so the next tick retries the delete instead of forgetting it.</summary>

@@ -339,6 +339,25 @@ public sealed class AppDataStore
         return result;
     }
 
+    /// <summary>Throws <see cref="AppDataUnreadableException"/> when a save of the profile cannot be opened, so a caller can refuse a replace before it writes anything.</summary>
+    public void ThrowIfUnreadable(string profileId)
+    {
+        foreach (var appId in AppIdsFor(profileId))
+        {
+            lock (AppLock(profileId, appId))
+            {
+                foreach (var file in Directory.EnumerateFiles(AppDir(profileId, appId), "*.json"))
+                {
+                    var key = Path.GetFileNameWithoutExtension(file);
+                    if (AppDataKeys.IsValid(key))
+                    {
+                        TryReadUnlocked(profileId, appId, key);
+                    }
+                }
+            }
+        }
+    }
+
     /// <summary>JSON null and absent values never reach disk or the cloud; the api rejects them.</summary>
     public static bool IsStorable(JsonElement data) => data.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
 
