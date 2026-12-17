@@ -108,22 +108,8 @@ public sealed partial class ProfileManager : IDisposable
                     ServiceLog.Error($"[profiles] could not finish the pending library swap at boot, will retry: {ex.GetType().Name}: {ex.Message}");
                 }
             }
-            var manifestPath = ManifestPath();
-            var manifestDamaged = false;
-            var bootNotes = string.Empty;
-            if (File.Exists(manifestPath))
-            {
-                _manifest = LoadManifest(manifestPath, out manifestDamaged);
-            }
-
-            if (_manifestUnreadable)
-            {
-                bootNotes += " note=manifest unreadable, list rebuilt";
-            }
-            else if (manifestDamaged)
-            {
-                bootNotes += " note=manifest damaged, list rebuilt";
-            }
+            _manifest = LoadManifest(ManifestPath(), out var manifestProblem);
+            var bootNotes = manifestProblem is null ? string.Empty : $" note=manifest {manifestProblem}, list rebuilt";
 
             if (_manifest.Profiles.Count == 0)
             {
@@ -141,7 +127,7 @@ public sealed partial class ProfileManager : IDisposable
                 _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
                 SaveManifest();
             }
-            else if (manifestDamaged)
+            else if (manifestProblem is not null)
             {
                 SaveManifest();
                 if (!File.Exists(ProfileFilePath(_manifest.ActiveProfileId)))
@@ -225,32 +211,46 @@ public sealed partial class ProfileManager : IDisposable
 
     /// <summary>
     /// Reads profiles.json. A file that does not read in full keeps its original aside, and the manifest is rebuilt from
-    /// the entries that did read plus every profile file found on disk, so a bad manifest never orphans a profile.
+    /// the entries that did read plus every profile file found on disk, so a bad or missing manifest never orphans a
+    /// profile. <paramref name="problem"/> is null for a clean read and for a list that is absent on purpose.
     /// </summary>
-    private ProfileManifest LoadManifest(string manifestPath, out bool damaged)
+    private ProfileManifest LoadManifest(string manifestPath, out string? problem)
     {
         string? json = null;
         TolerantParse<ProfileManifest>? parsed = null;
-        var unreadable = false;
+        problem = "damaged";
         try
         {
+            if (!File.Exists(manifestPath))
+            {
+                // Every boot stores a primary id, so settings without one are a first run or a factory reset. A pending swap brings its own list.
+                if (string.IsNullOrEmpty(_store.Load().PrimaryProfileId) || SwapMarkerSet)
+                {
+                    problem = null;
+                    return new ProfileManifest();
+                }
+                FinishInterruptedManifestWrite(manifestPath);
+            }
             json = File.ReadAllText(manifestPath);
             parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.ProfileManifest);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            problem = "missing";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A file that cannot be opened is not shown to be bad: the rebuilt list serves this run and the file is left as it is.
-            unreadable = true;
+            problem = "unreadable";
             _manifestUnreadable = true;
         }
 
         if (parsed is { Failures.Count: 0 })
         {
-            damaged = false;
+            problem = null;
             return parsed.Value;
         }
 
-        damaged = !unreadable;
         if (json is not null)
         {
             LoadProblems.Report(manifestPath, json, parsed?.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList() ?? []);
@@ -263,9 +263,15 @@ public sealed partial class ProfileManager : IDisposable
         AddProfilesFoundOnDisk(manifest);
         if (manifest.Profiles.Count > 0 && manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
         {
-            // Which profile was active is not recorded anywhere else, and guessing would flush the live state into
+            // The primary is always a listed profile and the active one always has a file, so a primary that owns the only file was active.
+            if (manifest.Profiles.Count == 1 && manifest.Profiles[0].Id == _store.Load().PrimaryProfileId
+                && File.Exists(ProfileFilePath(manifest.Profiles[0].Id)))
+            {
+                manifest.ActiveProfileId = manifest.Profiles[0].Id;
+            }
+            // Otherwise which profile was active is not recorded anywhere else, and guessing would flush the live state into
             // another profile's file. The live state gets a profile of its own and every file found stays as it is.
-            if (manifest.Profiles.Count >= MaxProfiles)
+            else if (manifest.Profiles.Count >= MaxProfiles)
             {
                 // No room for another entry: the profile whose file was written last carries the live state.
                 manifest.ActiveProfileId = manifest.Profiles
@@ -280,6 +286,19 @@ public sealed partial class ProfileManager : IDisposable
             }
         }
         return manifest;
+    }
+
+    /// <summary>Earlier builds wrote the list with File.Replace, where a stop can leave no list and its complete next version in the temp file. Renames that file into place; a temp file that does not read in full is ignored. Throws when it cannot be opened or renamed.</summary>
+    private static void FinishInterruptedManifestWrite(string manifestPath)
+    {
+        var tmp = AtomicJsonFile.TempPathFor(manifestPath);
+        if (File.Exists(tmp)
+            && TolerantJson.Parse(File.ReadAllText(tmp), PersistenceJsonContext.Default.ProfileManifest) is { Failures.Count: 0, Value: var next }
+            && next.Profiles.Any(p => p.Id == next.ActiveProfileId))
+        {
+            File.Move(tmp, manifestPath);
+            ServiceLog.Warn("[profiles] profiles.json was missing; finished its interrupted write from the temp file");
+        }
     }
 
     /// <summary>Adds the entries of a profile list that did not deserialize as a whole, each read on its own.</summary>
@@ -1469,7 +1488,7 @@ public sealed partial class ProfileManager : IDisposable
         {
             WriteStagedText(Path.Combine(_dataDir, Path.GetFileName(staged)), File.ReadAllText(staged));
         }
-        WriteStagedText(ManifestPath(), File.ReadAllText(stagedManifest));
+        WriteManifest(File.ReadAllText(stagedManifest));
         // The manifest on disk is the staged one now, so it is known and safe to write again.
         _manifestUnreadable = false;
         return manifest;
@@ -2314,9 +2333,18 @@ public sealed partial class ProfileManager : IDisposable
         {
             return;
         }
-        var json = JsonSerializer.Serialize(_manifest, PersistenceJsonContext.Default.ProfileManifest);
-        WriteAtomic(ManifestPath(), json);
-        LoadProblems.NoteWritten(ManifestPath(), json);
+        WriteManifest(JsonSerializer.Serialize(_manifest, PersistenceJsonContext.Default.ProfileManifest));
+    }
+
+    /// <summary>The one writer of the live profiles.json: a single rename, so a stop leaves the old list or the new one, never none.</summary>
+    private void WriteManifest(string json)
+    {
+        var path = ManifestPath();
+        Directory.CreateDirectory(_dataDir);
+        // The rename carries the temp file's ACL, so it gets the private one boot repair gives the list.
+        NexusDataPaths.CreateRestricted(AtomicJsonFile.TempPathFor(path));
+        AtomicJsonFile.Write(path, json, renameOver: true);
+        LoadProblems.NoteWritten(path, json);
     }
 
     private static void WriteAtomic(string path, string content)

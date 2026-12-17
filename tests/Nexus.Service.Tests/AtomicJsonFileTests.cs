@@ -1,4 +1,5 @@
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Persistence;
 using Xunit;
@@ -136,5 +137,41 @@ public class AtomicJsonFileTests : IDisposable
         File.WriteAllText(AtomicJsonFile.TempPathFor(path), new string('x', 500));
         AtomicJsonFile.Write(path, "short");
         Assert.Equal("short", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Write_by_rename_replaces_the_target_and_consumes_the_tmp()
+    {
+        var path = Path.Combine(_tempDir, "k.json");
+        AtomicJsonFile.Write(path, "v1", renameOver: true);
+        AtomicJsonFile.Write(path, "v2", renameOver: true);
+        Assert.Equal("v2", File.ReadAllText(path));
+        Assert.False(File.Exists(AtomicJsonFile.TempPathFor(path)));
+    }
+
+    // Only Windows can fail this: File.Replace is a plain rename elsewhere.
+    [Fact]
+    public async Task Write_by_rename_never_leaves_the_target_missing()
+    {
+        var path = Path.Combine(_tempDir, "l.json");
+        File.WriteAllText(path, "v0");
+        var done = false;
+        var missing = 0;
+        var watcher = Task.Run(() =>
+        {
+            while (!Volatile.Read(ref done))
+            {
+                if (!File.Exists(path)) missing++;
+            }
+        });
+
+        for (var i = 0; i < 300; i++)
+        {
+            AtomicJsonFile.Write(path, "v" + i, flushToDisk: false, renameOver: true);
+        }
+        Volatile.Write(ref done, true);
+        await watcher;
+
+        Assert.Equal(0, missing);
     }
 }

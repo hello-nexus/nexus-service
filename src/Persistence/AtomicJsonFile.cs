@@ -12,6 +12,10 @@ namespace Nexus.Service.Persistence;
 /// exists, uses File.Replace (preserves ACLs on Windows), optionally keeping the
 /// previous version at "&lt;path&gt;.bak". If not, falls back to File.Move.
 ///
+/// On Windows File.Replace is several steps, and a stop between them can leave the target
+/// missing with the complete new version still at "&lt;path&gt;.tmp". A caller that must never see
+/// that passes <c>renameOver</c>.
+///
 /// On Unix, when <c>flushToDisk</c> is true, also <c>fsync</c>s the parent directory
 /// after the rename so the directory entry itself survives power loss.
 /// </summary>
@@ -26,20 +30,23 @@ public static partial class AtomicJsonFile
 
     /// <param name="keepBackup">Keeps the replaced version at <see cref="BackupPathFor"/>.</param>
     /// <param name="flushToDisk">False only for rebuildable caches.</param>
+    /// <param name="renameOver">Replaces an existing target with one rename instead of File.Replace. The result carries the temp file's ACL, not the target's, and no backup is kept.</param>
     /// <param name="restrictToOwner">On Unix, creates the temp file with 0600 mode (no TOCTOU window) and fails closed if mode cannot be applied.</param>
     public static void Write(
         string path,
         string contents,
         bool keepBackup = false,
         bool flushToDisk = true,
-        bool restrictToOwner = false)
+        bool restrictToOwner = false,
+        bool renameOver = false)
     {
         Write(
             path,
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(contents),
             keepBackup,
             flushToDisk,
-            restrictToOwner);
+            restrictToOwner,
+            renameOver);
     }
 
     public static void Write(
@@ -47,7 +54,8 @@ public static partial class AtomicJsonFile
         byte[] contents,
         bool keepBackup = false,
         bool flushToDisk = true,
-        bool restrictToOwner = false)
+        bool restrictToOwner = false,
+        bool renameOver = false)
     {
         var tmp = TempPathFor(path);
         // FileMode.Create truncates an existing tmp in place, keeping any ACL set on it beforehand.
@@ -84,11 +92,13 @@ public static partial class AtomicJsonFile
         });
         Retry(() =>
         {
-            if (File.Exists(path))
+            if (renameOver)
+                File.Move(tmp, path, overwrite: true);
+            else if (File.Exists(path))
                 File.Replace(tmp, path, keepBackup ? BackupPathFor(path) : null);
             else
                 File.Move(tmp, path);
-        });
+        }, retryAccessDenied: renameOver);
 
         if (flushToDisk && !OperatingSystem.IsWindows())
         {
@@ -134,8 +144,9 @@ public static partial class AtomicJsonFile
     private static partial int UnixClose(int fd);
 
     // A virus scanner or indexer can hold a just-written file for a moment on Windows; that is a
-    // sharing violation, not a failed write, so it gets a short bounded retry.
-    private static void Retry(Action step)
+    // sharing violation, not a failed write, so it gets a short bounded retry. A rename over a file
+    // someone has open reports access denied instead.
+    private static void Retry(Action step, bool retryAccessDenied = false)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -144,7 +155,9 @@ public static partial class AtomicJsonFile
                 step();
                 return;
             }
-            catch (IOException ex) when (attempt < 6 && ex is not (DirectoryNotFoundException or FileNotFoundException))
+            catch (Exception ex) when (attempt < 6
+                && (ex is IOException and not (DirectoryNotFoundException or FileNotFoundException)
+                    || (retryAccessDenied && ex is UnauthorizedAccessException)))
             {
                 Thread.Sleep(25 * (attempt + 1));
             }
