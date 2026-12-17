@@ -753,4 +753,24 @@ public sealed class AppDataStoreTests : IDisposable
         Assert.False(File.Exists(SavePath()));
         Assert.Equal(original, File.ReadAllBytes(Assert.Single(KeptCopies())));
     }
+
+    [Fact]
+    public void The_notice_names_the_copy_once_a_later_read_could_make_it()
+    {
+        WriteRaw("{ broken");
+        // A directory under every name the copy could take in the next few seconds: the first copy fails.
+        var now = DateTime.UtcNow;
+        var blockers = Enumerable.Range(-2, 33)
+            .Select(s => Path.Combine(KeptDir, "save.json.corrupt-" + now.AddSeconds(s).ToString("yyyyMMdd-HHmmss")))
+            .ToList();
+        blockers.ForEach(b => Directory.CreateDirectory(b));
+        Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+        Assert.Null(Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+
+        blockers.ForEach(b => Directory.Delete(b));
+        _store.Get(P, "com.test.app", "save");
+
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(Assert.Single(KeptCopies()), Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+    }
 }

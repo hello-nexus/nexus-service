@@ -565,9 +565,10 @@ public sealed class AppDataStore
         {
             return doc;
         }
-        // Report lists it once per content; a repeat read only needs the copy, which KeepCopy finds again.
-        var keepAs = KeptPath(profileId, appId, key);
-        if ((LoadProblems.Report(path, json, [], keepAs, raw) ?? LoadProblems.KeepCopy(keepAs, raw)) is null)
+        // A repeat read finds the copy it made before; the notice always names the copy that exists.
+        var kept = LoadProblems.KeepCopy(KeptPath(profileId, appId, key), raw);
+        LoadProblems.ReportKept(path, json, [], kept);
+        if (kept is null)
         {
             throw Unreadable(path, "is not a document and could not be kept aside");
         }

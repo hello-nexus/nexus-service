@@ -108,6 +108,27 @@ public static class LoadProblems
         }
 
         var kept = raw is null ? KeepCopy(keepAs ?? path, content) : KeepCopy(keepAs ?? path, raw);
+        List(path, sections, kept);
+        return kept;
+    }
+
+    /// <summary>For a caller that keeps its own copy: lists the problem once per content, naming <paramref name="kept"/>, and lists it again when the copy it names changed.</summary>
+    internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept)
+    {
+        var seen = (Hash(content), string.Join(",", sections));
+        lock (Gate)
+        {
+            if (Seen.TryGetValue(path, out var known) && known == seen && !Current.Any(p => p.Path == path && p.KeptPath != kept))
+            {
+                return;
+            }
+            Seen[path] = seen;
+        }
+        List(path, sections, kept);
+    }
+
+    private static void List(string path, IReadOnlyList<string> sections, string? kept)
+    {
         var file = Path.GetFileName(path);
         var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
         ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}); the original is kept at {kept ?? "(no copy could be made)"}");
@@ -126,7 +147,6 @@ public static class LoadProblems
             });
         }
         Changed?.Invoke();
-        return kept;
     }
 
     internal static string? KeepCopy(string path, string content, DateTime? utcNow = null) =>
