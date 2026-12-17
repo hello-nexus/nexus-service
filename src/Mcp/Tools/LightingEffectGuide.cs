@@ -56,7 +56,9 @@ internal static class LightingEffectGuide
         "and use hsv2rgb(vec3(u_aHue, 1.0, 1.0)). Hue runs 0..1 around the wheel: red 0, yellow 0.17, green 0.33, cyan 0.5, blue 0.62, magenta 0.83. " +
         "Set each slider's default to the color the user asked for. No hard-coded color constants (white highlights and black backdrop are fine).\n" +
         "SLIDERS: any other control is a float uniform on its own line with a range comment: uniform float u_width; // hint_range(0.05, 1.0, 0.01) = 0.3 (min, max, step, default; name starts with u_). " +
-        $"Every uniform with a hint_range becomes a slider on the effect; keep them to at most {CodeEffectRecipe.MaxParams} in all (hue sliders count), names u_ then a letter then letters, digits or underscores, min below max.\n" +
+        $"Every uniform with a hint_range becomes a slider on the effect; keep them to at most {CodeEffectRecipe.MaxParams} in all (hue sliders count), names u_ then a letter then letters, digits or underscores, min below max. Only float uniforms can have a hint_range, each declared alone on its line.\n" +
+        "Make every rate and strength a slider the user can tune, such as spin speed, strobe rate, intensity and width, instead of a fixed number in the code.\n" +
+        "SAFETY: no full-field flashing faster than 3 times a second; prefer flashing a part of the picture, and put any strobe rate behind a slider whose default is slow and safe.\n" +
         "EDITING: call create_lighting_effect with only the name of an effect you made to get its current source and sliders back, then send the full changed source with that same name.\n\n" +
         "LIMITS (the same checks the Lighting Studio save runs; a violation is refused with its message):\n" +
         $"- ASCII only; header plus source at most {CustomEffectStore.MaxFragBytes} characters; name at most {CustomEffectStore.MaxNameLength} characters; you can keep at most {CreateLightingEffectTool.MaxEffects} effects.\n" +

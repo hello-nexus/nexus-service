@@ -517,16 +517,125 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     public async Task An_unknown_name_and_a_users_own_effect_get_the_plain_guide()
     {
         _store.Put("fxuser1", "Mine", "", "#version 330 core\nvoid main() { }\n");
-        Assert.Equal(LightingEffectGuide.Text, (await Run(new { name = "Nothing here" })).Text);
-        Assert.Equal(LightingEffectGuide.Text, (await Run(new { name = "Mine" })).Text);
+        Assert.Equal(LightingEffectGuide.Text, (await Run(new { })).Text);
+        foreach (var name in new[] { "Nothing here", "Mine" })
+        {
+            var text = (await Run(new { name })).Text;
+            Assert.StartsWith($"There is no Wingman effect named \"{name}\"", text);
+            Assert.EndsWith(LightingEffectGuide.Text, text);
+        }
     }
 
     [Fact]
-    public void An_effect_saved_under_an_earlier_header_is_cut_after_its_helpers()
+    public void The_model_source_is_the_stored_fragment_less_the_header()
     {
-        var legacy = "#version 330 core\nout vec4 fragColor;\nvec3 hsv2rgb(vec3 c) {\n  vec3 p = vec3(0.0);\n  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);\n}\nvoid main() { }\n";
-        Assert.Equal("void main() { }\n", CreateLightingEffectTool.ModelSource(legacy));
         Assert.Equal("void main() { }\n", CreateLightingEffectTool.ModelSource(CreateLightingEffectTool.Header + "void main() { }\n"));
+        Assert.Equal("void main() { }\n", CreateLightingEffectTool.ModelSource("void main() { }\n"));
+    }
+
+    [Fact]
+    public async Task A_renamed_effect_does_not_answer_to_its_old_name_and_a_new_effect_of_that_name_gets_its_own_id()
+    {
+        await Run(new { name = "Fire", source = LightingEffectGuide.Sweep });
+        var fire = _store.List().Single();
+        Assert.Null(_store.Put(fire.Id, "Ice", fire.Recipe, fire.Frag).Error);
+        Assert.StartsWith("There is no Wingman effect named \"Fire\"", (await Run(new { name = "Fire" })).Text);
+        var made = await Run(new { name = "Fire", source = LightingEffectGuide.Rings });
+        Assert.Contains("\"created\"", made.Text);
+        var all = _store.List().OrderBy(e => e.Name).ToList();
+        Assert.Equal(new[] { "Fire", "Ice" }, all.Select(e => e.Name));
+        Assert.NotEqual(all[0].Id, all[1].Id);
+        Assert.True(CustomEffectStore.IsValidId(all[0].Id) && CustomEffectStore.IsValidId(all[1].Id));
+        Assert.EndsWith(LightingEffectGuide.Sweep, all[1].Frag);
+        Assert.EndsWith(LightingEffectGuide.Rings, all[0].Frag);
+    }
+
+    [Fact]
+    public async Task A_chain_of_renames_edits_the_effect_that_holds_the_name_now()
+    {
+        await Run(new { name = "Ocean", source = LightingEffectGuide.Sweep });
+        var first = _store.List().Single();
+        Assert.Null(_store.Put(first.Id, "Sea", first.Recipe, first.Frag).Error);
+        await Run(new { name = "Ocean", source = LightingEffectGuide.Rings });
+        var second = _store.List().Single(e => e.Name == "Ocean");
+        Assert.NotEqual(first.Id, second.Id);
+        // Editing "Sea" touches the first effect and "Ocean" the second.
+        Assert.Contains("\"replaced\"", (await Run(new { name = "sea", source = LightingEffectGuide.Beacon })).Text);
+        Assert.Contains("\"replaced\"", (await Run(new { name = "OCEAN", source = LightingEffectGuide.Sweep })).Text);
+        Assert.Equal(2, _store.List().Count);
+        Assert.EndsWith(LightingEffectGuide.Beacon, _store.Get(first.Id)!.Frag);
+        Assert.EndsWith(LightingEffectGuide.Sweep, _store.Get(second.Id)!.Frag);
+    }
+
+    [Fact]
+    public async Task Replacing_the_running_effect_applies_it_again_and_says_so_while_another_is_left_alone()
+    {
+        var key = "custom:" + CreateLightingEffectTool.IdFor("Runner");
+        Assert.False((await Run(new { name = "Runner", source = LightingEffectGuide.Sweep, apply = true })).IsError);
+        Assert.Equal(key, _provider.GetSync());
+        var edit = await Run(new { name = "Runner", source = LightingEffectGuide.Rings });
+        using var doc = JsonDocument.Parse(edit.Text);
+        Assert.True(doc.RootElement.GetProperty("applied").GetBoolean());
+        Assert.Contains("running effect", doc.RootElement.GetProperty("note").GetString());
+        // Not the running one: saved only.
+        var other = await Run(new { name = "Bystander", source = LightingEffectGuide.Sweep });
+        Assert.False(JsonDocument.Parse(other.Text).RootElement.GetProperty("applied").GetBoolean());
+        var again = await Run(new { name = "Bystander", source = LightingEffectGuide.Rings });
+        using var againDoc = JsonDocument.Parse(again.Text);
+        Assert.False(againDoc.RootElement.GetProperty("applied").GetBoolean());
+        Assert.False(againDoc.RootElement.TryGetProperty("note", out _));
+        Assert.Equal(key, _provider.GetSync());
+    }
+
+    [Fact]
+    public async Task A_hint_range_on_anything_but_a_float_is_refused_with_the_type_named()
+    {
+        var result = await Run(new { name = "Vec", source = "uniform vec3 u_tint; // hint_range(0.0, 1.0, 0.1) = 0.5\n" + Wrapped("fragColor = vec4(u_tint, 1.0);") });
+        Assert.True(result.IsError);
+        Assert.Contains("u_tint is a vec3", result.Text);
+        Assert.Contains("only a float uniform", result.Text);
+        Assert.Empty(_store.List());
+        Assert.Contains("Only float uniforms can have a hint_range", LightingEffectGuide.Text);
+    }
+
+    [Fact]
+    public async Task Slider_order_follows_the_declarations_even_when_one_name_starts_another()
+    {
+        var source = "// u_a is the second slider\nuniform float u_aa; // hint_range(0.0, 1.0, 0.1) = 0.1\nuniform float u_a; // hint_range(0.0, 1.0, 0.1) = 0.2\n"
+            + Wrapped("fragColor = vec4(u_a, u_aa, 0.0, 1.0);");
+        Assert.False((await Run(new { name = "Order", source })).IsError);
+        using var doc = JsonDocument.Parse(_store.List().Single().Recipe);
+        Assert.Equal(new[] { "u_aa", "u_a" }, doc.RootElement.GetProperty("params").EnumerateArray().Select(p => p.GetProperty("name").GetString()));
+    }
+
+    [Fact]
+    public async Task Edit_mode_reports_sliders_it_cannot_read_instead_of_none()
+    {
+        var id = CreateLightingEffectTool.IdFor("Odd");
+        Assert.Null(_store.Put(id, "Odd", "", CreateLightingEffectTool.Header + "uniform vec3 u_c; // hint_range(0.0, 1.0, 0.1) = 0.5\nvoid main() { fragColor = vec4(u_c, 1.0); }\n").Error);
+        var text = (await Run(new { name = "Odd" })).Text;
+        Assert.Contains("Sliders now: could not be read", text);
+        Assert.DoesNotContain("Sliders now: none", text);
+    }
+
+    [Fact]
+    public void The_guide_asks_for_slider_rates_and_a_safe_strobe()
+    {
+        Assert.Contains("strobe rate", LightingEffectGuide.Text);
+        Assert.Contains("3 times a second", LightingEffectGuide.Text);
+    }
+
+    [Fact]
+    public void The_finalize_text_is_pinned_so_a_change_here_must_be_made_on_the_web_side_too()
+    {
+        Assert.Equal(
+            "vec3 finalize(vec3 col, float hue) {\n" +
+            "  float bl = dot(max(col, 0.0), vec3(0.2126, 0.7152, 0.0722));\n" +
+            "  vec3 blended = mix(vec3(bl), col, clamp(u_saturation * S_SAT, 0.0, 4.0));\n" +
+            "  blended = (blended - 0.5) * clamp(u_contrast * S_CON, 0.0, 4.0) + 0.5;\n" +
+            "  return max(blended, 0.0);\n" +
+            "}\n",
+            CreateLightingEffectTool.WheelFinalize);
     }
 
     [Fact]

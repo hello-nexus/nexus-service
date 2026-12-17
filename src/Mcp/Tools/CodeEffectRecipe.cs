@@ -20,10 +20,12 @@ internal static class CodeEffectRecipe
     public const int MaxLabelChars = 40;
     public const double ValueLimit = 10000;
 
-    /// <summary>Wire units of a neutral Studio recipe (50 is 1x speed).</summary>
+    /// <summary>Wire units of a neutral Studio recipe's speed, the value its compiler bakes as 1x.</summary>
     private const int NeutralSpeed = 50;
 
     private static readonly Regex NamePattern = new(@"^u_[A-Za-z][A-Za-z0-9_]{0,31}$", RegexOptions.CultureInvariant);
+    // A uniform declaration on its own line: the type, then the name. Reading the lines in order gives the slider order.
+    private static readonly Regex Declaration = new(@"^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(u_\w+)", RegexOptions.CultureInvariant);
     private static readonly Regex WordBreak = new(@"(?<=[a-z0-9])(?=[A-Z])|_+", RegexOptions.CultureInvariant);
 
     public sealed record Param(string Name, string Label, double Min, double Max, double Def);
@@ -40,10 +42,30 @@ internal static class CodeEffectRecipe
         {
             return (Array.Empty<Param>(), "a hint_range has a number that is not valid; write plain decimals like 0.05");
         }
-        var found = specs.Values
-            .Where(s => s.Declared)
-            .OrderBy(s => source.IndexOf(s.Name, StringComparison.Ordinal))
-            .ToList();
+        var declared = new List<(string Name, string Type)>();
+        foreach (var line in source.Split('\n'))
+        {
+            var m = Declaration.Match(line);
+            if (m.Success)
+            {
+                declared.Add((m.Groups[2].Value, m.Groups[1].Value));
+            }
+        }
+        var found = new List<ShaderParamSpec>();
+        foreach (var spec in specs.Values.Where(s => s.Declared))
+        {
+            var at = declared.FindIndex(d => d.Name == spec.Name);
+            if (at < 0)
+            {
+                return (Array.Empty<Param>(), $"slider {spec.Name} must be declared alone on its line, as: uniform float {spec.Name}; // hint_range(min, max, step) = default");
+            }
+            if (declared[at].Type != "float")
+            {
+                return (Array.Empty<Param>(), $"{spec.Name} is a {declared[at].Type}; only a float uniform can have a hint_range slider (use several floats instead)");
+            }
+            found.Add(spec);
+        }
+        found = found.OrderBy(s => declared.FindIndex(d => d.Name == s.Name)).ToList();
         if (found.Count > MaxParams)
         {
             return (Array.Empty<Param>(), $"at most {MaxParams} sliders (uniforms with a hint_range) are allowed, you declared {found.Count}");
@@ -108,6 +130,6 @@ internal static class CodeEffectRecipe
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    // A float widened to double prints its noise (0.3f is 0.30000001192...).
+    // A float widened to double prints its binary noise, so values are rounded for the JSON.
     private static double Round(double v) => Math.Round(v, 4);
 }

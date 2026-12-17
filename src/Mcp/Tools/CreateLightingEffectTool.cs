@@ -162,8 +162,9 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         }
 
         var frag = Header + source;
-        // The user may have renamed it on the Lighting page, which keeps its id: the name finds it either way.
-        var id = FindOwn(name)?.Id ?? IdFor(name);
+        // The effect's current name finds it; a rename on the Lighting page keeps the id, so the id says nothing about the name.
+        var own = FindOwn(name);
+        var id = own?.Id ?? FreshId(name);
         var (sliders, sliderProblem) = CodeEffectRecipe.FromSource(source);
         if (sliderProblem is not null)
         {
@@ -185,7 +186,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         {
             return Refused(compileError);
         }
-        var existed = _store.Get(id) is not null;
+        var existed = own is not null;
         if (!existed && _store.List().Count(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal)) >= MaxEffects)
         {
             return McpToolExecutionResult.Error(
@@ -203,9 +204,14 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
         string? applyNote = null;
         var applied = false;
-        if (McpArgs.BoolArg(args, "apply"))
+        var wasRunning = existed && _lighting.GetSync() == key;
+        if (McpArgs.BoolArg(args, "apply") || wasRunning)
         {
             (applied, applyNote) = await ApplyAsync(key, ct).ConfigureAwait(false);
+            if (applied && wasRunning && !McpArgs.BoolArg(args, "apply"))
+            {
+                applyNote = "It was the running effect, so it was applied again.";
+            }
         }
         return McpToolExecutionResult.Ok(Json(w =>
         {
@@ -228,38 +234,42 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         var entry = trimmed.Length == 0 ? null : FindOwn(trimmed);
         if (entry is null)
         {
-            return LightingEffectGuide.Text;
+            return trimmed.Length == 0
+                ? LightingEffectGuide.Text
+                : $"There is no Wingman effect named \"{Sanitize(trimmed)}\", so this is the guide for a new one.\n\n" + LightingEffectGuide.Text;
         }
         var own = ModelSource(entry.Frag);
-        var sliders = CodeEffectRecipe.FromSource(own).Params;
+        var (sliders, sliderProblem) = CodeEffectRecipe.FromSource(own);
         var text = new StringBuilder(LightingEffectGuide.Text);
         text.Append("\n\nEDITING \"").Append(entry.Name).Append("\": change the source below and call create_lighting_effect again with this same name and the full new source. ");
         text.Append("Sliders now: ");
-        text.Append(sliders.Count == 0 ? "none" : string.Join(", ", sliders.Select(p => $"{p.Name} {p.Min:0.###} to {p.Max:0.###}, default {p.Def:0.###}")));
+        text.Append(sliderProblem is not null ? "could not be read (" + sliderProblem + ")" : sliders.Count == 0 ? "none" : string.Join(", ", sliders.Select(p => $"{p.Name} {p.Min:0.###} to {p.Max:0.###}, default {p.Def:0.###}")));
         text.Append(".\nCURRENT SOURCE:\n").Append(own);
         return text.ToString();
     }
 
-    /// <summary>The effect Wingman made under this name: by the id its name maps to, else by its current name, which a rename on the Lighting page changes without changing the id.</summary>
+    /// <summary>The effect Wingman made that is called this now, ignoring case. The id says nothing here: a rename on the Lighting page changes the name and keeps the id.</summary>
     private CustomEffectEntry? FindOwn(string name)
     {
         var trimmed = name.Trim();
-        return _store.Get(IdFor(trimmed))
-            ?? _store.List().FirstOrDefault(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal)
-                && string.Equals(e.Name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
+        return _store.List().FirstOrDefault(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal)
+            && string.Equals(e.Name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>What the model wrote: the stored fragment less the header the tool added. An effect saved under an earlier header is cut after its hsv2rgb helper.</summary>
-    internal static string ModelSource(string frag)
+    /// <summary>The id a new effect of this name takes: the name's own, unless a renamed effect still holds it.</summary>
+    private string FreshId(string name)
     {
-        if (frag.StartsWith(Header, StringComparison.Ordinal))
+        var id = IdFor(name);
+        for (var n = 1; _store.Get(id) is not null; n++)
         {
-            return frag[Header.Length..];
+            id = IdFor(name + "\u0001" + n);
         }
-        const string legacyEnd = "c.y);\n}\n";
-        var at = frag.IndexOf(legacyEnd, StringComparison.Ordinal);
-        return at < 0 ? frag : frag[(at + legacyEnd.Length)..];
+        return id;
     }
+
+    /// <summary>What the model wrote: the stored fragment less the header the tool added.</summary>
+    internal static string ModelSource(string frag) =>
+        frag.StartsWith(Header, StringComparison.Ordinal) ? frag[Header.Length..] : frag;
 
     private async Task<(bool Applied, string? Note)> ApplyAsync(string key, CancellationToken ct)
     {
