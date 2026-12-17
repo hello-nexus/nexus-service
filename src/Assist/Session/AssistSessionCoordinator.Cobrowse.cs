@@ -66,7 +66,10 @@ public sealed partial class AssistSessionCoordinator
     private int _cobrowsePumpStarted;
     private WebSocket? _cobrowseHost;
 
+    private int _repCobrowseFramesHandledForTest;
+
     internal int CobrowseCreditsAvailableForTest => Volatile.Read(ref _cobrowseCredits).CurrentCount;
+    internal int RepCobrowseFramesHandledForTest => Volatile.Read(ref _repCobrowseFramesHandledForTest);
 
     private static int MaxCobrowseEncodedChars => (MaxCobrowseMessageBytes + 2) / 3 * 4;
 
@@ -292,9 +295,9 @@ public sealed partial class AssistSessionCoordinator
                 {
                     terminateReason = "directory_invalid";
                 }
-                else
+                else if (_cobrowseHost is { State: WebSocketState.Open })
                 {
-                    // Any rep frame is interactive activity.
+                    // Rep frames reset idle only while a customer page is attached to receive them.
                     _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
                     accepted = true;
                 }
@@ -309,6 +312,9 @@ public sealed partial class AssistSessionCoordinator
 
         if (accepted)
             await EnqueueCobrowseToPageAsync(input).ConfigureAwait(false);
+
+        Interlocked.Increment(ref _repCobrowseFramesHandledForTest);
+        ProgressChangedForTest?.Invoke();
     }
 
     /// <summary>
