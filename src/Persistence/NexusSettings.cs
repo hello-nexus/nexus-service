@@ -142,6 +142,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// <summary>OTA self-update settings. NOT profile-scoped: workstation-level.</summary>
     public UpdateSettings Update { get; set; } = new();
 
+    /// <summary>BIOS version read at the last start, so a BIOS update shows in the log (<see cref="Nexus.Service.Diagnostics.BoardFirmware"/>). NOT profile-scoped: it describes this PC.</summary>
+    public string? LastBiosVersion { get; set; }
+
     /// <summary>Seconds (0-60, 0 disables) to hold one-shot hardware enumeration - LHM's open and the OpenRGB spawn - after service start, so a boot-time bus burst from third-party vendor tools drains first. See <see cref="Nexus.Service.Lifecycle.StartupDelayGate"/>. NOT profile-scoped: workstation-level.</summary>
     public int StartupDelaySeconds { get; set; }
 

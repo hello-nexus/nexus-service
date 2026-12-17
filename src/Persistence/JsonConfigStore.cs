@@ -633,6 +633,15 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
 
     public event Action? OnChanged;
 
+    public event Action<NexusSettings>? OnMutated;
+
+    private void RaiseMutatedLocked(NexusSettings doc)
+    {
+        try
+        { OnMutated?.Invoke(doc); }
+        catch (Exception ex) { Console.Error.WriteLine($"[config-store] OnMutated handler threw: {ex.Message}"); }
+    }
+
     public void Update(Action<NexusSettings> mutator)
     {
         lock (_lock)
@@ -643,6 +652,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             RefuseRepWriteLocked(doc, guard);
             _dirty = true;
             ScheduleFlushLocked();
+            RaiseMutatedLocked(doc);
         }
         try
         { OnChanged?.Invoke(); }
@@ -659,6 +669,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             RefuseRepWriteLocked(doc, guard);
             _dirty = true;
             ScheduleFlushLocked();
+            RaiseMutatedLocked(doc);
         }
         try
         { OnChanged?.Invoke(); }

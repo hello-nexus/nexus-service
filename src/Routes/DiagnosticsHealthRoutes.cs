@@ -264,6 +264,7 @@ public static class DiagnosticsHealthRoutes
 #endif
             Os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
             MachineName = "<pc>",
+            Firmware = BoardFirmware.Read(),
             ExportedAtUtc = DateTime.UtcNow.ToString("O"),
             ServiceUptimeSeconds = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds,
             ConflictsRunning = conflicts.GetAllRunning().Select(c => c.IsSetting ? $"{c.Id} (Windows setting)" : $"{c.Id} (pid {c.Pid})").ToList(),
