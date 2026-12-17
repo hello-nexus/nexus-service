@@ -173,6 +173,41 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         Assert.Equal(new[] { first, second }, ids2);
     }
 
+    private string CreateOlderWidgetWithoutSample()
+    {
+        var id = _store.Create(null, Spec()).Id!;
+        // A widget saved before sample data was required: its source never calls usePreview().
+        File.WriteAllText(Path.Combine(_wingmanRoot, id, "widget.mjs"), WingmanWidgetValidatorTests.GoodCode.Replace("usePreview", "usePreviewless"));
+        _registry.Refresh();
+        return id;
+    }
+
+    [Fact]
+    public void An_update_that_leaves_the_code_alone_passes_for_an_older_widget_without_sample_data()
+    {
+        var id = CreateOlderWidgetWithoutSample();
+        Assert.True(_store.Update(id, new WingmanWidgetSpec { Name = "Renamed CPU" }).Ok);
+        Assert.True(_store.Update(id, new WingmanWidgetSpec { SensorsRead = new List<string> { "cpu.*", "gpu.*" } }).Ok);
+    }
+
+    [Fact]
+    public void An_update_that_changes_the_code_must_bring_sample_data()
+    {
+        var id = CreateOlderWidgetWithoutSample();
+        var bare = WingmanWidgetValidatorTests.GoodCode.Replace("usePreview", "usePreviewless") + "// changed\n";
+        var refused = _store.Update(id, new WingmanWidgetSpec { Code = bare });
+        Assert.False(refused.Ok);
+        Assert.Contains(refused.Errors, e => e.Contains("usePreview()"));
+        Assert.True(_store.Update(id, new WingmanWidgetSpec { Code = WingmanWidgetValidatorTests.GoodCode + "// changed\n" }).Ok);
+    }
+
+    [Fact]
+    public void A_new_widget_must_bring_sample_data()
+    {
+        var created = _store.Create(null, Spec(s => s.Code = WingmanWidgetValidatorTests.GoodCode.Replace("usePreview", "usePreviewless")));
+        Assert.False(created.Ok);
+    }
+
     [Fact]
     public void Wingman_widgets_are_listed_with_source_wingman_and_stay_out_of_the_install_catalogue()
     {

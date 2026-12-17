@@ -682,6 +682,9 @@ public sealed class UiSettings : System.Text.Json.Serialization.IJsonOnDeseriali
     public List<string>? PinnedSidebarApps { get; set; }
     /// <summary>User-dragged order of the sidebar's unpinned apps (below the separator). Null until the user reorders; the web then sorts them by name.</summary>
     public List<string>? SidebarAppOrder { get; set; }
+    /// <summary>Widget types the user last added through any Add a widget picker, most recent first, at most <see cref="MaxRecentWidgets"/>. Null until one is added.</summary>
+    public List<string>? RecentWidgets { get; set; }
+    public const int MaxRecentWidgets = 4;
     /// <summary>True while the user has collapsed the dashboard sidebar by hand; false leaves it to the window-width auto-collapse.</summary>
     public bool SidebarCollapsed { get; set; }
     /// <summary>Per-page density of the dashboard lighting/cooling pages, "simple" or "advanced"; migration seeds pre-existing installs to "advanced".</summary>
@@ -809,6 +812,7 @@ public sealed class UiSettingsPatch
     public bool? OemAppSeeded { get; set; }
     public List<string>? PinnedSidebarApps { get; set; }
     public List<string>? SidebarAppOrder { get; set; }
+    public List<string>? RecentWidgets { get; set; }
     public bool? SidebarCollapsed { get; set; }
     public string? LightingDashboardMode { get; set; }
     public string? CoolingDashboardMode { get; set; }

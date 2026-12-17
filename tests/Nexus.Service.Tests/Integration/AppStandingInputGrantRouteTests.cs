@@ -160,6 +160,17 @@ public sealed class AppStandingInputGrantRouteTests : IClassFixture<AppStandingF
     }
 
     [Fact]
+    public async Task The_listing_says_whether_a_Wingman_widget_draws_sample_data_and_says_nothing_for_other_apps()
+    {
+        var (status, body) = await Read(await Desktop().GetAsync("/apps-api/installed"));
+        Assert.Equal(HttpStatusCode.OK, status);
+        JsonElement Find(string id) => body.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("id").GetString() == id);
+        // The fixture's source never calls usePreview().
+        Assert.False(Find(AppStandingFactory.WingmanId).GetProperty("samplePreview").GetBoolean());
+        Assert.False(Find(AppStandingFactory.MarketId).TryGetProperty("samplePreview", out var other) && other.ValueKind != JsonValueKind.Null);
+    }
+
+    [Fact]
     public async Task A_granted_app_is_capped_on_keys_and_text()
     {
         var client = Desktop();

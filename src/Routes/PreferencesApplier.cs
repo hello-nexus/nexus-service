@@ -112,6 +112,10 @@ public static class PreferencesApplier
                 if (ui.OemAppSeeded.HasValue) s.Ui.OemAppSeeded = ui.OemAppSeeded.Value;
                 if (ui.PinnedSidebarApps is not null) s.Ui.PinnedSidebarApps = ui.PinnedSidebarApps;
                 if (ui.SidebarAppOrder is not null) s.Ui.SidebarAppOrder = ui.SidebarAppOrder;
+                if (ui.RecentWidgets is not null)
+                {
+                    s.Ui.RecentWidgets = ui.RecentWidgets.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.Ordinal).Take(UiSettings.MaxRecentWidgets).ToList();
+                }
                 if (ui.SidebarCollapsed.HasValue) s.Ui.SidebarCollapsed = ui.SidebarCollapsed.Value;
                 if (ui.DashboardAutoArrange.HasValue) s.Ui.DashboardAutoArrange = ui.DashboardAutoArrange.Value;
                 if (ui.ShowUncontrolledDevices.HasValue) s.Ui.ShowUncontrolledDevices = ui.ShowUncontrolledDevices.Value;
