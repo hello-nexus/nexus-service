@@ -354,6 +354,8 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
             "These routes take an address or a path from the caller. Denylist them, or add them to ReviewedAddressInputs with a reason:\n" + string.Join("\n", offenders));
     }
 
+#if DEV_TOOLS
+    // Only a dev-tools build maps every reviewed route.
     [Fact]
     public void Reviewed_connections_and_address_inputs_still_name_reachable_routes()
     {
@@ -363,6 +365,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
 
         Assert.True(stale.Count == 0, "Remove these entries:\n" + string.Join("\n", stale));
     }
+#endif
 
     /// <summary>Every endpoint a rep-marked request gets through to: reads pass the write denylist and are refused only by the read denylist.</summary>
     private IEnumerable<RouteEndpoint> ReachableIncludingReads()
