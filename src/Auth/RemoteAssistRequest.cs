@@ -32,6 +32,25 @@ public static class RemoteAssistRequest
     private static bool IsRead(string method)
         => HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method);
 
+    /// <summary>Runs the rest of a rep-marked write inside <see cref="RepWriteScope"/>, so a save any route makes is checked by the settings store.</summary>
+    internal static async System.Threading.Tasks.Task RunGuardedAsync(HttpContext ctx, RequestDelegate next)
+    {
+        if (!IsRepMarked(ctx) || IsRead(ctx.Request.Method))
+        {
+            await next(ctx);
+            return;
+        }
+        using var scope = RepWriteScope.Begin();
+        try
+        {
+            await next(ctx);
+        }
+        catch (RepWriteRefusedException) when (!ctx.Response.HasStarted)
+        {
+            await RefuseOsAction().ExecuteAsync(ctx);
+        }
+    }
+
     /// <summary>
     /// Marks a rep-marked request and refuses a denylisted write or read; returns true when it was refused (403 already written).
     /// Runs only after the caller authenticated, so an unauthenticated caller gets the normal auth response and cannot write audit entries.

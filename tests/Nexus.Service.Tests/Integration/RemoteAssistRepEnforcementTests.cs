@@ -390,6 +390,46 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
         }
     }
 
+    [Fact]
+    public async Task Rep_marked_fresh_deck_preset_with_OS_actions_is_refused_and_nothing_is_stored()
+    {
+        const string body = "{\"name\":\"Starter\",\"cols\":5,\"rows\":3,\"fresh\":true}";
+        var store = _factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/deck/presets", Json(body))).StatusCode);
+        Assert.DoesNotContain(store.Load().StreamDeck.Presets, p => p.Name == "Starter");
+
+        using var customer = Client(rep: false);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/deck/presets", Json(body))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Rep_marked_deck_preset_with_a_dial_press_that_opens_task_manager_is_refused()
+    {
+        const string deck = """{"pages":[{"slots":[],"dials":[{"action":{"type":"monitoring","press":"taskManager"}}]}]}""";
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/deck/presets", Json("{\"name\":\"Dial\",\"deck\":" + deck + "}"))).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("autoKillConflictsAtStartup")]
+    [InlineData("endConflictsOnLaunch")]
+    public async Task Rep_marked_change_of_a_setting_that_ends_other_programs_is_refused(string setting)
+    {
+        using var customer = Client(rep: false);
+        using var rep = Client(rep: true);
+        foreach (var stored in new[] { "true", "false" })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json($"{{\"ui\":{{\"{setting}\":{stored}}}}}"))).StatusCode);
+
+            var other = stored == "true" ? "false" : "true";
+            Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json($"{{\"ui\":{{\"{setting}\":{other}}}}}"))).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json($"{{\"ui\":{{\"{setting}\":{stored}}}}}"))).StatusCode);
+        }
+    }
+
     private const string DeckWidgetLayout =
         """{"pages":[{"id":"p1","widgets":[{"id":"w1","type":"deck","size":"2x2","config":{"deck":{"pages":[{"slots":[{"action":{"type":"launchApp","appId":"notepad"}}]}]}}}]}]}""";
 

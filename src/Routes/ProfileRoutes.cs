@@ -279,10 +279,6 @@ public static class ProfileRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail(parsed.Error!));
             }
-            if (RemoteAssistRequest.IsRepMarked(req.HttpContext) && ProfileJsonIntroducesOsTouching(parsed.ProfileJson!, store.Load()))
-            {
-                return RemoteAssistRequest.RefuseOsAction();
-            }
             var skipAppData = string.Equals(appData, "skip", StringComparison.OrdinalIgnoreCase);
 
             try
@@ -587,6 +583,13 @@ public static class ProfileRoutes
             {
                 return RemoteAssistRequest.RefuseOsAction();
             }
+            // Ending other programs reaches outside Nexus. A patch that repeats the stored value stays allowed.
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && ((body.Ui?.AutoKillConflictsAtStartup is { } autoKill && autoKill != prefStore.Load().Ui.AutoKillConflictsAtStartup)
+                    || (body.Ui?.EndConflictsOnLaunch is { } endOnLaunch && endOnLaunch != prefStore.Load().Ui.EndConflictsOnLaunch)))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             if (RemoteAssistRequest.IsRepMarked(ctx)
                 && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(body.Panel?.DashboardLayout, prefStore.Load().Panel.DashboardLayout))
             {
@@ -811,20 +814,6 @@ public static class ProfileRoutes
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
-    }
-
-    private static bool ProfileJsonIntroducesOsTouching(string json, NexusSettings current)
-    {
-        try
-        {
-            var settings = System.Text.Json.JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileExport)?.Settings
-                ?? System.Text.Json.JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
-            return Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(settings, current);
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return true;
-        }
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpRequest req)

@@ -54,6 +54,21 @@ public static class DeckLayoutPolicy
         }
     }
 
+    /// <summary>True for a deck widget whose stored config is present but does not read as a deck.</summary>
+    public static bool HasUnreadableDeckConfig(PanelWidgetDto widget, out string raw)
+    {
+        raw = "";
+        if (!string.Equals(widget.Type, DeckWidgetType, StringComparison.Ordinal)
+            || widget.Config is null || !widget.Config.TryGetValue(DeckConfigKey, out var config)
+            || config.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+            || ReadDeckConfig(widget) is not null)
+        {
+            return false;
+        }
+        raw = config.GetRawText();
+        return true;
+    }
+
     /// <summary>
     /// True when <paramref name="incoming"/> carries a privileged action that
     /// <paramref name="stored"/> does not already hold verbatim. Rearranging,
