@@ -28,8 +28,8 @@ public sealed class DeckPresetActivator
         _worker = worker;
     }
 
-    /// <summary>presetId null leaves the instance's active preset untouched (a bare mode change); mode null leaves the mode untouched.</summary>
-    public DeckInstance Activate(string instanceId, string? presetId, string? mode = null)
+    /// <summary>presetId null leaves the instance's active preset untouched (a bare mode change); mode null leaves the mode untouched; pageSwitcherDeck null leaves extra page-switcher keys untouched.</summary>
+    public DeckInstance Activate(string instanceId, string? presetId, string? mode = null, DeckConfig? pageSwitcherDeck = null)
     {
         DeckInstance? result = null;
         _store.Update(s =>
@@ -46,6 +46,15 @@ public sealed class DeckPresetActivator
             if (presetId is not null)
             {
                 instance.ActivePresetId = presetId;
+            }
+            if (pageSwitcherDeck is not null)
+            {
+                var copy = DeckConfigNavigation.DeepCopyConfig(pageSwitcherDeck);
+                if (copy.Pages.Count == 0)
+                {
+                    copy.Pages.Add(new DeckPage());
+                }
+                instance.PageSwitcherDeck = copy;
             }
             result = instance;
         });

@@ -38,17 +38,27 @@ public static class AppPrefixMigration
 
     private static void RewriteLayout(PanelLayoutDto? layout)
     {
-        if (layout?.Pages is not { } pages)
+        if (layout is null)
         {
             return;
         }
-        foreach (var page in pages)
+        if (layout.Pages is { } pages)
         {
-            if (page?.Widgets is not { } widgets)
+            foreach (var page in pages)
             {
-                continue;
+                if (page?.Widgets is not { } widgets)
+                {
+                    continue;
+                }
+                foreach (var widget in widgets)
+                {
+                    widget?.Type = Rewrite(widget.Type);
+                }
             }
-            foreach (var widget in widgets)
+        }
+        if (layout.Docked is { } docked)
+        {
+            foreach (var widget in docked)
             {
                 widget?.Type = Rewrite(widget.Type);
             }

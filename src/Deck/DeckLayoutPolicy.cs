@@ -93,6 +93,16 @@ public static class DeckLayoutPolicy
                 }
             }
         }
+        if (layout.Docked is not null)
+        {
+            foreach (var widget in layout.Docked)
+            {
+                foreach (var action in PrivilegedActions(ReadDeckConfig(widget), isListed))
+                {
+                    yield return action;
+                }
+            }
+        }
     }
 
     public static IEnumerable<DeckAction> PrivilegedActions(DeckConfig? config, Func<string, bool>? isListed = null)

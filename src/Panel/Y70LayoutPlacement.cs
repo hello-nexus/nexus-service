@@ -57,15 +57,16 @@ internal static class Y70LayoutPlacement
     private static int SnapStride(int span) => span <= 1 ? 1 : 2;
 
     /// <summary>Appends one widget to the growing page list: scans every existing
-    /// page in order for a free rect, creates a new page (capped at
-    /// <see cref="MaxPages"/>) when none fits. Returns false when the widget
-    /// could not be placed (page cap reached).</summary>
-    public static bool Append(List<PanelPageDto> pages, PanelWidgetDto widget, string size)
+    /// page in order for a free rect (respecting docked widgets), creates a new
+    /// page (capped at <see cref="MaxPages"/>) when none fits. Returns false when
+    /// the widget could not be placed (page cap reached or docked widgets leave
+    /// no free cells).</summary>
+    public static bool Append(List<PanelPageDto> pages, PanelWidgetDto widget, string size, List<PanelWidgetDto>? docked = null)
     {
         var (colSpan, rowSpan) = SpanForSize(size);
         foreach (var page in pages)
         {
-            var slot = FirstFreeRect(page.Widgets, colSpan, rowSpan);
+            var slot = FirstFreeRect(page.Widgets, colSpan, rowSpan, docked);
             if (slot is { } found)
             {
                 widget.Col = found.Col;
@@ -78,14 +79,19 @@ internal static class Y70LayoutPlacement
         {
             return false;
         }
-        widget.Col = 0;
-        widget.Row = 0;
+        var freshSlot = FirstFreeRect(new List<PanelWidgetDto>(), colSpan, rowSpan, docked);
+        if (freshSlot is not { } newPos)
+        {
+            return false;
+        }
+        widget.Col = newPos.Col;
+        widget.Row = newPos.Row;
         pages.Add(new PanelPageDto { Id = System.Guid.NewGuid().ToString(), Widgets = { widget } });
         return true;
     }
 
-    /// <summary>Places <paramref name="widget"/> on the first page at the exact cell when its rect is inside the grid and clear of every widget there; false leaves the pages untouched.</summary>
-    public static bool TryPlaceAt(List<PanelPageDto> pages, PanelWidgetDto widget, string size, int col, int row)
+    /// <summary>Places <paramref name="widget"/> on the first page at the exact cell when its rect is inside the grid and clear of every widget there and docked widgets; false leaves the pages untouched.</summary>
+    public static bool TryPlaceAt(List<PanelPageDto> pages, PanelWidgetDto widget, string size, int col, int row, List<PanelWidgetDto>? docked = null)
     {
         var (colSpan, rowSpan) = SpanForSize(size);
         if (col < 0 || row < 0 || col + colSpan > GridCols || row + rowSpan > GridRows)
@@ -93,6 +99,17 @@ internal static class Y70LayoutPlacement
             return false;
         }
         var target = (col, row, colSpan, rowSpan);
+        if (docked is not null)
+        {
+            foreach (var w in docked)
+            {
+                var (ecs, ers) = SpanForSize(w.Size);
+                if (RectsOverlap((w.Col, w.Row, ecs, ers), target))
+                {
+                    return false;
+                }
+            }
+        }
         if (pages.Count > 0)
         {
             foreach (var w in pages[0].Widgets)
@@ -114,15 +131,23 @@ internal static class Y70LayoutPlacement
         return true;
     }
 
-    private static (int Col, int Row)? FirstFreeRect(List<PanelWidgetDto> existing, int colSpan, int rowSpan)
+    private static (int Col, int Row)? FirstFreeRect(List<PanelWidgetDto> existing, int colSpan, int rowSpan, List<PanelWidgetDto>? docked = null)
     {
         var cs = colSpan;
         var rs = rowSpan;
-        var rects = new List<(int Col, int Row, int ColSpan, int RowSpan)>(existing.Count);
+        var rects = new List<(int Col, int Row, int ColSpan, int RowSpan)>(existing.Count + (docked?.Count ?? 0));
         foreach (var w in existing)
         {
             var (ecs, ers) = SpanForSize(w.Size);
             rects.Add((w.Col, w.Row, ecs, ers));
+        }
+        if (docked is not null)
+        {
+            foreach (var w in docked)
+            {
+                var (ecs, ers) = SpanForSize(w.Size);
+                rects.Add((w.Col, w.Row, ecs, ers));
+            }
         }
 
         // Stride-aligned pass first (snap aesthetics), then a stride-1 pass so

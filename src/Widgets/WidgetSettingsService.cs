@@ -207,6 +207,13 @@ public sealed class WidgetSettingsService
                     if (MarketplaceIdFromType(w.Type) is not null) ids.Add(w.Id);
                 }
             }
+            if (layout.Docked is not null)
+            {
+                foreach (var w in layout.Docked)
+                {
+                    if (MarketplaceIdFromType(w.Type) is not null) ids.Add(w.Id);
+                }
+            }
         }
         Collect(s.Panel.DashboardLayout);
         foreach (var (deviceId, device) in s.PanelDevices)
@@ -319,6 +326,13 @@ public sealed class WidgetSettingsService
         foreach (var page in layout.Pages)
         {
             foreach (var w in page.Widgets)
+            {
+                if (w.Id == instanceId) return w;
+            }
+        }
+        if (layout.Docked is not null)
+        {
+            foreach (var w in layout.Docked)
             {
                 if (w.Id == instanceId) return w;
             }

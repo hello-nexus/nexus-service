@@ -536,6 +536,18 @@ public static class PanelRoutes
             return Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
         }).AllowPanel();
 
+        // Atomic active-page switch (used by cross-panel Deck "Panel page" keys).
+        app.MapPost("/panel/devices/{id}/page", (string id, PanelPageSwitchBody body, PanelDeviceRegistry registry, MultiplexHub hub) =>
+        {
+            if (registry.Get(id) is null)
+                return Results.NotFound(ApiResponse.Fail("device not found"));
+            if (body.Op is not ("goto" or "next" or "prev"))
+                return Results.BadRequest(ApiResponse.Fail("invalid op"));
+            if (registry.SetActivePage(id, body.Op, body.PageId))
+                BroadcastDeviceChanged(hub, id);
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        }).AllowPanel();
+
         // Named personalization snapshots per panel. Dashboard-only, like the
         // lighting preset routes; PanelPresetSwitcher loads them on app focus.
         app.MapGet("/panel/devices/{id}/presets", (string id, PanelDeviceRegistry registry) =>

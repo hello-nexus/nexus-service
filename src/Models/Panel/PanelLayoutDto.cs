@@ -25,6 +25,9 @@ public sealed class PanelLayoutDto
 
     public List<PanelPageDto> Pages { get; set; } = new();
 
+    /// <summary>Widgets pinned across every page; their cells are reserved on every page. Null when none.</summary>
+    public List<PanelWidgetDto>? Docked { get; set; }
+
     public string? ActivePageId { get; set; }
 
     /// <summary>
@@ -93,6 +96,8 @@ public sealed class PanelPageDto
 
     public string Id { get; set; } = "";
     public string? Label { get; set; }
+    /// <summary>Optional icon shown for this page in a Page-switcher Deck.</summary>
+    public Nexus.Service.Deck.DeckIcon? Icon { get; set; }
     public List<PanelWidgetDto> Widgets { get; set; } = new();
 }
 

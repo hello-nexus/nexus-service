@@ -100,6 +100,7 @@ public sealed class UpdateDeckInstanceRequest
 {
     public string? Mode { get; set; }
     public string? ActivePresetId { get; set; }
+    public DeckConfig? PageSwitcherDeck { get; set; }
 }
 
 /// <summary>

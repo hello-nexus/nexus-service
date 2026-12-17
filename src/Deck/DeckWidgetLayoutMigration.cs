@@ -35,43 +35,43 @@ internal static class DeckWidgetLayoutMigration
         {
             return;
         }
-        foreach (var page in layout.Pages)
+        IEnumerable<PanelWidgetDto> widgets = layout.Docked is { Count: > 0 } docked
+            ? layout.Pages.SelectMany(p => p.Widgets).Concat(docked)
+            : layout.Pages.SelectMany(p => p.Widgets);
+        foreach (var widget in widgets)
         {
-            foreach (var widget in page.Widgets)
+            if (!string.Equals(widget.Type, DeckLayoutPolicy.DeckWidgetType, StringComparison.Ordinal))
             {
-                if (!string.Equals(widget.Type, DeckLayoutPolicy.DeckWidgetType, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-                var config = DeckLayoutPolicy.ReadDeckConfig(widget);
-                if (config is null || !DeckConfigNavigation.HasContent(config))
-                {
-                    widget.Config?.Remove(DeckConfigKey);
-                    if (widget.Config is { Count: 0 })
-                    {
-                        widget.Config = null;
-                    }
-                    continue;
-                }
-
-                var grid = DeckConfigNavigation.InnerGridForSize(widget.Size);
-                var preset = new DeckPreset
-                {
-                    Id = DeckModesMigration.NewPresetId(),
-                    Name = UniqueSuffixedName(doc.StreamDeck.Presets, $"{panelName} deck"),
-                    Cols = grid.Cols,
-                    Rows = grid.Rows,
-                    Deck = config,
-                };
-                doc.StreamDeck.Presets.Add(preset);
-                doc.StreamDeck.Instances[DeckInstanceResolver.WidgetInstanceId(widget.Id)] =
-                    new DeckInstance { Mode = "custom", ActivePresetId = preset.Id };
-
-                widget.Config!.Remove(DeckConfigKey);
-                if (widget.Config.Count == 0)
+                continue;
+            }
+            var config = DeckLayoutPolicy.ReadDeckConfig(widget);
+            if (config is null || !DeckConfigNavigation.HasContent(config))
+            {
+                widget.Config?.Remove(DeckConfigKey);
+                if (widget.Config is { Count: 0 })
                 {
                     widget.Config = null;
                 }
+                continue;
+            }
+
+            var grid = DeckConfigNavigation.InnerGridForSize(widget.Size);
+            var preset = new DeckPreset
+            {
+                Id = DeckModesMigration.NewPresetId(),
+                Name = UniqueSuffixedName(doc.StreamDeck.Presets, $"{panelName} deck"),
+                Cols = grid.Cols,
+                Rows = grid.Rows,
+                Deck = config,
+            };
+            doc.StreamDeck.Presets.Add(preset);
+            doc.StreamDeck.Instances[DeckInstanceResolver.WidgetInstanceId(widget.Id)] =
+                new DeckInstance { Mode = "custom", ActivePresetId = preset.Id };
+
+            widget.Config!.Remove(DeckConfigKey);
+            if (widget.Config.Count == 0)
+            {
+                widget.Config = null;
             }
         }
     }

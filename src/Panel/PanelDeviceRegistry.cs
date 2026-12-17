@@ -591,6 +591,15 @@ public sealed class PanelDeviceRegistry
                     return;
                 }
             }
+            if (layout.Docked is not null)
+            {
+                foreach (var widget in layout.Docked)
+                {
+                    if (!string.Equals(widget.Type, widgetType, StringComparison.Ordinal)) continue;
+                    result = Y70WidgetPlacement.AlreadyPresent;
+                    return;
+                }
+            }
 
             if (layout.Pages.Count == 0)
                 layout.Pages.Add(new PanelPageDto { Id = Guid.NewGuid().ToString() });
@@ -605,7 +614,7 @@ public sealed class PanelDeviceRegistry
                 Type = widgetType,
                 Size = size,
             };
-            if (!Y70LayoutPlacement.Append(layout.Pages, placing, size))
+            if (!Y70LayoutPlacement.Append(layout.Pages, placing, size, layout.Docked))
             {
                 result = Y70WidgetPlacement.NoRoom;
                 return;
@@ -642,11 +651,18 @@ public sealed class PanelDeviceRegistry
                     var removedHere = 0;
                     foreach (var page in layout.Pages)
                         removedHere += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
+                    if (layout.Docked is not null)
+                    {
+                        removedHere += layout.Docked.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
+                        if (layout.Docked.Count == 0)
+                            layout.Docked = null;
+                    }
                     if (removedHere == 0) continue;
                     removed += removedHere;
                     var mark = layout.ImmersiveOnLoadWidgetId;
                     if (!string.IsNullOrEmpty(mark)
-                        && !layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal))))
+                        && !layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal)))
+                        && !(layout.Docked?.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal)) ?? false))
                     {
                         layout.ImmersiveOnLoadWidgetId = null;
                     }
@@ -660,7 +676,53 @@ public sealed class PanelDeviceRegistry
 
     private static bool HasWidgetType(PanelDeviceRecord record, string widgetType)
         => PanelLayoutSlots.All(record).Any(layout =>
-            layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal))));
+            layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)))
+            || (layout.Docked?.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)) ?? false));
+
+    /// <summary>
+    /// Switches the active page of <paramref name="id"/> by stable page id (<c>goto</c>) or step (<c>next</c> / <c>prev</c>).
+    /// A <c>goto</c> naming a deleted or unknown page id is a no-op. Returns true when <see cref="PanelLayoutDto.ActivePageId"/> changed.
+    /// </summary>
+    public bool SetActivePage(string id, string? op, string? pageId)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        var changed = false;
+        _store.Update(s =>
+        {
+            if (!s.PanelDevices.TryGetValue(id, out var record)) return;
+            var layout = PanelLayoutSlots.Active(record);
+            if (layout is null || layout.Pages.Count == 0) return;
+
+            string? targetId = null;
+            switch (op)
+            {
+                case "goto":
+                    if (!string.IsNullOrEmpty(pageId)
+                        && layout.Pages.Exists(p => string.Equals(p.Id, pageId, StringComparison.Ordinal)))
+                    {
+                        targetId = pageId;
+                    }
+                    break;
+                case "next":
+                case "prev":
+                {
+                    var currentIndex = string.IsNullOrEmpty(layout.ActivePageId)
+                        ? 0
+                        : layout.Pages.FindIndex(p => string.Equals(p.Id, layout.ActivePageId, StringComparison.Ordinal));
+                    if (currentIndex < 0) currentIndex = 0;
+                    var delta = op == "next" ? 1 : -1;
+                    var nextIndex = Math.Clamp(currentIndex + delta, 0, layout.Pages.Count - 1);
+                    targetId = layout.Pages[nextIndex].Id;
+                    break;
+                }
+            }
+
+            if (targetId is null || string.Equals(layout.ActivePageId, targetId, StringComparison.Ordinal)) return;
+            layout.ActivePageId = targetId;
+            changed = true;
+        });
+        return changed;
+    }
 
     internal static PanelDeviceRecord? FindNewestY70(NexusSettings settings)
     {

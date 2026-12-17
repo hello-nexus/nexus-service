@@ -69,6 +69,14 @@ public static class DeckActionPolicy
                     yield return action;
             }
         }
+        if (layout.Docked is not null)
+        {
+            foreach (var widget in layout.Docked)
+            {
+                foreach (var action in OsTouchingActions(DeckLayoutPolicy.ReadDeckConfig(widget)))
+                    yield return action;
+            }
+        }
     }
 
     /// <summary>Every OS-touching action a settings document carries: deck presets, the dashboard layout and its presets.</summary>
@@ -79,6 +87,11 @@ public static class DeckActionPolicy
         foreach (var preset in settings.StreamDeck.Presets)
         {
             foreach (var action in OsTouchingActions(preset.Deck))
+                yield return action;
+        }
+        foreach (var instance in settings.StreamDeck.Instances.Values)
+        {
+            foreach (var action in OsTouchingActions(instance.PageSwitcherDeck))
                 yield return action;
         }
         foreach (var action in OsTouchingActions(settings.Panel.DashboardLayout))

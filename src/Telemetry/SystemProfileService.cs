@@ -239,6 +239,16 @@ internal sealed class SystemProfileService : BackgroundService
                             widgetTypes.Add(w.Type);
                     }
                 }
+                if (layout.Docked is not null)
+                {
+                    foreach (var w in layout.Docked)
+                    {
+                        if (string.IsNullOrWhiteSpace(w.Type)) continue;
+                        widgetCount++;
+                        if (widgetTypes.Count < MaxWidgetTypes && IsReportableWidgetType(w.Type))
+                            widgetTypes.Add(w.Type);
+                    }
+                }
             }
         }
         catch (InvalidOperationException)
