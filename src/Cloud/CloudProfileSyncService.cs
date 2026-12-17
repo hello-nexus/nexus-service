@@ -221,7 +221,15 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             return CloudActionResult.Fail("not_found", "Local profile not found.", 404);
         }
-        var appData = _appData.ReadProfile(profileId);
+        Dictionary<string, Dictionary<string, JsonElement>> appData;
+        try
+        {
+            appData = _appData.ReadProfile(profileId);
+        }
+        catch (AppDataUnreadableException)
+        {
+            return CloudActionResult.Fail("app_data_unreadable", "Some app data could not be read. Try again.", 503);
+        }
         if (AppDataTooLarge(appData))
         {
             return CloudActionResult.Fail("app_data_too_large", "This profile's app data is too large to back up.", 413);
@@ -734,7 +742,17 @@ public sealed class CloudProfileSyncService : BackgroundService
                     anyPending = true;
                     continue;
                 }
-                localAppData = _appData.ReadProfile(id);
+                try
+                {
+                    localAppData = _appData.ReadProfile(id);
+                }
+                catch (AppDataUnreadableException)
+                {
+                    // Pushed without it, the backup would drop that save from the cloud copy; the profile waits.
+                    _pushFailure = new PushFailure("app_data_unreadable", 503, "Some app data could not be read. Try again.");
+                    anyPending = true;
+                    continue;
+                }
                 localHash = HashPayload(localExport, localAppData);
             }
 

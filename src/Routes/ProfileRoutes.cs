@@ -251,9 +251,18 @@ public static class ProfileRoutes
         app.MapGet("/profiles/{id}/export", (string id, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
         {
             // The PC setup rides in the app-data bundle; the file names this machine so an import can tell it from another's.
-            var json = AppDataStore.IsValidProfileId(id)
-                ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
-                : null;
+            string? json;
+            try
+            {
+                json = AppDataStore.IsValidProfileId(id)
+                    ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
+                    : null;
+            }
+            catch (AppDataUnreadableException)
+            {
+                // An export without a save it could not read would look complete.
+                return Results.Json(ApiResponse.Fail("app data could not be read, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
+            }
             return json == null
                 ? Results.NotFound(ApiResponse.Fail("Profile not found."))
                 : Results.Text(json, "application/json");
@@ -347,6 +356,11 @@ public static class ProfileRoutes
             catch (System.Text.Json.JsonException)
             {
                 return Results.BadRequest(ApiResponse.Fail("Invalid profile JSON."));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A save that could not be read is left as it is; importing again with replace finishes the job.
+                return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
             }
         });
 

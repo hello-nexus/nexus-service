@@ -440,10 +440,21 @@ public static class AppRoutes
             if (gate is not null) return gate;
 
             var profileId = appDataStore.ActiveProfileId;
-            // Another account's app data is not served: the widget gets an empty document.
-            var (revision, updatedAt, data) = Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings)
-                ? (0, "", (System.Text.Json.JsonElement?)null)
-                : appDataStore.Get(profileId, appId, key);
+            int revision;
+            string updatedAt;
+            System.Text.Json.JsonElement? data;
+            try
+            {
+                // Another account's app data is not served: the widget gets an empty document.
+                (revision, updatedAt, data) = Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings)
+                    ? (0, "", (System.Text.Json.JsonElement?)null)
+                    : appDataStore.Get(profileId, appId, key);
+            }
+            catch (AppDataUnreadableException)
+            {
+                // Never an empty document: a widget would start over and write it over the save.
+                return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
+            }
             return Results.Json(new AppDataDocumentDto { ProfileId = profileId, Revision = revision, UpdatedAt = updatedAt, Data = data },
                 AppJsonContext.Default.AppDataDocumentDto);
         }).AllowPanel();
@@ -484,7 +495,7 @@ public static class AppRoutes
             {
                 result = appDataStore.Put(profileId, appId, key, body.BaseRevision, body.Data);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
             }

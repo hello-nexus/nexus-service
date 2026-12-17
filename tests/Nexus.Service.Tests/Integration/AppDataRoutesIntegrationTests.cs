@@ -190,6 +190,33 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
     }
 
     [Fact]
+    public async Task A_save_that_cannot_be_opened_answers_503_to_get_and_put_and_stays_as_it_is()
+    {
+        var client = AuthedClient();
+        var path = Path.Combine(_factory.DataRoot, "profiles", _factory.ActiveProfile, AppDataRoutesFactory.AppId, "locked-save.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        const string before = """{"revision":4,"updatedAt":"t","data":{"fish":3}}""";
+        File.WriteAllText(path, before);
+
+        HttpResponseMessage get, write;
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            get = await client.GetAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/locked-save");
+            // Other tests share the app's write budget; a 429 is retried after its window.
+            do
+            {
+                write = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/locked-save",
+                    new { baseRevision = 0, data = new { fish = 1 } });
+            } while (write.StatusCode == HttpStatusCode.TooManyRequests && await Task.Delay(1100).ContinueWith(_ => true));
+        }
+
+        // 503 is what the widget SDK retries without starting over; a 200 with revision 0 would start a new game.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, write.StatusCode);
+        Assert.Equal(before, File.ReadAllText(path));
+    }
+
+    [Fact]
     public async Task Put_with_a_stale_baseRevision_returns_409_with_the_current_document()
     {
         var client = AuthedClient();

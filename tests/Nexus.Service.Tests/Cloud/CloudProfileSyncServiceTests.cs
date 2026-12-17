@@ -937,6 +937,25 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_backup_never_uploads_a_profile_whose_save_cannot_be_read()
+    {
+        SeedAccount("acct-1", "refresh-1");
+        var id = _profiles.GetActiveEntry()!.Id;
+        _appData.Put(id, "com.test.app", "save", 0, J("1"));
+        _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
+        var save = Directory.GetFiles(Path.Combine(_tempDir, "app-data"), "save.json", SearchOption.AllDirectories).Single();
+
+        CloudActionResult result;
+        using (new FileStream(save, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            result = await _sync.TriggerNowAsync(id);
+        }
+
+        Assert.Equal("app_data_unreadable", result.ErrorCode);
+        Assert.Equal(0, _api.PutProfileCalls);
+    }
+
+    [Fact]
     public async Task An_api_413_app_data_too_large_is_surfaced_to_the_backup_caller()
     {
         SeedAccount("acct-1", "refresh-1");

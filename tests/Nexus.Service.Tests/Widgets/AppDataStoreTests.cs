@@ -561,4 +561,85 @@ public sealed class AppDataStoreTests : IDisposable
         _store.ArchiveProfilesExcept(new[] { P });
         _store.DeleteProfile("nothing-here");
     }
+
+    // ---- a save that cannot be read is never written over ----
+
+    private string SavePath(string key = "save") => Path.Combine(_root, "profiles", P, "com.test.app", key + ".json");
+
+    private string WriteRaw(string text, string key = "save")
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SavePath(key))!);
+        File.WriteAllText(SavePath(key), text);
+        return text;
+    }
+
+    private string[] KeptCopies(string key = "save") =>
+        Directory.GetFiles(Path.GetDirectoryName(SavePath(key))!, key + ".json.corrupt-*");
+
+    [Fact]
+    public void A_save_that_cannot_be_opened_fails_every_read_and_write_and_stays_as_it_is()
+    {
+        var original = WriteRaw("""{"revision":7,"updatedAt":"t","data":{"fish":9}}""");
+
+        using (new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+            Assert.Throws<AppDataUnreadableException>(() => _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}""")));
+            Assert.Throws<AppDataUnreadableException>(() => _store.Import(P, "com.test.app", "save", Json("""{"fish":1}""")));
+            Assert.Throws<AppDataUnreadableException>(() => _store.ReplaceApps(P, Bundle(("com.test.app", "save", "1"))));
+            Assert.Throws<AppDataUnreadableException>(() => _store.ReadProfile(P));
+        }
+
+        Assert.Equal(original, File.ReadAllText(SavePath()));
+        Assert.Empty(KeptCopies());
+        Assert.Equal(7, _store.Get(P, "com.test.app", "save").Revision);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{\"revision\":7,\"updatedAt\":\"t\",\"data\":{\"fi")]
+    [InlineData("\u0000\u0000\u0000")]
+    [InlineData("{}")]
+    public void A_save_that_is_not_a_document_is_kept_aside_before_a_first_write_replaces_it(string content)
+    {
+        var original = WriteRaw(content);
+
+        Assert.Equal(0, _store.Get(P, "com.test.app", "save").Revision);
+        var put = _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}"""));
+
+        Assert.Equal(AppDataStore.PutOutcome.Ok, put.Outcome);
+        Assert.Equal(original, File.ReadAllText(Assert.Single(KeptCopies())));
+        Assert.Contains(Nexus.Service.Persistence.LoadProblems.Snapshot(), p => p.Path == SavePath());
+    }
+
+    [Fact]
+    public void A_kept_copy_is_no_key_and_is_never_exported()
+    {
+        WriteRaw("{ broken");
+        _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}"""));
+        Assert.Single(KeptCopies());
+
+        Assert.Equal(new[] { "save" }, _store.ReadProfile(P)["com.test.app"].Keys);
+        for (var i = 1; i < AppDataStore.MaxKeysPerApp; i++)
+        {
+            Assert.Equal(AppDataStore.PutOutcome.Ok, _store.Put(P, "com.test.app", $"k{i}", 0, Json("1")).Outcome);
+        }
+    }
+
+    [Fact]
+    public void A_save_that_is_not_a_document_and_cannot_be_kept_aside_is_never_written_over()
+    {
+        var original = WriteRaw("{ broken");
+        // A directory under every name the copy could take in the next few seconds: the copy fails, a write would not.
+        var now = DateTime.UtcNow;
+        for (var s = -2; s <= 30; s++)
+        {
+            Directory.CreateDirectory(SavePath() + ".corrupt-" + now.AddSeconds(s).ToString("yyyyMMdd-HHmmss"));
+        }
+
+        Assert.Throws<AppDataUnreadableException>(() => _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}""")));
+        Assert.Throws<AppDataUnreadableException>(() => _store.Import(P, "com.test.app", "save", Json("""{"fish":1}""")));
+
+        Assert.Equal(original, File.ReadAllText(SavePath()));
+    }
 }

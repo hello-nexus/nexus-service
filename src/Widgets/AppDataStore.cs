@@ -10,6 +10,9 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Widgets;
 
+/// <summary>A document exists but could not be opened, or could not be kept aside before a write; the file is left as it is and the request can be retried.</summary>
+public sealed class AppDataUnreadableException(string message, Exception? inner = null) : IOException(message, inner);
+
 /// <summary>
 /// Per-(profile,app,key) JSON document store behind <c>/apps-api/data</c>, one file per document under <c>app-data/profiles/&lt;profileId&gt;/&lt;appId&gt;/</c>.
 /// Every public method validates its ids itself, so an id read from a file or the cloud cannot walk paths; one lock per (profile,app) serialises mutations.
@@ -104,7 +107,7 @@ public sealed class AppDataStore
         public JsonElement? Data { get; init; }
     }
 
-    /// <summary>Reads the raw persisted file, or null when no document has ever been written for this profile/app/key or the file is unreadable.</summary>
+    /// <summary>Reads the raw persisted file, or null when there is no document. Throws <see cref="AppDataUnreadableException"/> when one exists but cannot be read.</summary>
     public AppDataFile? TryRead(string profileId, string appId, string key)
     {
         EnsureValid(profileId, appId, key);
@@ -491,21 +494,45 @@ public sealed class AppDataStore
         return Directory.EnumerateFiles(appDir, "*.json").Count();
     }
 
+    /// <summary>
+    /// Null only when the file is missing, or when its content is not a document and has been kept aside, so a write
+    /// may replace it. A file that cannot be opened, or a copy that cannot be made, throws and leaves the file alone.
+    /// </summary>
     private static AppDataFile? TryReadUnlocked(string path)
     {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
+        string json;
         try
         {
-            var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.AppDataFile);
+            json = File.ReadAllText(path);
         }
-        catch
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AppDataUnreadableException($"{Path.GetFileName(path)} could not be opened", ex);
+        }
+
+        AppDataFile? doc = null;
+        try
+        {
+            doc = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.AppDataFile);
+        }
+        catch (Exception)
+        {
+            // Not a document; kept aside below.
+        }
+        if (doc is not null && doc.Data.ValueKind != JsonValueKind.Undefined)
+        {
+            return doc;
+        }
+        // Report lists it once per content; a repeat read only needs the copy, which KeepCopy finds again.
+        if ((LoadProblems.Report(path, json, []) ?? LoadProblems.KeepCopy(path, json)) is null)
+        {
+            throw new AppDataUnreadableException($"{Path.GetFileName(path)} is not a document and could not be kept aside");
+        }
+        return null;
     }
 
     private const int ReplaceRetryDelayMs = 50;
