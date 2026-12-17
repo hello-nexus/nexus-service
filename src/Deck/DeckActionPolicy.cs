@@ -129,25 +129,33 @@ public static class DeckActionPolicy
         }
     }
 
-    /// <summary>The address of every Web View widget in a layout; the PC opens it.</summary>
-    private static IEnumerable<string> WebViewAddresses(PanelLayoutDto? layout)
+    /// <summary>The address of every Web View widget in a layout, and each address that may use the microphone and camera.</summary>
+    private static IEnumerable<string> WebViewGrants(PanelLayoutDto? layout)
     {
         if (layout is null)
-            return [];
+            yield break;
         var configs = layout.Pages.SelectMany(page => page.Widgets).Where(w => w.Type == WebViewWidgetType).Select(w => w.Config)
             .Concat((layout.SingleWidgetConfigs ?? []).Where(single => single.Key == WebViewWidgetType).Select(single => single.Value));
-        return configs.Select(config => config is not null && config.TryGetValue("url", out var url) ? url.ToString() : "").Where(url => url.Length > 0);
+        foreach (var config in configs)
+        {
+            if (config is null)
+                continue;
+            var url = config.TryGetValue("url", out var value) ? value.ToString() : "";
+            if (url.Length > 0)
+                yield return $"webview:{url}";
+            if (config.TryGetValue("allowMedia", out var media) && media.ValueKind == JsonValueKind.True)
+                yield return $"webview-media:{url}";
+        }
     }
 
     private static IEnumerable<DeckAction> OsTouchingActions(IEnumerable<DeckPreset>? presets)
         => (presets ?? []).SelectMany(preset => OsTouchingActions(preset.Deck));
 
-    /// <summary>Everything in a settings document a rep may not add: OS-touching actions, Web View addresses, keyboard macros and remaps, and ending conflicting programs.</summary>
+    /// <summary>Everything in a settings document a rep may not add: OS-touching actions, Web View addresses and media permission, keyboard macros and remaps, and ending conflicting programs.</summary>
     public static HashSet<string> RepGuardedState(NexusSettings settings)
     {
         var state = new HashSet<string>(OsTouchingActions(settings).Select(Serialize), StringComparer.Ordinal);
-        foreach (var address in StoredLayouts(settings).SelectMany(WebViewAddresses))
-            state.Add($"webview:{address}");
+        state.UnionWith(StoredLayouts(settings).SelectMany(WebViewGrants));
         foreach (var (slot, macro) in settings.Keeb.Macros)
             state.Add($"macro:{slot}:{string.Join(',', macro.Keys.Select(k => $"{k.Type} {k.Key} {k.Duration}"))}");
         foreach (var key in settings.Keeb.KeyOverrides)

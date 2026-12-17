@@ -485,12 +485,12 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     }
 
     [Fact]
-    public async Task Rep_marked_preferences_save_that_sets_or_changes_a_web_view_address_is_refused_and_one_that_keeps_it_saves()
+    public async Task Rep_marked_preferences_save_that_adds_a_web_view_address_or_media_permission_is_refused_and_other_changes_save()
     {
         _session.Activate(SessionId);
-        static string Body(string url, int zoom) =>
+        static string Body(string url, int zoom, bool media = false) =>
             "{\"panel\":{\"dashboardLayout\":{\"pages\":[{\"id\":\"p1\",\"widgets\":[{\"id\":\"w1\",\"type\":\"web-view\",\"size\":\"4x4\",\"config\":{\"url\":\""
-            + url + "\",\"zoom\":" + zoom + "}}]}]}}}";
+            + url + "\",\"zoom\":" + zoom + ",\"allowMedia\":" + (media ? "true" : "false") + "}}]}]}}}";
 
         using var rep = Client(rep: true);
         Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 1)))).StatusCode);
@@ -500,6 +500,11 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
 
         Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://two.example/", 1)))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 2)))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 2, media: true)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json(Body("https://one.example/", 2, media: true)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 3, media: true)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await rep.PostAsync("/preferences", Json(Body("https://one.example/", 3)))).StatusCode);
     }
 
     [Fact]

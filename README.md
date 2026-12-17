@@ -239,7 +239,8 @@ Co-browse: the service forwards `cb` frames between the customer's dashboard and
 reading them. Only the local dashboard (a full-scope desktop token on loopback) may open the co-browse socket. With or
 without a session, a request carrying `X-Nexus-Assist-Actor: rep` (added by the page while it replays rep
 input) gets `403` on a write in `RemoteAssistDenylist`, on the few reads it lists, and when any settings
-save would add or change a Web View widget's address or a deck action that touches the OS (`DeckActionPolicy`, and `OsTouching` actions on
+save would add or change a Web View widget's address, turn on its microphone and camera permission, or add
+or change a deck action that touches the OS (`DeckActionPolicy`, and `OsTouching` actions on
 `/apps-api/dispatch`). During a session each such request is audited by method, route template and status.
 
 In `DEV_TOOLS` builds only (`-p:DevTools=true`), `NEXUS_ASSIST_DEV_API_URL`,
