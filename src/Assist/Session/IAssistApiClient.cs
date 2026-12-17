@@ -69,6 +69,12 @@ public sealed class AssistApiException : Exception
     }
 }
 
+/// <summary>Build credential for the assist API and relay. Empty in a build we did not publish, where every /assist route answers 404.</summary>
+public sealed record AssistBuildCredential(string Value)
+{
+    public bool IsPresent => !string.IsNullOrEmpty(Value);
+}
+
 /// <summary>
 /// AOT-safe (zero-reflection) HTTPS client for nexus-api assist endpoints.
 /// Enforces https:// base URL, disables HTTP redirects, and validates responses with StrictJsonReader.
@@ -80,19 +86,21 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly Uri _baseUri;
+    private readonly string _buildCredential;
 
-    public HttpAssistApiClient(string baseUrl, HttpClient? httpClient = null)
-        : this(baseUrl, httpClient, configureDefaultHandler: null)
+    public HttpAssistApiClient(string baseUrl, HttpClient? httpClient = null, string buildCredential = "")
+        : this(baseUrl, httpClient, configureDefaultHandler: null, buildCredential)
     {
     }
 
     internal HttpAssistApiClient(string baseUrl, Action<SocketsHttpHandler>? configureDefaultHandler)
-        : this(baseUrl, httpClient: null, configureDefaultHandler)
+        : this(baseUrl, httpClient: null, configureDefaultHandler, buildCredential: "")
     {
     }
 
-    private HttpAssistApiClient(string baseUrl, HttpClient? httpClient, Action<SocketsHttpHandler>? configureDefaultHandler)
+    private HttpAssistApiClient(string baseUrl, HttpClient? httpClient, Action<SocketsHttpHandler>? configureDefaultHandler, string buildCredential)
     {
+        _buildCredential = buildCredential;
         if (string.IsNullOrWhiteSpace(baseUrl) ||
             !Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var uri) ||
             !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
@@ -236,6 +244,7 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
     private async Task<byte[]> SendJsonAsync(HttpMethod method, string relativePath, byte[]? body, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(method, new Uri(_baseUri, relativePath));
+        Nexus.Service.Common.ClientCredential.Apply(req, _buildCredential);
         if (body is not null)
         {
             req.Content = new ByteArrayContent(body);

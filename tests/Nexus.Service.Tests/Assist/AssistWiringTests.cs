@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Assist.Audit;
@@ -285,6 +286,43 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             if (path == "/assist/status" || path == "/assist/receipts" || path == "/assist/offers/cancel" || path == "/assist/session/end" || path == "/assist/apps/com.ibuypower.control/approve" && method == "DELETE")
             {
                 Assert.Equal(StatusCodes.Status200OK, desktopCtx.Response.StatusCode);
+            }
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task Build_without_credential_answers_404_so_the_page_shows_remote_assist_as_unavailable()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var pinnedKeys = new PinnedKeySet(new[]
+        {
+            new PinnedKeyEntry("dir-test-1", dirKey.ExportSubjectPublicKeyInfo(), 0, long.MaxValue, new[] { AssistKeyPurposes.BrandDirectory }),
+        });
+        var tempRoot = CreateTempDir();
+        try
+        {
+            foreach (var (credential, expected) in new[] { ("", HttpStatusCode.NotFound), ("lab.credential", HttpStatusCode.OK) })
+            {
+                using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<IBrandDirectoryService>();
+                    services.AddSingleton<IBrandDirectoryService>(
+                        new BrandDirectoryService(pinnedKeys, pinnedMinVersion: 1, protectedDataRoot: tempRoot));
+                    services.RemoveAll<AssistBuildCredential>();
+                    services.AddSingleton(new AssistBuildCredential(credential));
+                }));
+                using var client = factory.CreateClient();
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                    "Bearer", factory.Services.GetRequiredService<TokenService>().Token);
+                using var resp = await client.GetAsync("/assist/apps/com.ibuypower.control/status");
+                Assert.Equal(expected, resp.StatusCode);
             }
         }
         finally

@@ -3504,6 +3504,12 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton(devHarness);
 #endif
 
+        services.AddSingleton(new Nexus.Service.Assist.Session.AssistBuildCredential(
+#if DEV_TOOLS
+            devHarness.RelayBuildCredentialOverride ??
+#endif
+            Nexus.Service.Common.ClientCredential.Token));
+
         services.AddSingleton<Nexus.Service.Assist.Session.IAssistClock>(
             Nexus.Service.Assist.Session.SystemAssistClock.Instance);
 
@@ -3554,14 +3560,16 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Assist.Audit.LocalAuditChainStore(
                 sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>()));
 
-        services.AddSingleton<Nexus.Service.Assist.Session.IAssistApiClient>(_ =>
+        services.AddSingleton<Nexus.Service.Assist.Session.IAssistApiClient>(sp =>
         {
 #if DEV_TOOLS
             var apiBase = devHarness.ApiBaseUrl;
 #else
             var apiBase = Nexus.Service.Cloud.CloudApiEndpoint.DefaultBaseUrl;
 #endif
-            return new Nexus.Service.Assist.Session.HttpAssistApiClient(apiBase);
+            return new Nexus.Service.Assist.Session.HttpAssistApiClient(
+                apiBase,
+                buildCredential: sp.GetRequiredService<Nexus.Service.Assist.Session.AssistBuildCredential>().Value);
         });
 
         services.AddSingleton<Nexus.Service.Assist.Session.ISupportRelayTransport>(sp =>
@@ -3639,16 +3647,14 @@ public static class NexusServiceCollectionExtensions
                 webCommitOverridden ? static _ => { } : null);
             if (webCommitOverridden)
                 webCommit = devHarness.WebCommit;
-            var relayCred = devHarness.RelayBuildCredentialOverride ?? Nexus.Service.Common.ClientCredential.Token;
 #else
             var webCommit = Nexus.Service.Assist.Session.WebBuildInfo.ResolveWebCommit(
                 sp.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>()?.WebRootPath);
-            var relayCred = Nexus.Service.Common.ClientCredential.Token;
 #endif
             var options = new Nexus.Service.Assist.Session.AssistCoordinatorOptions(
                 ServiceVersion: string.IsNullOrWhiteSpace(serviceVersion) ? "0.0.0" : serviceVersion,
                 WebCommit: webCommit,
-                RelayBuildCredential: relayCred ?? string.Empty);
+                RelayBuildCredential: sp.GetRequiredService<Nexus.Service.Assist.Session.AssistBuildCredential>().Value);
 
             var coordinator = new Nexus.Service.Assist.Session.AssistSessionCoordinator(
                 directoryService: sp.GetRequiredService<Nexus.Service.Assist.Directory.IBrandDirectoryService>(),

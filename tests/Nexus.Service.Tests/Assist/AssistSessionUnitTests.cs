@@ -555,7 +555,8 @@ public sealed class AssistSessionUnitTests : IDisposable
         var san = new SubjectAlternativeNameBuilder();
         san.AddDnsName("relay.hellonexus.com");
         certReq.CertificateExtensions.Add(san.Build());
-        using var cert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        using var ephemeralCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        using var cert = ReloadForSchannel(ephemeralCert);
 
         var mode = "ticket";
         var receivedHelloTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -689,7 +690,8 @@ public sealed class AssistSessionUnitTests : IDisposable
         var san = new SubjectAlternativeNameBuilder();
         san.AddIpAddress(System.Net.IPAddress.Loopback);
         certReq.CertificateExtensions.Add(san.Build());
-        using var serverCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var ephemeralCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var serverCert = ReloadForSchannel(ephemeralCert);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(k =>
@@ -737,6 +739,48 @@ public sealed class AssistSessionUnitTests : IDisposable
         Assert.Equal(challenge, chResp.Challenge);
         Assert.Equal(BaseNow + 60, chResp.ExpiresAtUnixSeconds);
     }
+
+    [Fact]
+    public async Task HttpAssistApiClient_stamps_the_build_credential_on_every_request()
+    {
+        var seen = new List<(string Call, string? Credential)>();
+        using var http = new HttpClient(new StubHttpHandler(req =>
+        {
+            seen.Add((
+                $"{req.Method} {req.RequestUri!.Host}{req.RequestUri.AbsolutePath}",
+                req.Headers.TryGetValues(Nexus.Service.Common.ClientCredential.HeaderName, out var v) ? v.Single() : null));
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        }));
+        using var client = new HttpAssistApiClient("https://api.hellonexus.com", http, "payload.signature");
+        const string id = "11111111-1111-4111-8111-111111111111";
+        var bytes = new byte[32];
+        var ct = CancellationToken.None;
+
+        var calls = new Func<Task>[]
+        {
+            () => client.RequestOfferChallengeAsync("ibuypower", "fp", ct),
+            () => client.CreateOfferAsync(new AssistCreateOfferRequest("ibuypower", "com.ibuypower.control", "m", "m", "1.0.0", "c", bytes, "fp", bytes, bytes), ct),
+            () => client.RequestOfferCancelChallengeAsync(id, ct),
+            () => client.CancelOfferAsync(id, bytes, bytes, ct),
+            () => client.RequestOfferBurnChallengeAsync(id, ct),
+            () => client.BurnOfferAsync(id, bytes, bytes, ct),
+            () => client.RequestActivateChallengeAsync(id, ct),
+            () => client.ActivateSessionAsync(id, bytes, bytes, ct),
+            () => client.RequestDeviceEndChallengeAsync(id, ct),
+            () => client.EndSessionByDeviceAsync(id, "customer_ended", bytes, bytes, ct),
+            () => client.ExtendSessionAsync(id, bytes, ct),
+        };
+        foreach (var call in calls)
+            await Assert.ThrowsAsync<AssistApiException>(call);
+
+        Assert.Equal(calls.Length, seen.Count);
+        Assert.All(seen, s => Assert.StartsWith("api.hellonexus.com/assist/", s.Call.Split(' ')[1]));
+        Assert.All(seen, s => Assert.Equal("payload.signature", s.Credential));
+    }
+
+    // Schannel cannot serve TLS from an in-memory key, so the certificate round-trips through PKCS#12.
+    private static X509Certificate2 ReloadForSchannel(X509Certificate2 cert) =>
+        X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pfx), null);
 
     private BrandDirectoryService CreateBrandDirectoryService(ECDsa dirKey, ECDsa apiKey, string apiKid)
     {

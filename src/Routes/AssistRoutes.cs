@@ -127,7 +127,7 @@ internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
 /// Security invariants:
 /// - Every route is LocalhostOnly (refused on LAN, phone, panel and relay) and under the denylisted /assist prefix.
 /// - Every route requires an OS-verified interactive desktop caller (DesktopCallerAuthority) and rejects opaque origins.
-/// - Every route returns 404 when the service is unprovisioned (empty pinned K_dir keyset).
+/// - Every route returns 404 when the service is unprovisioned (empty pinned K_dir keyset or no build credential).
 /// </summary>
 public static class AssistRoutes
 {
@@ -609,12 +609,13 @@ public static class AssistRoutes
     }
 
     /// <summary>
-    /// Enforces both provisioning (non-empty pinned K_dir) and OS-verified interactive desktop caller
+    /// Enforces both provisioning (non-empty pinned K_dir and a build credential) and OS-verified interactive desktop caller
     /// (DesktopCallerAuthority, rejecting phone, panel, relay, MCP, SDK opaque-origin workers, and support lane).
     /// </summary>
     private static IResult? RejectIfUnprovisionedOrUnauthorized(HttpContext ctx, IBrandDirectoryService directory)
     {
-        if (!directory.HasPinnedRootKeys)
+        if (!directory.HasPinnedRootKeys
+            || !ctx.RequestServices.GetRequiredService<AssistBuildCredential>().IsPresent)
             return Results.NotFound();
 
         if (PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _))
