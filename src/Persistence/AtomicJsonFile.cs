@@ -149,8 +149,8 @@ public static partial class AtomicJsonFile
 
     /// <summary>
     /// One rename that replaces <paramref name="path"/> even while another process has it open with delete sharing, as
-    /// scanners and indexers do; MoveFileEx and ReplaceFile refuse or wait on that. False when the file system does not
-    /// offer it.
+    /// scanners and indexers do; MoveFileEx refuses that, and ReplaceFile gets past it in several steps. False when the
+    /// file system does not offer it.
     /// </summary>
     private static bool TryPosixRename(string tmp, string path)
     {
