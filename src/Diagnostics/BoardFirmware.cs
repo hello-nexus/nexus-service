@@ -53,12 +53,12 @@ public sealed class BoardFirmware
         BiosReleaseDate = OrNotAvailable(date),
     };
 
-    private static string OrNotAvailable(string? value) => string.IsNullOrWhiteSpace(value) ? NotAvailable : value.Trim();
+    private static string OrNotAvailable(string? value) => HardwareIdsBuilder.Real(value) ?? NotAvailable;
 
     internal string Describe() =>
         $"board maker: {BoardMaker} | board model: {BoardModel} | bios vendor: {BiosVendor} | bios version: {BiosVersion} | bios date: {BiosReleaseDate}";
 
-    /// <summary>Stores the BIOS version and returns the log line when it differs from the last start; null on the first start, when it is the same, or when it cannot be read.</summary>
+    /// <summary>Stores the BIOS version and returns the log line when it differs from the stored one; null on the first start, when it is the same, or when it cannot be read.</summary>
     internal string? RecordVersionChange(IConfigStore store)
     {
         if (BiosVersion == NotAvailable)
@@ -76,6 +76,6 @@ public sealed class BoardFirmware
             s.LastBiosVersion = BiosVersion;
             return true;
         });
-        return changed && previous is not null ? $"bios version changed since the last start: {previous} -> {BiosVersion}" : null;
+        return changed && previous is not null ? $"bios version changed since it was last recorded: {previous} -> {BiosVersion}" : null;
     }
 }

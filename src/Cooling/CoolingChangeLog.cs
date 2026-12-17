@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Persistence;
@@ -11,14 +12,15 @@ public sealed class CoolingChangeLog
 {
     private const string None = "none";
 
-    private readonly IConfigStore _store;
+    private static readonly Value NoCurve = new("", None);
+
     private readonly Action<string> _write;
-    // Read and replaced only inside IConfigStore.Read, whose lock orders concurrent comparisons.
+    private readonly ConcurrentQueue<Change> _unscoped = new();
+    // Touched only under the store lock.
     private State _last = null!;
 
     public CoolingChangeLog(IConfigStore store, Action<string>? write = null)
     {
-        _store = store;
         _write = write ?? ServiceLog.Info;
         var blankInstall = false;
         store.Read(s =>
@@ -29,47 +31,48 @@ public sealed class CoolingChangeLog
         });
         if (blankInstall)
         {
-            _write(PresetLine(None, _last.Preset.Label, CoolingChangeCause.InstallDefault));
+            Write(new Change("preset", NoCurve, _last.Preset), CoolingChangeCause.InstallDefault);
         }
-        store.OnChanged += () =>
-        {
-            if (!CoolingChangeCause.TryDefer(this))
-            {
-                LogChanges(CoolingChangeCause.Unknown);
-            }
-        };
+        store.OnMutated += Compare;
+        store.OnChanged += WriteUnscoped;
     }
 
-    internal void LogChanges(string cause)
+    /// <summary>Runs under the store lock, so the difference is the work of this thread's update alone.</summary>
+    private void Compare(NexusSettings settings)
     {
-        try
+        var before = _last;
+        var after = _last = Capture(settings.Cooling);
+        if (before.Preset != after.Preset)
         {
-            State before = null!, after = null!;
-            _store.Read(s =>
-            {
-                before = _last;
-                after = _last = Capture(s.Cooling);
-            });
-            if (before.Preset.Key != after.Preset.Key)
-            {
-                _write(PresetLine(before.Preset.Label, after.Preset.Label, cause));
-            }
-            foreach (var fan in before.Curves.Keys.Union(after.Curves.Keys).Order(StringComparer.Ordinal))
-            {
-                if (before.CurveKey(fan) != after.CurveKey(fan))
-                {
-                    _write($"[cooling] fan {fan} curve {before.CurveLabel(fan)} -> {after.CurveLabel(fan)}, cause: {cause}");
-                }
-            }
+            Record(new Change("preset", before.Preset, after.Preset));
         }
-        catch (Exception ex)
+        foreach (var fan in before.Curves.Keys.Union(after.Curves.Keys).Union(after.Manual).Order(StringComparer.Ordinal))
         {
-            // Runs inside the store's OnChanged chain: a throw would skip every later subscriber.
-            ServiceLog.Warn($"[cooling] change log failed: {ex.GetType().Name}: {ex.Message}");
+            var (from, to) = (before.CurveOf(fan), after.CurveOf(fan));
+            if (from != to)
+            {
+                Record(new Change($"fan {fan} curve", from, to));
+            }
         }
     }
 
-    private static string PresetLine(string from, string to, string cause) => $"[cooling] preset {from} -> {to}, cause: {cause}";
+    private void Record(Change change)
+    {
+        if (!CoolingChangeCause.TryAdd(this, change) && change.IsReal)
+        {
+            _unscoped.Enqueue(change);
+        }
+    }
+
+    private void WriteUnscoped()
+    {
+        while (_unscoped.TryDequeue(out var change))
+        {
+            Write(change, CoolingChangeCause.Unknown);
+        }
+    }
+
+    internal void Write(Change change, string cause) => _write($"[cooling] {change.Subject} {change.From.Label} -> {change.To.Label}, cause: {cause}");
 
     private static State Capture(CoolingSettings cooling)
     {
@@ -80,7 +83,8 @@ public sealed class CoolingChangeLog
             {
                 continue;
             }
-            var label = curve.Preset ?? $"{ServiceLog.Redactable("curve", curve.Name)} ({curve.Id})";
+            // An imported curve's id is built from its name, so both are inside the marker.
+            var label = curve.Preset ?? ServiceLog.Redactable("curve", $"{curve.Name} ({curve.Id})");
             foreach (var output in curve.Outputs)
             {
                 if (output?.Id is { } fan)
@@ -105,14 +109,17 @@ public sealed class CoolingChangeLog
         return new Value($"{mode}|{id}", $"{mode} (saved preset {ServiceLog.Redactable("cooling-preset", name ?? id)})");
     }
 
-    /// <summary>Compared by Key (ids), so renaming a curve or a saved preset is not a change.</summary>
-    private readonly record struct Value(string Key, string Label);
+    /// <summary>Key holds ids, so a new Label alone (a rename, a first manual speed) is not a change of its own.</summary>
+    internal readonly record struct Value(string Key, string Label);
+
+    internal readonly record struct Change(string Subject, Value From, Value To)
+    {
+        public bool IsReal => From.Key != To.Key;
+    }
 
     private sealed record State(Value Preset, Dictionary<string, Value> Curves, HashSet<string> Manual)
     {
-        public string? CurveKey(string fan) => Curves.TryGetValue(fan, out var curve) ? curve.Key : null;
-
-        public string CurveLabel(string fan) =>
-            Curves.TryGetValue(fan, out var curve) ? curve.Label : Manual.Contains(fan) ? "none (manual speed)" : None;
+        public Value CurveOf(string fan) =>
+            Curves.TryGetValue(fan, out var curve) ? curve : Manual.Contains(fan) ? NoCurve with { Label = "none (manual speed)" } : NoCurve;
     }
 }

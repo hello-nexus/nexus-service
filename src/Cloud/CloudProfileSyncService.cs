@@ -353,7 +353,15 @@ public sealed class CloudProfileSyncService : BackgroundService
         Action? reapply = null;
         if (_profiles.HeldFor is { } held && !string.Equals(held, now, StringComparison.Ordinal))
         {
-            reapply = _profiles.DiscardHeldEdits();
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
+            if (_profiles.DiscardHeldEdits() is { } notify)
+            {
+                reapply = () =>
+                {
+                    using var reapplyCause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
+                    notify();
+                };
+            }
         }
         if (now is not null)
         {

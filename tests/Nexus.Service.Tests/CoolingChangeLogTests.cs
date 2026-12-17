@@ -124,7 +124,7 @@ public sealed class CoolingChangeLogTests : IDisposable
             Assert.Empty(_lines);
         }
 
-        Assert.Equal(new[] { "[cooling] fan fan1 curve «r1:curve|Night» (c1) -> «r1:curve|Day» (c2), cause: user" }, _lines);
+        Assert.Equal(new[] { "[cooling] fan fan1 curve «r1:curve|Night (c1)» -> «r1:curve|Day (c2)», cause: user" }, _lines);
     }
 
     [Fact]
@@ -140,7 +140,7 @@ public sealed class CoolingChangeLogTests : IDisposable
             _store.Update(s => s.Cooling.ManualSpeeds["fan1"] = 45);
         }
 
-        Assert.Equal(new[] { "[cooling] fan fan1 curve «r1:curve|Night» (c1) -> none (manual speed), cause: user" }, _lines);
+        Assert.Equal(new[] { "[cooling] fan fan1 curve «r1:curve|Night (c1)» -> none (manual speed), cause: user" }, _lines);
     }
 
     [Fact]
@@ -200,6 +200,100 @@ public sealed class CoolingChangeLogTests : IDisposable
         await background;
 
         Assert.Equal(new[] { "[cooling] preset off -> max, cause: unknown" }, _lines);
+    }
+
+    [Fact]
+    public void UpdateFromAnotherFlow_DoesNotTakeOverAnOpenScopesChange()
+    {
+        StartSeeded();
+        AddCurve("c1", "Night", "fan1");
+        _lines.Clear();
+
+        using (CoolingChangeCause.Begin(CoolingChangeCause.User))
+        {
+            _store.Update(s => s.Cooling.ActivePreset = "silent");
+            FanProfiles.DetachFanFromCurves("fan1", _store);
+            OnAnotherFlow(() => _store.Update(s => s.StartupDelaySeconds = 5));
+            OnAnotherFlow(() =>
+            {
+                using (CoolingChangeCause.Begin(CoolingChangeCause.StartupRestore))
+                {
+                    _store.Update(s => s.StartupDelaySeconds = 6);
+                }
+            });
+            Assert.Empty(_lines);
+            _store.Update(s => s.Cooling.ManualSpeeds["fan1"] = 45);
+        }
+
+        Assert.Equal(new[]
+        {
+            "[cooling] preset off -> silent, cause: user",
+            "[cooling] fan fan1 curve «r1:curve|Night (c1)» -> none (manual speed), cause: user",
+        }, _lines);
+    }
+
+    [Fact]
+    public void InterleavedChanges_EachKeepTheirOwnCauseAndValues()
+    {
+        StartSeeded();
+
+        using (CoolingChangeCause.Begin(CoolingChangeCause.User))
+        {
+            _store.Update(s => s.Cooling.ActivePreset = "silent");
+            OnAnotherFlow(() =>
+            {
+                using (CoolingChangeCause.Begin(CoolingChangeCause.ThermalGuard))
+                {
+                    _store.Update(s => s.Cooling.ActivePreset = "custom");
+                }
+            });
+            _store.Update(s => s.Cooling.ActivePreset = "off");
+        }
+
+        Assert.Equal(new[]
+        {
+            "[cooling] preset silent -> custom, cause: automation (thermal guard)",
+            "[cooling] preset off -> silent, cause: user",
+            "[cooling] preset custom -> off, cause: user",
+        }, _lines);
+    }
+
+    [Fact]
+    public void ConcurrentFlows_AreNeverCreditedWithEachOthersChanges()
+    {
+        StartSeeded();
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        _ = new CoolingChangeLog(_store, lines.Enqueue);
+
+        void Toggle(string fan, string cause)
+        {
+            for (var i = 0; i < 300; i++)
+            {
+                using (CoolingChangeCause.Begin(cause))
+                {
+                    _store.Update(s => s.Cooling.Curves.Add(new CurveDocument { Id = fan, Name = fan, Outputs = { new CurveOutputDocument { Id = fan } } }));
+                }
+                using (CoolingChangeCause.Begin(cause))
+                {
+                    _store.Update(s => s.Cooling.Curves.RemoveAll(c => c.Id == fan));
+                }
+            }
+        }
+        var other = new Thread(() => Toggle("fanB", CoolingChangeCause.CloudSync));
+        other.Start();
+        Toggle("fanA", CoolingChangeCause.User);
+        other.Join();
+
+        Assert.Equal(1200, lines.Count);
+        Assert.All(lines, l => Assert.EndsWith(l.Contains("fan fanA ") ? "cause: user" : "cause: automation (cloud sync)", l));
+    }
+
+    private static void OnAnotherFlow(Action work)
+    {
+        using (ExecutionContext.SuppressFlow())
+        {
+            Task.Run(work).Wait();
+        }
     }
 
     [Fact]

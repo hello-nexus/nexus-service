@@ -695,18 +695,6 @@ app.Use(async (ctx, next) =>
 Nexus.Service.Telemetry.ErrorCaptureMiddleware.UseErrorCapture(app, app.Services.GetRequiredService<Nexus.Service.Telemetry.ErrorReporter>());
 Nexus.Service.Cloud.LibraryDecisionMiddleware.UseLibraryDecisionMapping(app);
 
-// Every client request that can change settings comes from something the user did; an inner scope names a more specific cause.
-app.Use(async (ctx, next) =>
-{
-    if (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method) || HttpMethods.IsOptions(ctx.Request.Method))
-    {
-        await next(ctx);
-        return;
-    }
-    using var cause = Nexus.Service.Cooling.CoolingChangeCause.Begin(Nexus.Service.Cooling.CoolingChangeCause.User);
-    await next(ctx);
-});
-
 var wsOptions = new WebSocketOptions();
 // Real PING/PONG keepalive. KeepAliveTimeout must be set: without it the
 // runtime's keepalive is an unsolicited outbound PONG that clients never
@@ -795,6 +783,20 @@ app.Use(async (ctx, next) =>
 app.UseCors();
 
 app.UseNexusPathAuth();
+
+// After path auth, which marks a support rep's requests; an inner scope names a more specific cause.
+app.Use(async (ctx, next) =>
+{
+    if (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method) || HttpMethods.IsOptions(ctx.Request.Method))
+    {
+        await next(ctx);
+        return;
+    }
+    using var cause = Nexus.Service.Cooling.CoolingChangeCause.Begin(Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx)
+        ? Nexus.Service.Cooling.CoolingChangeCause.SupportRep
+        : Nexus.Service.Cooling.CoolingChangeCause.User);
+    await next(ctx);
+});
 Nexus.Service.Lifecycle.BootTimer.Mark("after middleware wire");
 
 // ── Map all routes ──

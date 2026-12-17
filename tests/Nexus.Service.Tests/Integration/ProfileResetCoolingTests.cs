@@ -123,6 +123,11 @@ public sealed class ProfileResetCoolingTests
             Assert.True((await client.PostAsJsonAsync($"/profiles/{id}/switch", new { })).IsSuccessStatusCode);
             Assert.NotEmpty(lines);
             Assert.All(lines, l => Assert.EndsWith("cause: user (profile switch)", l));
+            lines.Clear();
+
+            client.DefaultRequestHeaders.Add(Nexus.Service.Auth.RemoteAssistDenylist.ActorHeader, Nexus.Service.Auth.RemoteAssistDenylist.ActorRep);
+            Assert.True((await client.PostAsJsonAsync("/cooling/profile/turbo", new { })).IsSuccessStatusCode);
+            Assert.Contains(lines, l => l.EndsWith(" -> turbo, cause: support rep (Remote Assist)"));
         }
     }
 

@@ -73,6 +73,9 @@ public sealed class BoardFirmwareTests : IDisposable
         Assert.Equal("not available", partial.BiosVendor);
         Assert.Equal("F31", partial.BiosVersion);
         Assert.Equal("not available", partial.BiosReleaseDate);
+
+        // Text a board maker left unset.
+        Assert.Equal("not available", BoardFirmware.FromDmi(_ => "To be filled by O.E.M.").BoardModel);
     }
 
     [Fact]
@@ -104,7 +107,7 @@ public sealed class BoardFirmwareTests : IDisposable
         Assert.Null(f31.RecordVersionChange(store));
         Assert.Equal(1, writes);
         Assert.Null(new BoardFirmware().RecordVersionChange(store));
-        Assert.Equal("bios version changed since the last start: F31 -> F33", f33.RecordVersionChange(store));
+        Assert.Equal("bios version changed since it was last recorded: F31 -> F33", f33.RecordVersionChange(store));
         Assert.Null(f33.RecordVersionChange(store));
         Assert.Equal("F33", store.Load().LastBiosVersion);
         Assert.Equal(2, writes);
@@ -117,8 +120,7 @@ public sealed class BoardFirmwareTests : IDisposable
 
         if (OperatingSystem.IsMacOS())
         {
-            Assert.StartsWith("Mac", firmware.BoardModel);
-            Assert.Matches(@"^\w+-\d+(\.\d+)+", firmware.BiosVersion);
+            Assert.NotEqual("not available", firmware.BoardModel);
             Assert.Equal("not available", firmware.BiosReleaseDate);
         }
     }

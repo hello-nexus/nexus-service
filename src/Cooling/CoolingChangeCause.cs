@@ -4,11 +4,12 @@ using System.Threading;
 
 namespace Nexus.Service.Cooling;
 
-/// <summary>Names what is changing the cooling settings on the current async flow. <see cref="CoolingChangeLog"/> compares once when the scope ends, so a change made in several store updates is one log entry; the innermost scope wins.</summary>
+/// <summary>Names what is changing the cooling settings on the current async flow. <see cref="CoolingChangeLog"/> writes when the scope ends, so a change this flow makes in several store updates is one line; the innermost scope wins.</summary>
 public static class CoolingChangeCause
 {
     public const string User = "user";
     public const string UserKey = "user (deck key or hotkey)";
+    public const string SupportRep = "support rep (Remote Assist)";
     public const string Assistant = "AI assistant";
     public const string InstallDefault = "install default";
     public const string StartupRestore = "startup restore";
@@ -30,12 +31,12 @@ public static class CoolingChangeCause
         _ => $"profile switch ({source})",
     };
 
-    /// <summary>Hands the comparison to the scope this flow runs in; false when there is none, or it ended while work it started runs on.</summary>
-    internal static bool TryDefer(CoolingChangeLog log)
+    /// <summary>Hands the change to the scope this flow runs in; false when there is none, or it ended while work it started runs on.</summary>
+    internal static bool TryAdd(CoolingChangeLog log, CoolingChangeLog.Change change)
     {
         for (var scope = s_current.Value; scope is not null; scope = scope.Parent)
         {
-            if (scope.TryAdd(log))
+            if (scope.TryAdd(log, change))
             {
                 return true;
             }
@@ -45,12 +46,12 @@ public static class CoolingChangeCause
 
     private sealed class Scope(string cause, Scope? parent) : IDisposable
     {
-        private readonly HashSet<CoolingChangeLog> _pending = new();
+        private readonly List<(CoolingChangeLog Log, CoolingChangeLog.Change Change)> _pending = new();
         private bool _ended;
 
         public Scope? Parent => parent;
 
-        public bool TryAdd(CoolingChangeLog log)
+        public bool TryAdd(CoolingChangeLog log, CoolingChangeLog.Change change)
         {
             lock (_pending)
             {
@@ -58,7 +59,16 @@ public static class CoolingChangeCause
                 {
                     return false;
                 }
-                _pending.Add(log);
+                var last = _pending.FindLastIndex(p => p.Log == log && p.Change.Subject == change.Subject);
+                // Another flow's change in between breaks the chain and starts a new line.
+                if (last >= 0 && _pending[last].Change.To.Key == change.From.Key)
+                {
+                    _pending[last] = (log, _pending[last].Change with { To = change.To });
+                }
+                else
+                {
+                    _pending.Add((log, change));
+                }
                 return true;
             }
         }
@@ -74,9 +84,12 @@ public static class CoolingChangeCause
                 _ended = true;
             }
             s_current.Value = parent;
-            foreach (var log in _pending)
+            foreach (var (log, change) in _pending)
             {
-                log.LogChanges(cause);
+                if (change.IsReal)
+                {
+                    log.Write(change, cause);
+                }
             }
         }
     }

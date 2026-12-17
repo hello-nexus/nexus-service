@@ -192,7 +192,7 @@ sweep. Aggregated into per-component health verdicts with tray alerts and a
 support-bundle ZIP export. The bundle names the motherboard maker and model and
 the BIOS vendor, version and release date (`Diagnostics/BoardFirmware.cs`), with
 "not available" for a value the OS does not give and no serial numbers, and the
-log notes a BIOS version that differs from the last start.
+log notes a BIOS version that differs from the last recorded one.
 
 ## Panels
 
