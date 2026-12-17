@@ -938,6 +938,9 @@ public sealed class SupportInfo
     public bool DevTools { get; set; }
     public string Os { get; set; } = "";
     public string MachineName { get; set; } = "";
+
+    /// <summary>Motherboard and BIOS identity; a value the OS does not give reads "not available".</summary>
+    public BoardFirmware Firmware { get; set; } = new();
     public string ExportedAtUtc { get; set; } = "";
     public double ServiceUptimeSeconds { get; set; }
     public List<string> ConflictsRunning { get; set; } = new();

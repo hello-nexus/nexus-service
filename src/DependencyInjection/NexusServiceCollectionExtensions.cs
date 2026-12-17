@@ -468,6 +468,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<QSeriesCoolerCoolingProvider>();
         services.AddSingleton<ICurveProvider>(sp => sp.GetRequiredService<StubCoolingProvider>());
         services.AddSingleton<ThermalGuardController>();
+        services.AddSingleton(sp => new CoolingChangeLog(sp.GetRequiredService<IConfigStore>()));
         services.AddSingleton<CurveEngine>();
         services.AddHostedService(sp => sp.GetRequiredService<CurveEngine>());
         services.AddSingleton<CalibrationRunner>();

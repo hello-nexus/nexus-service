@@ -746,6 +746,7 @@ public sealed partial class ProfileManager : IDisposable
 
     public void SwitchProfile(string profileId, string source = "unspecified")
     {
+        using var cause = Cooling.CoolingChangeCause.Begin(Cooling.CoolingChangeCause.ForProfileSwitch(source));
         lock (_lock)
         {
             ThrowIfHeld();
@@ -1526,6 +1527,7 @@ public sealed partial class ProfileManager : IDisposable
     /// </summary>
     internal void ApplyStagedLibrary(bool onlyWithMarker = false)
     {
+        using var cause = Cooling.CoolingChangeCause.Begin(Cooling.CoolingChangeCause.CloudSync);
         string activeAfter;
         lock (_lock)
         {

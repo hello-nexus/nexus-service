@@ -607,6 +607,8 @@ if (!testHost)
 if (!testHost)
 {
     _ = app.Services.GetRequiredService<Nexus.Service.Deck.ListedAppIds>();
+    // Before InitializeProfiles, which can load a different profile's cooling.
+    _ = app.Services.GetRequiredService<Nexus.Service.Cooling.CoolingChangeLog>();
 }
 
 // Before the fan screens' workers start, so a folded half turn is never shown as the old rotation first.
@@ -692,6 +694,18 @@ app.Use(async (ctx, next) =>
 // Unhandled request exceptions never reach ILogger under every host, so observe them here (report, then rethrow).
 Nexus.Service.Telemetry.ErrorCaptureMiddleware.UseErrorCapture(app, app.Services.GetRequiredService<Nexus.Service.Telemetry.ErrorReporter>());
 Nexus.Service.Cloud.LibraryDecisionMiddleware.UseLibraryDecisionMapping(app);
+
+// Every client request that can change settings comes from something the user did; an inner scope names a more specific cause.
+app.Use(async (ctx, next) =>
+{
+    if (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method) || HttpMethods.IsOptions(ctx.Request.Method))
+    {
+        await next(ctx);
+        return;
+    }
+    using var cause = Nexus.Service.Cooling.CoolingChangeCause.Begin(Nexus.Service.Cooling.CoolingChangeCause.User);
+    await next(ctx);
+});
 
 var wsOptions = new WebSocketOptions();
 // Real PING/PONG keepalive. KeepAliveTimeout must be set: without it the
