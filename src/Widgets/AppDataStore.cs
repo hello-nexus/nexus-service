@@ -341,7 +341,17 @@ public sealed class AppDataStore
         {
             lock (AppLock(profileId, appId))
             {
-                foreach (var file in Directory.EnumerateFiles(AppDir(profileId, appId), "*.json"))
+                List<string> files;
+                try
+                {
+                    files = Directory.EnumerateFiles(AppDir(profileId, appId), "*.json").ToList();
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    // Removed since AppIdsFor listed it.
+                    continue;
+                }
+                foreach (var file in files)
                 {
                     var key = Path.GetFileNameWithoutExtension(file);
                     if (AppDataKeys.IsValid(key))

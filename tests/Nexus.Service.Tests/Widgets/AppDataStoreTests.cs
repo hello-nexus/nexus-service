@@ -704,4 +704,40 @@ public sealed class AppDataStoreTests : IDisposable
 
         Assert.Equal(2, Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n').Count(l => l.Contains(SavePath())));
     }
+
+    [Fact]
+    public async Task The_unreadable_check_skips_an_app_folder_removed_while_it_waited_for_it()
+    {
+        _store.Put(P, "com.test.app", "save", 0, Json("1"));
+        using var held = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var block = true;
+        // Raised inside Put's per-app lock, so the check below waits on that lock after it listed the app.
+        _store.DocumentChanged += (_, _, _) =>
+        {
+            if (!block) return;
+            block = false;
+            held.Set();
+            release.Wait();
+            Directory.Delete(Path.GetDirectoryName(SavePath())!, recursive: true);
+        };
+        var writer = Task.Run(() => _store.Put(P, "com.test.app", "save", 1, Json("2")));
+        held.Wait();
+        Exception? error = null;
+        var checker = new System.Threading.Thread(() =>
+        {
+            try { _store.ThrowIfUnreadable(P); } catch (Exception ex) { error = ex; }
+        });
+        checker.Start();
+        while (checker.IsAlive && (checker.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0)
+        {
+            System.Threading.Thread.Yield();
+        }
+
+        release.Set();
+        await writer;
+        checker.Join();
+
+        Assert.Null(error);
+    }
 }
