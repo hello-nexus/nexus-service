@@ -217,6 +217,11 @@ internal static class WindowsUserHelper
         // Runs in the user session, so this set lands on the clipboard the
         // user actually pastes from (the service's Session-0 one is invisible).
         new ClipboardHandler(new Platform.Clipboard.WindowsClipboardProvider().SetText).Register(handlerRegistry);
+        // The history is read and held here for the same reason: only this session sees the user's clipboard.
+        using var clipboardHistory = new Platform.Clipboard.History.LocalClipboardHistory(new Platform.Clipboard.History.WindowsClipboardSurface(), awaitPausedValue: true);
+        clipboardHistory.Changed += () => Helper.TaskObserve.ObserveFaults(ClipboardHistoryHandler.PushAsync(outbound, clipboardHistory));
+        new ClipboardHistoryHandler(clipboardHistory).Register(handlerRegistry);
+        clipboardHistory.Start();
         new SoundpadHandler().Register(handlerRegistry);
         new LockLightingHandler(lockInput.SetArmed).Register(handlerRegistry);
         // Idle dim: the input poll arms with the threshold; the display power-state

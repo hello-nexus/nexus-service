@@ -158,6 +158,7 @@ public sealed class MultiplexHub
     {
         PanelTopics.PairCodeRequest,
         PanelTopics.Hotkeys,
+        PanelTopics.ClipboardHistory,
     };
 
     public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, CancellationToken cancellationToken = default)

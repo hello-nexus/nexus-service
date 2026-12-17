@@ -828,6 +828,7 @@ app.MapMediaLibraryEndpoints();
 app.MapPanelBgEndpoints();
 app.MapGalleryEndpoints();
 app.MapTransferEndpoints();
+app.MapClipboardHistoryEndpoints();
 app.MapProfileEndpoints();
 app.MapLoadProblemEndpoints();
 app.MapDashboardPresetEndpoints();

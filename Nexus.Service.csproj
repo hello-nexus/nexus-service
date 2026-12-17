@@ -942,6 +942,7 @@
     <Compile Remove="src/Activity/WindowsShortcutsProvider.cs" />
     <Compile Remove="src/Platform/Radios/WindowsRadioProvider.cs" />
     <Compile Remove="src/Assist/Identity/WindowsDeviceIdentityKeyStore.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/WindowsClipboardSurface.cs" />
   </ItemGroup>
 
   <!-- Foreign-platform providers are dropped from a published single-RID binary
@@ -990,6 +991,7 @@
     <Compile Remove="src/Peripherals/Hid/MacHidEnumerator.cs" />
     <Compile Remove="src/Peripherals/Hid/MacHidNative.cs" />
     <Compile Remove="src/Sensors/MacSensorProvider.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/MacClipboardSurface.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('linux'))">
@@ -1005,6 +1007,7 @@
     <Compile Remove="src/Cooling/Nvml.cs" />
     <Compile Remove="src/Devices/Detection/LinuxUsbEnumerator.cs" />
     <Compile Remove="src/Lifecycle/LinuxStartupProvider.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/LinuxClipboardSurface.cs" />
     <Compile Remove="src/Panel/LinuxDesktopWallpaperProvider.cs" />
     <Compile Remove="src/Lighting/Capture/LinuxScreenCastHelper.cs" />
     <Compile Remove="src/Lighting/Capture/LinuxScreenCastPortal.cs" />
