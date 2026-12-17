@@ -657,4 +657,16 @@ public sealed class AppDataStoreTests : IDisposable
         Assert.False(File.Exists(SavePath()));
         Assert.Equal(original, File.ReadAllText(Assert.Single(KeptCopies())));
     }
+
+    [Fact]
+    public void A_save_kept_aside_holds_back_a_backup_until_the_app_writes_it_again()
+    {
+        WriteRaw("{ broken");
+        _store.Get(P, "com.test.app", "save");
+
+        Assert.Throws<AppDataUnreadableException>(() => _store.ReadProfile(P));
+
+        _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}"""));
+        Assert.Equal(new[] { "save" }, _store.ReadProfile(P)["com.test.app"].Keys);
+    }
 }

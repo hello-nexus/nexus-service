@@ -320,6 +320,11 @@ public sealed class AppDataStore
                 foreach (var key in keys)
                 {
                     var doc = TryReadUnlocked(profileId, appId, key!);
+                    if (doc is null && File.Exists(FilePath(profileId, appId, key!)))
+                    {
+                        // Kept aside and not written over yet: a backup or export without it would drop a save that exists.
+                        throw new AppDataUnreadableException($"{key}.json is not a document");
+                    }
                     if (doc is not null && IsStorable(doc.Data))
                     {
                         docs[key!] = doc.Data;
