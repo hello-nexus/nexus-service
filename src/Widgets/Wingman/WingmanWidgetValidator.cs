@@ -95,20 +95,23 @@ public static partial class WingmanWidgetValidator
     private static partial Regex SandboxEscape();
 
     /// <summary>
-    /// Whether the source draws sample data for the catalog preview. The host renders the Add a widget tile with its
-    /// I/O stubbed and usePreview() true, so a widget that never reads it has nothing to show there.
+    /// Whether the source draws sample data for the catalog preview. The host renders the Add a widget tile with
+    /// usePreview() true, so a widget that never reads it has nothing to show there.
     /// </summary>
     public static bool DeclaresSamplePreview(string? code) => code is not null && UsesPreview().IsMatch(code);
 
-    /// <summary>Validates a complete widget. On update, pass the merged spec.</summary>
-    public static WingmanWidgetValidation Validate(WingmanWidgetSpec spec)
+    /// <summary>
+    /// Validates a complete widget. On update, pass the merged spec. <paramref name="requireSamplePreview"/> is false for
+    /// an update that leaves the code alone, so an older widget can still change its name, settings or capabilities.
+    /// </summary>
+    public static WingmanWidgetValidation Validate(WingmanWidgetSpec spec, bool requireSamplePreview = true)
     {
         var v = new WingmanWidgetValidation();
         ValidateName(spec, v);
         ValidateSizes(spec, v);
         ValidateCapabilities(spec, v);
         ValidateSettings(spec, v);
-        ValidateCode(spec, v);
+        ValidateCode(spec, v, requireSamplePreview);
         return v;
     }
 
@@ -189,7 +192,7 @@ public static partial class WingmanWidgetValidator
         }
     }
 
-    private static void ValidateCode(WingmanWidgetSpec spec, WingmanWidgetValidation v)
+    private static void ValidateCode(WingmanWidgetSpec spec, WingmanWidgetValidation v, bool requireSamplePreview)
     {
         var code = spec.Code;
         if (string.IsNullOrWhiteSpace(code))
@@ -215,9 +218,9 @@ public static partial class WingmanWidgetValidator
             v.Errors.Add("The source never calls mount(...). Without it the tile renders blank. End with mount(App) or mount({ cell: App, page: Page }).");
         }
         CheckUiNames(code, v);
-        if (!UsesPreview().IsMatch(code))
+        if (requireSamplePreview && !UsesPreview().IsMatch(code))
         {
-            v.Errors.Add("The source never calls usePreview(). The Add a widget catalog shows each widget with its data stubbed and usePreview() true, never live data: when usePreview() is true, return the tile drawn from co-located sample values (a sensor reading, a list, a status) at every declared size.");
+            v.Errors.Add("The source never calls usePreview(). Add a widget draws each widget with usePreview() true: network, actions and storage are off there, but sensors can still be live. When it is true, draw the tile from fixed sample values (a reading, a list, a status) at every declared size and read no sensor.");
         }
 
         if (UsesSensor().IsMatch(code) && spec.SensorsRead is not { Count: > 0 })

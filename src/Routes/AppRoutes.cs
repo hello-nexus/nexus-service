@@ -1002,12 +1002,20 @@ public static class AppRoutes
         };
     }
 
+    // The source is read again only when the file changes, since the listing is polled.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Stamp, bool Result)> SamplePreviewCache = new();
+
     private static bool HasSamplePreview(AppEntry entry)
     {
         try
         {
-            return Nexus.Service.Widgets.Wingman.WingmanWidgetValidator.DeclaresSamplePreview(
-                System.IO.File.ReadAllText(System.IO.Path.Combine(entry.RootPath, "widget.mjs")));
+            var path = System.IO.Path.Combine(entry.RootPath, "widget.mjs");
+            var info = new System.IO.FileInfo(path);
+            var stamp = info.LastWriteTimeUtc.Ticks ^ info.Length;
+            if (SamplePreviewCache.TryGetValue(path, out var hit) && hit.Stamp == stamp) return hit.Result;
+            var result = Nexus.Service.Widgets.Wingman.WingmanWidgetValidator.DeclaresSamplePreview(System.IO.File.ReadAllText(path));
+            SamplePreviewCache[path] = (stamp, result);
+            return result;
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {

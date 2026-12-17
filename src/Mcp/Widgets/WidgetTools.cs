@@ -298,7 +298,7 @@ public sealed class CreateWidgetTool : WidgetToolBase
 
     public override string Name => "create_widget";
     public override string Title => "Create Widget";
-    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. The source must call usePreview() and draw sample data when it is true: Add a widget shows each widget from that, never from live data. Internet hosts it declares wait for the user's approval (design clear loading, error and pending-approval states, and ask the user to approve the host on the Widgets page); device actions it declares run without approval.";
+    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. The source must call usePreview() and, when it is true, draw fixed sample values and read no sensor: Add a widget draws each widget that way (network, actions and storage are off there). Internet hosts it declares wait for the user's approval (design clear loading, error and pending-approval states, and ask the user to approve the host on the Widgets page); device actions it declares run without approval.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
@@ -343,7 +343,7 @@ public sealed class UpdateWidgetTool : WidgetToolBase
 
     public override string Name => "update_widget";
     public override string Title => "Update Widget";
-    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing host approvals carry over; only hosts it newly adds wait for the user's approval. Changed 'code' must still call usePreview() and draw sample data when it is true.";
+    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing host approvals carry over; only hosts it newly adds wait for the user's approval. Changed 'code' must still call usePreview() and draw fixed sample values when it is true.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>

@@ -142,7 +142,7 @@ public sealed class WingmanWidgetStore
             {
                 return WingmanWidgetWriteResult.Fail($"Could not read the current widget: {ex.Message}");
             }
-            var validation = renameOnly ? WingmanWidgetValidator.ValidateNameOnly(merged) : WingmanWidgetValidator.Validate(merged);
+            var validation = renameOnly ? WingmanWidgetValidator.ValidateNameOnly(merged) : WingmanWidgetValidator.Validate(merged, requireSamplePreview: patch.Code is not null);
             if (!validation.Ok) return new WingmanWidgetWriteResult(false, id, entry.Manifest.Version, validation.Errors, validation.Warnings);
             // A name the widget already has is not re-checked (it may predate the rule); a new one must be free.
             if (patch.Name is not null && !string.Equals(patch.Name.Trim(), entry.Manifest.Name, StringComparison.Ordinal)
