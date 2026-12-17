@@ -57,14 +57,8 @@ public static class AppLifecycleTelemetry
                 }
             }
         }
-        if (layout.Docked is not null)
-        {
-            foreach (var w in layout.Docked.ToArray())
-            {
-                if (w is not null && WidgetSettingsService.MarketplaceIdFromType(w.Type) is { } appId && AppIds.IsValid(appId))
-                    result[w.Id] = appId;
-            }
-        }
+        if (layout.Docked is { } docked && WidgetSettingsService.MarketplaceIdFromType(docked.Type) is { } dockedAppId && AppIds.IsValid(dockedAppId))
+            result[docked.Id] = dockedAppId;
         return result;
     }
 

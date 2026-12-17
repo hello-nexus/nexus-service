@@ -83,24 +83,11 @@ public static class DeckLayoutPolicy
         {
             yield break;
         }
-        foreach (var page in layout.Pages)
+        foreach (var widget in layout.AllWidgets())
         {
-            foreach (var widget in page.Widgets)
+            foreach (var action in PrivilegedActions(ReadDeckConfig(widget), isListed))
             {
-                foreach (var action in PrivilegedActions(ReadDeckConfig(widget), isListed))
-                {
-                    yield return action;
-                }
-            }
-        }
-        if (layout.Docked is not null)
-        {
-            foreach (var widget in layout.Docked)
-            {
-                foreach (var action in PrivilegedActions(ReadDeckConfig(widget), isListed))
-                {
-                    yield return action;
-                }
+                yield return action;
             }
         }
     }

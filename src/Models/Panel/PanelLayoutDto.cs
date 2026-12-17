@@ -25,8 +25,8 @@ public sealed class PanelLayoutDto
 
     public List<PanelPageDto> Pages { get; set; } = new();
 
-    /// <summary>Widgets pinned across every page; their cells are reserved on every page. Null when none.</summary>
-    public List<PanelWidgetDto>? Docked { get; set; }
+    /// <summary>The one widget shown on every page, flush with the top (row 0) or bottom edge; its full rows are reserved on every page. Null when none.</summary>
+    public PanelWidgetDto? Docked { get; set; }
 
     public string? ActivePageId { get; set; }
 
@@ -54,6 +54,22 @@ public sealed class PanelLayoutDto
     /// there. Null (the default) means the panel opens on the dashboard.
     /// </summary>
     public string? ImmersiveOnLoadWidgetId { get; set; }
+
+    /// <summary>Every widget on the layout: each page's, then the docked one.</summary>
+    public IEnumerable<PanelWidgetDto> AllWidgets()
+    {
+        foreach (var page in Pages)
+        {
+            foreach (var widget in page.Widgets)
+            {
+                yield return widget;
+            }
+        }
+        if (Docked is not null)
+        {
+            yield return Docked;
+        }
+    }
 }
 
 public sealed class PanelWidgetPlaylistDto

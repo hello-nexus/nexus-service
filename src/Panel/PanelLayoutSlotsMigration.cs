@@ -95,10 +95,7 @@ public static class PanelLayoutSlotsMigration
         }
         if (copy.Docked is not null)
         {
-            foreach (var widget in copy.Docked)
-            {
-                ReidentifyWidget(widget);
-            }
+            ReidentifyWidget(copy.Docked);
         }
         if (copy.ImmersiveOnLoadWidgetId is { } mark && widgetIds.TryGetValue(mark, out var moved))
         {

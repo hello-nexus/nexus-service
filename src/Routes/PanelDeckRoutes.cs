@@ -134,30 +134,6 @@ public static class PanelDeckRoutes
 
     private static PanelWidgetDto? FindWidget(PanelLayoutDto? layout, string widgetId)
     {
-        if (layout is null)
-        {
-            return null;
-        }
-        foreach (var page in layout.Pages)
-        {
-            foreach (var widget in page.Widgets)
-            {
-                if (string.Equals(widget.Id, widgetId, StringComparison.Ordinal))
-                {
-                    return widget;
-                }
-            }
-        }
-        if (layout.Docked is not null)
-        {
-            foreach (var widget in layout.Docked)
-            {
-                if (string.Equals(widget.Id, widgetId, StringComparison.Ordinal))
-                {
-                    return widget;
-                }
-            }
-        }
-        return null;
+        return layout?.AllWidgets().FirstOrDefault(w => string.Equals(w.Id, widgetId, StringComparison.Ordinal));
     }
 }

@@ -582,23 +582,10 @@ public sealed class PanelDeviceRegistry
 
             var layout = newest.Layout
                 ?? PanelLayoutDefaults.WithStableIds(PanelLayoutDefaults.ForSurface(PanelSurfaces.Y70), newest.Id);
-            foreach (var page in layout.Pages)
+            if (layout.AllWidgets().Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)))
             {
-                foreach (var widget in page.Widgets)
-                {
-                    if (!string.Equals(widget.Type, widgetType, StringComparison.Ordinal)) continue;
-                    result = Y70WidgetPlacement.AlreadyPresent;
-                    return;
-                }
-            }
-            if (layout.Docked is not null)
-            {
-                foreach (var widget in layout.Docked)
-                {
-                    if (!string.Equals(widget.Type, widgetType, StringComparison.Ordinal)) continue;
-                    result = Y70WidgetPlacement.AlreadyPresent;
-                    return;
-                }
+                result = Y70WidgetPlacement.AlreadyPresent;
+                return;
             }
 
             if (layout.Pages.Count == 0)
@@ -651,18 +638,16 @@ public sealed class PanelDeviceRegistry
                     var removedHere = 0;
                     foreach (var page in layout.Pages)
                         removedHere += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
-                    if (layout.Docked is not null)
+                    if (string.Equals(layout.Docked?.Type, widgetType, StringComparison.Ordinal))
                     {
-                        removedHere += layout.Docked.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
-                        if (layout.Docked.Count == 0)
-                            layout.Docked = null;
+                        layout.Docked = null;
+                        removedHere++;
                     }
                     if (removedHere == 0) continue;
                     removed += removedHere;
                     var mark = layout.ImmersiveOnLoadWidgetId;
                     if (!string.IsNullOrEmpty(mark)
-                        && !layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal)))
-                        && !(layout.Docked?.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal)) ?? false))
+                        && !layout.AllWidgets().Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal)))
                     {
                         layout.ImmersiveOnLoadWidgetId = null;
                     }
@@ -676,8 +661,7 @@ public sealed class PanelDeviceRegistry
 
     private static bool HasWidgetType(PanelDeviceRecord record, string widgetType)
         => PanelLayoutSlots.All(record).Any(layout =>
-            layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)))
-            || (layout.Docked?.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)) ?? false));
+            layout.AllWidgets().Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)));
 
     /// <summary>
     /// Switches the active page of <paramref name="id"/> by stable page id (<c>goto</c>) or step (<c>next</c> / <c>prev</c>).

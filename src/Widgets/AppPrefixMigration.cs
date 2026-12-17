@@ -56,13 +56,7 @@ public static class AppPrefixMigration
                 }
             }
         }
-        if (layout.Docked is { } docked)
-        {
-            foreach (var widget in docked)
-            {
-                widget?.Type = Rewrite(widget.Type);
-            }
-        }
+        layout.Docked?.Type = Rewrite(layout.Docked.Type);
     }
 
     private static void RewriteSeeds(PanelLayoutsDefaults? layouts)

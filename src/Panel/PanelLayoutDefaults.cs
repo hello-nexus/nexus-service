@@ -53,10 +53,7 @@ public static class PanelLayoutDefaults
                 page.Widgets[w].Id = StableId(seed, $"page{p}/widget{w}");
         }
         if (layout.Docked is not null)
-        {
-            for (var w = 0; w < layout.Docked.Count; w++)
-                layout.Docked[w].Id = StableId(seed, $"docked/widget{w}");
-        }
+            layout.Docked.Id = StableId(seed, "docked");
         return layout;
     }
 

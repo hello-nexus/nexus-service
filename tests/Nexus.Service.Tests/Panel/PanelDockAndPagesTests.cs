@@ -53,50 +53,50 @@ public sealed class PanelDockAndPagesTests
                 new PanelPageDto { Id = "page-a", Label = "Stats", Icon = new DeckIcon { Kind = "lucide", Value = "Gauge" } },
                 new PanelPageDto { Id = "page-b", Label = "Home", Icon = new DeckIcon { Kind = "lucide", Value = "Home" } },
             },
-            Docked = new()
-            {
-                new PanelWidgetDto { Id = "dock-1", Type = "deck", Size = "4x1", Col = 2, Row = 2 },
-            },
+            Docked = new PanelWidgetDto { Id = "dock-1", Type = "deck", Size = "4x1", Col = 2, Row = 2 },
         };
 
         var appBytes = JsonSerializer.SerializeToUtf8Bytes(layout, AppJsonContext.Default.PanelLayoutDto);
         var fromApp = JsonSerializer.Deserialize(appBytes, AppJsonContext.Default.PanelLayoutDto)!;
-        Assert.Single(fromApp.Docked!);
-        Assert.Equal("dock-1", fromApp.Docked![0].Id);
+        Assert.Equal("dock-1", fromApp.Docked!.Id);
         Assert.Equal("Gauge", fromApp.Pages[0].Icon?.Value);
         Assert.Equal("Home", fromApp.Pages[1].Icon?.Value);
 
         var cloned = PanelPresets.CloneLayout(layout)!;
-        Assert.Single(cloned.Docked!);
-        Assert.Equal("dock-1", cloned.Docked![0].Id);
+        Assert.Equal("dock-1", cloned.Docked!.Id);
         Assert.Equal("Gauge", cloned.Pages[0].Icon?.Value);
     }
 
     [Fact]
-    public void Y70Placement_RespectsDockedCellsOnExistingAndNewPages()
+    public void SeveralDockedWidgets_AreRejected()
     {
-        var docked = new List<PanelWidgetDto>
-        {
-            new() { Id = "d1", Type = "deck", Size = "4x2", Col = 0, Row = 0 },
-        };
+        const string json = """{"pages":[],"docked":[{"id":"a","type":"deck","size":"4x1"},{"id":"b","type":"clock","size":"2x2"}]}""";
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.PanelLayoutDto));
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(14, 0)]
+    public void Y70Placement_KeepsTheDocksFullRowsFree(int dockRow, int firstFreeRow)
+    {
+        var docked = new PanelWidgetDto { Id = "d1", Type = "clock", Size = "2x2", Col = 0, Row = dockRow };
         var pages = new List<PanelPageDto>();
-        var first = new PanelWidgetDto { Id = "w1", Type = "clock", Size = "2x2" };
-
-        Assert.True(Y70LayoutPlacement.Append(pages, first, "2x2", docked));
-        Assert.Single(pages);
-        Assert.Equal((0, 2), (first.Col, first.Row));
-
-        // TryPlaceAt refuses a slot overlapping a docked widget.
-        var clash = new PanelWidgetDto { Id = "w2", Type = "media", Size = "2x2" };
-        Assert.False(Y70LayoutPlacement.TryPlaceAt(pages, clash, "2x2", 0, 0, docked));
-        Assert.True(Y70LayoutPlacement.TryPlaceAt(pages, clash, "2x2", 2, 2, docked));
-
-        // When docked widgets cover the whole grid, Append returns false rather than overlapping.
-        var fullDock = new List<PanelWidgetDto>
+        for (var i = 0; i < 16; i++)
         {
-            new() { Id = "full", Type = "clock", Size = "4x16", Col = 0, Row = 0 },
-        };
-        Assert.False(Y70LayoutPlacement.Append(new List<PanelPageDto>(), new PanelWidgetDto { Id = "x", Type = "clock", Size = "2x2" }, "2x2", fullDock));
+            Assert.True(Y70LayoutPlacement.Append(pages, new PanelWidgetDto { Id = $"w{i}", Type = "clock", Size = "2x2" }, "2x2", docked));
+        }
+        // Seven free bands of two tiles per page.
+        Assert.Equal(new[] { 14, 2 }, pages.ConvertAll(p => p.Widgets.Count));
+        Assert.Equal((0, firstFreeRow), (pages[0].Widgets[0].Col, pages[0].Widgets[0].Row));
+        Assert.Equal((0, firstFreeRow), (pages[1].Widgets[0].Col, pages[1].Widgets[0].Row));
+        Assert.All(pages, p => Assert.All(p.Widgets, w => Assert.NotEqual(dockRow, w.Row)));
+    }
+
+    [Fact]
+    public void Y70Placement_RefusesWhenTheDockLeavesTooFewRows()
+    {
+        var docked = new PanelWidgetDto { Id = "d1", Type = "web-view", Size = "4x15", Col = 0, Row = 0 };
+        Assert.False(Y70LayoutPlacement.Append(new List<PanelPageDto>(), new PanelWidgetDto { Id = "x", Type = "clock", Size = "2x2" }, "2x2", docked));
     }
 
     [Fact]
@@ -132,10 +132,7 @@ public sealed class PanelDockAndPagesTests
         var layout = new PanelLayoutDto
         {
             Pages = { new PanelPageDto { Id = "p1" } },
-            Docked = new()
-            {
-                new PanelWidgetDto { Id = "dock-deck", Type = "deck", Size = "4x1", Col = 2, Row = 2 },
-            },
+            Docked = new PanelWidgetDto { Id = "dock-deck", Type = "deck", Size = "4x1", Col = 2, Row = 2 },
         };
         var presetDeck = new DeckConfig
         {
@@ -205,7 +202,7 @@ public sealed class PanelDockAndPagesTests
                 ["deck"] = JsonSerializer.SerializeToElement(privilegedDeck, AppJsonContext.Default.DeckConfig),
             },
         };
-        var layout = new PanelLayoutDto { Pages = { new PanelPageDto { Id = "p1" } }, Docked = new() { dockedWidget } };
+        var layout = new PanelLayoutDto { Pages = { new PanelPageDto { Id = "p1" } }, Docked = dockedWidget };
 
         Assert.Single(DeckLayoutPolicy.PrivilegedActions(layout));
         Assert.Single(DeckActionPolicy.OsTouchingActions(layout));
@@ -381,7 +378,7 @@ public sealed class PanelDockAndPagesTests
                 LayoutSchemaVersion = 2,
                 Surface = PanelSurfaces.Y70,
                 Pages = { new PanelPageDto { Id = "p1" } },
-                Docked = new() { new PanelWidgetDto { Id = "dock-app", Type = "app:com.example.demo", Size = "4x2", Col = 0, Row = 0 } },
+                Docked = new PanelWidgetDto { Id = "dock-app", Type = "app:com.example.demo", Size = "2x2", Col = 0, Row = 0 },
                 ImmersiveOnLoadWidgetId = "dock-app",
             },
         });
@@ -415,7 +412,7 @@ public sealed class PanelDockAndPagesTests
                     new PanelPageDto { Id = "p1", Icon = new DeckIcon { Kind = "lucide", Value = "Gauge" } },
                     new PanelPageDto { Id = "p2", Icon = new DeckIcon { Kind = "lucide", Value = "Home" } },
                 },
-                Docked = new() { new PanelWidgetDto { Id = "d1", Type = "deck", Size = "4x1", Col = 2, Row = 2 } },
+                Docked = new PanelWidgetDto { Id = "d1", Type = "deck", Size = "4x1", Col = 2, Row = 2 },
             },
         };
         var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(withDock, "panel-1", PanelSurfaces.Monitor, null);
@@ -425,7 +422,7 @@ public sealed class PanelDockAndPagesTests
         var roundTripped = read.Manifest!.Panel!.Layout!;
         Assert.Equal("Gauge", roundTripped.Pages[0].Icon?.Value);
         Assert.Equal("Home", roundTripped.Pages[1].Icon?.Value);
-        var dock = Assert.Single(roundTripped.Docked!);
+        var dock = roundTripped.Docked!;
         Assert.Equal(("d1", "4x1", 2, 2), (dock.Id, dock.Size, dock.Col, dock.Row));
 
         var legacy = new PanelPreset

@@ -35,10 +35,7 @@ internal static class DeckWidgetLayoutMigration
         {
             return;
         }
-        IEnumerable<PanelWidgetDto> widgets = layout.Docked is { Count: > 0 } docked
-            ? layout.Pages.SelectMany(p => p.Widgets).Concat(docked)
-            : layout.Pages.SelectMany(p => p.Widgets);
-        foreach (var widget in widgets)
+        foreach (var widget in layout.AllWidgets())
         {
             if (!string.Equals(widget.Type, DeckLayoutPolicy.DeckWidgetType, StringComparison.Ordinal))
             {
