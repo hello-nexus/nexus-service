@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Models.Displays;
 using Nexus.Service.Platform.Displays;
 using Xunit;
@@ -282,5 +283,18 @@ public sealed class TouchPresenceTrackerTests
         tracker.Observe(snapshot, T0, helperConnected: true);
         Assert.Null(tracker.StateFor("y70"));
         Assert.False(tracker.HasAttachedPanel());
+    }
+
+    [Fact]
+    public void Resolved_from_DI_tracks_y70_touch_state()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TouchPresenceTracker>();
+        using var provider = services.BuildServiceProvider();
+        var tracker = provider.GetRequiredService<TouchPresenceTracker>();
+
+        var (changed, _) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
+        Assert.Equal(new[] { "y70" }, changed);
+        Assert.Equal("ok", tracker.StateFor("y70"));
     }
 }

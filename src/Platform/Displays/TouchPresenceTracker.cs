@@ -54,10 +54,9 @@ public sealed class TouchPresenceTracker
     private readonly Dictionary<string, Entry> _byFamily = new(StringComparer.Ordinal);
     private readonly HashSet<string> _reportable;
 
-    /// <summary>reportableFamilies: the catalog families a device handler surfaces the state for; others are not tracked.</summary>
-    public TouchPresenceTracker(IEnumerable<string>? reportableFamilies = null)
+    public TouchPresenceTracker()
     {
-        _reportable = new HashSet<string>(reportableFamilies ?? new[] { "y70" }, StringComparer.Ordinal);
+        _reportable = new HashSet<string>(new[] { "y70" }, StringComparer.Ordinal);
     }
 
     /// <summary>"ok" or "missing" for a catalog family, null when its panel display is not attached or not yet judged.</summary>
