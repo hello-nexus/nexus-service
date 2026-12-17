@@ -158,6 +158,12 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     private readonly byte[] _channelBuf =
         new byte[LianLiProtocol.MaxFansPerPort * LianLiProtocol.MaxLedsPerFanPerChannel * 3];
 
+    // Per-device last successfully committed custom RGB payload for SL-Infinity so static or
+    // unchanged frames skip redundant USB control transfers (SetFeature + SetOutputReport).
+    private readonly Dictionary<string, byte[]> _lastCustomPortFrames = new(StringComparer.Ordinal);
+    private byte[] _portSigScratch = Array.Empty<byte>();
+    internal bool DeduplicateCustomFrames { get; set; } = true;
+
     // True while timeBeginPeriod(1) is active; matches the custom-streaming lifetime.
     private bool _highResTimer;
 
@@ -274,6 +280,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 // Leaving ARGB sync, the release left every channel black: re-commit.
                 _lastFirmwareSig = null;
                 _customMergeCleared = false;
+                _lastCustomPortFrames.Clear();
                 _mergeExitRetry.Reset();
                 if (!argbSync)
                 {
@@ -299,6 +306,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 _argbRecommitsDone++;
                 _lastFirmwareSig = null;
                 _customMergeCleared = false;
+                _lastCustomPortFrames.Clear();
                 _mergeExitRetry.Reset();
             }
         }
@@ -365,6 +373,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             {
                 Thread.Sleep(MergeOffSettleMs);
                 _customMergeCleared = true;
+                _lastCustomPortFrames.Clear();
             }
             else if (_mergeMaybeActive && !profile.ExplicitMergeControl)
             {
@@ -395,6 +404,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             return;
         }
         _customMergeCleared = false;
+        _lastCustomPortFrames.Clear();
 
         if (_highResTimer && OperatingSystem.IsWindows())
         {
@@ -511,6 +521,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         _reappliedForReady = true;
         _lastFirmwareSig = null;
         _customMergeCleared = false;
+        _lastCustomPortFrames.Clear();
         _mergeMaybeActive = profile.SupportsMerge && !profile.ExplicitMergeControl;
         _mergeExitRetry.Reset();
         ServiceLog.Info($"[lianli-lighting-writer] re-applying: the last apply was made before the hub answered (answered now: {answered})");
@@ -535,6 +546,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         _argbRecommitsDone = ArgbReleaseRecommitMs.Length;
         _argbSyncRetry.Reset();
         _customMergeCleared = false;
+        _lastCustomPortFrames.Clear();
         _mergeMaybeActive = false;
         _mergeExitRetry.Reset();
         _initRetry.Reset();
@@ -658,6 +670,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             _lastCustomFrameMs = nowMs;
         }
 
+        var deduplicate = paced && DeduplicateCustomFrames;
         for (var d = 0; d < composed.Count; d++)
         {
             var device = composed[d];
@@ -667,12 +680,29 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             {
                 // Every zone of this fan group is uncontrolled: leave its two
                 // channels alone entirely rather than streaming a black frame.
+                _lastCustomPortFrames.Remove(structure.DeviceId);
                 continue;
             }
             SegmentFrameComposer.EnsureBuffers(structure, ref _segmentBuffers);
             SegmentFrameComposer.Compose(
                 structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, _segmentBuffers, _engine.Live);
 
+            int sigLen = 0;
+            byte[]? cachedPort = null;
+            if (deduplicate)
+            {
+                sigLen = PackPortSignature(device, profile.MaxFans);
+                if (_lastCustomPortFrames.TryGetValue(structure.DeviceId, out cachedPort)
+                    && cachedPort.Length == sigLen
+                    && cachedPort.AsSpan().SequenceEqual(_portSigScratch.AsSpan(0, sigLen)))
+                {
+                    // Static or unchanged LEDs on SL-Infinity: skip the entire control-transfer
+                    // sequence (StartAction + SetOutputReport + EffectCommit + FrameSync).
+                    continue;
+                }
+            }
+
+            bool allOk = true;
             for (var seg = 0; seg < structure.Segments.Count; seg++)
             {
                 var buf = _segmentBuffers[seg];
@@ -689,12 +719,12 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 {
                     if (profile.StartActionPerFrame)
                     {
-                        _hub.SendStartAction(ch / profile.ChannelsPerPort, profile.MaxFans);
+                        allOk &= _hub.SendStartAction(ch / profile.ChannelsPerPort, profile.MaxFans);
                         if (!paced) Settle();
                     }
-                    _hub.SendColorData(ch, _channelBuf.AsSpan(0, byteCount));
+                    allOk &= _hub.SendColorData(ch, _channelBuf.AsSpan(0, byteCount));
                     if (!paced) Settle();
-                    _hub.SendEffectCommit(ch);
+                    allOk &= _hub.SendEffectCommit(ch);
                     if (!paced) Settle();
                 }
             }
@@ -705,9 +735,62 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             // last-addressed one latched and the other fell back to the
             // firmware's ~0.6 Hz internal repaint - the whole rig then reads as
             // roughly 1 Hz once a fan is moved to a second port.
-            _hub.SendFrameSync();
+            allOk &= _hub.SendFrameSync();
             if (!paced) Settle();
+
+            if (deduplicate)
+            {
+                if (allOk)
+                {
+                    if (cachedPort is null || cachedPort.Length != sigLen)
+                    {
+                        cachedPort = new byte[sigLen];
+                        _lastCustomPortFrames[structure.DeviceId] = cachedPort;
+                    }
+                    _portSigScratch.AsSpan(0, sigLen).CopyTo(cachedPort);
+                }
+                else
+                {
+                    _lastCustomPortFrames.Remove(structure.DeviceId);
+                }
+            }
         }
+    }
+
+    private int PackPortSignature(ComposedDevice device, int maxFans)
+    {
+        var structure = device.Structure;
+        int needed = 2;
+        for (var seg = 0; seg < structure.Segments.Count; seg++)
+        {
+            needed += 2 + device.SegmentChannels[seg].Count + (_segmentBuffers[seg].Length * 3);
+        }
+        if (_portSigScratch.Length < needed)
+        {
+            _portSigScratch = new byte[needed];
+        }
+        int pos = 0;
+        _portSigScratch[pos++] = (byte)maxFans;
+        _portSigScratch[pos++] = (byte)structure.Segments.Count;
+        for (var seg = 0; seg < structure.Segments.Count; seg++)
+        {
+            var channels = device.SegmentChannels[seg];
+            _portSigScratch[pos++] = (byte)seg;
+            _portSigScratch[pos++] = (byte)channels.Count;
+            for (var c = 0; c < channels.Count; c++)
+            {
+                _portSigScratch[pos++] = (byte)channels[c];
+            }
+            var buf = _segmentBuffers[seg];
+            for (var i = 0; i < buf.Length; i++)
+            {
+                var px = buf[i];
+                _portSigScratch[pos++] = px.R;
+                _portSigScratch[pos++] = px.G;
+                _portSigScratch[pos++] = px.B;
+            }
+        }
+        return pos;
     }
 
     // A group handed back to firmware shows nothing; the rest keep their last frame on show.

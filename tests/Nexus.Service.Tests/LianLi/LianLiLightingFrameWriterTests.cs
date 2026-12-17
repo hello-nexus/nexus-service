@@ -1341,6 +1341,7 @@ public class LianLiLightingFrameWriterTests
     public void Sl_infinity_custom_mode_paces_frames_to_the_hub_commit_rate()
     {
         UseFakeClock();
+        _writer.DeduplicateCustomFrames = false;
         Attach(0xA102, port: 1, fans: 3);
         SetMode("custom");
 
@@ -1359,6 +1360,7 @@ public class LianLiLightingFrameWriterTests
     public void Sl_infinity_custom_mode_gives_two_ports_a_longer_frame_interval_than_one()
     {
         UseFakeClock();
+        _writer.DeduplicateCustomFrames = false;
         _hub.Attach(_spy, Profile(0xA102));
         _store.Update(s =>
         {
@@ -1384,6 +1386,43 @@ public class LianLiLightingFrameWriterTests
         Advance(10);
         _writer.Tick();
         Assert.Contains(Calls, c => c.Bytes[1] == 0x30);
+    }
+
+    [Fact]
+    public void Sl_infinity_custom_mode_skips_unchanged_ports_and_re_emits_after_resume_or_failure()
+    {
+        UseFakeClock();
+        Attach(0xA102, port: 1, fans: 3);
+        SetMode("custom");
+
+        // First frame writes StartAction + ColorData + Commit + FrameSync.
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x60);
+
+        // Identical LEDs after pacing interval -> zero USB control transfers!
+        _spy.Calls.Clear();
+        Advance(250);
+        _writer.Tick();
+        Assert.Empty(Calls);
+
+        // System resume invalidates cache -> unchanged LEDs are re-committed once.
+        _hub.OnSystemResumed();
+        Advance(250);
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+
+        // Failed write must NOT populate cache -> next tick retries immediately.
+        _spy.Calls.Clear();
+        _hub.OnSystemResumed();
+        _spy.RejectWrites = true;
+        Advance(250);
+        _writer.Tick();
+        _spy.RejectWrites = false;
+        _spy.Calls.Clear();
+        Advance(250);
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
     }
 
     [Fact]
