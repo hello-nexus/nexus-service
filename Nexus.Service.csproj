@@ -329,6 +329,89 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <!-- Strip formatting whitespace from embedded JSON resources at build time so
+       committed data/*.json files stay readable while the AOT binary drops
+       ~218 KB of indentation and parses them faster at startup. -->
+  <UsingTask TaskName="MinifyEmbeddedJsonTask" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Inputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OutputDir ParameterType="System.String" Required="true" />
+      <Outputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        static byte[] MinifyJsonBytes(byte[] src)
+        {
+            var dst = new byte[src.Length];
+            var w = 0;
+            var inString = false;
+            var escaped = false;
+            for (var i = 0; i < src.Length; i++)
+            {
+                var b = src[i];
+                if (inString)
+                {
+                    dst[w++] = b;
+                    if (escaped) escaped = false;
+                    else if (b == (byte)'\\') escaped = true;
+                    else if (b == (byte)'"') inString = false;
+                }
+                else if (b == (byte)'"')
+                {
+                    inString = true;
+                    dst[w++] = b;
+                }
+                else if (b != (byte)' ' && b != (byte)'\t' && b != (byte)'\r' && b != (byte)'\n')
+                {
+                    dst[w++] = b;
+                }
+            }
+            if (inString) throw new InvalidDataException("Unterminated JSON string literal.");
+            var result = new byte[w];
+            Buffer.BlockCopy(dst, 0, result, 0, w);
+            return result;
+        }
+        var results = new List<Microsoft.Build.Framework.ITaskItem>(Inputs.Length);
+        foreach (var item in Inputs)
+        {
+            var src = item.GetMetadata("FullPath");
+            var logical = item.GetMetadata("LogicalName");
+            var rel = (string.IsNullOrEmpty(logical) ? Path.GetFileName(src) : logical).Replace('\\', '/');
+            var dest = Path.Combine(OutputDir, rel.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            if (!File.Exists(dest) || File.GetLastWriteTimeUtc(src) > File.GetLastWriteTimeUtc(dest))
+            {
+                var minified = MinifyJsonBytes(File.ReadAllBytes(src));
+                if (!File.Exists(dest) || !File.ReadAllBytes(dest).SequenceEqual(minified))
+                {
+                    File.WriteAllBytes(dest, minified);
+                }
+            }
+            var outItem = new Microsoft.Build.Utilities.TaskItem(dest);
+            item.CopyMetadataTo(outItem);
+            results.Add(outItem);
+        }
+        Outputs = results.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="MinifyEmbeddedJson" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_JsonEmbedded Include="@(EmbeddedResource)" Condition="'%(Extension)' == '.json'" />
+    </ItemGroup>
+    <MinifyEmbeddedJsonTask Inputs="@(_JsonEmbedded)" OutputDir="$(IntermediateOutputPath)minified-json" Condition="'@(_JsonEmbedded)' != ''">
+      <Output TaskParameter="Outputs" ItemName="_MinifiedJsonEmbedded" />
+    </MinifyEmbeddedJsonTask>
+    <ItemGroup Condition="'@(_MinifiedJsonEmbedded)' != ''">
+      <EmbeddedResource Remove="@(_JsonEmbedded)" />
+      <EmbeddedResource Include="@(_MinifiedJsonEmbedded)" />
+    </ItemGroup>
+  </Target>
+
   <!-- GLSL fragment shaders: one file per animate effect under
        src/Lighting/Engine/Gpu/Shaders/. Loaded at runtime from the assembly
        manifest by ShaderLibrary.cs so AOT single-file publish works.
