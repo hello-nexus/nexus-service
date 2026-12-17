@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace Nexus.Service.Assist.Identity;
 
@@ -82,4 +83,11 @@ public interface IDeviceIdentityKeyProvider : IDisposable
     /// Returns the current capability status (provider, hardware backing, or unavailability reason).
     /// </summary>
     DeviceKeyCapabilityStatus GetCapabilityStatus();
+
+    /// <summary>
+    /// Lowercase hex fingerprints of device keys this install provisioned earlier and later replaced (a TPM clear
+    /// that re-provisioned). Empty when none is recorded or the record cannot be read; the audit store archives a
+    /// receipt as a key change only when its key is listed here.
+    /// </summary>
+    IReadOnlyCollection<string> PreviousKeyFingerprintsHex => Array.Empty<string>();
 }

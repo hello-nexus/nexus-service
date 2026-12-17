@@ -324,16 +324,29 @@ public static class AuditChainVerifier
             lastCheckpointSeq = payload.EventSeq;
         }
 
-        // Every lifecycle milestone entry must have a verified signed checkpoint.
+        // Every lifecycle milestone entry must have a verified signed checkpoint. A successful change only needs a
+        // checkpoint at its own sequence or later, because a checkpoint signs the chain head and so covers every
+        // earlier entry. An open chain may end with changes no checkpoint covers yet (a crash before the next one);
+        // closing the chain, or recovering it, adds the final checkpoint that covers them.
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass, entry.ResultCode) &&
+            if (AuditEventTypes.RequiresCheckpoint(entry.EventType) &&
                 !verifiedCheckpointSeqs.Contains(entry.EventSeq))
             {
                 return AuditVerificationResult.Fail(
                     AuditVerificationFailure.MissingRequiredCheckpoint,
                     $"Required checkpoint missing for '{entry.EventType}' at seq {entry.EventSeq}.",
+                    entry.EventSeq);
+            }
+
+            if (requireFinalCheckpoint
+                && AuditEventTypes.IsSuccessfulChange(entry.EventType, entry.RouteClass, entry.ResultCode)
+                && !(lastCheckpointSeq.HasValue && lastCheckpointSeq.Value >= entry.EventSeq))
+            {
+                return AuditVerificationResult.Fail(
+                    AuditVerificationFailure.MissingRequiredCheckpoint,
+                    $"No checkpoint covers the change '{entry.RouteTemplate}' at seq {entry.EventSeq}.",
                     entry.EventSeq);
             }
         }

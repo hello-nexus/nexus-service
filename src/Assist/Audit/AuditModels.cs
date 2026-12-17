@@ -45,17 +45,21 @@ public static class AuditEventTypes
     public static bool IsValid(string? eventType) =>
         !string.IsNullOrEmpty(eventType) && ValidTypes.Contains(eventType);
 
-    public static bool RequiresCheckpoint(string eventType, string routeClass, ushort resultCode = 200) =>
+    /// <summary>Milestones that carry their own signed checkpoint. A successful change is covered by a later one instead (see <see cref="IsSuccessfulChange"/>).</summary>
+    public static bool RequiresCheckpoint(string eventType) =>
         eventType is IdentityDecision
             or WriteGrantDecision
             or WriteGrantRevoked
             or Download
             or SessionExtended
             or SessionAbrupted
-            or SessionEnd
-        || (eventType == RouteRequest
-            && string.Equals(routeClass, AuditRouteClasses.Change, StringComparison.Ordinal)
-            && resultCode is >= 200 and < 300);
+            or SessionEnd;
+
+    /// <summary>A rep request that changed something. Its entry must be covered by a checkpoint at its own sequence or later.</summary>
+    public static bool IsSuccessfulChange(string eventType, string routeClass, ushort resultCode) =>
+        eventType == RouteRequest
+        && string.Equals(routeClass, AuditRouteClasses.Change, StringComparison.Ordinal)
+        && resultCode is >= 200 and < 300;
 
     public static bool IsTerminal(string eventType) =>
         eventType is SessionEnd or SessionAbrupted;

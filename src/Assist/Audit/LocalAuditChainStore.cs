@@ -215,7 +215,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
             var entries = new List<AuditEntry> { entry };
             var checkpoints = new List<AuditSignedCheckpoint>();
 
-            if (AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass, entry.ResultCode))
+            if (AuditEventTypes.RequiresCheckpoint(entry.EventType))
             {
                 checkpoints.Add(CreateSignedCheckpoint(deviceKey, entry));
             }
@@ -328,7 +328,7 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
                     PrevHash: prevEntry.EntryHash.ToArray(),
                     EntryHash: entryHash);
 
-                shouldSign = forceCheckpoint || AuditEventTypes.RequiresCheckpoint(entry.EventType, entry.RouteClass, entry.ResultCode);
+                shouldSign = forceCheckpoint || AuditEventTypes.RequiresCheckpoint(entry.EventType);
             }
 
             // The signature (a TPM round trip on Windows) runs outside the state gate.
@@ -502,10 +502,13 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
 
                 if (!CryptographicOperations.FixedTimeEquals(receipt.DeviceKeySpkiDer, deviceKey.PublicKeySpkiDer.Span))
                 {
-                    // A receipt that is intact under the key that signed it, but not under the current key, is a
-                    // device key change (TPM clear, reinstall), not tampering. It is moved aside, recorded in the
-                    // log and in ArchivedUnverifiableFiles, and a fresh chain starts with the new key. A receipt
-                    // that fails under its own key is still tampering and fails closed.
+                    // A receipt signed by a key this install provisioned earlier and later replaced (the identity
+                    // store records the old fingerprint before it overwrites it) and intact under that key is a
+                    // device key change (TPM clear), not tampering. It is moved aside and a fresh chain starts.
+                    // A key named only inside the receipt proves nothing: anyone can re-sign edited entries with a
+                    // fresh key and embed it, so any other fingerprint fails closed.
+                    var receiptKeyFingerprint = Convert.ToHexStringLower(SHA256.HashData(receipt.DeviceKeySpkiDer));
+                    var knownPrevious = ContainsFingerprint(_deviceKeyProvider.PreviousKeyFingerprintsHex, receiptKeyFingerprint);
                     var own = AuditChainVerifier.VerifyChain(
                         receipt.Entries,
                         receipt.Checkpoints,
@@ -514,15 +517,26 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
                         requireTerminalEvent: receipt.IsClosed);
                     lock (_gate)
                     {
-                        if (own.IsValid)
+                        if (knownPrevious && own.IsValid)
                         {
-                            ArchiveUnverifiableLocked(file, receipt.LocalSessionId);
+                            try
+                            {
+                                ArchiveUnverifiableLocked(file, receipt.LocalSessionId);
+                            }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                RecordCompromisedFile(
+                                    file,
+                                    $"Audit receipt '{receipt.LocalSessionId}' could not be archived after a device key change: {ex.Message}");
+                            }
                         }
                         else
                         {
                             RecordCompromisedFile(
                                 file,
-                                $"Audit receipt '{receipt.LocalSessionId}' device key SPKI does not match current device key and the receipt does not verify under its own key: {own.Failure}.");
+                                knownPrevious
+                                    ? $"Audit receipt '{receipt.LocalSessionId}' does not verify under its recorded previous device key: {own.Failure}."
+                                    : $"Audit receipt '{receipt.LocalSessionId}' device key does not match the current device key and is not a recorded previous device key.");
                         }
                     }
                     continue;
@@ -634,6 +648,16 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         return recovered;
     }
 
+    private static bool ContainsFingerprint(IReadOnlyCollection<string> fingerprints, string fingerprintHex)
+    {
+        foreach (var fp in fingerprints)
+        {
+            if (string.Equals(fp, fingerprintHex, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
     private void RecordCompromisedFile(string filePath, string reason)
     {
         _chainIntegrityCompromised = true;
@@ -651,12 +675,13 @@ public sealed class LocalAuditChainStore : ILocalAuditChainStore
         else
             File.SetUnixFileMode(archiveDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-        var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture)
+            + "-" + Guid.NewGuid().ToString("N")[..8];
         var target = Path.Combine(archiveDir, localSessionId + "." + stamp + ".json");
-        File.Move(receiptPath, target, overwrite: true);
+        File.Move(receiptPath, target, overwrite: false);
         var journal = JournalPathFor(localSessionId);
         if (File.Exists(journal))
-            File.Move(journal, Path.Combine(archiveDir, localSessionId + "." + stamp + JournalExtension), overwrite: true);
+            File.Move(journal, Path.Combine(archiveDir, localSessionId + "." + stamp + JournalExtension), overwrite: false);
         _open.Remove(localSessionId);
         _archivedFiles.Add(target);
         _log($"[assist-audit] Device identity key changed: archived receipt '{localSessionId}' as unverifiable under the new key ({target}).");

@@ -460,6 +460,22 @@ public sealed class AssistEnvelopeAndDirectoryTests : IDisposable
             Assert.Equal(5UL, svcTampered.HighWaterVersion);
             Assert.False(svcTampered.TryGetActiveDirectory(BaseNow, out _, out var tamperedFail));
             Assert.Equal(BrandDirectoryFailure.MissingDirectory, tamperedFail);
+
+            // A state file that cannot be read (an I/O error, not a parse failure) is never moved aside: it fails
+            // closed, keeps the anti-rollback floor on disk, and is read again on the next call.
+            File.Delete(Path.Combine(_tempRoot, "assist", "brand-directory-state.corrupt"));
+            BrandDirectoryService svcLocked;
+            using (new FileStream(statePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                svcLocked = new BrandDirectoryService(dirKeySet, pinnedMinVersion: 1, protectedDataRoot: _tempRoot, bootNowUnixSeconds: () => BaseNow);
+                Assert.True(svcLocked.IsPersistedStateCorrupt);
+                Assert.Equal(BrandDirectoryFailure.PersistenceFailed, svcLocked.ApplySignedDirectory(v5Env, BaseNow).Failure);
+            }
+            Assert.False(File.Exists(Path.Combine(_tempRoot, "assist", "brand-directory-state.corrupt")));
+            Assert.True(File.Exists(statePath));
+            Assert.False(svcLocked.IsPersistedStateCorrupt);
+            Assert.Equal(5UL, svcLocked.HighWaterVersion);
+            Assert.Equal(BrandDirectoryFailure.VersionRollback, svcLocked.ApplySignedDirectory(v1Env, BaseNow).Failure);
         }
     }
 

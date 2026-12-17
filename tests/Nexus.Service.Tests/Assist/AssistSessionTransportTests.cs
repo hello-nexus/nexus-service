@@ -83,6 +83,23 @@ public sealed class AssistSessionTransportTests
     }
 
     [Fact]
+    public async Task A_device_key_signing_failure_during_the_handshake_ends_the_session_while_the_attempt_is_current()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+        Assert.True(offerRes.Succeeded, offerRes.FailureReason);
+        var console = env.CreateConsole(offerRes.Code!.SessionId, offerRes.Code.Locator4);
+        await console.ReconnectRestAsync(env.Relay);
+        env.DeviceKey.FailSigning = true;
+
+        var lease = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds);
+        await console.SendRawHandshakeAsync(console.BuildSignedClientInitWithSameNonce(RandomNumberGenerator.GetBytes(16), lease));
+
+        await env.WaitForEndedAsync();
+        Assert.Equal("device_key_error", env.UiSink.LastEndedReason);
+    }
+
+    [Fact]
     public async Task Unauthenticated_junk_client_cpace_frames_do_not_burn_the_offer()
     {
         await using var env = await TestHarness.CreateAsync();
@@ -107,31 +124,36 @@ public sealed class AssistSessionTransportTests
         await env.WaitForIdentityPromptAsync();
     }
 
+    private static async Task AnswerLivenessAsync(TestAssistConsole console)
+    {
+        while (await TryReadSealedAsync(console, TimeSpan.FromMilliseconds(150)) is { } frame)
+        {
+            if (frame.RootElement.GetProperty("t").GetString() != "liveness_challenge")
+                continue;
+            await console.SendLivenessResponseAsync(
+                frame.RootElement.GetProperty("epoch").GetUInt32(),
+                frame.RootElement.GetProperty("challenge_id").GetString()!,
+                frame.RootElement.GetProperty("nonce").GetString()!);
+        }
+    }
+
     [Fact]
-    public async Task Co_browse_traffic_toward_the_rep_keeps_a_watching_session_from_idling_out()
+    public async Task Co_browse_traffic_toward_the_rep_does_not_keep_an_abandoned_session_from_idling_out()
     {
         await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
         var (offerRes, console) = await env.StartActiveSessionAsync();
 
         // 45 x 14 s is past the idle timeout. The rep only answers liveness and renews the lease (neither is
-        // interactive activity); the page keeps streaming toward the rep.
+        // interactive activity); the page keeps streaming toward the rep, which is not activity either.
         ulong leaseSeq = 2;
         for (var i = 0; i < 45; i++)
         {
             env.Clock.AdvanceSeconds(14);
             await env.Coordinator.CheckDeadlinesOnceAsync();
-            Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+            if (env.Coordinator.State != AssistProtocolState.ActiveConnected)
+                break;
 
-            // Answer every liveness challenge the coordinator has queued.
-            while (await TryReadSealedAsync(console, TimeSpan.FromMilliseconds(150)) is { } frame)
-            {
-                if (frame.RootElement.GetProperty("t").GetString() != "liveness_challenge")
-                    continue;
-                await console.SendLivenessResponseAsync(
-                    frame.RootElement.GetProperty("epoch").GetUInt32(),
-                    frame.RootElement.GetProperty("challenge_id").GetString()!,
-                    frame.RootElement.GetProperty("nonce").GetString()!);
-            }
+            await AnswerLivenessAsync(console);
 
             if (i % 6 == 5)
             {
@@ -141,10 +163,38 @@ public sealed class AssistSessionTransportTests
                 await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline, $"lease renewal at step {i}");
             }
 
-            Assert.Equal(CobrowseSendResult.Sent, await env.Coordinator.SendCobrowseToRepAsync(new byte[] { 1, (byte)i }, CancellationToken.None));
+            await env.Coordinator.SendCobrowseToRepAsync(new byte[] { 1, (byte)i }, CancellationToken.None);
         }
 
-        await env.Coordinator.CheckDeadlinesOnceAsync();
+        await env.WaitForEndedAsync();
+        Assert.Equal("idle_timeout", env.UiSink.LastEndedReason);
+    }
+
+    [Fact]
+    public async Task Rep_co_browse_input_keeps_a_session_from_idling_out()
+    {
+        await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
+        var (offerRes, console) = await env.StartActiveSessionAsync();
+        env.AttachCobrowseHost();
+
+        // 70 x 9 s is past the idle timeout; one rep frame every step restarts it.
+        ulong leaseSeq = 2;
+        for (var i = 0; i < 70; i++)
+        {
+            env.Clock.AdvanceSeconds(9);
+            if (i % 15 == 14)
+            {
+                var prevDeadline = env.Coordinator.LeaseDeadlineMonoSeconds;
+                var lease = env.Api.MintLease(offerRes.Code!.SessionId, console.ConsoleKeyFpHex, seq: leaseSeq++, env.Clock.UtcNowUnixSeconds);
+                await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(lease));
+                await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > prevDeadline, $"lease renewal at step {i}");
+            }
+            await AnswerLivenessAsync(console);
+            await console.SendCobrowseAsync(new byte[] { 6, (byte)i });
+            await env.WaitForAsync(() => env.CobrowseToPage.Count == i + 1, $"cb frame {i}");
+            await env.Coordinator.CheckDeadlinesOnceAsync();
+        }
+
         Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
         Assert.Null(env.UiSink.LastEndedReason);
     }

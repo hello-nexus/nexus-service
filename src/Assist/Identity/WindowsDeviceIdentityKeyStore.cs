@@ -283,6 +283,19 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
         }
     }
 
+    public IReadOnlyCollection<string> PreviousKeyFingerprintsHex
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return TryLoadPersistedProviderState(out var state, out _) && state is not null
+                    ? state.PreviousFingerprintsHex
+                    : Array.Empty<string>();
+            }
+        }
+    }
+
     public DeviceKeyCapabilityStatus GetCapabilityStatus()
     {
         lock (_gate)
@@ -552,7 +565,27 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
                 return false;
             }
 
-            state = new PersistedProviderState(backend, providerName, fingerprintHex);
+            var previous = new List<string>();
+            if (doc.RootElement.TryGetProperty("previous_fingerprints_hex", out var prevEl))
+            {
+                if (prevEl.ValueKind != JsonValueKind.Array)
+                {
+                    error = "Persisted previous_fingerprints_hex must be an array.";
+                    return false;
+                }
+                foreach (var item in prevEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } prevHex
+                        || !StrictJsonReader.IsLowercaseHex(prevHex, 64))
+                    {
+                        error = "Persisted previous_fingerprints_hex entries must be 64 lowercase hex characters.";
+                        return false;
+                    }
+                    previous.Add(prevHex);
+                }
+            }
+
+            state = new PersistedProviderState(backend, providerName, fingerprintHex, previous);
             return true;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
@@ -570,6 +603,21 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
     {
         try
         {
+            // Carry every earlier fingerprint forward, and record the one being replaced, before this write
+            // overwrites it. A state file that cannot be read stops the write rather than dropping history.
+            if (!TryLoadPersistedProviderState(out var prior, out var priorError))
+            {
+                error = priorError;
+                return false;
+            }
+            var previous = new List<string>(prior?.PreviousFingerprintsHex ?? []);
+            if (prior is not null
+                && !string.Equals(prior.FingerprintHex, fingerprintHex, StringComparison.Ordinal)
+                && !previous.Contains(prior.FingerprintHex))
+            {
+                previous.Add(prior.FingerprintHex);
+            }
+
             var dir = Path.GetDirectoryName(_stateFilePath)!;
             System.IO.Directory.CreateDirectory(dir);
             NexusDataPaths.CreateRestrictedDirectory(dir, failClosed: true);
@@ -588,6 +636,10 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
                 writer.WriteString("backend", backendValue);
                 writer.WriteString("provider_name", providerName);
                 writer.WriteString("fingerprint_hex", fingerprintHex);
+                writer.WriteStartArray("previous_fingerprints_hex");
+                foreach (var old in previous)
+                    writer.WriteStringValue(old);
+                writer.WriteEndArray();
                 writer.WriteEndObject();
             }
 
@@ -847,7 +899,8 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
     private sealed record PersistedProviderState(
         DeviceKeyStorageBackend Backend,
         string ProviderName,
-        string FingerprintHex);
+        string FingerprintHex,
+        IReadOnlyList<string> PreviousFingerprintsHex);
 
     internal interface IOwnedDeviceIdentityKey : IDeviceIdentityKey
     {

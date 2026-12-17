@@ -131,6 +131,9 @@ internal static class PathAuthMiddleware
 
             if (IsPublicEndpoint(ctx, path))
             {
+                // A public route has no caller to authenticate, so the rep marker is enforced without auditing.
+                if (await RemoteAssistRequest.EnforceAsync(ctx, auditable: false))
+                    return;
                 await next(ctx);
                 return;
             }

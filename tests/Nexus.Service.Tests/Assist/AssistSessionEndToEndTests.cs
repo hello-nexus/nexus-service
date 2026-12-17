@@ -270,7 +270,7 @@ public sealed class AssistSessionEndToEndTests
     }
 
     [Fact]
-    public async Task A_rep_change_is_classified_as_a_change_and_gets_a_signed_checkpoint()
+    public async Task A_rep_change_is_classified_as_a_change_and_only_a_success_is_covered_by_a_checkpoint()
     {
         await using var env = await TestHarness.CreateAsync();
         var (offerRes, _) = await env.StartActiveSessionAsync();
@@ -287,26 +287,40 @@ public sealed class AssistSessionEndToEndTests
     }
 
     [Fact]
-    public async Task A_burst_of_rep_changes_signs_one_checkpoint_per_window_and_the_session_end_flushes_the_rest()
+    public async Task A_burst_of_rep_changes_is_journaled_one_entry_each_in_order_and_signed_once_per_window()
     {
         await using var env = await TestHarness.CreateAsync();
         var (offerRes, _) = await env.StartActiveSessionAsync();
         var before = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Checkpoints.Count;
 
         for (var i = 0; i < 20; i++)
-            env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+        {
+            if (i == 10)
+                env.Clock.AdvanceSeconds(1);
+            env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness/" + i, 200);
+        }
 
+        // Every request is on the journal at once, with its own timestamp; only the first of the window was signed.
         var mid = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
+        var midRoutes = mid.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
+        Assert.Equal(20, midRoutes.Count);
         Assert.Equal(before + 1, mid.Checkpoints.Count);
-        Assert.Single(mid.Entries, e => e.EventType == AuditEventTypes.RouteRequest);
+        Assert.Equal(midRoutes.Select(e => e.RouteTemplate), Enumerable.Range(0, 20).Select(i => "/lighting/global-brightness/" + i));
+        Assert.True(midRoutes[^1].TimestampMonoMs > midRoutes[0].TimestampMonoMs);
+
+        // An open chain with trailing uncovered changes verifies; closing it adds the checkpoint that covers them.
+        Assert.True(AuditChainVerifier.VerifyChain(
+            mid.Entries, mid.Checkpoints, env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: false, requireTerminalEvent: false).IsValid);
+        Assert.False(AuditChainVerifier.VerifyChain(
+            mid.Entries, mid.Checkpoints, env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true, requireTerminalEvent: false).IsValid);
 
         await env.Coordinator.EndSessionByCustomerAsync();
 
         var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
-        var routes = receipt.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
-        Assert.Equal(2, routes.Count);
-        Assert.Equal("batch", routes[1].RouteTemplate);
-        Assert.Contains("19 changes", routes[1].RedactedSummary);
+        Assert.Equal(20, receipt.Entries.Count(e => e.EventType == AuditEventTypes.RouteRequest));
+        Assert.DoesNotContain(receipt.Entries, e => e.RouteTemplate == "batch");
         var verify = AuditChainVerifier.VerifyChain(
             receipt.Entries,
             receipt.Checkpoints,
@@ -314,6 +328,44 @@ public sealed class AssistSessionEndToEndTests
             requireFinalCheckpoint: true,
             requireTerminalEvent: true);
         Assert.True(verify.IsValid, verify.Error);
+    }
+
+    [Fact]
+    public async Task A_rep_change_after_the_window_is_signed_again()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (offerRes, _) = await env.StartActiveSessionAsync();
+        var before = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Checkpoints.Count;
+
+        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+        env.Clock.AdvanceSeconds((long)(AssistSessionCoordinator.RepChangeCheckpointWindowSecondsForTest));
+        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+
+        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
+        Assert.Equal(before + 2, receipt.Checkpoints.Count);
+        var routes = receipt.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
+        Assert.Contains(receipt.Checkpoints, c => c.EventSeq == routes[0].EventSeq);
+        Assert.DoesNotContain(receipt.Checkpoints, c => c.EventSeq == routes[1].EventSeq);
+        Assert.Contains(receipt.Checkpoints, c => c.EventSeq == routes[2].EventSeq);
+    }
+
+    [Fact]
+    public async Task Crash_recovery_adds_the_checkpoint_that_covers_trailing_rep_changes()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (offerRes, _) = await env.StartActiveSessionAsync();
+        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+
+        var recovered = env.AuditStore.RecoverUnclosedSessions(env.Clock.MonotonicNowMs, env.Clock.UtcNowUnixMs);
+
+        Assert.Equal(new[] { offerRes.LocalSessionId! }, recovered);
+        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
+        Assert.True(receipt.IsClosed);
+        Assert.True(AuditChainVerifier.VerifyChain(
+            receipt.Entries, receipt.Checkpoints, env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
     }
 
     [Fact]
@@ -1855,8 +1907,12 @@ public sealed class AssistSessionEndToEndTests
         public bool IsHardwareBacked => false;
         public bool IsExportable => false;
 
+        public volatile bool FailSigning;
+
         public byte[] SignData(ReadOnlySpan<byte> data) =>
-            _ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            FailSigning
+                ? throw new CryptographicException("test signing failure")
+                : _ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
 
         public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature) =>
             _ecdsa.VerifyData(data, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);

@@ -61,6 +61,9 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         public required byte[] ClientInitBytes { get; init; }
         /// <summary>Null until the device key has signed it; the signature runs outside the state gate.</summary>
         public byte[]? ServerCPaceBytes { get; set; }
+
+        /// <summary>Completes with the signed ServerCPace, or null when the attempt ends without one; a retransmit that arrives mid-signature waits on it.</summary>
+        public TaskCompletionSource<byte[]?> ServerCPaceReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public required byte[] ServerNonce { get; init; }
         public required byte[] Sid { get; init; }
         public required byte[] Ci { get; init; }
@@ -76,6 +79,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
         public void Dispose()
         {
+            ServerCPaceReady.TrySetResult(null);
             Party.Dispose();
         }
     }
@@ -2031,6 +2035,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         bool shouldBurn = false;
         string? terminateReason = null;
         InFlightHandshakeAttempt? attemptToSign = null;
+        InFlightHandshakeAttempt? attemptToAwait = null;
         byte[]? serverInitSigInput = null;
         IDeviceIdentityKey? signingKey = null;
 
@@ -2142,6 +2147,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                                 // Exact retransmission of in-flight ClientInit: resend cached ServerCPace
                                 // without regenerating shares, resetting timers, or consuming a slot (works even at attempts == 3).
                                 responseToSend = _inFlightAttempt.ServerCPaceBytes;
+                                if (responseToSend is null)
+                                    attemptToAwait = _inFlightAttempt;
                             }
                             else
                             {
@@ -2229,7 +2236,13 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
             if (serverInitSig is null)
             {
-                await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                // A newer attempt, a burned offer or an ended session may have replaced this one while it signed.
+                bool stillCurrent;
+                lock (_gate)
+                    stillCurrent = _state == AssistProtocolState.OfferOpen && ReferenceEquals(_inFlightAttempt, attemptToSign);
+                attemptToSign.ServerCPaceReady.TrySetResult(null);
+                if (stillCurrent)
+                    await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
                 return;
             }
 
@@ -2240,7 +2253,25 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     attemptToSign.ServerCPaceBytes = AssistHandshakeWire.EncodeServerCPace(
                         attemptToSign.ServerNonce, attemptToSign.Ya, attemptToSign.AdA, serverInitSig);
                     responseToSend = attemptToSign.ServerCPaceBytes;
+                    attemptToSign.ServerCPaceReady.TrySetResult(responseToSend);
                 }
+                else
+                {
+                    attemptToSign.ServerCPaceReady.TrySetResult(null);
+                }
+            }
+        }
+
+        if (responseToSend is null && attemptToAwait is not null)
+        {
+            // An exact retransmit of the ClientInit that is still being signed: answer once the signature exists.
+            try
+            {
+                responseToSend = await attemptToAwait.ServerCPaceReady.Task
+                    .WaitAsync(TimeSpan.FromSeconds(AttemptTimeoutSeconds)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
             }
         }
 
@@ -3837,7 +3868,6 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 {
                     lock (_auditLifecycleLock)
                     {
-                        FlushRepChangeBatch(localSessionId, sessionId, transcriptHash, endOfSession: true);
                         _auditStore.FinalizeSession(
                             localSessionId,
                             _clock.MonotonicNowMs,

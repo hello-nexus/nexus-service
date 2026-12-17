@@ -193,6 +193,23 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     }
 
     [Fact]
+    public async Task A_rep_marked_write_to_a_public_denylisted_route_is_refused_with_or_without_a_token()
+    {
+        _session.Activate(SessionId);
+        const string path = "/panel/phone/pair-code/submit";
+
+        using var anonymous = _factory.CreateClient();
+        anonymous.DefaultRequestHeaders.Add(RemoteAssistDenylist.ActorHeader, RemoteAssistDenylist.ActorRep);
+        Assert.Equal(HttpStatusCode.Forbidden, (await anonymous.PostAsync(path, Json("{\"code\":\"000000\"}"))).StatusCode);
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync(path, Json("{\"code\":\"000000\"}"))).StatusCode);
+
+        using var unmarked = _factory.CreateClient();
+        Assert.NotEqual(HttpStatusCode.Forbidden, (await unmarked.PostAsync(path, Json("{\"code\":\"000000\"}"))).StatusCode);
+    }
+
+    [Fact]
     public async Task Rep_marked_reads_pass_during_a_session()
     {
         _session.Activate(SessionId);

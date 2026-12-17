@@ -51,6 +51,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
     private byte[]? _persistedPayloadSha256;
     private BrandDirectory? _current;
     private bool _persistedStateCorrupt;
+    private bool _stateReadFailed;
 
     public bool HasPinnedRootKeys => _directoryRootKeys.Count > 0;
 
@@ -62,6 +63,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         {
             lock (_gate)
             {
+                RetryUnreadableStateLocked();
                 return _persistedStateCorrupt;
             }
         }
@@ -178,6 +180,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         // Step 4: Monotonic floor, anti-rollback, same-version digest check, and atomic persistence.
         lock (_gate)
         {
+            RetryUnreadableStateLocked();
             if (_persistedStateCorrupt)
             {
                 return BrandDirectoryUpdateResult.Fail(
@@ -229,6 +232,7 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
     {
         lock (_gate)
         {
+            RetryUnreadableStateLocked();
             if (_persistedStateCorrupt)
             {
                 directory = null;
@@ -405,14 +409,37 @@ public sealed class BrandDirectoryService : IBrandDirectoryService
         return copy;
     }
 
+    private void RetryUnreadableStateLocked()
+    {
+        if (!_stateReadFailed)
+            return;
+        _persistedStateCorrupt = false;
+        _stateReadFailed = false;
+        LoadPersistedState();
+    }
+
     private void LoadPersistedState()
     {
         if (!File.Exists(_stateFilePath))
             return;
 
+        byte[] bytes;
         try
         {
-            var bytes = File.ReadAllBytes(_stateFilePath);
+            bytes = File.ReadAllBytes(_stateFilePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Only a parse or structure failure may drop the anti-rollback floor. A file that cannot be read right
+            // now (locked, permissions) may be perfectly valid, so fail closed, keep it in place, and retry later.
+            _persistedStateCorrupt = true;
+            _stateReadFailed = true;
+            _log($"[assist-directory] Persisted directory state '{_stateFilePath}' could not be read ({ex.Message}); failing closed and retrying later.");
+            return;
+        }
+
+        try
+        {
             if (!StrictJsonReader.ValidateStructure(bytes, out var jsonError))
             {
                 MarkPersistedStateCorrupt($"Invalid JSON structure: {jsonError}");

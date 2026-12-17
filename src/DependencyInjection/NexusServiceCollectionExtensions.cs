@@ -3600,13 +3600,24 @@ public static class NexusServiceCollectionExtensions
 #else
         services.AddSingleton<Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor>(sp =>
         {
+#if MACOS
+            Func<bool?>? isLocked = Nexus.Service.Platform.Mac.MacSessionLock.IsLocked;
+            const bool pollWake = true;
+#else
+            Func<bool?>? isLocked = null;
+            const bool pollWake = false;
+#endif
             var monitor = new Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor(
                 sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
                 sp.GetService<Nexus.Service.Update.UpdateService>(),
-                isLocked: OperatingSystem.IsMacOS() ? Nexus.Service.Platform.Mac.MacSessionLock.IsLocked : null,
-                pollWake: OperatingSystem.IsMacOS());
-            if (OperatingSystem.IsLinux() && sp.GetService<Nexus.Service.Platform.Linux.LinuxResumeListener>() is { } resume)
+                isLocked: isLocked,
+                pollWake: pollWake);
+#if LINUX
+            if (sp.GetService<Nexus.Service.Platform.Linux.LinuxResumeListener>() is { } resume)
+            {
                 resume.Suspending += monitor.OnSuspending;
+            }
+#endif
             return monitor;
         });
         services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(sp =>
@@ -3621,13 +3632,17 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Assist.Session.AssistSessionCoordinator>(sp =>
         {
             var serviceVersion = BuildInfo.Version.TrimStart('v', 'V');
-            var webCommit = Nexus.Service.Assist.Session.WebBuildInfo.ResolveWebCommit(
-                sp.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>()?.WebRootPath);
 #if DEV_TOOLS
-            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Nexus.Service.Assist.Dev.AssistDevHarness.EnvWebCommit)))
+            var webCommitOverridden = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Nexus.Service.Assist.Dev.AssistDevHarness.EnvWebCommit));
+            var webCommit = Nexus.Service.Assist.Session.WebBuildInfo.ResolveWebCommit(
+                sp.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>()?.WebRootPath,
+                webCommitOverridden ? static _ => { } : null);
+            if (webCommitOverridden)
                 webCommit = devHarness.WebCommit;
             var relayCred = devHarness.RelayBuildCredentialOverride ?? Nexus.Service.Common.ClientCredential.Token;
 #else
+            var webCommit = Nexus.Service.Assist.Session.WebBuildInfo.ResolveWebCommit(
+                sp.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>()?.WebRootPath);
             var relayCred = Nexus.Service.Common.ClientCredential.Token;
 #endif
             var options = new Nexus.Service.Assist.Session.AssistCoordinatorOptions(

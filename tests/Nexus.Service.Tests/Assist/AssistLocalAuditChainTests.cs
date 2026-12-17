@@ -105,7 +105,8 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         Assert.True(finalized.IsClosed);
         Assert.Equal(5, finalized.Entries.Count);
         Assert.Equal("f4bef01d192719df4d20e6fe56eb7d7c9cd0f4370a844ff7a7d657d56004d2d2", finalized.Entries[4].EntryHashHex);
-        Assert.Equal(3, finalized.Checkpoints.Count);
+        // A successful change is covered by the later session_end checkpoint instead of carrying its own.
+        Assert.Equal(2, finalized.Checkpoints.Count);
         Assert.NotNull(finalized.FinalCheckpoint);
         Assert.Equal(4UL, finalized.FinalCheckpoint!.EventSeq);
 
@@ -471,7 +472,8 @@ public sealed class AssistLocalAuditChainTests : IDisposable
 
         // A new device key: intact receipts signed by the old key are archived, recorded, and never silently accepted.
         var logs = new List<string>();
-        var store2 = new LocalAuditChainStore(keyStore2, _tempRoot, log: logs.Add);
+        var store2 = new LocalAuditChainStore(
+            new RecordedPreviousKeysProvider(keyStore2, keyStore1.GetOrCreateKey().FingerprintHex), _tempRoot, log: logs.Add);
         var recovered = store2.RecoverUnclosedSessions(300, 1_790_000_000_300);
         Assert.Empty(recovered);
         Assert.False(store2.IsChainIntegrityCompromised);
@@ -500,10 +502,70 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         var journal = Path.Combine(store1.AuditDirectoryPath, sid + ".journal");
         File.WriteAllText(journal, File.ReadAllText(journal).Replace("\"allowed\"", "\"tampered\"", StringComparison.Ordinal));
 
-        var store2 = new LocalAuditChainStore(keyStore2, _tempRoot);
+        var store2 = new LocalAuditChainStore(
+            new RecordedPreviousKeysProvider(keyStore2, keyStore1.GetOrCreateKey().FingerprintHex), _tempRoot);
         _ = store2.RecoverUnclosedSessions(300, 1_790_000_000_300);
         Assert.True(store2.IsChainIntegrityCompromised);
         Assert.Empty(store2.ArchivedUnverifiableFiles);
+    }
+
+    [Fact]
+    public void AuditChain_ReceiptResignedWithAnUnknownKeyFailsClosed()
+    {
+        using var keyStore1 = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "key1"));
+        using var attackerKeys = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "attacker"));
+        using var keyStore2 = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "key2"));
+
+        // The attacker rebuilds the whole receipt under a fresh key and embeds that key: intact under its own key.
+        var forged = new LocalAuditChainStore(attackerKeys, _tempRoot);
+        var sid = "18181818-4444-5555-6666-777777777777";
+        forged.StartSession(sid, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+        forged.FinalizeSession(sid, 200, 1_790_000_000_200, string.Empty, null, "customer_end");
+
+        // The install only ever recorded key1 as a previous key.
+        var store = new LocalAuditChainStore(
+            new RecordedPreviousKeysProvider(keyStore2, keyStore1.GetOrCreateKey().FingerprintHex), _tempRoot);
+        _ = store.RecoverUnclosedSessions(300, 1_790_000_000_300);
+        Assert.True(store.IsChainIntegrityCompromised);
+        Assert.Empty(store.ArchivedUnverifiableFiles);
+
+        // With no previous key recorded at all, an intact old receipt is not archived either.
+        var none = new LocalAuditChainStore(keyStore2, _tempRoot);
+        _ = none.RecoverUnclosedSessions(300, 1_790_000_000_300);
+        Assert.True(none.IsChainIntegrityCompromised);
+        Assert.Empty(none.ArchivedUnverifiableFiles);
+    }
+
+    [Fact]
+    public void AuditChain_ArchiveFailureOnOneReceiptDoesNotStopRecoveryOfTheOthers()
+    {
+        using var keyStore1 = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "key1"));
+        using var keyStore2 = new ProtectedFileDeviceIdentityKeyStore(Path.Combine(_tempRoot, "key2"));
+        var store1 = new LocalAuditChainStore(keyStore1, _tempRoot);
+        var old1 = "19191919-4444-5555-6666-777777777777";
+        var old2 = "1a1a1a1a-4444-5555-6666-777777777777";
+        foreach (var id in new[] { old1, old2 })
+        {
+            store1.StartSession(id, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+            store1.FinalizeSession(id, 200, 1_790_000_000_200, string.Empty, null, "customer_end");
+        }
+
+        var oldFile = Path.Combine(store1.AuditDirectoryPath, old1 + ".json");
+        // Block the first archive move: its target directory name is a file.
+        File.WriteAllText(Path.Combine(store1.AuditDirectoryPath, "unverifiable"), "not a directory");
+
+        // An unclosed receipt under the current key must still be recovered, whichever file the loop meets first.
+        var store2 = new LocalAuditChainStore(
+            new RecordedPreviousKeysProvider(keyStore2, keyStore1.GetOrCreateKey().FingerprintHex), _tempRoot);
+        var live = "1b1b1b1b-4444-5555-6666-777777777777";
+        store2.StartSession(live, new AuditEntryInput(AuditEventTypes.OfferCreated, 100, 1_790_000_000_100));
+
+        IReadOnlyList<string>? recovered = null;
+        var ex = Record.Exception(() => recovered = store2.RecoverUnclosedSessions(300, 1_790_000_000_300));
+        Assert.Null(ex);
+        Assert.Equal(new[] { live }, recovered);
+        Assert.True(store2.IsChainIntegrityCompromised);
+        Assert.True(File.Exists(oldFile));
     }
 
     [Fact]
@@ -568,6 +630,30 @@ public sealed class AssistLocalAuditChainTests : IDisposable
         Assert.True(AuditChainVerifier.VerifyChain(
             closed.Entries, closed.Checkpoints, deviceKey.PublicKeySpkiDer.Span,
             requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
+    }
+
+    private sealed class RecordedPreviousKeysProvider : IDeviceIdentityKeyProvider
+    {
+        private readonly IDeviceIdentityKeyProvider _inner;
+
+        public RecordedPreviousKeysProvider(IDeviceIdentityKeyProvider inner, params string[] previous)
+        {
+            _inner = inner;
+            PreviousKeyFingerprintsHex = previous;
+        }
+
+        public IReadOnlyCollection<string> PreviousKeyFingerprintsHex { get; }
+
+        public IDeviceIdentityKey GetOrCreateKey() => _inner.GetOrCreateKey();
+
+        public bool TryGetOrCreateKey(out IDeviceIdentityKey? key, out DeviceKeyCapabilityStatus status) =>
+            _inner.TryGetOrCreateKey(out key, out status);
+
+        public DeviceKeyCapabilityStatus GetCapabilityStatus() => _inner.GetCapabilityStatus();
+
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class ThrowingKeyProvider : IDeviceIdentityKeyProvider

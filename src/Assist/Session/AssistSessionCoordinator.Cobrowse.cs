@@ -59,10 +59,8 @@ public sealed partial class AssistSessionCoordinator
 
     // Replaced at every session boundary so a frame lost to a dying writer can never shrink the next session's window.
     private SemaphoreSlim _cobrowseCredits = new(CobrowseCredits, CobrowseCredits);
-    private readonly Channel<byte[]> _cobrowseToPage = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
-    {
-        SingleReader = true,
-    });
+    // Not single-reader: the pump reads it while a session reset or an overflow drains it from another thread.
+    private readonly Channel<byte[]> _cobrowseToPage = Channel.CreateUnbounded<byte[]>();
     private int _cobrowseQueuedMessages;
     private int _cobrowseQueuedBytes;
     private int _cobrowsePumpStarted;
@@ -414,21 +412,19 @@ public sealed partial class AssistSessionCoordinator
         return host;
     }
 
-    /// <summary>Most one signed checkpoint per this many milliseconds for rep changes; the rest of a burst is written as one summary entry.</summary>
+    /// <summary>A rep change is signed at most once per this many milliseconds; the entries between are covered by the next signature.</summary>
     private const ulong RepChangeCheckpointWindowMs = 3000;
 
-    private const int MaxRepBatchSummaryChars = 480;
+    internal const long RepChangeCheckpointWindowSecondsForTest = (long)(RepChangeCheckpointWindowMs / 1000);
 
-    private readonly Lock _repBatchLock = new();
-    private readonly Dictionary<(string Method, string Template), int> _repPendingChanges = new();
-    private ulong _repBatchLastFlushMonoMs;
-    private bool _repBatchFlushedOnce;
-    private Timer? _repBatchTimer;
+    private string? _repCheckpointLocalSessionId;
+    private ulong _repCheckpointMonoMs;
 
     /// <summary>
-    /// Records one rep-marked request that reached the service, so the receipt shows what the rep did.
-    /// Only the method, the route template and the status are written. A successful change needs a signed
-    /// checkpoint, and signing uses the device key, so changes inside the window are buffered and written as one entry.
+    /// Records one rep-marked request that reached the service, so the receipt shows what the rep did. Only the
+    /// method, the route template and the status are written. Every request is appended at once, in order, with its
+    /// own timestamp. A successful change carries a signed checkpoint over the chain head at most once per window;
+    /// the session end and crash recovery add the final checkpoint that covers any trailing entries.
     /// </summary>
     public void AuditRepRequest(string method, string routeTemplate, int status)
     {
@@ -436,114 +432,52 @@ public sealed partial class AssistSessionCoordinator
             || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase)
             || string.Equals(method, "OPTIONS", StringComparison.OrdinalIgnoreCase));
         var resultCode = (ushort)Math.Clamp(status, 0, ushort.MaxValue);
+        string? localSessionId;
+        string sessionId;
+        byte[]? transcriptHash;
         lock (_gate)
         {
             if (_state != AssistProtocolState.ActiveConnected)
                 return;
-            if (!isChange || status is < 200 or >= 300)
-            {
-                AppendAuditBestEffortLocked(
-                    AuditEventTypes.RouteRequest,
-                    redactedSummary: $"{method} {routeTemplate}",
-                    routeTemplate: routeTemplate,
-                    routeClass: isChange ? AuditRouteClasses.Change : AuditRouteClasses.View,
-                    resultCode: resultCode);
-                return;
-            }
-
-            bool flushNow;
-            lock (_repBatchLock)
-            {
-                var key = (method, routeTemplate);
-                _repPendingChanges[key] = _repPendingChanges.GetValueOrDefault(key) + 1;
-                flushNow = !_repBatchFlushedOnce || _clock.MonotonicNowMs - _repBatchLastFlushMonoMs >= RepChangeCheckpointWindowMs;
-                if (!flushNow)
-                {
-                    _repBatchTimer ??= new Timer(_ => OnRepBatchTimer());
-                    _repBatchTimer.Change((int)RepChangeCheckpointWindowMs, Timeout.Infinite);
-                }
-            }
-            if (flushNow)
-                FlushRepChangeBatch(_localSessionId, _sessionId, _transcriptHash?.ToArray());
+            localSessionId = _localSessionId;
+            sessionId = _sessionId ?? string.Empty;
+            transcriptHash = _transcriptHash?.ToArray();
         }
-    }
-
-    private void OnRepBatchTimer()
-    {
-        lock (_gate)
-        {
-            if (_state == AssistProtocolState.ActiveConnected)
-                FlushRepChangeBatch(_localSessionId, _sessionId, _transcriptHash?.ToArray());
-        }
-    }
-
-    /// <summary>Writes the buffered rep changes as one signed entry. The end of a session calls it before the chain is finalized.</summary>
-    private void FlushRepChangeBatch(string? localSessionId, string? sessionId, byte[]? transcriptHash, bool endOfSession = false)
-    {
-        List<KeyValuePair<(string Method, string Template), int>> batch;
-        lock (_repBatchLock)
-        {
-            _repBatchTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-            batch = [.. _repPendingChanges];
-            _repPendingChanges.Clear();
-            if (endOfSession)
-            {
-                _repBatchTimer?.Dispose();
-                _repBatchTimer = null;
-                _repBatchFlushedOnce = false;
-            }
-            else if (batch.Count > 0)
-            {
-                _repBatchFlushedOnce = true;
-                _repBatchLastFlushMonoMs = _clock.MonotonicNowMs;
-            }
-        }
-        if (batch.Count == 0 || string.IsNullOrEmpty(localSessionId))
+        if (string.IsNullOrEmpty(localSessionId))
             return;
 
-        string template;
-        string summary;
-        if (batch.Count == 1 && batch[0].Value == 1)
-        {
-            template = batch[0].Key.Template;
-            summary = $"{batch[0].Key.Method} {template}";
-        }
-        else
-        {
-            var total = 0;
-            var parts = new List<string>(batch.Count);
-            foreach (var entry in batch)
-            {
-                total += entry.Value;
-                parts.Add(entry.Value == 1 ? $"{entry.Key.Method} {entry.Key.Template}" : $"{entry.Key.Method} {entry.Key.Template} x{entry.Value}");
-            }
-            template = "batch";
-            summary = $"{total} changes: {string.Join(", ", parts)}";
-            if (summary.Length > MaxRepBatchSummaryChars)
-                summary = summary[..MaxRepBatchSummaryChars];
-        }
-
+        // Signing can be a TPM round trip, so it runs outside the state gate; the lifecycle lock keeps the entries in order.
         try
         {
             lock (_auditLifecycleLock)
             {
+                var nowMono = _clock.MonotonicNowMs;
+                var sign = isChange && status is >= 200 and < 300
+                    && (!string.Equals(_repCheckpointLocalSessionId, localSessionId, StringComparison.Ordinal)
+                        || nowMono - _repCheckpointMonoMs >= RepChangeCheckpointWindowMs);
                 _auditStore.Append(
                     localSessionId,
                     new AuditEntryInput(
                         EventType: AuditEventTypes.RouteRequest,
-                        TimestampMonoMs: _clock.MonotonicNowMs,
+                        TimestampMonoMs: nowMono,
                         TimestampUtcMs: _clock.UtcNowUnixMs,
-                        SessionId: sessionId ?? string.Empty,
+                        SessionId: sessionId,
                         TranscriptHash: transcriptHash,
-                        RouteTemplate: template,
-                        RouteClass: AuditRouteClasses.Change,
-                        ResultCode: 200,
-                        RedactedSummary: summary));
+                        RouteTemplate: routeTemplate,
+                        RouteClass: isChange ? AuditRouteClasses.Change : AuditRouteClasses.View,
+                        ResultCode: resultCode,
+                        RedactedSummary: $"{method} {routeTemplate}"),
+                    forceCheckpoint: sign);
+                if (sign)
+                {
+                    _repCheckpointLocalSessionId = localSessionId;
+                    _repCheckpointMonoMs = nowMono;
+                }
             }
         }
         catch
         {
-            // A failed signature leaves the chain as it was; the session end checkpoint still covers every earlier entry.
+            // A failed append or signature leaves the chain as it was; the session end checkpoint covers every earlier entry.
         }
     }
 
@@ -682,9 +616,6 @@ public sealed partial class AssistSessionCoordinator
                         sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                         if (!_outboundQueue.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs, IsBulk: true)))
                             return Task.FromResult(false);
-
-                        // Co-browse traffic in either direction is activity: a rep who only watches is not idle.
-                        _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
                     }
                 }
             }
