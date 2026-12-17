@@ -572,9 +572,14 @@ public static class AssistRoutes
 
             bool ok;
             if (pending.Kind == InAppApprovalService.KindExtension)
-                ok = (await coordinator.SubmitExtensionDecisionAsync(pending.ApprovalId, body.Allowed, ct).ConfigureAwait(false)).Succeeded;
+            {
+                var extRes = await coordinator.SubmitExtensionDecisionAsync(pending.ApprovalId, body.Allowed, ct).ConfigureAwait(false);
+                ok = extRes.Succeeded || (!body.Allowed && extRes.Declined);
+            }
             else
+            {
                 ok = await coordinator.SubmitIdentityDecisionAsync(pending.ApprovalId, body.Allowed, ct).ConfigureAwait(false);
+            }
             approvals.Clear(pending.ApprovalId);
             return Results.Json(
                 new AssistActionResponse(Ok: ok, Error: ok ? null : "Decision was not accepted."),

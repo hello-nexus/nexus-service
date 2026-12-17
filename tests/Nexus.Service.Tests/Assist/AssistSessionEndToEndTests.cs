@@ -1319,6 +1319,7 @@ public sealed class AssistSessionEndToEndTests
         public bool CancelOfferCalled { get; private set; }
         public bool BurnOfferCalled { get; private set; }
         public bool DeviceEndCalled { get; private set; }
+        public string? LastDeviceEndReason { get; private set; }
 
         public FakeAssistApiClient(ECDsa apiKey, string apiKid, TestDeviceKey deviceKey, FakeAssistClock clock, SignalBus? signals = null)
         {
@@ -1443,6 +1444,7 @@ public sealed class AssistSessionEndToEndTests
             var msg = DeviceSignatureContracts.BuildDeviceEndMessage(sessionId, _deviceKey.Fingerprint.Span, endReason, endChallenge);
             Assert.True(_deviceKey.VerifyData(msg, deviceEndSig));
             DeviceEndCalled = true;
+            LastDeviceEndReason = endReason;
             return Task.CompletedTask;
         }
 

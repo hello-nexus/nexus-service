@@ -169,13 +169,17 @@ public sealed record ExtendSessionResult(
     bool Succeeded,
     long NewMaxSessionExpUnixSeconds,
     long RemainingSessionSeconds,
-    string? FailureReason)
+    string? FailureReason,
+    bool Declined = false)
 {
     public static ExtendSessionResult Ok(long newMaxSessionExpUnixSeconds, long remainingSessionSeconds) =>
         new(true, newMaxSessionExpUnixSeconds, remainingSessionSeconds, null);
 
     public static ExtendSessionResult Fail(string reason) =>
         new(false, 0, 0, reason);
+
+    public static ExtendSessionResult CustomerDeclined() =>
+        new(false, 0, 0, "Customer declined session extension.", Declined: true);
 }
 
 public sealed record RequestExtensionResult(

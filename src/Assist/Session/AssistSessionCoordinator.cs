@@ -830,6 +830,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         string? appId;
         BrandEntry? brand;
 
+        bool timedOut = false;
+
         lock (_gate)
         {
             if (_state != AssistProtocolState.AwaitingIdentityApproval ||
@@ -846,19 +848,34 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             if (nowMono >= _identityPromptDeadlineMono || nowMono >= Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
             {
                 _pendingApprovalId = null;
-                _ = TerminateSessionAsync("identity_timeout", sendSealedEnd: true, notifyApiDeviceEnd: true);
-                return false;
+                timedOut = true;
+                sessionId = null;
+                localSessionId = null;
+                transcriptHash = null;
+                leaseDeadlineMono = 0;
+                localMaxSessionMono = 0;
+                clockAnchor = null;
+                appId = null;
+                brand = null;
             }
+            else
+            {
+                _pendingApprovalId = null;
+                sessionId = _sessionId;
+                localSessionId = _localSessionId;
+                transcriptHash = _transcriptHash?.ToArray();
+                leaseDeadlineMono = _leaseDeadlineMono;
+                localMaxSessionMono = _localMaxSessionMono;
+                clockAnchor = _clockAnchor;
+                appId = _appId;
+                brand = _brand;
+            }
+        }
 
-            _pendingApprovalId = null;
-            sessionId = _sessionId;
-            localSessionId = _localSessionId;
-            transcriptHash = _transcriptHash?.ToArray();
-            leaseDeadlineMono = _leaseDeadlineMono;
-            localMaxSessionMono = _localMaxSessionMono;
-            clockAnchor = _clockAnchor;
-            appId = _appId;
-            brand = _brand;
+        if (timedOut)
+        {
+            await TerminateSessionAsync("identity_timeout", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            return false;
         }
 
         if (!allowed)
@@ -1163,7 +1180,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 return ExtendSessionResult.Fail("Session or lease has already expired.");
 
             if (!allowed)
-                return ExtendSessionResult.Fail("Customer declined session extension.");
+                return ExtendSessionResult.CustomerDeclined();
 
             if (_pendingExtensionInFlight)
                 return ExtendSessionResult.Fail("A session extension request is already in flight.");
