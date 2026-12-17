@@ -127,13 +127,14 @@ public sealed class NullSessionEnvironmentMonitor : ISessionEnvironmentMonitor
 /// </summary>
 public interface IAppEligibilityChecker
 {
-    bool IsAppEligible(string appId, out string? failureReason);
+    /// <param name="userId">The OS user (SID or uid) whose approval counts.</param>
+    bool IsAppEligible(string appId, string userId, out string? failureReason);
 }
 
 public sealed class FailClosedAppEligibilityChecker : IAppEligibilityChecker
 {
     public static readonly FailClosedAppEligibilityChecker Instance = new();
-    public bool IsAppEligible(string appId, out string? failureReason)
+    public bool IsAppEligible(string appId, string userId, out string? failureReason)
     {
         failureReason = "App eligibility verification is not configured (fail closed).";
         return false;

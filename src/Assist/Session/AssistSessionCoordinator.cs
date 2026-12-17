@@ -133,7 +133,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
     private static readonly TimeSpan DeviceEndNotificationTimeout = TimeSpan.FromSeconds(3);
     private int _deadlineTaskWaitCountForTest;
     private Nexus.Service.Store.StoreProvenanceStore? _provenanceStore;
-    private Action<string, string>? _provenanceRevokedHandler;
+    private Action<string, string, string?>? _provenanceRevokedHandler;
 
     private readonly AssistCoordinatorOptions _options;
 
@@ -373,8 +373,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 _provenanceStore.CapabilityRevokedOrRemoved -= _provenanceRevokedHandler;
             }
             _provenanceStore = provenance;
-            _provenanceRevokedHandler = (appId, reason) =>
-                NotifyAppCapabilityRevokedOrRemoved(appId, string.Equals(reason, "app_removed", StringComparison.Ordinal));
+            _provenanceRevokedHandler = (appId, reason, userId) =>
+                NotifyAppCapabilityRevokedOrRemoved(appId, string.Equals(reason, "app_removed", StringComparison.Ordinal), userId);
             _provenanceStore.CapabilityRevokedOrRemoved += _provenanceRevokedHandler;
         }
     }
@@ -521,7 +521,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 return StartOfferResult.Fail("Session environment monitor is not configured on Windows (fail closed).");
 
             // 1. App eligibility (Marketplace StoreSignature + support.assist capability).
-            if (!_appEligibility.IsAppEligible(appId, out var appErr))
+            if (!_appEligibility.IsAppEligible(appId, ownerUserId ?? string.Empty, out var appErr))
                 return StartOfferResult.Fail(appErr ?? "Calling app is not eligible for Remote Assist.");
 
             // 2. Ask nexus-api for the brand, its limits and the API key. This session keeps them until it ends.
@@ -667,7 +667,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 }
 
                 // Re-check app eligibility under _gate immediately before committing OfferOpen (TOCTOU guard).
-                if (!_appEligibility.IsAppEligible(appId, out var finalAppErr))
+                if (!_appEligibility.IsAppEligible(appId, ownerUserId ?? string.Empty, out var finalAppErr))
                 {
                     return StartOfferResult.Fail(finalAppErr ?? "Calling app is no longer eligible for Remote Assist.");
                 }
@@ -678,6 +678,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 var safeBrandName = brand.SanitizedDisplayName.Replace(';', ' ').Trim();
                 if (safeBrandName.Length > 0)
                     offerSummary += $";brand_name={safeBrandName}";
+                if (AuditReceiptOwner.Tag(ownerUserId) is { } ownerTag)
+                    offerSummary += $";owner={ownerTag}";
                 _auditStore.StartSession(
                     localSessionId,
                     new AuditEntryInput(
@@ -822,9 +824,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         byte[]? transcriptHash;
         long leaseDeadlineMono;
         long localMaxSessionMono;
-        AssistServerClockAnchor? clockAnchor;
         string? appId;
-        AssistBrand? brand;
+        string ownerUserId;
 
         bool timedOut = false;
 
@@ -850,9 +851,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 transcriptHash = null;
                 leaseDeadlineMono = 0;
                 localMaxSessionMono = 0;
-                clockAnchor = null;
                 appId = null;
-                brand = null;
+                ownerUserId = string.Empty;
             }
             else
             {
@@ -862,9 +862,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 transcriptHash = _transcriptHash?.ToArray();
                 leaseDeadlineMono = _leaseDeadlineMono;
                 localMaxSessionMono = _localMaxSessionMono;
-                clockAnchor = _clockAnchor;
                 appId = _appId;
-                brand = _brand;
+                ownerUserId = _ownerUserId ?? string.Empty;
             }
         }
 
@@ -928,7 +927,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             await TerminateSessionAsync("lease_expired", sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
             return false;
         }
-        if (!_appEligibility.IsAppEligible(appId!, out _))
+        if (!_appEligibility.IsAppEligible(appId!, ownerUserId, out _))
         {
             await TerminateSessionAsync("local_error", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
             return false;
@@ -966,7 +965,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             if (_state == AssistProtocolState.AwaitingIdentityApproval &&
                 string.Equals(_sessionId, sessionId, StringComparison.Ordinal) &&
                 !_revokedSessionIds.Contains(sessionId!) &&
-                _appEligibility.IsAppEligible(appId!, out _))
+                _appEligibility.IsAppEligible(appId!, ownerUserId, out _))
             {
                 var nowMono = _clock.MonotonicNowSeconds;
                 if (nowMono < Math.Min(_leaseDeadlineMono, _localMaxSessionMono))
@@ -1707,13 +1706,15 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         await TerminateSessionAsync("disposed", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
     }
 
-    internal void NotifyAppCapabilityRevokedOrRemoved(string appId, bool removed)
+    /// <param name="userId">The OS user who withdrew approval; only their own offer or session ends. Null ends it for any user.</param>
+    internal void NotifyAppCapabilityRevokedOrRemoved(string appId, bool removed, string? userId = null)
     {
+        bool AppliesTo(string? owner) => userId is null || string.Equals(owner, userId, StringComparison.OrdinalIgnoreCase);
         bool matchesActive;
         CancellationTokenSource? inFlightStartCts = null;
         lock (_gate)
         {
-            if (_startingOffer && string.Equals(_startingOfferAppId, appId, StringComparison.Ordinal))
+            if (_startingOffer && string.Equals(_startingOfferAppId, appId, StringComparison.Ordinal) && AppliesTo(_startingOfferOwnerUserId))
             {
                 _startingOfferAborted = true;
                 _startingOfferAbortReason = removed ? "app_removed" : "app_capability_revoked";
@@ -1721,7 +1722,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             }
 
             matchesActive = _state is not (AssistProtocolState.Off or AssistProtocolState.Ended)
-                && string.Equals(_appId, appId, StringComparison.Ordinal);
+                && string.Equals(_appId, appId, StringComparison.Ordinal)
+                && AppliesTo(_ownerUserId);
         }
 
         if (inFlightStartCts is not null)

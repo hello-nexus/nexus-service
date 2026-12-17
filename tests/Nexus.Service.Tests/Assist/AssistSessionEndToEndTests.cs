@@ -536,6 +536,9 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
+    /// <summary>The OS user of NexusAppFactory's default desktop caller.</summary>
+    internal static readonly string TestUserId = OperatingSystem.IsWindows() ? "S-1-5-18" : "0";
+
     internal static string ExtractPrsFromDisplayCode(string displayCode)
     {
         var parts = displayCode.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -763,9 +766,9 @@ public sealed class AssistSessionEndToEndTests
         public TestAssistConsole CreateConsole(string sessionId, string locator4) =>
             new(sessionId, locator4, Api, Relay, DeviceKey, Clock);
 
-        public async Task<(StartOfferResult Offer, TestAssistConsole Console)> StartActiveSessionAsync()
+        public async Task<(StartOfferResult Offer, TestAssistConsole Console)> StartActiveSessionAsync(string? ownerUserId = null, int? ownerSessionId = null)
         {
-            var offerRes = await Coordinator.StartOfferAsync("com.ibuypower.control");
+            var offerRes = await Coordinator.StartOfferAsync("com.ibuypower.control", ownerUserId: ownerUserId, ownerSessionId: ownerSessionId);
             Assert.True(offerRes.Succeeded, offerRes.FailureReason);
             var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
             var console = CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
@@ -1770,7 +1773,7 @@ public sealed class AssistSessionEndToEndTests
 
     internal sealed class AlwaysEligibleChecker : IAppEligibilityChecker
     {
-        public bool IsAppEligible(string appId, out string? failureReason)
+        public bool IsAppEligible(string appId, string userId, out string? failureReason)
         {
             failureReason = null;
             return true;

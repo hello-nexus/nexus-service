@@ -230,10 +230,10 @@ written to disk, and a session keeps the key it started with.
 | `POST /assist/session/end` | none | `{ "ok": true }` |
 | `POST /assist/session/extend` | none | `202` `{ "ok": true, "pending": true }` (triggers a single-use in-app approval prompt for a 30-minute extension, or `403`/`409` with `{ "ok": false, "error" }`) |
 | `GET /assist/cobrowse` (WebSocket) | one binary message per co-browse `cb` frame, at most 190000 bytes | the rep's frames as binary messages, forwarded unchanged; the socket closes with `4001` (replaced by a newer dashboard document), `4002` (session ended), `4003` (no active session) or `4004` (message over the cap) |
-| `GET /assist/receipts` | none | `{ "receipts": [{ "localSessionId", "sessionId", "isClosed", "startedAtUtcMs", "endedAtUtcMs", "entryCount", "checkpointCount", "endReason", "repDisplayName"?, "brandName"?, "consentVersion"? }], "integrityCompromised" }` |
-| `GET /assist/receipts/{localSessionId}/export` | none | Signed local audit receipt JSON (`application/json`, `Content-Disposition: attachment`), or `404`/`409` |
-| `POST /assist/apps/{appId}/approve` | none | `{ "ok": true }` (records explicit user approval for a Marketplace app's `support.assist` capability) |
-| `DELETE /assist/apps/{appId}/approve` | none | `{ "ok": true }` (withdraws `support.assist` approval and terminates any active session for that app) |
+| `GET /assist/receipts` | none | `{ "receipts": [{ "localSessionId", "sessionId", "isClosed", "startedAtUtcMs", "endedAtUtcMs", "entryCount", "checkpointCount", "endReason", "repDisplayName"?, "brandName"?, "consentVersion"? }], "integrityCompromised" }` (only sessions the calling OS user opened) |
+| `GET /assist/receipts/{localSessionId}/export` | none | Signed local audit receipt JSON (`application/json`, `Content-Disposition: attachment`), `404` when missing or opened by another OS user, or `409` |
+| `POST /assist/apps/{appId}/approve` | none | `{ "ok": true }` (records the calling OS user's approval for a Marketplace app's `support.assist` capability; it counts for that user only) |
+| `DELETE /assist/apps/{appId}/approve` | none | `{ "ok": true }` (withdraws the calling OS user's approval and ends that user's active session for the app; other users keep theirs) |
 
 Co-browse: the service forwards `cb` frames between the customer's dashboard and the rep without
 reading them. Only the local dashboard (a full-scope desktop token on loopback) may open the co-browse socket. With or

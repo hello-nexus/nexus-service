@@ -1,6 +1,6 @@
 #if DEV_TOOLS
 using System;
-using System.Threading;
+using System.Collections.Concurrent;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Session;
@@ -82,33 +82,32 @@ public sealed class DevAppEligibilityChecker : IAppEligibilityChecker
         _devEligibleAppId = string.IsNullOrWhiteSpace(devEligibleAppId) ? null : devEligibleAppId.Trim();
     }
 
-    private int _devAppApproved;
-
-    private bool DevAppApproved => Volatile.Read(ref _devAppApproved) == 1;
+    private readonly ConcurrentDictionary<string, bool> _devAppApprovedBy = new(StringComparer.OrdinalIgnoreCase);
 
     public bool IsDevApp(string appId) =>
         _devEligibleAppId is not null && string.Equals(appId, _devEligibleAppId, StringComparison.Ordinal);
 
     /// <summary>In-memory approval for the dev app, which has no Marketplace provenance record to hold it. Returns the previous value.</summary>
-    public bool SetDevAppApproved(bool approved) => Interlocked.Exchange(ref _devAppApproved, approved ? 1 : 0) == 1;
+    public bool SetDevAppApproved(string userId, bool approved) =>
+        approved ? !_devAppApprovedBy.TryAdd(userId, true) : _devAppApprovedBy.TryRemove(userId, out _);
 
-    public AppEligibilityStatus GetAppEligibilityStatus(string appId)
+    public AppEligibilityStatus GetAppEligibilityStatus(string appId, string userId)
     {
-        var status = _inner.GetAppEligibilityStatus(appId);
+        var status = _inner.GetAppEligibilityStatus(appId, userId);
         return IsDevApp(appId)
-            ? status with { MarketplaceVerified = true, Approved = status.DeclaresSupportAssist && DevAppApproved }
+            ? status with { MarketplaceVerified = true, Approved = status.DeclaresSupportAssist && _devAppApprovedBy.ContainsKey(userId) }
             : status;
     }
 
-    public bool IsAppEligible(string appId, out string? failureReason)
+    public bool IsAppEligible(string appId, string userId, out string? failureReason)
     {
         if (IsDevApp(appId))
         {
-            failureReason = DevAppApproved ? null : $"App '{appId}' support.assist capability has not been approved by the user.";
+            failureReason = _devAppApprovedBy.ContainsKey(userId) ? null : $"App '{appId}' support.assist capability has not been approved by the user.";
             return failureReason is null;
         }
 
-        return _inner.IsAppEligible(appId, out failureReason);
+        return _inner.IsAppEligible(appId, userId, out failureReason);
     }
 }
 #endif

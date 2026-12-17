@@ -34,6 +34,7 @@ namespace Nexus.Service.Tests.Assist;
 
 public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 {
+    private static readonly string UserId = AssistSessionEndToEndTests.TestUserId;
     private readonly NexusAppFactory _factory;
 
     public AssistWiringTests(NexusAppFactory factory)
@@ -375,40 +376,40 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             registry.Refresh();
 
             // Negative 1: Side-loaded (no provenance record) -> refused
-            Assert.False(checker.IsAppEligible(appId, out var reason));
+            Assert.False(checker.IsAppEligible(appId, UserId, out var reason));
             Assert.Contains("provenance", reason!, StringComparison.OrdinalIgnoreCase);
 
             // Negative 2: Developer mode copy -> refused
-            provenance.RecordMarketplaceInstall(appId, version, archiveSha, validSig, manifestHash, declaredSupportAssist: true, explicitUserInstallApproval: true, isDeveloperMode: true);
-            Assert.False(checker.IsAppEligible(appId, out reason));
+            provenance.RecordMarketplaceInstall(appId, version, archiveSha, validSig, manifestHash, declaredSupportAssist: true, isDeveloperMode: true);
+            Assert.False(checker.IsAppEligible(appId, UserId, out reason));
             Assert.Contains("Developer mode", reason!, StringComparison.OrdinalIgnoreCase);
 
             // Negative 3: Approve-on-update (Marketplace install with support.assist, not yet approved by user) -> refused
-            provenance.RecordMarketplaceInstall(appId, version, archiveSha, validSig, manifestHash, declaredSupportAssist: true, explicitUserInstallApproval: false, isDeveloperMode: false);
-            Assert.False(checker.IsAppEligible(appId, out reason));
+            provenance.RecordMarketplaceInstall(appId, version, archiveSha, validSig, manifestHash, declaredSupportAssist: true, isDeveloperMode: false);
+            Assert.False(checker.IsAppEligible(appId, UserId, out reason));
             Assert.Contains("approved", reason!, StringComparison.OrdinalIgnoreCase);
 
             // Approved -> POSITIVE CASE!
-            Assert.True(provenance.SetSupportAssistApproved(appId, approved: true));
-            Assert.True(checker.IsAppEligible(appId, out reason), $"Expected eligible, got: {reason}");
+            Assert.True(provenance.SetSupportAssistApproved(appId, UserId, approved: true));
+            Assert.True(checker.IsAppEligible(appId, UserId, out reason), $"Expected eligible, got: {reason}");
 
             // Negative 4: Invalid StoreSignature -> refused
-            provenance.RecordMarketplaceInstall(appId, version, archiveSha, "AAAA" + validSig[4..], manifestHash, declaredSupportAssist: true, explicitUserInstallApproval: true, isDeveloperMode: false);
-            Assert.False(checker.IsAppEligible(appId, out reason));
+            provenance.RecordMarketplaceInstall(appId, version, archiveSha, "AAAA" + validSig[4..], manifestHash, declaredSupportAssist: true, isDeveloperMode: false);
+            Assert.False(checker.IsAppEligible(appId, UserId, out reason));
             Assert.Contains("StoreSignature", reason!, StringComparison.OrdinalIgnoreCase);
 
             // Restore valid signature, then tamper manifest.json on disk (Developer edit) -> Negative 5: refused
-            provenance.RecordMarketplaceInstall(appId, version, archiveSha, validSig, manifestHash, declaredSupportAssist: true, explicitUserInstallApproval: true, isDeveloperMode: false);
-            Assert.True(checker.IsAppEligible(appId, out _));
+            provenance.RecordMarketplaceInstall(appId, version, archiveSha, validSig, manifestHash, declaredSupportAssist: true, isDeveloperMode: false);
+            Assert.True(checker.IsAppEligible(appId, UserId, out _));
             File.AppendAllText(Path.Combine(appDir, "manifest.json"), " ");
-            Assert.False(checker.IsAppEligible(appId, out reason));
+            Assert.False(checker.IsAppEligible(appId, UserId, out reason));
             Assert.Contains("digest", reason!, StringComparison.OrdinalIgnoreCase);
 
             // Negative 6: Bundled app (even with valid manifest) -> refused
             const string bundledId = "com.bundled.app";
             WriteAppBundle(bundledApps, bundledId, "1.0.0", supportAssist: true);
             registry.Refresh();
-            Assert.False(checker.IsAppEligible(bundledId, out reason));
+            Assert.False(checker.IsAppEligible(bundledId, UserId, out reason));
             Assert.Contains("bundled", reason!, StringComparison.OrdinalIgnoreCase);
 
             // Negative 7: Manifest without support.assist -> refused
@@ -416,9 +417,9 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             var noCapDir = WriteAppBundle(userApps, noCapId, "1.0.0", supportAssist: false);
             var noCapHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(noCapDir, "manifest.json"));
             var noCapSig = SignStoreArtifact(storeKey, noCapId, "1.0.0", archiveSha);
-            provenance.RecordMarketplaceInstall(noCapId, "1.0.0", archiveSha, noCapSig, noCapHash, declaredSupportAssist: false, explicitUserInstallApproval: true);
+            provenance.RecordMarketplaceInstall(noCapId, "1.0.0", archiveSha, noCapSig, noCapHash, declaredSupportAssist: false);
             registry.Refresh();
-            Assert.False(checker.IsAppEligible(noCapId, out reason));
+            Assert.False(checker.IsAppEligible(noCapId, UserId, out reason));
             Assert.Contains("support.assist", reason!, StringComparison.OrdinalIgnoreCase);
         }
         finally
@@ -489,7 +490,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
                 TimestampMonoMs: 1000,
                 TimestampUtcMs: 1_780_000_000_000UL,
                 SessionId: sessionId,
-                RedactedSummary: "brand=ibuypower;locator=1234"));
+                RedactedSummary: $"brand=ibuypower;locator=1234;owner={AuditReceiptOwner.Tag(UserId)}"));
             auditStore.FinalizeSession(localSessionId, 2000, 1_780_000_001_000UL, sessionId, null, "customer_end");
 
             using var factory = _factory.WithWebHostBuilder(b =>
@@ -532,7 +533,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             var store = new StoreProvenanceStore(tempRoot);
             const string appId = "com.ibuypower.control";
             string? revokedReason = null;
-            store.CapabilityRevokedOrRemoved += (id, reason) => { if (id == appId) revokedReason = reason; };
+            store.CapabilityRevokedOrRemoved += (id, reason, _) => { if (id == appId) revokedReason = reason; };
 
             // v1 does not declare support.assist -> zero provenance record and zero disk I/O
             store.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: false);
@@ -542,20 +543,20 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             // Auto-update to v2 adds support.assist -> MUST NOT be auto-approved
             store.RecordMarketplaceInstall(appId, "1.1.0", new string('c', 64), "sig2", new string('d', 64), declaredSupportAssist: true);
             Assert.True(store.TryGet(appId, out var v2));
-            Assert.False(v2!.SupportAssistApproved);
+            Assert.False(v2!.IsSupportAssistApprovedBy(UserId));
 
             // Explicit user approval enables it
-            Assert.True(store.SetSupportAssistApproved(appId, approved: true));
+            Assert.True(store.SetSupportAssistApproved(appId, UserId, approved: true));
             Assert.True(store.TryGet(appId, out var v2Approved));
-            Assert.True(v2Approved!.SupportAssistApproved);
+            Assert.True(v2Approved!.IsSupportAssistApprovedBy(UserId));
 
             // Routine update to v3 that keeps support.assist preserves approval
             store.RecordMarketplaceInstall(appId, "1.2.0", new string('e', 64), "sig3", new string('f', 64), declaredSupportAssist: true);
             Assert.True(store.TryGet(appId, out var v3));
-            Assert.True(v3!.SupportAssistApproved);
+            Assert.True(v3!.IsSupportAssistApprovedBy(UserId));
 
             // Withdrawing approval fires revocation event
-            Assert.True(store.SetSupportAssistApproved(appId, approved: false));
+            Assert.True(store.SetSupportAssistApproved(appId, UserId, approved: false));
             Assert.Equal("capability_revoked", revokedReason);
         }
         finally
@@ -733,7 +734,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
     private sealed class AlwaysEligibleChecker : IAppEligibilityChecker
     {
-        public bool IsAppEligible(string appId, out string? failureReason)
+        public bool IsAppEligible(string appId, string userId, out string? failureReason)
         {
             failureReason = null;
             return true;

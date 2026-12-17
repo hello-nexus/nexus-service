@@ -40,6 +40,7 @@ namespace Nexus.Service.Tests.Assist;
 /// </summary>
 public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 {
+    private static readonly string UserId = AssistSessionEndToEndTests.TestUserId;
     private readonly NexusAppFactory _factory;
 
     public AssistWiringFixPassTests(NexusAppFactory factory) => _factory = factory;
@@ -101,12 +102,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.True(assistRes.Ok, assistRes.Reason);
             Assert.True(File.Exists(provenancePath));
             Assert.True(provenance.TryGet("com.ibuypower.control", out var rec));
-            Assert.False(rec!.SupportAssistApproved);
-            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", approved: true));
+            Assert.False(rec!.IsSupportAssistApprovedBy(UserId));
+            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", UserId, approved: true));
 
             // 3. Update that drops support.assist -> record removed and revocation event fired.
             string? revokedReason = null;
-            provenance.CapabilityRevokedOrRemoved += (id, reason) => { if (id == "com.ibuypower.control") revokedReason = reason; };
+            provenance.CapabilityRevokedOrRemoved += (id, reason, _) => { if (id == "com.ibuypower.control") revokedReason = reason; };
             var assistV2Zip = BuildSignedAppZip("com.ibuypower.control", "1.1.0", supportAssist: false);
             var assistV2Sha = Convert.ToHexString(SHA256.HashData(assistV2Zip)).ToLowerInvariant();
             var assistV2Sig = SignStoreArtifact(storeKey, "com.ibuypower.control", "1.1.0", assistV2Sha);
@@ -310,7 +311,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             using var okResp = await client.PostAsync("/assist/apps/com.ibuypower.control/approve", null);
             Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
             Assert.True(provenance.TryGet("com.ibuypower.control", out var validProv));
-            Assert.True(validProv!.SupportAssistApproved);
+            Assert.True(validProv!.IsSupportAssistApprovedBy(UserId));
         }
         finally
         {
@@ -367,12 +368,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             }
 
             Assert.Equal((true, false), await StatusAsync());
-            Assert.False(devChecker.IsAppEligible("com.ibuypower.control", out _));
+            Assert.False(devChecker.IsAppEligible("com.ibuypower.control", UserId, out _));
 
             using (var okResp = await client.PostAsync("/assist/apps/com.ibuypower.control/approve", null))
                 Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
             Assert.Equal((true, true), await StatusAsync());
-            Assert.True(devChecker.IsAppEligible("com.ibuypower.control", out _));
+            Assert.True(devChecker.IsAppEligible("com.ibuypower.control", UserId, out _));
             Assert.False(provenance.TryGet("com.ibuypower.control", out _));
 
             using (var otherResp = await client.PostAsync("/assist/apps/com.example.sideload/approve", null))
@@ -381,7 +382,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             using (var revokeResp = await client.DeleteAsync("/assist/apps/com.ibuypower.control/approve"))
                 Assert.Equal(HttpStatusCode.OK, revokeResp.StatusCode);
             Assert.Equal((true, false), await StatusAsync());
-            Assert.False(devChecker.IsAppEligible("com.ibuypower.control", out _));
+            Assert.False(devChecker.IsAppEligible("com.ibuypower.control", UserId, out _));
         }
         finally
         {
@@ -403,17 +404,17 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 new string('a', 64),
                 "sig",
                 new string('b', 64),
-                declaredSupportAssist: true,
-                explicitUserInstallApproval: true);
+                declaredSupportAssist: true);
+            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", UserId, approved: true));
 
             await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
             env.Coordinator.AttachProvenanceStore(provenance);
 
-            var (_, _) = await env.StartActiveSessionAsync();
+            var (_, _) = await env.StartActiveSessionAsync(UserId);
             Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
 
             // Revoking approval (the exact action DELETE /assist/apps/{appId}/approve performs) ends the live session.
-            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", approved: false));
+            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", UserId, approved: false));
             await env.WaitForEndedAsync("app_capability_revoked");
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
         }
@@ -717,16 +718,9 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             });
         });
 
-        // Authorize as User B (different user / session) via a valid verified desktop client
-        var authority = factory.Services.GetRequiredService<DesktopCallerAuthority>();
-        authority.IsWindowsOverride = () => true;
-        authority.IsMacOsOverride = () => false;
-        authority.IsLinuxOverride = () => false;
-        authority.ActiveConsoleSessionOverride = () => 1;
-        authority.HasVerifiedHelperOverride = (uid, sid) => true;
-
-        var userAPeer = new LoopbackPeerInfo(Environment.ProcessId, "S-1-5-21-USER-A", SessionId: 1, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
-        var userBPeer = new LoopbackPeerInfo(Environment.ProcessId, "S-1-5-21-USER-B", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
+        ActAsWindows(factory.Services);
+        var userAPeer = WindowsPeer("S-1-5-21-USER-A", sessionId: 1);
+        var userBPeer = WindowsPeer("S-1-5-21-USER-B", sessionId: 2);
 
         using var client = factory.CreateClient();
 
@@ -763,6 +757,118 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         // Offer is still open because User B was refused!
         Assert.Equal(AssistProtocolState.OfferOpen, env.Coordinator.State);
     }
+
+    [Fact]
+    public async Task Another_windows_user_cannot_approve_revoke_end_or_read_receipts_for_the_first()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        const string appId = "com.ibuypower.control";
+        const string userA = "S-1-5-21-USER-A";
+        var tempRoot = CreateTempDir();
+        try
+        {
+            var userRoot = Path.Combine(tempRoot, "user-apps");
+            Directory.CreateDirectory(userRoot);
+            using var storeKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var appDir = WriteTestApp(userRoot, appId, "1.0.0", supportAssist: true);
+            var sha = new string('a', 64);
+            var provenance = new StoreProvenanceStore(tempRoot);
+            provenance.RecordMarketplaceInstall(appId, "1.0.0", sha, SignStoreArtifact(storeKey, appId, "1.0.0", sha),
+                StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(appDir, "manifest.json")), declaredSupportAssist: true);
+            var registry = new AppRegistry(() => new[] { new AppInstallPaths.Root(userRoot, AppInstallPaths.Source.User) });
+            var checker = new MarketplaceAppEligibilityChecker(registry, provenance, Convert.ToBase64String(storeKey.ExportSubjectPublicKeyInfo()));
+
+            await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync(eligibilityOverride: checker);
+            env.Coordinator.AttachProvenanceStore(provenance);
+            var peers = new SwitchablePeerResolver();
+            using var factory = _factory.WithWebHostBuilder(b =>
+            {
+                b.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<ILoopbackPeerResolver>();
+                    services.AddSingleton<ILoopbackPeerResolver>(peers);
+                    services.RemoveAll<StoreProvenanceStore>();
+                    services.AddSingleton(provenance);
+                    services.RemoveAll<MarketplaceAppEligibilityChecker>();
+                    services.AddSingleton(checker);
+                    services.RemoveAll<IAppEligibilityChecker>();
+                    services.AddSingleton<IAppEligibilityChecker>(checker);
+                    services.RemoveAll<IAssistApiClient>();
+                    services.AddSingleton<IAssistApiClient>(env.Api);
+                    services.RemoveAll<ILocalAuditChainStore>();
+                    services.AddSingleton<ILocalAuditChainStore>(env.AuditStore);
+                    services.RemoveAll<AssistSessionCoordinator>();
+                    services.AddSingleton(env.Coordinator);
+                });
+            });
+            ActAsWindows(factory.Services);
+            using var client = factory.CreateClient();
+
+            async Task<(HttpStatusCode Status, string Body)> As(string user, HttpMethod method, string path)
+            {
+                peers.CurrentPeer = WindowsPeer(user, sessionId: user == userA ? 1 : 2);
+                using var req = new HttpRequestMessage(method, path);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await PairDesktopTokenAsync(client));
+                using var resp = await client.SendAsync(req);
+                return (resp.StatusCode, await resp.Content.ReadAsStringAsync());
+            }
+            async Task<bool> ApprovedFor(string user)
+            {
+                using var doc = JsonDocument.Parse((await As(user, HttpMethod.Get, $"/assist/apps/{appId}/status")).Body);
+                return doc.RootElement.GetProperty("approved").GetBoolean();
+            }
+            const string userB = "S-1-5-21-USER-B";
+
+            // B's approval is not A's, and A cannot start an offer on it.
+            Assert.Equal(HttpStatusCode.OK, (await As(userB, HttpMethod.Post, $"/assist/apps/{appId}/approve")).Status);
+            Assert.True(await ApprovedFor(userB));
+            Assert.False(await ApprovedFor(userA));
+            Assert.False((await env.Coordinator.StartOfferAsync(appId, ownerUserId: userA, ownerSessionId: 1)).Succeeded);
+
+            Assert.Equal(HttpStatusCode.OK, (await As(userA, HttpMethod.Post, $"/assist/apps/{appId}/approve")).Status);
+            Assert.Equal(new[] { userB, userA }, new StoreProvenanceStore(tempRoot).TryGet(appId, out var saved) ? saved!.SupportAssistApprovedBy : []);
+
+            // B withdraws while A is in a session: only B's approval goes, A's session goes on.
+            var (offer, _) = await env.StartActiveSessionAsync(userA, ownerSessionId: 1);
+            Assert.Equal(HttpStatusCode.OK, (await As(userB, HttpMethod.Delete, $"/assist/apps/{appId}/approve")).Status);
+            Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+            Assert.Equal(HttpStatusCode.Forbidden, (await As(userB, HttpMethod.Post, "/assist/session/end")).Status);
+            Assert.True(await ApprovedFor(userA));
+
+            // A withdraws: A's session ends.
+            Assert.Equal(HttpStatusCode.OK, (await As(userA, HttpMethod.Delete, $"/assist/apps/{appId}/approve")).Status);
+            await env.WaitForEndedAsync("app_capability_revoked");
+
+            // Only A sees the receipt, and it carries no account id.
+            var export = $"/assist/receipts/{offer.LocalSessionId}/export";
+            Assert.DoesNotContain(offer.LocalSessionId!, (await As(userB, HttpMethod.Get, "/assist/receipts")).Body, StringComparison.Ordinal);
+            Assert.Equal(HttpStatusCode.NotFound, (await As(userB, HttpMethod.Get, export)).Status);
+            Assert.Contains(offer.LocalSessionId!, (await As(userA, HttpMethod.Get, "/assist/receipts")).Body, StringComparison.Ordinal);
+            var exported = await As(userA, HttpMethod.Get, export);
+            Assert.Equal(HttpStatusCode.OK, exported.Status);
+            Assert.DoesNotContain(userA, exported.Body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
+        }
+    }
+
+    private static void ActAsWindows(IServiceProvider services)
+    {
+        var authority = services.GetRequiredService<DesktopCallerAuthority>();
+        authority.IsWindowsOverride = () => true;
+        authority.IsMacOsOverride = () => false;
+        authority.IsLinuxOverride = () => false;
+        authority.ActiveConsoleSessionOverride = () => 1;
+        authority.HasVerifiedHelperOverride = (_, _) => true;
+    }
+
+    private static LoopbackPeerInfo WindowsPeer(string userId, int sessionId) => new(
+        Environment.ProcessId, userId, sessionId, IsAdmin: false, IsServiceUser: false,
+        ExecutablePath: @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe");
 
     [Fact]
     public async Task HostElement_AppStatus_ReturnsEligibilityFields_ValidatesAppId_AndAsksTheApiOnlyForApprovedApps()
@@ -857,7 +963,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(0, env.Api.BrandRequests);
 
             // 4. Approved -> one API request; available, pcEligible: true, brandId/brandName populated
-            Assert.True(provenance.SetSupportAssistApproved(appId, approved: true));
+            Assert.True(provenance.SetSupportAssistApproved(appId, UserId, approved: true));
             using (var okResp = await client.GetAsync($"/assist/apps/{appId}/status"))
             {
                 Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
@@ -1003,6 +1109,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var startRes = await env.Coordinator.StartOfferAsync(
             "com.ibuypower.control",
             CancellationToken.None,
+            ownerUserId: UserId,
             consentVersion: "2026-12-15-v1");
         Assert.True(startRes.Succeeded, startRes.FailureReason);
         var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(startRes.Code!.DisplayCode);
@@ -1163,7 +1270,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 
             var notOfferedManifestSha = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(userRoot, "com.test.notoffered", "manifest.json"));
             provenance.RecordMarketplaceInstall("com.test.notoffered", "1.0.0", archiveSha, SignApp("com.test.notoffered", "1.0.0"), notOfferedManifestSha, declaredSupportAssist: true);
-            Assert.True(provenance.SetSupportAssistApproved("com.test.notoffered", approved: true));
+            Assert.True(provenance.SetSupportAssistApproved("com.test.notoffered", UserId, approved: true));
 
             await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
             var smbiosChecker = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70"));
@@ -1302,7 +1409,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var hostileRep = "\u0007\u202EJane;consent=evil\nSupport";
         env.Api.RepDisplayNameOverride = hostileRep;
 
-        var startRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-12-15-v1");
+        var startRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, ownerUserId: UserId, consentVersion: "2026-12-15-v1");
         Assert.True(startRes.Succeeded, startRes.FailureReason);
         var displayCode = startRes.Code!.DisplayCode;
         var locator4 = startRes.Code.Locator4;
@@ -1320,7 +1427,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         await env.WaitForEndedAsync();
 
         // Also create a legacy receipt without consent= or rep_name=, AND a receipt with a >64-char hostile rep_name in audit.
-        var legacyStart = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: null);
+        var legacyStart = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, ownerUserId: UserId, consentVersion: null);
         Assert.True(legacyStart.Succeeded, legacyStart.FailureReason);
         await env.Coordinator.CancelOfferAsync();
         await env.WaitForEndedAsync();
@@ -1336,7 +1443,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 TimestampMonoMs: env.Clock.MonotonicNowMs,
                 TimestampUtcMs: env.Clock.UtcNowUnixMs,
                 SessionId: overlongSessionId,
-                RedactedSummary: "brand=ibuypower;locator=ABCD"));
+                RedactedSummary: $"brand=ibuypower;locator=ABCD;owner={AuditReceiptOwner.Tag(UserId)}"));
         env.Clock.AdvanceSeconds(1);
         env.AuditStore.Append(
             overlongLocalId,
@@ -1652,8 +1759,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 new string('a', 64),
                 "sig",
                 new string('b', 64),
-                declaredSupportAssist: true,
-                explicitUserInstallApproval: true);
+                declaredSupportAssist: true);
 
             var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
             Assert.Equal(0, provenance.CapabilityRevokedOrRemovedSubscriberCountForTest);
@@ -1710,7 +1816,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                 TimestampMonoMs: 1000,
                 TimestampUtcMs: 1_780_000_000_000UL,
                 SessionId: tamperedSessionId,
-                RedactedSummary: "brand=ibuypower"));
+                RedactedSummary: $"brand=ibuypower;owner={AuditReceiptOwner.Tag(UserId)}"));
             auditStore.FinalizeSession(tamperedId, 2000, 1_780_000_001_000UL, tamperedSessionId, null, "customer_end");
 
             // Tamper the persisted receipt file on disk so ExportReceiptJson fails verification (409).
@@ -1779,9 +1885,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Directory.CreateSymbolicLink(symlinkAppPath, externalApp);
             var extHash = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(externalApp, "manifest.json"));
             var sha1 = new string('1', 64);
-            provenance.RecordMarketplaceInstall("com.ibuypower.control", "1.0.0", sha1, SignStoreArtifact(storeKey, "com.ibuypower.control", "1.0.0", sha1), extHash, declaredSupportAssist: true, explicitUserInstallApproval: true);
+            provenance.RecordMarketplaceInstall("com.ibuypower.control", "1.0.0", sha1, SignStoreArtifact(storeKey, "com.ibuypower.control", "1.0.0", sha1), extHash, declaredSupportAssist: true);
+            Assert.True(provenance.SetSupportAssistApproved("com.ibuypower.control", UserId, approved: true));
             registry.Refresh();
-            Assert.False(checker.IsAppEligible("com.ibuypower.control", out var symDirErr));
+            Assert.False(checker.IsAppEligible("com.ibuypower.control", UserId, out var symDirErr));
             Assert.Contains("symlink", symDirErr!, StringComparison.OrdinalIgnoreCase);
             Directory.Delete(symlinkAppPath);
 
@@ -1790,14 +1897,14 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             File.Delete(Path.Combine(appDir, "manifest.json"));
             File.CreateSymbolicLink(Path.Combine(appDir, "manifest.json"), Path.Combine(externalApp, "manifest.json"));
             registry.Refresh();
-            Assert.False(checker.IsAppEligible("com.ibuypower.control", out var symManifestErr));
+            Assert.False(checker.IsAppEligible("com.ibuypower.control", UserId, out var symManifestErr));
             Assert.Contains("symlink", symManifestErr!, StringComparison.OrdinalIgnoreCase);
 
             // 3. Version mismatch between manifest.json and provenance -> rejected
             File.Delete(Path.Combine(appDir, "manifest.json"));
             WriteTestApp(userRoot, "com.ibuypower.control", "2.0.0", supportAssist: true);
             registry.Refresh();
-            Assert.False(checker.IsAppEligible("com.ibuypower.control", out var verErr));
+            Assert.False(checker.IsAppEligible("com.ibuypower.control", UserId, out var verErr));
             Assert.Contains("version", verErr!, StringComparison.OrdinalIgnoreCase);
 
             // 4. Corrupt store-provenance.json -> fail closed on reload
@@ -1956,31 +2063,33 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             var root1 = Path.Combine(tempRoot, "case1");
             Directory.CreateDirectory(root1);
             var store1 = new StoreProvenanceStore(root1);
-            store1.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: true, explicitUserInstallApproval: true);
+            store1.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: true);
+            Assert.True(store1.SetSupportAssistApproved(appId, UserId, approved: true));
             Directory.Delete(Path.Combine(root1, "assist"), recursive: true);
             File.WriteAllText(Path.Combine(root1, "assist"), "blocker-file");
 
             string? revokedReason1 = null;
-            store1.CapabilityRevokedOrRemoved += (id, reason) => { if (id == appId) revokedReason1 = reason; };
+            store1.CapabilityRevokedOrRemoved += (id, reason, _) => { if (id == appId) revokedReason1 = reason; };
             Assert.ThrowsAny<IOException>(() =>
                 store1.RecordMarketplaceInstall(appId, "1.1.0", new string('c', 64), "sig2", new string('d', 64), declaredSupportAssist: true));
             Assert.Equal("capability_revoked", revokedReason1);
             Assert.False(store1.TryGet(appId, out _));
 
-            // Case 2: SetSupportAssistApproved(appId, approved: false) on an approved app when SaveLocked throws.
+            // Case 2: SetSupportAssistApproved(appId, UserId, approved: false) on an approved app when SaveLocked throws.
             var root2 = Path.Combine(tempRoot, "case2");
             Directory.CreateDirectory(root2);
             var store2 = new StoreProvenanceStore(root2);
-            store2.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: true, explicitUserInstallApproval: true);
+            store2.RecordMarketplaceInstall(appId, "1.0.0", new string('a', 64), "sig1", new string('b', 64), declaredSupportAssist: true);
+            Assert.True(store2.SetSupportAssistApproved(appId, UserId, approved: true));
             Directory.Delete(Path.Combine(root2, "assist"), recursive: true);
             File.WriteAllText(Path.Combine(root2, "assist"), "blocker-file");
 
             string? revokedReason2 = null;
-            store2.CapabilityRevokedOrRemoved += (id, reason) => { if (id == appId) revokedReason2 = reason; };
-            Assert.ThrowsAny<IOException>(() => store2.SetSupportAssistApproved(appId, approved: false));
+            store2.CapabilityRevokedOrRemoved += (id, reason, _) => { if (id == appId) revokedReason2 = reason; };
+            Assert.ThrowsAny<IOException>(() => store2.SetSupportAssistApproved(appId, UserId, approved: false));
             Assert.Equal("capability_revoked", revokedReason2);
             Assert.True(store2.TryGet(appId, out var rec2));
-            Assert.False(rec2!.SupportAssistApproved);
+            Assert.False(rec2!.IsSupportAssistApprovedBy(UserId));
         }
         finally
         {
@@ -2068,7 +2177,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     private sealed class ToggleEligibilityChecker : IAppEligibilityChecker
     {
         public volatile bool IsEligible = true;
-        public bool IsAppEligible(string appId, out string? failureReason)
+        public bool IsAppEligible(string appId, string userId, out string? failureReason)
         {
             if (IsEligible)
             {

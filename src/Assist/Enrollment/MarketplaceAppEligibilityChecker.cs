@@ -22,7 +22,7 @@ public sealed record AppEligibilityStatus(
 /// 3. Valid Marketplace <see cref="StoreSignature"/> over (appId, version, archiveSha256).
 /// 4. On-disk manifest.json SHA-256 matches the verified Marketplace extraction digest.
 /// 5. Signed manifest declares <c>capabilities["support.assist"] == true</c>.
-/// 6. User explicitly approved <c>support.assist</c> for this app (approve-on-update flow).
+/// 6. The OS user who asks approved <c>support.assist</c> for this app (approve-on-update flow).
 /// </summary>
 public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
 {
@@ -40,12 +40,12 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         _storePublicKeySpki = storePublicKeySpki ?? throw new ArgumentNullException(nameof(storePublicKeySpki));
     }
 
-    public bool IsAppEligible(string appId, out string? failureReason)
+    public bool IsAppEligible(string appId, string userId, out string? failureReason)
     {
         if (!VerifyLocalMarketplaceIntegrity(appId, out var prov, out failureReason) || prov is null)
             return false;
 
-        if (!prov.SupportAssistApproved)
+        if (!prov.IsSupportAssistApprovedBy(userId))
         {
             failureReason = $"App '{appId}' support.assist capability has not been approved by the user.";
             return false;
@@ -55,8 +55,8 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         return true;
     }
 
-    /// <summary>What this PC knows about the app: registry, provenance and approval.</summary>
-    public AppEligibilityStatus GetAppEligibilityStatus(string appId)
+    /// <summary>What this PC knows about the app: registry, provenance and this OS user's approval.</summary>
+    public AppEligibilityStatus GetAppEligibilityStatus(string appId, string userId)
     {
         bool declaresSupportAssist = false;
         if (AppIds.IsValid(appId) && _registry.TryGet(appId, out var entry))
@@ -65,7 +65,7 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         }
 
         bool marketplaceVerified = VerifyLocalMarketplaceCore(appId, requireSupportAssist: false, out _, out var prov, out _);
-        bool approved = marketplaceVerified && declaresSupportAssist && prov is not null && prov.SupportAssistApproved;
+        bool approved = marketplaceVerified && declaresSupportAssist && prov is not null && prov.IsSupportAssistApprovedBy(userId);
 
         return new AppEligibilityStatus(
             AppId: appId,

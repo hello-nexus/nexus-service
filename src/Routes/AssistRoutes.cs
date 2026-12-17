@@ -316,11 +316,14 @@ public static class AssistRoutes
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
 
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
             var sessions = auditStore.ListSessions();
             var list = new List<AssistReceiptSummaryDto>(sessions.Count);
             for (var i = 0; i < sessions.Count; i++)
             {
                 var r = sessions[i];
+                if (!IsReceiptOf(r, userId))
+                    continue;
                 var first = r.Entries.Count > 0 ? r.Entries[0] : null;
                 var last = r.Entries.Count > 0 ? r.Entries[^1] : null;
                 ExtractReceiptMetadata(r.Entries, out var repDisplayName, out var brandName, out var consentVersion);
@@ -364,6 +367,9 @@ public static class AssistRoutes
 
             try
             {
+                if (auditStore.LoadSession(localSessionId) is not { } receipt || !IsReceiptOf(receipt, PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId))
+                    return Results.NotFound();
+
                 var jsonBytes = auditStore.ExportReceiptJson(localSessionId);
                 ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"assist-receipt-{localSessionId}.json\"";
                 return Results.Bytes(jsonBytes, "application/json; charset=utf-8");
@@ -398,12 +404,13 @@ public static class AssistRoutes
             if (!AppIds.IsValid(appId))
                 return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
 
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
 #if DEV_TOOLS
             var status = ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
-                ? devChecker.GetAppEligibilityStatus(appId)
-                : eligibilityChecker.GetAppEligibilityStatus(appId);
+                ? devChecker.GetAppEligibilityStatus(appId, userId)
+                : eligibilityChecker.GetAppEligibilityStatus(appId, userId);
 #else
-            var status = eligibilityChecker.GetAppEligibilityStatus(appId);
+            var status = eligibilityChecker.GetAppEligibilityStatus(appId, userId);
 #endif
             // Only an approved app makes this PC ask nexus-api.
             var (availability, brand) = status.Approved
@@ -434,18 +441,19 @@ public static class AssistRoutes
             if (!AppIds.IsValid(appId))
                 return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
 
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
 #if DEV_TOOLS
             if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
                 && devChecker.IsDevApp(appId))
             {
-                if (!devChecker.GetAppEligibilityStatus(appId).DeclaresSupportAssist)
+                if (!devChecker.GetAppEligibilityStatus(appId, userId).DeclaresSupportAssist)
                 {
                     return Results.Json(
                         new AssistActionResponse(Ok: false, Error: $"Dev app '{appId}' is not installed or does not declare support.assist."),
                         AssistRouteJsonContext.Default.AssistActionResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
-                devChecker.SetDevAppApproved(true);
+                devChecker.SetDevAppApproved(userId, true);
                 return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
             }
 #endif
@@ -457,7 +465,7 @@ public static class AssistRoutes
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
-            if (!provenance.SetSupportAssistApproved(appId, approved: true))
+            if (!provenance.SetSupportAssistApproved(appId, userId, approved: true))
             {
                 return Results.Json(
                     new AssistActionResponse(Ok: false, Error: "App is not a Marketplace-installed app declaring support.assist."),
@@ -479,16 +487,17 @@ public static class AssistRoutes
             if (!AppIds.IsValid(appId))
                 return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
 
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
 #if DEV_TOOLS
             if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
                 && devChecker.IsDevApp(appId)
-                && devChecker.SetDevAppApproved(false))
+                && devChecker.SetDevAppApproved(userId, false))
             {
                 // Mirrors the provenance CapabilityRevokedOrRemoved event, which the dev app never raises.
-                ctx.RequestServices.GetRequiredService<AssistSessionCoordinator>().NotifyAppCapabilityRevokedOrRemoved(appId, removed: false);
+                ctx.RequestServices.GetRequiredService<AssistSessionCoordinator>().NotifyAppCapabilityRevokedOrRemoved(appId, removed: false, userId);
             }
 #endif
-            _ = provenance.SetSupportAssistApproved(appId, approved: false);
+            _ = provenance.SetSupportAssistApproved(appId, userId, approved: false);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).LocalhostOnly();
 
@@ -626,6 +635,12 @@ public static class AssistRoutes
 
     internal static bool IsValidConsentVersion(string? value)
         => AssistSessionCoordinator.IsValidConsentVersion(value);
+
+    /// <summary>True when this OS user opened the recorded session; a receipt without an owner belongs to nobody.</summary>
+    private static bool IsReceiptOf(AuditSessionReceipt receipt, string userId)
+        => receipt.Entries.Count > 0
+            && TryGetSummaryField(receipt.Entries[0].RedactedSummary, "owner", out var owner)
+            && string.Equals(owner, AuditReceiptOwner.Tag(userId), StringComparison.Ordinal);
 
     private static void ExtractReceiptMetadata(
         IReadOnlyList<AuditEntry> entries,
