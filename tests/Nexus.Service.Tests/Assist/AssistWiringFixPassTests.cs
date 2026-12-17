@@ -1091,6 +1091,43 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
+    public async Task Rep_marked_end_ends_the_session_and_other_assist_writes_stay_refused()
+    {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
+        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
+        var (_, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
+
+        using var factory = _factory.WithWebHostBuilder(b =>
+        {
+            b.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<AssistSessionCoordinator>();
+                services.AddSingleton(env.Coordinator);
+            });
+        });
+
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await PairDesktopTokenAsync(client));
+        client.DefaultRequestHeaders.Add(RemoteAssistDenylist.ActorHeader, RemoteAssistDenylist.ActorRep);
+
+        foreach (var path in new[] { "/assist/session/extend", "/assist/offers/cancel", "/assist/offers", "/assist/approval/decide", "/assist/apps/com.ibuypower.control/approve" })
+        {
+            using var refused = await client.PostAsync(path, new StringContent("{}", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        }
+        using (var revoke = await client.DeleteAsync("/assist/apps/com.ibuypower.control/approve"))
+            Assert.Equal(HttpStatusCode.Forbidden, revoke.StatusCode);
+        Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
+
+        using var ended = await client.PostAsync("/assist/session/end", content: null);
+        Assert.Equal(HttpStatusCode.OK, ended.StatusCode);
+        await env.WaitForEndedAsync("customer_end");
+    }
+
+    [Fact]
     public async Task HostElement_GetStatus_ExtensionPending_ReflectsPendingNativePrompt()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())

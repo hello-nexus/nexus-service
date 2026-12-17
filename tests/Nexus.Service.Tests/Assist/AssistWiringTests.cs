@@ -117,7 +117,8 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
         foreach (var ep in assistEndpoints)
         {
-            Assert.True(RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
+            // Ending the session is the one assist write a rep may make.
+            Assert.Equal(ep.RoutePattern.RawText != "/assist/session/end", RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
             Assert.NotNull(ep.Metadata.GetMetadata<LocalhostOnlyAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPanelAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPublicAccess>());

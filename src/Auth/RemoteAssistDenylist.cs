@@ -69,6 +69,9 @@ public static class RemoteAssistDenylist
         "/devices/firmware",
     };
 
+    // Writes under a denied prefix a rep may make: ending the session is harmless whoever asks.
+    private static readonly string[] AllowedRoutes = { "/assist/session/end" };
+
     // Any route whose last segment hands off to the OS.
     private static readonly string[] DeniedRouteSuffixes = { "/launch", "/open" };
 
@@ -86,6 +89,11 @@ public static class RemoteAssistDenylist
         if (string.IsNullOrEmpty(template))
             return true;
         var t = Normalize(template);
+        foreach (var allowed in AllowedRoutes)
+        {
+            if (string.Equals(t, allowed, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
         foreach (var prefix in DeniedRoutePrefixes)
         {
             if (MatchesSegmentPrefix(t, prefix))
