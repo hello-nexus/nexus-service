@@ -21,7 +21,7 @@ public sealed class RemoteAssistRepFactory : NexusAppFactory
         var dir = Path.Combine(_root, AppId);
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, "manifest.json"),
-            "{\"schema\":\"nexus.app/1\",\"id\":\"" + AppId + "\",\"name\":\"x\",\"version\":\"1.0.0\",\"runtime\":\"sdk\",\"surfaces\":[\"dashboard\"],\"sizes\":[\"2x2\"],\"capabilities\":{\"dispatch\":[\"system.openUrl\",\"system.specs\"]}}");
+            "{\"schema\":\"nexus.app/1\",\"id\":\"" + AppId + "\",\"name\":\"x\",\"version\":\"1.0.0\",\"runtime\":\"sdk\",\"surfaces\":[\"dashboard\"],\"sizes\":[\"2x2\"],\"capabilities\":{\"dispatch\":[\"system.openUrl\",\"system.specs\",\"app.install\",\"media.transport\"]}}");
         File.WriteAllText(Path.Combine(dir, "widget.mjs"), "export const mount = () => {};");
     }
 
@@ -45,7 +45,7 @@ public sealed class RemoteAssistRepFactory : NexusAppFactory
     }
 }
 
-/// <summary>Rep-marked requests through the real pipeline: refused on denylisted routes and OS-touching saves while a session is active, ignored otherwise.</summary>
+/// <summary>Rep-marked requests through the real pipeline: refused on denylisted routes and OS-touching saves whether or not a session is active, after authentication only.</summary>
 public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssistRepFactory>, IDisposable
 {
     private const string SessionId = "11111111-1111-1111-1111-111111111111";
@@ -94,6 +94,33 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     [InlineData("POST", "/apps-api/install")]
     [InlineData("POST", "/diagnostics/open-logs")]
     [InlineData("DELETE", "/cloud/account")]
+    [InlineData("POST", "/home-assistant/entity/set")]
+    [InlineData("POST", "/api/obs/recording/toggle")]
+    [InlineData("POST", "/api/obs/streaming/toggle")]
+    [InlineData("POST", "/api/obs/scene")]
+    [InlineData("POST", "/api/discord/voice/mute")]
+    [InlineData("POST", "/api/discord/voice/deaf")]
+    [InlineData("POST", "/api/discord/voice/disconnect")]
+    [InlineData("POST", "/api/discord/presence")]
+    [InlineData("POST", "/system/audio/play")]
+    [InlineData("POST", "/system/soundpad/play")]
+    [InlineData("POST", "/system/soundpad/stop")]
+    [InlineData("POST", "/api/media/spotify/control")]
+    [InlineData("POST", "/displays/touch-mapping/setup-wizard")]
+    [InlineData("POST", "/displays/touch-mapping/repair")]
+    [InlineData("POST", "/conflicts/autostart/disable")]
+    [InlineData("POST", "/conflicts/dynamic-lighting")]
+    [InlineData("POST", "/panel/phone/remote-control")]
+    [InlineData("POST", "/panel/phone/relay")]
+    [InlineData("POST", "/panel/phone/pair-broadcast")]
+    [InlineData("POST", "/system/power/lock")]
+    [InlineData("POST", "/system/power/sleep")]
+    [InlineData("POST", "/diagnostics/open-logs")]
+    [InlineData("POST", "/diagnostics/events/open-viewer")]
+    [InlineData("POST", "/diagnostics/devices/open-manager")]
+    [InlineData("POST", "/cloud/sync/now")]
+    [InlineData("POST", "/keeb/macro/0")]
+    [InlineData("PUT", "/keeb/macro/0")]
     public async Task Rep_marked_write_to_a_denylisted_route_is_refused_during_a_session(string method, string path)
     {
         _session.Activate(SessionId);
@@ -132,13 +159,38 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     }
 
     [Fact]
-    public async Task The_rep_header_is_ignored_when_no_session_is_active()
+    public async Task A_rep_marked_denylisted_write_is_refused_with_no_session_and_after_a_session_ended()
     {
         using var client = Client(rep: true);
+        var body = Json("{\"url\":\"not a url\"}");
 
-        var res = await client.PostAsync("/system/open-url", Json("{\"url\":\"not a url\"}"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/system/open-url", body)).StatusCode);
 
-        Assert.NotEqual(HttpStatusCode.Forbidden, res.StatusCode);
+        _session.Activate(SessionId);
+        _session.ResetToOff();
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/system/open-url", Json("{\"url\":\"not a url\"}"))).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_rep_marked_OS_touching_save_is_refused_with_no_session()
+    {
+        using var rep = Client(rep: true);
+
+        var res = await rep.PutAsync("/hotkeys/rep-nosession", Json(Hotkey("rep-nosession", """{"type":"launchApp","appId":"notepad"}""")));
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_unauthenticated_caller_with_the_rep_header_gets_the_normal_auth_response()
+    {
+        _session.Activate(SessionId);
+        using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Add(RemoteAssistDenylist.ActorHeader, RemoteAssistDenylist.ActorRep);
+
+        var res = await client.PostAsync("/system/open-url", Json("{}"));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
     }
 
     [Fact]
@@ -236,5 +288,74 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
         using var customer = Client(rep: false);
         var unmarked = await customer.PostAsync("/apps-api/dispatch", Json(Dispatch("system.openUrl", ",\"args\":{\"url\":\"not a url\"}")));
         Assert.NotEqual(HttpStatusCode.Forbidden, unmarked.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("app.install")]
+    [InlineData("media.transport")]
+    public async Task Rep_marked_dispatch_of_an_action_that_launches_or_drives_another_app_is_refused(string action)
+    {
+        _session.Activate(SessionId);
+        using var rep = Client(rep: true);
+
+        var res = await rep.PostAsync("/apps-api/dispatch", Json(Dispatch(action, "")));
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Rep_marked_app_proxy_write_is_refused_and_a_read_is_not()
+    {
+        _session.Activate(SessionId);
+        using var rep = Client(rep: true);
+        string Proxy(string method) => "{\"appId\":\"" + RemoteAssistRepFactory.AppId + "\",\"url\":\"https://example.com/x\",\"method\":\"" + method + "\"}";
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/apps-api/proxy", Json(Proxy("POST")))).StatusCode);
+        Assert.NotEqual(HttpStatusCode.Forbidden, (await rep.PostAsync("/apps-api/proxy", Json(Proxy("GET")))).StatusCode);
+    }
+
+    private const string DeckWidgetLayout =
+        """{"pages":[{"id":"p1","widgets":[{"id":"w1","type":"deck","size":"2x2","config":{"deck":{"pages":[{"slots":[{"action":{"type":"launchApp","appId":"notepad"}}]}]}}}]}]}""";
+
+    [Fact]
+    public async Task Rep_marked_preferences_save_of_a_dashboard_deck_widget_with_an_OS_action_is_refused_and_an_unmarked_one_saves()
+    {
+        _session.Activate(SessionId);
+        var body = "{\"panel\":{\"dashboardLayout\":" + DeckWidgetLayout + "}}";
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(body))).StatusCode);
+
+        using var customer = Client(rep: false);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json(body))).StatusCode);
+
+        var unchanged = await rep.PostAsync("/preferences", Json(body));
+        Assert.Equal(HttpStatusCode.OK, unchanged.StatusCode);
+    }
+
+    [Fact]
+    public async Task Rep_marked_dashboard_preset_seed_with_an_OS_action_is_refused()
+    {
+        _session.Activate(SessionId);
+        var body = "{\"presets\":[{\"id\":\"s1\",\"name\":\"Seed\",\"layout\":" + DeckWidgetLayout + "}]}";
+
+        using var rep = Client(rep: true);
+        var res = await rep.PostAsync("/dashboard/presets/seed", Json(body));
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("{\"update\":{\"updateMode\":\"always\"}}")]
+    [InlineData("{\"update\":{\"updateChannel\":\"beta\"}}")]
+    public async Task Rep_marked_update_mode_or_channel_save_is_refused_and_an_unmarked_one_is_not(string body)
+    {
+        _session.Activate(SessionId);
+
+        using var rep = Client(rep: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.PostAsync("/preferences", Json(body))).StatusCode);
+
+        using var customer = Client(rep: false);
+        Assert.Equal(HttpStatusCode.OK, (await customer.PostAsync("/preferences", Json(body))).StatusCode);
     }
 }

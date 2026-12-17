@@ -407,6 +407,14 @@ public static class AppRoutes
         app.MapPost("/apps-api/proxy",
             async (AppProxyRequest body, AppProxyService proxy, HttpContext ctx) =>
         {
+            // A write to a third-party service is an action outside Nexus; reads stay available to app widgets.
+            if (Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx)
+                && !string.IsNullOrEmpty(body.Method)
+                && !string.Equals(body.Method, "GET", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(body.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
+            {
+                return Nexus.Service.Auth.RemoteAssistRequest.RefuseOsAction();
+            }
             var result = await proxy.ExecuteAsync(body, ctx.RequestAborted);
             return Results.Json(result, AppJsonContext.Default.AppProxyResponse);
         }).AllowPanel();

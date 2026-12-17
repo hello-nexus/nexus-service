@@ -38,6 +38,12 @@ public static class RemoteAssistDenylist
         "/system/launch-uri", "/system/open-url", "/system/open-settings", "/system/open-task-manager",
         "/system/input", "/panel/deck/dispatch", "/deck/nexus-action", "/deck/recent-apps/activate", "/streamdeck/dev",
 
+        // Apps and accounts Nexus does not manage: smart home, streaming, chat, media players, other apps' autostart and OS settings.
+        "/home-assistant/entity", "/api/obs/recording", "/api/obs/streaming", "/api/obs/scene", "/api/discord", "/api/media",
+        "/system/audio/play", "/system/soundpad", "/clipboard/history/{id}/copy",
+        "/keeb/macro",
+        "/displays/touch-mapping", "/conflicts/autostart", "/conflicts/dynamic-lighting",
+
         // Screen and webcam capture.
         "/system/screen-capture", "/lighting/screen/preview", "/webcam",
 

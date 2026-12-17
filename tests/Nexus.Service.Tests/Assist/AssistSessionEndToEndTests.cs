@@ -270,6 +270,53 @@ public sealed class AssistSessionEndToEndTests
     }
 
     [Fact]
+    public async Task A_rep_change_is_classified_as_a_change_and_gets_a_signed_checkpoint()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (offerRes, _) = await env.StartActiveSessionAsync();
+
+        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 500);
+
+        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
+        var routes = receipt.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
+        Assert.All(routes, e => Assert.Equal(AuditRouteClasses.Change, e.RouteClass));
+        var ok = routes.Single(e => e.ResultCode == 200);
+        Assert.Contains(receipt.Checkpoints, c => c.EventSeq == ok.EventSeq);
+        Assert.DoesNotContain(receipt.Checkpoints, c => c.EventSeq == routes.Single(e => e.ResultCode == 500).EventSeq);
+    }
+
+    [Fact]
+    public async Task A_burst_of_rep_changes_signs_one_checkpoint_per_window_and_the_session_end_flushes_the_rest()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        var (offerRes, _) = await env.StartActiveSessionAsync();
+        var before = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Checkpoints.Count;
+
+        for (var i = 0; i < 20; i++)
+            env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
+
+        var mid = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
+        Assert.Equal(before + 1, mid.Checkpoints.Count);
+        Assert.Single(mid.Entries, e => e.EventType == AuditEventTypes.RouteRequest);
+
+        await env.Coordinator.EndSessionByCustomerAsync();
+
+        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
+        var routes = receipt.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
+        Assert.Equal(2, routes.Count);
+        Assert.Equal("batch", routes[1].RouteTemplate);
+        Assert.Contains("19 changes", routes[1].RedactedSummary);
+        var verify = AuditChainVerifier.VerifyChain(
+            receipt.Entries,
+            receipt.Checkpoints,
+            env.DeviceKey.PublicKeySpkiDer.Span,
+            requireFinalCheckpoint: true,
+            requireTerminalEvent: true);
+        Assert.True(verify.IsValid, verify.Error);
+    }
+
+    [Fact]
     public async Task EndToEnd_ReplayAndCounterSkip_FreezeAndResumeCleanly()
     {
         await using var env = await TestHarness.CreateAsync(enableLiveHub: true);

@@ -335,21 +335,136 @@ public sealed partial class AssistSessionCoordinator
         return host;
     }
 
+    /// <summary>Most one signed checkpoint per this many milliseconds for rep changes; the rest of a burst is written as one summary entry.</summary>
+    private const ulong RepChangeCheckpointWindowMs = 3000;
+
+    private const int MaxRepBatchSummaryChars = 480;
+
+    private readonly Lock _repBatchLock = new();
+    private readonly Dictionary<(string Method, string Template), int> _repPendingChanges = new();
+    private ulong _repBatchLastFlushMonoMs;
+    private bool _repBatchFlushedOnce;
+    private Timer? _repBatchTimer;
+
     /// <summary>
     /// Records one rep-marked request that reached the service, so the receipt shows what the rep did.
-    /// Only the method, the route template and the status are written.
+    /// Only the method, the route template and the status are written. A successful change needs a signed
+    /// checkpoint, and signing uses the device key, so changes inside the window are buffered and written as one entry.
     /// </summary>
     public void AuditRepRequest(string method, string routeTemplate, int status)
     {
+        var isChange = !(string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(method, "OPTIONS", StringComparison.OrdinalIgnoreCase));
+        var resultCode = (ushort)Math.Clamp(status, 0, ushort.MaxValue);
         lock (_gate)
         {
             if (_state != AssistProtocolState.ActiveConnected)
                 return;
-            AppendAuditBestEffortLocked(
-                AuditEventTypes.RouteRequest,
-                redactedSummary: $"{method} {routeTemplate}",
-                routeTemplate: routeTemplate,
-                resultCode: (ushort)Math.Clamp(status, 0, ushort.MaxValue));
+            if (!isChange || status is < 200 or >= 300)
+            {
+                AppendAuditBestEffortLocked(
+                    AuditEventTypes.RouteRequest,
+                    redactedSummary: $"{method} {routeTemplate}",
+                    routeTemplate: routeTemplate,
+                    routeClass: isChange ? AuditRouteClasses.Change : AuditRouteClasses.View,
+                    resultCode: resultCode);
+                return;
+            }
+
+            bool flushNow;
+            lock (_repBatchLock)
+            {
+                var key = (method, routeTemplate);
+                _repPendingChanges[key] = _repPendingChanges.GetValueOrDefault(key) + 1;
+                flushNow = !_repBatchFlushedOnce || _clock.MonotonicNowMs - _repBatchLastFlushMonoMs >= RepChangeCheckpointWindowMs;
+                if (!flushNow)
+                {
+                    _repBatchTimer ??= new Timer(_ => OnRepBatchTimer());
+                    _repBatchTimer.Change((int)RepChangeCheckpointWindowMs, Timeout.Infinite);
+                }
+            }
+            if (flushNow)
+                FlushRepChangeBatch(_localSessionId, _sessionId, _transcriptHash?.ToArray());
+        }
+    }
+
+    private void OnRepBatchTimer()
+    {
+        lock (_gate)
+        {
+            if (_state == AssistProtocolState.ActiveConnected)
+                FlushRepChangeBatch(_localSessionId, _sessionId, _transcriptHash?.ToArray());
+        }
+    }
+
+    /// <summary>Writes the buffered rep changes as one signed entry. The end of a session calls it before the chain is finalized.</summary>
+    private void FlushRepChangeBatch(string? localSessionId, string? sessionId, byte[]? transcriptHash, bool endOfSession = false)
+    {
+        List<KeyValuePair<(string Method, string Template), int>> batch;
+        lock (_repBatchLock)
+        {
+            _repBatchTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            batch = [.. _repPendingChanges];
+            _repPendingChanges.Clear();
+            if (endOfSession)
+            {
+                _repBatchTimer?.Dispose();
+                _repBatchTimer = null;
+                _repBatchFlushedOnce = false;
+            }
+            else if (batch.Count > 0)
+            {
+                _repBatchFlushedOnce = true;
+                _repBatchLastFlushMonoMs = _clock.MonotonicNowMs;
+            }
+        }
+        if (batch.Count == 0 || string.IsNullOrEmpty(localSessionId))
+            return;
+
+        string template;
+        string summary;
+        if (batch.Count == 1 && batch[0].Value == 1)
+        {
+            template = batch[0].Key.Template;
+            summary = $"{batch[0].Key.Method} {template}";
+        }
+        else
+        {
+            var total = 0;
+            var parts = new List<string>(batch.Count);
+            foreach (var entry in batch)
+            {
+                total += entry.Value;
+                parts.Add(entry.Value == 1 ? $"{entry.Key.Method} {entry.Key.Template}" : $"{entry.Key.Method} {entry.Key.Template} x{entry.Value}");
+            }
+            template = "batch";
+            summary = $"{total} changes: {string.Join(", ", parts)}";
+            if (summary.Length > MaxRepBatchSummaryChars)
+                summary = summary[..MaxRepBatchSummaryChars];
+        }
+
+        try
+        {
+            lock (_auditLifecycleLock)
+            {
+                _auditStore.Append(
+                    localSessionId,
+                    new AuditEntryInput(
+                        EventType: AuditEventTypes.RouteRequest,
+                        TimestampMonoMs: _clock.MonotonicNowMs,
+                        TimestampUtcMs: _clock.UtcNowUnixMs,
+                        SessionId: sessionId ?? string.Empty,
+                        TranscriptHash: transcriptHash,
+                        RouteTemplate: template,
+                        RouteClass: AuditRouteClasses.Change,
+                        ResultCode: 200,
+                        RedactedSummary: summary));
+            }
+        }
+        catch
+        {
+            // A failed signature leaves the chain as it was; the session end checkpoint still covers every earlier entry.
         }
     }
 

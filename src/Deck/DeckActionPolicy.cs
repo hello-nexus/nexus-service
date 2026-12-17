@@ -16,12 +16,12 @@ public static class DeckActionPolicy
 
     private static readonly HashSet<string> OsTypes = new(StringComparer.Ordinal)
     {
-        "launchApp", "openFile", "openFolder", "openUrl", "hotkey", "hotkeySwitch", "text", "power",
+        "launchApp", "openFile", "openFolder", "openUrl", "hotkey", "hotkeySwitch", "text", "power", "playAudio", "soundpad",
     };
 
     private static readonly HashSet<string> OsSystemOps = new(StringComparer.Ordinal)
     {
-        "openSettings", "screenshot", "screenRecord", "taskManager",
+        "openSettings", "screenshot", "screenRecord", "taskManager", "mediaPlayPause", "mediaNext", "mediaPrev",
     };
 
     /// <summary>True when the action, or any sequence step or toggle branch under it, launches, opens, types, powers or captures outside Nexus.</summary>
@@ -83,7 +83,13 @@ public static class DeckActionPolicy
         }
         foreach (var action in OsTouchingActions(settings.Panel.DashboardLayout))
             yield return action;
-        foreach (var preset in settings.Panel.DashboardPresets ?? new())
+        foreach (var action in OsTouchingActions(settings.Panel.DashboardPresets))
+            yield return action;
+    }
+
+    public static IEnumerable<DeckAction> OsTouchingActions(IEnumerable<DashboardPreset>? presets)
+    {
+        foreach (var preset in presets ?? [])
         {
             foreach (var action in OsTouchingActions(preset.Layout))
                 yield return action;
@@ -129,6 +135,9 @@ public static class DeckActionPolicy
         => IntroducesOsTouching(OsTouchingActions(incoming), OsTouchingActions(stored));
 
     public static bool IntroducesOsTouching(NexusSettings? incoming, NexusSettings? stored)
+        => IntroducesOsTouching(OsTouchingActions(incoming), OsTouchingActions(stored));
+
+    public static bool IntroducesOsTouching(IEnumerable<DashboardPreset>? incoming, NexusSettings? stored)
         => IntroducesOsTouching(OsTouchingActions(incoming), OsTouchingActions(stored));
 
     public static bool IntroducesOsTouching(HotkeyBinding? incoming, HotkeyBinding? stored)

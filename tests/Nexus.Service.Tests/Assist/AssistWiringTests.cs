@@ -48,6 +48,9 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [Fact]
     public void Service_starts_with_assist_host_registered_and_unprovisioned_routes_return_404()
     {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
         var sp = _factory.Services;
         var coord = sp.GetService<AssistSessionCoordinator>();
         var eps = sp.GetRequiredService<EndpointDataSource>().Endpoints
@@ -89,6 +92,9 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
     public async Task Unprovisioned_service_returns_404_on_every_assist_route_even_for_desktop_caller(string method, string path)
     {
+        if (!ShouldAssistBeRegisteredInCurrentBuild())
+            return;
+
         using var client = _factory.CreateClient();
         var token = _factory.Services.GetRequiredService<TokenService>().Token;
         using var req = new HttpRequestMessage(new HttpMethod(method), path);

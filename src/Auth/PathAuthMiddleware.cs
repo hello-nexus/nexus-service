@@ -105,9 +105,6 @@ internal static class PathAuthMiddleware
                 return;
             }
 
-            if (await RemoteAssistRequest.EnforceAsync(ctx))
-                return;
-
             var path = ctx.Request.Path.Value ?? string.Empty;
 
             // Localhost-only routes (service control: stop, startup-mode,
@@ -190,6 +187,8 @@ internal static class PathAuthMiddleware
                     return;
                 }
                 ctx.Items["PhoneSessionId"] = relaySessionId;
+                if (await RemoteAssistRequest.EnforceAsync(ctx, auditable: false))
+                    return;
                 await next(ctx);
                 return;
             }
@@ -211,6 +210,8 @@ internal static class PathAuthMiddleware
                             await AuthErrorResponse.WriteAsync(ctx, 403, "Forbidden", "This action requires the desktop app.");
                             return;
                         }
+                        if (await RemoteAssistRequest.EnforceAsync(ctx, auditable: false))
+                            return;
                         await next(ctx);
                         return;
                     }
@@ -223,6 +224,8 @@ internal static class PathAuthMiddleware
 
                     ctx.Items[DesktopCallerItem] = true;
                     ctx.Items[DesktopCallerIdentityItem] = desktopCaller;
+                    if (await RemoteAssistRequest.EnforceAsync(ctx, auditable: true))
+                        return;
                     await next(ctx);
                     return;
                 }
@@ -238,6 +241,8 @@ internal static class PathAuthMiddleware
                     return;
                 }
                 ctx.Items[DesktopCallerItem] = true;
+                if (await RemoteAssistRequest.EnforceAsync(ctx, auditable: true))
+                    return;
                 await next(ctx);
                 return;
             }
@@ -286,6 +291,8 @@ internal static class PathAuthMiddleware
             // sockets to close.
             if (!string.IsNullOrEmpty(sessionId))
                 ctx.Items[PhoneSessionIdItem] = sessionId;
+            if (await RemoteAssistRequest.EnforceAsync(ctx, auditable: false))
+                return;
             await next(ctx);
         });
 }

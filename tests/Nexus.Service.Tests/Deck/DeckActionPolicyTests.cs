@@ -42,6 +42,8 @@ public sealed class DeckActionPolicyTests
     [InlineData("hotkeySwitch")]
     [InlineData("text")]
     [InlineData("power")]
+    [InlineData("playAudio")]
+    [InlineData("soundpad")]
     public void OS_action_types_touch_the_OS(string type)
     {
         Assert.True(DeckActionPolicy.TouchesOs(Action(type)));
@@ -51,7 +53,6 @@ public sealed class DeckActionPolicyTests
     [InlineData("audioOutput")]
     [InlineData("deckBrightness")]
     [InlineData("page")]
-    [InlineData("playAudio")]
     [InlineData("nexus")]
     [InlineData("monitoring")]
     [InlineData("")]
@@ -67,7 +68,9 @@ public sealed class DeckActionPolicyTests
     [InlineData("taskManager", true)]
     [InlineData("volumeUp", false)]
     [InlineData("muteToggle", false)]
-    [InlineData("mediaNext", false)]
+    [InlineData("mediaNext", true)]
+    [InlineData("mediaPrev", true)]
+    [InlineData("mediaPlayPause", true)]
     public void System_actions_touch_the_OS_only_for_the_ops_that_leave_Nexus(string op, bool expected)
     {
         var action = Action("system");

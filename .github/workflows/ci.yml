@@ -80,6 +80,7 @@ jobs:
 
       - run: dotnet restore tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj
 
-      - run: dotnet build tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-restore -c Release -p:BuildWeb=false -p:BuildApps=false
+      # CI has no client token, so only DevTools compiles the Assist routes and DI the guard has to scan.
+      - run: dotnet build tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-restore -c Release -p:BuildWeb=false -p:BuildApps=false -p:DevTools=true -p:TreatWarningsAsErrors=true
 
       - run: dotnet test tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-build -c Release -p:BuildWeb=false -p:BuildApps=false --filter "FullyQualifiedName~RemoteAssistDenylistGuardTests"

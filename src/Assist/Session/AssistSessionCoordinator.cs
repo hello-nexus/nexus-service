@@ -3779,6 +3779,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 {
                     lock (_auditLifecycleLock)
                     {
+                        FlushRepChangeBatch(localSessionId, sessionId, transcriptHash, endOfSession: true);
                         _auditStore.FinalizeSession(
                             localSessionId,
                             _clock.MonotonicNowMs,

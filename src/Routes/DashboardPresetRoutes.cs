@@ -17,8 +17,13 @@ public static class DashboardPresetRoutes
         app.MapGet("/dashboard/presets", (IConfigStore store) =>
             Results.Json(DashboardPresets.ToResponse(store.Load().Panel), AppJsonContext.Default.DashboardPresetsResponse));
 
-        app.MapPost("/dashboard/presets/seed", (DashboardPresetSeedBody body, IConfigStore store, MultiplexHub hub) =>
+        app.MapPost("/dashboard/presets/seed", (DashboardPresetSeedBody body, HttpContext ctx, IConfigStore store, MultiplexHub hub) =>
         {
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(body.Presets, store.Load()))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             var seeded = false;
             DashboardPresetsResponse result = new();
             store.Update(s =>

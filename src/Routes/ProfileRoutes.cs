@@ -580,8 +580,18 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge) =>
+        app.MapPost("/preferences", (PreferencesPatch body, HttpContext ctx, IConfigStore prefStore, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge) =>
         {
+            // Update mode and channel decide what code this PC installs; they are not the rep's to change.
+            if (RemoteAssistRequest.IsRepMarked(ctx) && (body.Update?.UpdateMode is not null || body.Update?.UpdateChannel is not null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(body.Panel?.DashboardLayout, prefStore.Load().Panel.DashboardLayout))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             var amdGpuLightingChanged = false;
             // Captured inside the patch, emitted after it: the current mode
             // also rides the telemetry person profile, but only a recorded
@@ -799,7 +809,7 @@ public static class ProfileRoutes
             }
             if (dashboardAfter is not null)
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
-            return ApiResponse.Ok();
+            return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
     }
 

@@ -71,8 +71,6 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/diagnostics/report.pdf"] = "diagnostics export, LocalhostOnly exempt",
         ["/system/mic"] = "Nexus microphone-mute setting",
         ["/system/mic/mute"] = "toggles microphone mute",
-        ["/system/soundpad/play"] = "plays a sound",
-        ["/system/audio/play"] = "plays a sound",
         ["/system/audio/default-input"] = "audio device selection",
         ["/system/audio/default-output"] = "audio device selection",
         ["/system/audio/spatial"] = "audio setting",
@@ -95,11 +93,12 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/onboarding/panel-swipe"] = "Nexus onboarding state",
         ["/onboarding/panel-swipe/complete"] = "Nexus onboarding state",
         ["/onboarding/panel-swipe/immersive/complete"] = "Nexus onboarding state",
+        ["/clipboard/history"] = "Nexus clipboard history list and clear",
+        ["/clipboard/history/{id}"] = "removes one Nexus clipboard history item",
+        ["/clipboard/history/{id}/thumbnail"] = "thumbnail of a Nexus clipboard history item",
+        ["/clipboard/history/paused"] = "Nexus clipboard history setting; the route that writes the OS clipboard is denylisted",
         ["/deck/recent-apps"] = "Deck recent app list",
         ["/deck/recent-apps/excluded"] = "Deck recent app list",
-        ["/session/recent-apps"] = "Nexus recent app list",
-        ["/displays/touch-mapping/setup-wizard"] = "Nexus touch mapping",
-        ["/displays/touch-permission/open"] = "Nexus touch permission",
         ["/displays/touch-routing"] = "Nexus touch mapping",
         ["/shortcuts"] = "lists shortcuts",
         ["/shortcuts/icon"] = "shortcut icon",
@@ -129,10 +128,38 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/deck/templates"] = "lists bundled templates; the Mac shortcut reader runs a fixed plist read",
         ["/displays/{id}/rotation"] = "Nexus display rotation setting",
         ["/displays/identify"] = "flashes Nexus's own identify overlay",
-        ["/api/media/{source}/control"] = "media transport control",
-        ["/api/media/{source}/seek"] = "media transport control",
-        ["/api/media/{source}/album-art"] = "reads album art through a fixed command",
     };
+
+    // Exact OS-reaching calls a reachable route makes, each with the reason the call is safe for a rep. A new call on a listed route still fails.
+    private static readonly Dictionary<string, Dictionary<string, string>> ReviewedCalls = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["/system/specs"] = Calls("reads hardware facts with fixed commands", "ShellExecutor.Run"),
+        ["/system/accent"] = Calls("reads the OS accent color with a fixed command", "ShellExecutor.Run", "Process.Start", "Process.Kill", "ProcessStartInfo..ctor"),
+        ["/system/volume"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
+        ["/system/volume/mute"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
+        ["/system/volume/target"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
+        ["/system/volume/target/mute"] = Calls("system volume through the Nexus mixer", "ShellExecutor.Run"),
+        ["/system/audio/devices"] = Calls("lists audio devices", "ShellExecutor.Run"),
+        ["/system/audio/order"] = Calls("Nexus audio device order", "ShellExecutor.Run"),
+        ["/system/audio/default-output"] = Calls("audio device selection through the Nexus mixer", "ShellExecutor.RunExit"),
+        ["/system/audio/default-input"] = Calls("audio device selection through the Nexus mixer", "ShellExecutor.RunExit"),
+        ["/system/audio/mixer/presets"] = Calls("Nexus mixer presets", "ShellExecutor.Run"),
+        ["/system/audio/mixer/presets/apply"] = Calls("applies a Nexus mixer preset", "ShellExecutor.Run", "ShellExecutor.RunExit"),
+        ["/lighting/render-gpu"] = Calls("lists GPUs with a fixed command", "ShellExecutor.Run"),
+        ["/lighting/screen/reselect"] = Calls("stops Nexus's own capture child process", "Process.Kill"),
+        ["/streamdeck/decks"] = Calls("lists USB decks with a fixed read-only command", "Process.Start", "ProcessStartInfo..ctor"),
+        ["/deck/presets"] = Calls("fixed plist read for shortcuts; OS-touching actions are refused by DeckActionPolicy", "Process.Start", "ProcessStartInfo..ctor"),
+        ["/deck/templates"] = Calls("fixed plist read for shortcuts", "Process.Start", "ProcessStartInfo..ctor"),
+        ["/displays/{id}/rotation"] = Calls("rotates a display Nexus manages, fixed arguments", "Process.Start", "Process.Kill", "ProcessStartInfo..ctor"),
+        ["/displays/identify"] = Calls("starts and stops Nexus's own identify overlay host", "Process.Start", "Process.Kill", "ProcessStartInfo..ctor"),
+        ["/shortcuts"] = Calls("fixed plist read for the shortcut list", "Process.Start", "ProcessStartInfo..ctor"),
+        ["/shortcuts/icon"] = Calls("converts a shortcut icon with fixed arguments", "Process.Start", "ProcessStartInfo..ctor"),
+        ["/diagnostics/support-bundle/download"] = Calls("diagnostics export with fixed commands", "ShellExecutor.Run", "Process.Start", "Process.Kill"),
+        ["/tryx/media"] = Calls("adb against the Tryx panel with fixed arguments", "Process.Start", "ProcessStartInfo..ctor"),
+        ["/tryx/media/delete"] = Calls("adb against the Tryx panel with fixed arguments", "Process.Start", "ProcessStartInfo..ctor"),
+    };
+
+    private static Dictionary<string, string> Calls(string reason, params string[] calls) => calls.ToDictionary(c => c, _ => reason, StringComparer.Ordinal);
 
     private readonly NexusAppFactory _factory;
 
@@ -162,19 +189,30 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         foreach (var ep in ReachableEndpoints())
         {
             var template = Template(ep);
-            if (ReviewedByName.ContainsKey(template))
-                continue;
             if (ep.Metadata.GetMetadata<MethodInfo>() is not { } handler)
                 continue;
 
-            var hit = FindForbiddenCall(handler, CallDepth, new HashSet<MethodBase>());
-            if (hit is not null)
-                offenders.Add($"{Label(ep)} reaches {hit}");
+            var hits = new Dictionary<string, string>(StringComparer.Ordinal);
+            CollectForbiddenCalls(handler, CallDepth, new HashSet<MethodBase>(), hits);
+            ReviewedCalls.TryGetValue(template, out var allowed);
+            foreach (var (id, detail) in hits)
+            {
+                if (allowed is null || !allowed.ContainsKey(id))
+                    offenders.Add($"{Label(ep)} reaches {id} ({detail})");
+            }
         }
 
         Assert.True(
             offenders.Count == 0,
-            "These routes reach OS APIs and are not denylisted, LocalhostOnly or RequireAdmin:\n" + string.Join("\n", offenders));
+            "These routes reach OS APIs and are not denylisted. Denylist them, or list the exact call in ReviewedCalls with a reason:\n" + string.Join("\n", offenders));
+    }
+
+    [Fact]
+    public void Reviewed_names_are_not_already_denylisted()
+    {
+        var dead = ReviewedByName.Keys.Concat(ReviewedCalls.Keys).Where(RemoteAssistDenylist.IsRouteDenied).Distinct().ToList();
+
+        Assert.True(dead.Count == 0, "These reviewed entries are denylisted, so the review is dead:\n" + string.Join("\n", dead));
     }
 
     [Fact]
@@ -218,6 +256,22 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/system/open-url")]
     [InlineData("/api/steam/launch")]
     [InlineData("/streamdeck/decks/{serial}/test-press/{slotPath}")]
+    [InlineData("/home-assistant/entity/set")]
+    [InlineData("/api/obs/recording/toggle")]
+    [InlineData("/api/obs/streaming/toggle")]
+    [InlineData("/api/discord/voice/mute")]
+    [InlineData("/api/discord/presence")]
+    [InlineData("/system/audio/play")]
+    [InlineData("/system/soundpad/play")]
+    [InlineData("/api/media/{source}/control")]
+    [InlineData("/displays/touch-mapping/setup-wizard")]
+    [InlineData("/conflicts/autostart/disable")]
+    [InlineData("/conflicts/dynamic-lighting")]
+    [InlineData("/clipboard/history/{id}/copy")]
+    [InlineData("/keeb/macro/{index}")]
+    [InlineData("/panel/phone/pair-broadcast")]
+    [InlineData("/diagnostics/events/open-viewer")]
+    [InlineData("/diagnostics/devices/open-manager")]
     public void Known_OS_and_auth_routes_are_denylisted(string template)
     {
         Assert.True(RemoteAssistDenylist.IsRouteDenied(template));
@@ -229,6 +283,11 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/apps-api/store/install")]
     [InlineData("/apps-api/installed")]
     [InlineData("/hotkeys/{id}")]
+    [InlineData("/api/obs/config")]
+    [InlineData("/api/obs/connect")]
+    [InlineData("/home-assistant/config")]
+    [InlineData("/clipboard/history/{id}")]
+    [InlineData("/cooling/fan/{id}/speed")]
     public void Nexus_internal_routes_stay_reachable(string template)
     {
         Assert.False(RemoteAssistDenylist.IsRouteDenied(template));
@@ -247,35 +306,30 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         return $"{(methods is null ? "*" : string.Join(",", methods))} {Template(ep)}";
     }
 
-    private static string? FindForbiddenCall(MethodBase method, int depth, HashSet<MethodBase> visited)
+    private static void CollectForbiddenCalls(MethodBase method, int depth, HashSet<MethodBase> visited, Dictionary<string, string> hits)
     {
         if (IsFfmpegRunner(method) || !visited.Add(method))
-            return null;
+            return;
 
         foreach (var callee in Callees(method))
         {
             if (IsFfmpegRunner(callee))
                 continue;
             if (IsForbidden(callee))
-                return $"{callee.DeclaringType?.Name}.{callee.Name} (in {method.DeclaringType?.Name}.{method.Name})";
+                hits.TryAdd($"{callee.DeclaringType?.Name}.{callee.Name}", $"in {method.DeclaringType?.Name}.{method.Name}");
         }
 
         if (depth == 0)
-            return null;
+            return;
 
         foreach (var callee in Callees(method))
         {
             if (callee.DeclaringType?.Assembly != ServiceAssembly)
                 continue;
-            if (FindForbiddenCall(callee, depth - 1, visited) is { } deeper)
-                return deeper;
+            CollectForbiddenCalls(callee, depth - 1, visited, hits);
             foreach (var implementation in Implementations(callee))
-            {
-                if (FindForbiddenCall(implementation, depth - 1, visited) is { } viaImplementation)
-                    return viaImplementation;
-            }
+                CollectForbiddenCalls(implementation, depth - 1, visited, hits);
         }
-        return null;
     }
 
     private static readonly Assembly ServiceAssembly = typeof(RemoteAssistDenylist).Assembly;
@@ -321,16 +375,32 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     private static bool IsFfmpegRunner(MethodBase m)
         => m.DeclaringType is { } t && FfmpegRunners.Contains((t.DeclaringType ?? t).Name);
 
+    /// <summary>Every way the service reaches the OS on Windows, macOS or Linux: processes and shells, user-session launchers, helper-pipe commands, synthetic input, capture, power, registry writes, service control and clipboard writes.</summary>
     private static bool IsForbidden(MethodBase m)
     {
         var type = m.DeclaringType?.FullName ?? string.Empty;
+        var typeName = m.DeclaringType?.Name ?? string.Empty;
         if (type == "System.Diagnostics.Process" && m.Name is "Start" or "Kill")
             return true;
         if (type == "System.Diagnostics.ProcessStartInfo" && m.IsConstructor)
             return true;
-        return m.Name is "SendInput" or "keybd_event" or "mouse_event" or "BitBlt" or "ExitWindowsEx" or "SetSuspendState"
-            or "LockWorkStation" or "ShellExecuteEx" or "ShellExecute" or "InitiateSystemShutdownEx" or "CopyFromScreen"
-            or "CGDisplayCreateImage" or "CGEventPost";
+        if (type == "Microsoft.Win32.RegistryKey" && m.Name is "SetValue" or "DeleteValue" or "DeleteSubKey" or "DeleteSubKeyTree" or "CreateSubKey")
+            return true;
+        if (type == "System.ServiceProcess.ServiceController" && m.Name is "Start" or "Stop" or "Pause" or "Continue")
+            return true;
+        if (typeName == "ShellLauncher" && m.Name == "Start")
+            return true;
+        if (typeName == "ShellExecutor" && m.Name.StartsWith("Run", StringComparison.Ordinal))
+            return true;
+        if (typeName == "HelperConnection" && m.Name is "SendCommandAsync" or "SendAsync")
+            return true;
+        if (typeName.Contains("Clipboard", StringComparison.Ordinal) && m.Name == "SetText")
+            return true;
+        return m.Name is "RunInUserSession" or "FocusWindowElevated" or "SendInput" or "keybd_event" or "mouse_event" or "SetCursorPos"
+            or "BitBlt" or "ExitWindowsEx" or "SetSuspendState" or "LockWorkStation" or "ShellExecuteEx" or "ShellExecute"
+            or "ShellExecuteExW" or "ShellExecuteW" or "InitiateSystemShutdownEx" or "CreateProcess" or "CreateProcessW"
+            or "CreateProcessAsUser" or "CreateProcessAsUserW" or "TerminateProcess" or "CopyFromScreen" or "CGDisplayCreateImage"
+            or "CGEventPost";
     }
 
     private static IEnumerable<MethodBase> Callees(MethodBase method)
