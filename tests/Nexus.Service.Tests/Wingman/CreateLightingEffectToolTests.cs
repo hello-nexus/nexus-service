@@ -496,6 +496,24 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     }
 
     [Fact]
+    public async Task A_renamed_effect_is_found_and_replaced_by_its_new_name_not_duplicated()
+    {
+        await Run(new { name = "Sweeper", source = LightingEffectGuide.Sweep });
+        var original = _store.List().Single();
+        // What the Lighting page's Rename does: the same id with a new name.
+        Assert.Null(_store.Put(original.Id, "Lighthouse", original.Recipe, original.Frag).Error);
+        var guide = await Run(new { name = "lighthouse" });
+        Assert.Contains("EDITING \"Lighthouse\"", guide.Text);
+        var saved = await Run(new { name = "Lighthouse", source = LightingEffectGuide.Rings });
+        Assert.False(saved.IsError, saved.Text);
+        Assert.Contains("\"replaced\"", saved.Text);
+        var only = Assert.Single(_store.List());
+        Assert.Equal(original.Id, only.Id);
+        Assert.Equal("Lighthouse", only.Name);
+        Assert.EndsWith(LightingEffectGuide.Rings, only.Frag);
+    }
+
+    [Fact]
     public async Task An_unknown_name_and_a_users_own_effect_get_the_plain_guide()
     {
         _store.Put("fxuser1", "Mine", "", "#version 330 core\nvoid main() { }\n");

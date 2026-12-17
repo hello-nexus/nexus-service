@@ -162,7 +162,8 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         }
 
         var frag = Header + source;
-        var id = IdFor(name);
+        // The user may have renamed it on the Lighting page, which keeps its id: the name finds it either way.
+        var id = FindOwn(name)?.Id ?? IdFor(name);
         var (sliders, sliderProblem) = CodeEffectRecipe.FromSource(source);
         if (sliderProblem is not null)
         {
@@ -224,7 +225,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     private string GuideFor(string? name)
     {
         var trimmed = (name ?? "").Trim();
-        var entry = trimmed.Length == 0 ? null : _store.Get(IdFor(trimmed));
+        var entry = trimmed.Length == 0 ? null : FindOwn(trimmed);
         if (entry is null)
         {
             return LightingEffectGuide.Text;
@@ -237,6 +238,15 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         text.Append(sliders.Count == 0 ? "none" : string.Join(", ", sliders.Select(p => $"{p.Name} {p.Min:0.###} to {p.Max:0.###}, default {p.Def:0.###}")));
         text.Append(".\nCURRENT SOURCE:\n").Append(own);
         return text.ToString();
+    }
+
+    /// <summary>The effect Wingman made under this name: by the id its name maps to, else by its current name, which a rename on the Lighting page changes without changing the id.</summary>
+    private CustomEffectEntry? FindOwn(string name)
+    {
+        var trimmed = name.Trim();
+        return _store.Get(IdFor(trimmed))
+            ?? _store.List().FirstOrDefault(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal)
+                && string.Equals(e.Name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>What the model wrote: the stored fragment less the header the tool added. An effect saved under an earlier header is cut after its hsv2rgb helper.</summary>
