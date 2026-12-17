@@ -2337,12 +2337,12 @@ public sealed partial class ProfileManager : IDisposable
         WriteManifest(JsonSerializer.Serialize(_manifest, PersistenceJsonContext.Default.ProfileManifest));
     }
 
-    /// <summary>The one writer of the live profiles.json: a single rename, so a stop leaves the old list or the new one, never none.</summary>
+    /// <summary>The one writer of the live profiles.json: a single rename, so a stop leaves the old list or the new one. Only the File.Replace fallback can leave none, and boot then rebuilds from the temp file.</summary>
     private void WriteManifest(string json)
     {
         var path = ManifestPath();
         Directory.CreateDirectory(_dataDir);
-        // The rename carries the temp file's ACL, so it gets the private one boot repair gives the list.
+        // The rename usually carries the temp file's ACL, so the temp file gets the private one boot repair gives the list.
         NexusDataPaths.CreateRestricted(AtomicJsonFile.TempPathFor(path));
         AtomicJsonFile.Write(path, json, renameOver: true);
         LoadProblems.NoteWritten(path, json);

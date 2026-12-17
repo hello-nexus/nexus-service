@@ -16,8 +16,8 @@ namespace Nexus.Service.Persistence;
 ///
 /// On Windows File.Replace is several steps, and a stop between them can leave the target
 /// missing with the complete new version still at "&lt;path&gt;.tmp". A caller that must never see
-/// that passes <c>renameOver</c>, which falls back to File.Replace only where the file system has no
-/// POSIX rename (before Windows 10 1709, FAT, some network shares).
+/// that passes <c>renameOver</c>. Where the file system has no POSIX rename (before Windows 10 1709, FAT,
+/// some network shares) that is MoveFileEx, and File.Replace only when a delete-shared handle refuses it.
 ///
 /// On Unix, when <c>flushToDisk</c> is true, also <c>fsync</c>s the parent directory
 /// after the rename so the directory entry itself survives power loss.
@@ -33,7 +33,7 @@ public static partial class AtomicJsonFile
 
     /// <param name="keepBackup">Keeps the replaced version at <see cref="BackupPathFor"/>.</param>
     /// <param name="flushToDisk">False only for rebuildable caches.</param>
-    /// <param name="renameOver">Replaces an existing target with one rename instead of File.Replace, also while another process holds it open with delete sharing. The result carries the temp file's ACL, not the target's, and no backup is kept.</param>
+    /// <param name="renameOver">Replaces an existing target with one rename instead of File.Replace, also while another process holds it open with delete sharing. The result carries the temp file's ACL (the target's in the File.Replace fallback), and no backup is kept.</param>
     /// <param name="restrictToOwner">On Unix, creates the temp file with 0600 mode (no TOCTOU window) and fails closed if mode cannot be applied.</param>
     public static void Write(
         string path,
@@ -120,14 +120,23 @@ public static partial class AtomicJsonFile
             File.Move(tmp, path, overwrite: true);
             return;
         }
-        if (TryPosixRename(tmp, path))
+        if (!TryPosixRename(tmp, path))
         {
-            return;
+            MoveOver(tmp, path);
         }
-        if (File.Exists(path))
+    }
+
+    /// <summary>The rename where POSIX semantics are missing. File.Replace can leave no target if stopped midway, so it runs only where MoveFileEx is refused by a handle open with delete sharing, which it gets past.</summary>
+    internal static void MoveOver(string tmp, string path)
+    {
+        try
+        {
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && File.Exists(path) && File.Exists(tmp))
+        {
             File.Replace(tmp, path, null);
-        else
-            File.Move(tmp, path);
+        }
     }
 
     private const uint DeleteAccess = 0x00010000;

@@ -193,4 +193,22 @@ public class AtomicJsonFileTests : IDisposable
         Assert.Equal("new", File.ReadAllText(path));
         Assert.False(File.Exists(AtomicJsonFile.TempPathFor(path)));
     }
+
+    [Fact]
+    public void The_rename_without_posix_semantics_also_replaces_a_target_held_open_with_delete_sharing()
+    {
+        var path = Path.Combine(_tempDir, "fallback.json");
+        var tmp = AtomicJsonFile.TempPathFor(path);
+        File.WriteAllText(path, "old");
+        File.WriteAllText(tmp, "new");
+
+        // On Windows MoveFileEx refuses this holder and File.Replace gets past it.
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            AtomicJsonFile.MoveOver(tmp, path);
+        }
+
+        Assert.Equal("new", File.ReadAllText(path));
+        Assert.False(File.Exists(tmp));
+    }
 }
