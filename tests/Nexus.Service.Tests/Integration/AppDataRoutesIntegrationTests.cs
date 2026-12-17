@@ -119,7 +119,7 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
         var path = Path.Combine(_factory.DataRoot, "profiles", _factory.ActiveProfile, AppDataRoutesFactory.AppId, "notes-pending.json");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, """{"revision":5,"updatedAt":"t","data":{"note":"private to the previous account"}}""");
-        HttpResponseMessage hidden, write;
+        HttpResponseMessage hidden, write, notInstalled;
         try
         {
             settings.Update(s =>
@@ -130,6 +130,7 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
             });
 
             hidden = await client.GetAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
+            notInstalled = await client.GetAsync("/apps-api/data/com.not.installed/notes-pending");
             write = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending",
                 new { baseRevision = 0, data = new { note = "a fresh start" } });
         }
@@ -149,6 +150,8 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
         Assert.False(body.TryGetProperty("data", out _));
         Assert.False(body.TryGetProperty("revision", out _));
         Assert.Equal(HttpStatusCode.Conflict, write.StatusCode);
+        // Not retried by the SDK, so an app that is not installed is still told so while the library is hidden.
+        Assert.Equal(HttpStatusCode.NotFound, notInstalled.StatusCode);
 
         // Answered: the retried read gets the stored save, and a write based on nothing is refused with it.
         var visible = await client.GetFromJsonAsync<JsonElement>($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
