@@ -25,6 +25,7 @@ public static class CoolingChangeCause
     /// <summary>The cause of a profile switch, from the source <see cref="Persistence.ProfileManager.SwitchProfile"/> is given.</summary>
     public static string ForProfileSwitch(string source) => source switch
     {
+        "route" when s_current.Value?.Cause == SupportRep => "support rep (Remote Assist, profile switch)",
         "route" or "tray" or "helper" => "user (profile switch)",
         "mcp" => "AI assistant (profile switch)",
         "follow" => "automation (profile follows the signed-in user)",
@@ -49,6 +50,7 @@ public static class CoolingChangeCause
         private readonly List<(CoolingChangeLog Log, CoolingChangeLog.Change Change)> _pending = new();
         private bool _ended;
 
+        public string Cause => cause;
         public Scope? Parent => parent;
 
         public bool TryAdd(CoolingChangeLog log, CoolingChangeLog.Change change)

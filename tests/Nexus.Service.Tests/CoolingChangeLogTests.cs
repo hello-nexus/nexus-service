@@ -144,6 +144,38 @@ public sealed class CoolingChangeLogTests : IDisposable
     }
 
     [Fact]
+    public void FanReleasedToAuto_DoesNotKeepTheManualLabel()
+    {
+        StartSeeded();
+        AddCurve("c1", "Night", "fan1");
+        _store.Update(s => s.Cooling.ManualSpeeds["fan1"] = 45);
+        _lines.Clear();
+
+        using (CoolingChangeCause.Begin(CoolingChangeCause.User))
+        {
+            FanProfiles.DetachFanFromCurves("fan1", _store);
+            _store.Update(s => s.Cooling.ManualSpeeds.Remove("fan1"));
+        }
+
+        Assert.Equal(new[] { "[cooling] fan fan1 curve «r1:curve|Night (c1)» -> none, cause: user" }, _lines);
+    }
+
+    [Fact]
+    public void NullCoolingSettings_DoNotStopStartup()
+    {
+        _store.Update(s =>
+        {
+            s.Cooling.Curves = null!;
+            s.Cooling.ManualSpeeds = null!;
+            s.Cooling.Presets = null!;
+            s.Cooling.ActivePresetId = "p1";
+        });
+        _ = new CoolingChangeLog(_store, _lines.Add);
+        _store.Update(s => s.Cooling = null!);
+        _ = new CoolingChangeLog(_store, _lines.Add);
+    }
+
+    [Fact]
     public void SwitchingBetweenSavedPresets_IsAPresetChange()
     {
         StartSeeded();

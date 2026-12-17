@@ -27,7 +27,7 @@ public sealed class CoolingChangeLog
         {
             _last = Capture(s.Cooling);
             // The condition FanProfiles.SeedDefaultPresetCurves treats as a blank install.
-            blankInstall = !s.Cooling.CurvesSeeded && s.Cooling.Curves.Count == 0;
+            blankInstall = s.Cooling is { CurvesSeeded: false, Curves.Count: 0 };
         });
         if (blankInstall)
         {
@@ -46,7 +46,7 @@ public sealed class CoolingChangeLog
         {
             Record(new Change("preset", before.Preset, after.Preset));
         }
-        foreach (var fan in before.Curves.Keys.Union(after.Curves.Keys).Union(after.Manual).Order(StringComparer.Ordinal))
+        foreach (var fan in before.Curves.Keys.Union(after.Curves.Keys).Union(before.Manual).Union(after.Manual).Order(StringComparer.Ordinal))
         {
             var (from, to) = (before.CurveOf(fan), after.CurveOf(fan));
             if (from != to)
@@ -74,10 +74,11 @@ public sealed class CoolingChangeLog
 
     internal void Write(Change change, string cause) => _write($"[cooling] {change.Subject} {change.From.Label} -> {change.To.Label}, cause: {cause}");
 
-    private static State Capture(CoolingSettings cooling)
+    /// <summary>Explicit nulls in settings.json survive loading, so every collection can be null.</summary>
+    private static State Capture(CoolingSettings? cooling)
     {
         var curves = new Dictionary<string, Value>(StringComparer.Ordinal);
-        foreach (var curve in cooling.Curves)
+        foreach (var curve in cooling?.Curves ?? new())
         {
             if (curve?.Outputs is null)
             {
@@ -95,17 +96,17 @@ public sealed class CoolingChangeLog
                 }
             }
         }
-        return new State(CapturePreset(cooling), curves, cooling.ManualSpeeds.Keys.ToHashSet(StringComparer.Ordinal));
+        return new State(CapturePreset(cooling), curves, (cooling?.ManualSpeeds ?? new()).Keys.ToHashSet(StringComparer.Ordinal));
     }
 
-    private static Value CapturePreset(CoolingSettings cooling)
+    private static Value CapturePreset(CoolingSettings? cooling)
     {
-        var mode = string.IsNullOrEmpty(cooling.ActivePreset) ? None : cooling.ActivePreset;
-        if (cooling.ActivePresetId is not { Length: > 0 } id)
+        var mode = cooling?.ActivePreset is { Length: > 0 } active ? active : None;
+        if (cooling?.ActivePresetId is not { Length: > 0 } id)
         {
             return new Value(mode, mode);
         }
-        var name = cooling.Presets.Find(p => p.Id == id)?.Name;
+        var name = cooling.Presets?.Find(p => p?.Id == id)?.Name;
         return new Value($"{mode}|{id}", $"{mode} (saved preset {ServiceLog.Redactable("cooling-preset", name ?? id)})");
     }
 
