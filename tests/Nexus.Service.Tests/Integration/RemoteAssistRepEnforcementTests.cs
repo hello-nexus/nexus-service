@@ -430,6 +430,37 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Support_bundle_uses_the_session_redaction_for_a_rep_or_an_open_session(bool repMarked, bool sessionOpen)
+    {
+        var dir = Nexus.Service.Platform.ServiceLog.LogsDirectory;
+        Directory.CreateDirectory(dir);
+        var log = Path.Combine(dir, $"nexus-bundletest-{Guid.NewGuid():N}.log");
+        await File.WriteAllTextAsync(log, $"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} INF [cooling] before «r1:app|PrivateGameName» after\n");
+        try
+        {
+            if (sessionOpen)
+                _session.Activate(SessionId);
+            using var client = Client(repMarked);
+
+            using var res = await client.GetAsync("/diagnostics/support-bundle/download");
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(await res.Content.ReadAsByteArrayAsync()));
+            using var reader = new StreamReader(Assert.Single(zip.Entries, e => e.Name == Path.GetFileName(log)).Open());
+            var text = await reader.ReadToEndAsync();
+
+            Assert.Contains("[cooling] before", text);
+            Assert.Equal(!(repMarked || sessionOpen), text.Contains("PrivateGameName"));
+        }
+        finally
+        {
+            File.Delete(log);
+        }
+    }
+
     private const string DeckWidgetLayout =
         """{"pages":[{"id":"p1","widgets":[{"id":"w1","type":"deck","size":"2x2","config":{"deck":{"pages":[{"slots":[{"action":{"type":"launchApp","appId":"notepad"}}]}]}}}]}]}""";
 

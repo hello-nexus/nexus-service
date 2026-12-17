@@ -141,6 +141,7 @@ public static class DiagnosticsHealthRoutes
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
         app.MapGet("/diagnostics/support-bundle/download", async (
+            HttpContext ctx,
             CancellationToken requestAborted,
             DiagnosticsHealthModel healthModel,
             EventLogMonitor events,
@@ -258,6 +259,8 @@ public static class DiagnosticsHealthRoutes
                 AccountNames = identity.AccountNames,
                 OtherHostNames = identity.HostNames,
                 MachineName = Environment.MachineName,
+                // A download is a page navigation and carries no rep mark, so an open session counts as well.
+                IsSupportSession = RemoteAssistRequest.IsRepMarked(ctx) || RemoteAssistRequest.IsSupportSessionActive(ctx),
             }, requestAborted);
             var fileName = $"nexus-support-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
