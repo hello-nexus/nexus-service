@@ -218,6 +218,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         string? json = null;
         TolerantParse<ProfileManifest>? parsed = null;
+        ProfileManifest? interrupted = null;
         problem = "damaged";
         try
         {
@@ -229,7 +230,7 @@ public sealed partial class ProfileManager : IDisposable
                     problem = null;
                     return new ProfileManifest();
                 }
-                FinishInterruptedManifestWrite(manifestPath);
+                interrupted = ReadInterruptedManifestWrite(manifestPath);
             }
             json = File.ReadAllText(manifestPath);
             parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.ProfileManifest);
@@ -255,7 +256,7 @@ public sealed partial class ProfileManager : IDisposable
         {
             LoadProblems.Report(manifestPath, json, parsed?.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList() ?? []);
         }
-        var manifest = parsed?.Value ?? new ProfileManifest();
+        var manifest = parsed?.Value ?? interrupted ?? new ProfileManifest();
         if (parsed?.Failures.FirstOrDefault(f => f.Name == "profiles") is { } badList)
         {
             SalvageEntries(manifest, badList.Raw);
@@ -288,17 +289,17 @@ public sealed partial class ProfileManager : IDisposable
         return manifest;
     }
 
-    /// <summary>Earlier builds wrote the list with File.Replace, where a stop can leave no list and its complete next version in the temp file. Renames that file into place; a temp file that does not read in full is ignored. Throws when it cannot be opened or renamed.</summary>
-    private static void FinishInterruptedManifestWrite(string manifestPath)
+    /// <summary>Earlier builds wrote the list with File.Replace, where a stop can leave no list and its next version in the temp file. That file may also be a stale one from an earlier failed write, so it only seeds the rebuild. Null when it is absent or does not read in full; throws when it cannot be opened.</summary>
+    private static ProfileManifest? ReadInterruptedManifestWrite(string manifestPath)
     {
         var tmp = AtomicJsonFile.TempPathFor(manifestPath);
         if (File.Exists(tmp)
-            && TolerantJson.Parse(File.ReadAllText(tmp), PersistenceJsonContext.Default.ProfileManifest) is { Failures.Count: 0, Value: var next }
-            && next.Profiles.Any(p => p.Id == next.ActiveProfileId))
+            && TolerantJson.Parse(File.ReadAllText(tmp), PersistenceJsonContext.Default.ProfileManifest) is { Failures.Count: 0, Value: var next })
         {
-            File.Move(tmp, manifestPath);
-            ServiceLog.Warn("[profiles] profiles.json was missing; finished its interrupted write from the temp file");
+            ServiceLog.Warn("[profiles] profiles.json was missing; rebuilding it from its temp file and the profile files found");
+            return next;
         }
+        return null;
     }
 
     /// <summary>Adds the entries of a profile list that did not deserialize as a whole, each read on its own.</summary>

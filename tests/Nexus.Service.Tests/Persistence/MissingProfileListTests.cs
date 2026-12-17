@@ -94,6 +94,22 @@ public class MissingProfileListTests : IDisposable
         Assert.False(File.Exists(TempPath));
     }
 
+    [Fact]
+    public void A_stale_temp_file_never_hides_a_profile_created_after_it()
+    {
+        var first = Boot().ActiveProfileId;
+        var stale = File.ReadAllText(ListPath);
+        var second = "";
+        Boot((p, _) => second = p.CreateProfile("Second").Id);
+        File.Delete(ListPath);
+        File.WriteAllText(TempPath, stale);
+
+        var after = Boot();
+
+        Assert.Equal(first, after.ActiveProfileId);
+        Assert.Equal(new[] { first, second }.Order(), Ids(after).Order());
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("{ \"activeProfileId\": \"a")]
