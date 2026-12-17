@@ -687,4 +687,21 @@ public sealed class AppDataStoreTests : IDisposable
 
         Assert.Single(Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n'), l => l.Contains(SavePath()));
     }
+
+    [Fact]
+    public void A_save_that_breaks_again_after_reading_fine_is_logged_again()
+    {
+        WriteRaw("""{"revision":1,"updatedAt":"t","data":1}""");
+        void FailOnce()
+        {
+            using var _ = new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None);
+            Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+        }
+
+        FailOnce();
+        Assert.Equal(1, _store.Get(P, "com.test.app", "save").Revision);
+        FailOnce();
+
+        Assert.Equal(2, Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n').Count(l => l.Contains(SavePath())));
+    }
 }
