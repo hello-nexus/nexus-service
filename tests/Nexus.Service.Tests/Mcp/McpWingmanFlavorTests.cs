@@ -114,6 +114,7 @@ public sealed class McpWingmanFlavorTests
 #if WINGMAN
         Assert.True(BuildFlavor.Wingman);
         Assert.True(Has(typeof(NexusActionTool)));
+        Assert.True(Has(typeof(CreateLightingEffectTool)));
         Assert.True(Has(typeof(ListNexusSettingsTool)));
         Assert.True(Has(typeof(SetNexusSettingTool)));
         Assert.True(Has(typeof(WingmanConfirmGate)));
@@ -123,6 +124,7 @@ public sealed class McpWingmanFlavorTests
 #else
         Assert.False(BuildFlavor.Wingman);
         Assert.False(Has(typeof(NexusActionTool)));
+        Assert.False(Has(typeof(CreateLightingEffectTool)));
         Assert.False(Has(typeof(ListNexusSettingsTool)));
         Assert.False(Has(typeof(SetNexusSettingTool)));
         Assert.False(Has(typeof(WingmanConfirmGate)));

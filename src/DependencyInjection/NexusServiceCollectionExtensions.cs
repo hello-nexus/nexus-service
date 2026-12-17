@@ -3486,6 +3486,7 @@ public static class NexusServiceCollectionExtensions
 #if WINGMAN
         // These need a job token only WingmanService opens, and the confirm gate answers through Wingman's routes.
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.NexusActionTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.CreateLightingEffectTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ListNexusSettingsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetNexusSettingTool>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanConfirmGate>();

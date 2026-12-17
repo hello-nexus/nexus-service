@@ -19,7 +19,7 @@ public static class WingmanToolScope
         "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time", "get_scan_findings", "get_app_palette",
         // Writes
         "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_app_lighting_preset",
-        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "set_thermal_guard", "nexus_action",
+        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "set_thermal_guard", "nexus_action", "create_lighting_effect",
         "list_nexus_settings", "set_nexus_setting",
         // Widget authoring: advertised only while the active provider supports authoring
         "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget", "render_widget",
@@ -77,6 +77,7 @@ public static class WingmanToolScope
         ["render_widget"] = "Renders a widget at each of its sizes with the real panel renderer and returns one PNG per size plus runtime errors. Call after every create_widget or update_widget and fix what looks wrong.",
         ["delete_widget"] = "Deletes a Wingman widget and removes it from every dashboard. Only on the user's request.",
         ["place_widget"] = "Adds an existing Wingman widget to the user's desktop dashboard at its first free spot, at one of its sizes.",
+        ["create_lighting_effect"] = "Saves a custom animated lighting effect from GLSL shader code you write and optionally applies it. Call with no source first for the guide. Only when no listed effect fits.",
         ["nexus_action"] = "Runs one Nexus host action: per-device lighting color and effect, lighting sync mode, presets, per-fan speed, audio, media, focus, panel and Stream Deck pages, OBS, Home Assistant, a notification. List actions return the ids write actions take.",
         ["list_nexus_settings"] = "Settings Wingman can change, with current value, type and range: sound, lighting switches, tracking, app preferences, health notifications, performance overlay, fan names. 'group' narrows it. Call before set_nexus_setting.",
         ["set_nexus_setting"] = "Changes one setting by key from list_nexus_settings; some changes ask the user first (noted there). send one of on (boolean), number (integer) or option (string), per sendAs; target: fan channel id for cooling.fanName. Unlisted keys and bad values are refused.",

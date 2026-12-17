@@ -1,0 +1,260 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Lighting;
+using Nexus.Service.Lighting.CustomEffects;
+using Nexus.Service.Lighting.Engine.Gpu;
+using Nexus.Service.Persistence;
+using Nexus.Service.Sockets;
+using Nexus.Service.Widgets;
+using Nexus.Service.Widgets.AppActions;
+using Nexus.Service.Wingman;
+
+namespace Nexus.Service.Mcp.Tools;
+
+/// <summary>
+/// Wingman's scope only: saves a custom lighting effect from fragment shader code the model wrote, the same
+/// way the Lighting Studio's save route does. The source is untrusted, so it goes through exactly the route's
+/// checks, in the route's order: <see cref="CustomEffectStore.Validate"/> (size, ASCII, version line, loop and
+/// structure rules), the GL compile through <see cref="CustomFragCompiler"/>, then <see cref="CustomEffectStore.Put"/>
+/// (entry cap). Nothing here validates on its own. Without a source it returns the authoring guide.
+/// </summary>
+public sealed class CreateLightingEffectTool : IWingmanOnlyTool
+{
+    /// <summary>Id prefix that marks an effect Wingman made, so a retry replaces only Wingman's own effect and never one the user built.</summary>
+    public const string IdPrefix = "wm";
+
+    private const int MaxErrorChars = 700;
+    private const int MaxIdChars = 32;
+
+    /// <summary>What the tool puts ahead of the model's source: the Studio's own header, then two helpers it also emits.</summary>
+    internal const string Header =
+        "#version 330 core\n" +
+        "out vec4 fragColor;\n" +
+        "uniform vec2  u_resolution;\n" +
+        "uniform float u_time;\n" +
+        "uniform float u_speed;      // hint_range(-2.0, 2.0, 0.02) = 1.0\n" +
+        "uniform float u_hue;        // hint_range(0.0, 1.0, 0.01) = 0.0\n" +
+        "uniform float u_colorize;   // hint_range(0.0, 1.0, 0.01) = 0.0\n" +
+        "uniform float u_saturation; // hint_range(0.0, 4.0, 0.01) = 1.0\n" +
+        "uniform float u_contrast;   // hint_range(0.0, 4.0, 0.01) = 1.0\n" +
+        "const float PI = 3.14159265;\n" +
+        "vec2 uvCentered() {\n" +
+        "  vec2 u = gl_FragCoord.xy / u_resolution;\n" +
+        "  u.y = 1.0 - u.y;\n" +
+        "  u = u * 2.0 - 1.0;\n" +
+        "  u.x *= u_resolution.x / u_resolution.y;\n" +
+        "  return u;\n" +
+        "}\n" +
+        "vec3 hsv2rgb(vec3 c) {\n" +
+        "  vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);\n" +
+        "  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);\n" +
+        "  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);\n" +
+        "}\n";
+
+    private static readonly int HeaderLines = Header.Count(c => c == '\n');
+
+    private readonly CustomEffectStore _store;
+    private readonly CustomFragCompiler _compile;
+    private readonly ILightingProvider _lighting;
+    private readonly MultiplexHub _hub;
+    private readonly AppActionRegistry _actions;
+    private readonly IServiceProvider _services;
+    private readonly WingmanAuthoringGate _jobs;
+
+    public CreateLightingEffectTool(CustomEffectStore store, CustomFragCompiler compile, ILightingProvider lighting, MultiplexHub hub,
+        AppActionRegistry actions, IServiceProvider services, WingmanAuthoringGate jobs)
+    {
+        _store = store;
+        _compile = compile;
+        _lighting = lighting;
+        _hub = hub;
+        _actions = actions;
+        _services = services;
+        _jobs = jobs;
+    }
+
+    public string Name => "create_lighting_effect";
+    public string Title => "Create Lighting Effect";
+
+    public string Description =>
+        "Saves a custom animated lighting effect from GLSL fragment shader code you write, and optionally applies it. " +
+        "Call with no source first to get the authoring guide (uniforms, helpers, limits, examples). Use it only when no listed effect " +
+        "fits the request. A refused shader returns the error: fix the code and call again with the same name.";
+
+    public McpCapability Capability => McpCapability.Lighting;
+    public bool ReadOnly => false;
+
+    /// <summary>The source can reach 32 KB; the audit trail keeps its length and a short hash instead.</summary>
+    public string AuditArgsJson(JsonElement? args)
+    {
+        if (args is not { ValueKind: JsonValueKind.Object } obj)
+        {
+            return "{}";
+        }
+        using var stream = new MemoryStream();
+        using (var w = new Utf8JsonWriter(stream))
+        {
+            w.WriteStartObject();
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (prop.Name == "source" && prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    var src = prop.Value.GetString() ?? "";
+                    var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(src)))[..8].ToLowerInvariant();
+                    w.WriteString("source", $"[{src.Length} chars, sha256 {hash}]");
+                }
+                else
+                {
+                    prop.WriteTo(w);
+                }
+            }
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>Over /mcp/wingman only the running job's token reaches it, so a client that merely holds the AI Integration token cannot.</summary>
+    public bool AcceptsToken(string? jobToken) => _jobs.Accepts(jobToken);
+
+    public bool IsAudited(JsonElement? args) => !string.IsNullOrEmpty(McpArgs.StringArg(args, "source"));
+
+    public string InputSchemaJson =>
+        "{\"type\":\"object\",\"properties\":{" +
+        "\"name\":{\"type\":\"string\",\"description\":\"Effect name shown to the user, at most 40 characters. Reusing a name you made earlier replaces that effect.\"}," +
+        "\"source\":{\"type\":\"string\",\"description\":\"GLSL after the standard header: uniform declarations, helper functions and void main(). Omit to get the guide.\"}," +
+        "\"apply\":{\"type\":\"boolean\",\"description\":\"true applies the effect to every synced device right after saving.\"}" +
+        "},\"additionalProperties\":false}";
+
+    public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
+    {
+        var source = McpArgs.StringArg(args, "source");
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return McpToolExecutionResult.Ok(LightingEffectGuide.Text);
+        }
+        var name = (McpArgs.StringArg(args, "name") ?? "").Trim();
+        if (name.Length == 0 || name.Any(char.IsControl) || AppActionHelpers.HasInvisibleFormat(name))
+        {
+            return McpToolExecutionResult.Error("'name' is required: plain text, no control or invisible characters.");
+        }
+        if (source.Contains("#version", StringComparison.Ordinal))
+        {
+            return McpToolExecutionResult.Error("Do not write #version or the header; the tool adds it. Start with your uniform declarations or helper functions.");
+        }
+
+        var frag = Header + source;
+        var id = IdFor(name);
+        // The save route's order: availability, the store's own rules, the GL compile, then the write.
+        if (!_store.EnsureAvailable())
+        {
+            return McpToolExecutionResult.Error(CustomEffectStore.UnavailableMessage);
+        }
+        var problem = CustomEffectStore.Validate(id, name, "", frag);
+        if (problem is not null)
+        {
+            return Refused(problem);
+        }
+        var compileError = _compile(frag);
+        if (compileError is not null)
+        {
+            return Refused(compileError);
+        }
+        var existed = _store.Get(id) is not null;
+        var (entry, error) = _store.Put(id, name, "", frag);
+        if (entry is null)
+        {
+            return Refused(error ?? "rejected");
+        }
+        var key = ShaderLibrary.CustomPrefix + id;
+        _lighting.ReloadCustomEffect(key);
+        PanelTopics.BroadcastLighting(_hub);
+
+        string? applyNote = null;
+        var applied = false;
+        if (McpArgs.BoolArg(args, "apply"))
+        {
+            (applied, applyNote) = await ApplyAsync(key, ct).ConfigureAwait(false);
+        }
+        return McpToolExecutionResult.Ok(Json(w =>
+        {
+            w.WriteBoolean("ok", true);
+            w.WriteString("key", key);
+            w.WriteString("name", entry.Name);
+            w.WriteString("status", existed ? "replaced" : "created");
+            w.WriteBoolean("applied", applied);
+            if (applyNote is not null)
+            {
+                w.WriteString("note", applyNote);
+            }
+        }));
+    }
+
+    private async Task<(bool Applied, string? Note)> ApplyAsync(string key, CancellationToken ct)
+    {
+        // The same handler lighting.setEffect runs, with the caller fixed to Wingman.
+        if (!_actions.TryGet("lighting.setEffect", out var handler))
+        {
+            return (false, "Saved, but applying is not available here.");
+        }
+        // The key is the id prefix plus lowercase letters and digits, so it needs no escaping.
+        using var doc = JsonDocument.Parse($"\"{key}\"");
+        var args = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["key"] = doc.RootElement.Clone() };
+        var result = await handler(_services, Nexus.Service.Routes.AppRoutes.EnrichArgs(args, NexusActionTool.CallerId), ct).ConfigureAwait(false);
+        if (result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)
+        {
+            return (true, null);
+        }
+        var why = result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+        return (false, $"Saved, but it was not applied: {Sanitize(why ?? "refused")}");
+    }
+
+    /// <summary>The store id for a name: Wingman's prefix plus the name's letters and digits, so one name always maps to one effect.</summary>
+    internal static string IdFor(string name)
+    {
+        var slug = new string(name.ToLowerInvariant().Where(c => c is >= 'a' and <= 'z' or >= '0' and <= '9').ToArray());
+        if (slug.Length == 0)
+        {
+            slug = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..8].ToLowerInvariant();
+        }
+        var id = IdPrefix + slug;
+        return id.Length > MaxIdChars ? id[..MaxIdChars] : id;
+    }
+
+    private static McpToolExecutionResult Refused(string message) =>
+        McpToolExecutionResult.Error("Shader refused, nothing was saved: " + Sanitize(message) + " Fix the source and call create_lighting_effect again.");
+
+    private static readonly Regex PathLike = new(
+        @"(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|var|tmp|private|opt|usr|etc|Library|mnt)/)[^\s'""]*", RegexOptions.CultureInvariant);
+    private static readonly Regex GlLine = new(@"\b0:(\d+)", RegexOptions.CultureInvariant);
+
+    /// <summary>A compiler or validator message the model can act on: no host paths, line numbers counted from the model's own source, one capped paragraph.</summary>
+    internal static string Sanitize(string message)
+    {
+        var text = GlLine.Replace(message, m =>
+            int.TryParse(m.Groups[1].Value, out var n) && n > HeaderLines ? $"line {n - HeaderLines}" : m.Value);
+        text = PathLike.Replace(text, "<path>");
+        text = Regex.Replace(text, @"[\p{C}\s]+", " ").Trim();
+        return text.Length <= MaxErrorChars ? text : text[..MaxErrorChars] + "...";
+    }
+
+    private static string Json(Action<Utf8JsonWriter> write)
+    {
+        using var stream = new MemoryStream();
+        using (var w = new Utf8JsonWriter(stream))
+        {
+            w.WriteStartObject();
+            write(w);
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+}
