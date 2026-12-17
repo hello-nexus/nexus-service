@@ -998,7 +998,21 @@ public static class AppRoutes
             ImmersiveDoubleSwipe = entry.Manifest.ImmersiveDoubleSwipe,
             SingleInstance = entry.Manifest.SingleInstance,
             Freeform = entry.Manifest.Freeform,
+            SamplePreview = entry.Source == AppInstallPaths.Source.Wingman ? HasSamplePreview(entry) : null,
         };
+    }
+
+    private static bool HasSamplePreview(AppEntry entry)
+    {
+        try
+        {
+            return Nexus.Service.Widgets.Wingman.WingmanWidgetValidator.DeclaresSamplePreview(
+                System.IO.File.ReadAllText(System.IO.Path.Combine(entry.RootPath, "widget.mjs")));
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string? LocaleOf(HttpContext http)

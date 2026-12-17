@@ -40,6 +40,8 @@ public sealed class AppInstalledListing
     public bool ImmersiveDoubleSwipe { get; set; } // immersive view requires a second swipe to close
     public bool SingleInstance { get; set; } // only one instance per panel
     public bool Freeform { get; set; }       // widget resizes freely on panels
+    /// <summary>Wingman widgets only: the source draws sample data for the catalog preview. Null for every other app.</summary>
+    public bool? SamplePreview { get; set; }
 }
 
 public sealed class AppInstalledListingResponse

@@ -11,10 +11,10 @@ public partial class WingmanWidgetValidatorTests
 {
     internal const string GoodCode =
         "const { SDK, UI, React } = globalThis.__nexusRuntime;\n" +
-        "const { mount, useSensor } = SDK;\n" +
+        "const { mount, useSensor, usePreview } = SDK;\n" +
         "const { Stack, Text } = UI;\n" +
         "const h = React.createElement;\n" +
-        "function App() { const r = useSensor('cpu.load'); return h(Stack, { grow: true }, h(Text, { value: String(r && r.value) })); }\n" +
+        "function App() { const sample = usePreview(); const r = useSensor('cpu.load'); if (sample) return h(Stack, { grow: true }, h(Text, { value: '42' })); return h(Stack, { grow: true }, h(Text, { value: String(r && r.value) })); }\n" +
         "mount(App);\n";
 
     internal static WingmanWidgetSpec Good() => new()
@@ -42,6 +42,17 @@ public partial class WingmanWidgetValidatorTests
         spec.Code = code;
         var v = WingmanWidgetValidator.Validate(spec);
         Assert.Contains(v.Errors, e => e.Contains("import"));
+    }
+
+    [Fact]
+    public void Rejects_source_with_no_sample_data_for_the_catalog_preview()
+    {
+        var spec = Good();
+        spec.Code = GoodCode.Replace("usePreview", "usePreviewless");
+        Assert.Contains(WingmanWidgetValidator.Validate(spec).Errors, e => e.Contains("usePreview()"));
+        Assert.False(WingmanWidgetValidator.DeclaresSamplePreview(spec.Code));
+        Assert.True(WingmanWidgetValidator.DeclaresSamplePreview(GoodCode));
+        Assert.False(WingmanWidgetValidator.DeclaresSamplePreview(null));
     }
 
     [Fact]

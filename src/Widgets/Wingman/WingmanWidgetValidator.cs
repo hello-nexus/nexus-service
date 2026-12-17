@@ -76,6 +76,9 @@ public static partial class WingmanWidgetValidator
     [GeneratedRegex(@"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:globalThis\.__nexusRuntime\.)?UI\b")]
     private static partial Regex UiDestructure();
 
+    [GeneratedRegex(@"\busePreview\s*\(")]
+    private static partial Regex UsesPreview();
+
     [GeneratedRegex(@"\buseSensors?\s*\(")]
     private static partial Regex UsesSensor();
 
@@ -90,6 +93,12 @@ public static partial class WingmanWidgetValidator
 
     [GeneratedRegex(@"(?<![\w.])(?:fetch|XMLHttpRequest|WebSocket|importScripts|eval)\b|\bdocument\.|\bwindow\.|\blocalStorage\b")]
     private static partial Regex SandboxEscape();
+
+    /// <summary>
+    /// Whether the source draws sample data for the catalog preview. The host renders the Add a widget tile with its
+    /// I/O stubbed and usePreview() true, so a widget that never reads it has nothing to show there.
+    /// </summary>
+    public static bool DeclaresSamplePreview(string? code) => code is not null && UsesPreview().IsMatch(code);
 
     /// <summary>Validates a complete widget. On update, pass the merged spec.</summary>
     public static WingmanWidgetValidation Validate(WingmanWidgetSpec spec)
@@ -206,6 +215,10 @@ public static partial class WingmanWidgetValidator
             v.Errors.Add("The source never calls mount(...). Without it the tile renders blank. End with mount(App) or mount({ cell: App, page: Page }).");
         }
         CheckUiNames(code, v);
+        if (!UsesPreview().IsMatch(code))
+        {
+            v.Errors.Add("The source never calls usePreview(). The Add a widget catalog shows each widget with its data stubbed and usePreview() true, never live data: when usePreview() is true, return the tile drawn from co-located sample values (a sensor reading, a list, a status) at every declared size.");
+        }
 
         if (UsesSensor().IsMatch(code) && spec.SensorsRead is not { Count: > 0 })
             v.Errors.Add("The source calls useSensor or useSensors but 'capabilities.sensors.read' is empty. Declare e.g. [\"cpu.*\"].");

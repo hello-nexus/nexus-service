@@ -14,6 +14,7 @@ RUNTIME CONTRACT
 - A handler prop is onPress (not onClick); Input uses onValueChange. A function cannot be passed for a prop that is data.
 - Colors follow the user's theme. Use a tone token, never a hardcoded color. A prop of kind color takes a tone token or a hex string; a prop of kind tone takes tokens only.
 - tone tokens: text | text-dim | text-faded | accent | accent-deep | accent-glow | good | warn | bad | border | bg-card | currentColor
+- PREVIEW SAMPLE (required): Add a widget shows every widget with its data stubbed and SDK.usePreview() true, never live data. Call usePreview() and, when it is true, draw the tile from co-located sample values (a realistic reading, list or status, at every declared size). create_widget and update_widget reject a source that never calls usePreview(). A tile with no sample shows a blank placeholder there.
 - Hooks return what their description says: useSensor returns a reading object ({ value, formatted, name, units, ... }) or undefined, never a number. useSettings() is read only. Guard every value that can be undefined.
 - Use h(UI.Stack, props, ...children). Give the root Stack grow: true so it fills the tile.
 
@@ -158,7 +159,7 @@ EXAMPLE 1: sensor ring (a sensor setting picks the reading)
 const { React, UI, SDK } = globalThis.__nexusRuntime;
 const { createElement: h, useEffect } = React;
 const { Stack, Text, Ring } = UI;
-const { mount, useLocalState, useSensor, useSettings } = SDK;
+const { mount, useLocalState, useSensor, useSettings, usePreview } = SDK;
 
 function App() {
   const { sensor } = useSettings();
@@ -166,7 +167,9 @@ function App() {
   const [pin, setPin] = useLocalState({ pattern: '', id: '' });
   const id = pin.pattern === sensor && pin.id ? pin.id : sensor;
   // The reading is an object, not a number, and undefined until the first one arrives.
-  const reading = useSensor(id);
+  const live = useSensor(id);
+  // The catalog preview has its data stubbed: draw sample values there.
+  const reading = usePreview() ? { id: 'sample', name: 'CPU', value: 62, formatted: '62 C' } : live;
   useEffect(() => {
     if (reading && reading.id !== pin.id) setPin({ pattern: sensor, id: reading.id });
   }, [reading, pin.id, sensor]);
@@ -184,13 +187,15 @@ with: sizes ["2x2"], capabilities {"sensors.read":["cpu.*"]}, settings [{"key":"
 
 EXAMPLE 2: fetched data plus a control (the host needs approval, the action does not)
 const { SDK, UI, React } = globalThis.__nexusRuntime;
-const { mount, useFetch, useDispatch } = SDK;
+const { mount, useFetch, useDispatch, usePreview } = SDK;
 const { Stack, Text, Button, Badge } = UI;
 const h = React.createElement;
 function App() {
   const dispatch = useDispatch();
-  const { data, error, loading } = useFetch('https://api.open-meteo.com/v1/forecast?latitude=52.5&longitude=13.4&current=temperature_2m', { refreshMs: 600000 });
-  const temp = data && data.current ? data.current.temperature_2m : null;
+  const preview = usePreview();
+  const { data, error: fetchError, loading } = useFetch('https://api.open-meteo.com/v1/forecast?latitude=52.5&longitude=13.4&current=temperature_2m', { refreshMs: 600000 });
+  const error = preview ? null : fetchError;
+  const temp = preview ? 18.4 : data && data.current ? data.current.temperature_2m : null;
   return h(Stack, { direction: 'column', padding: 12, gap: 8, grow: true, justify: 'center', align: 'center' },
     h(Text, { value: temp === null ? (error ? 'Waiting for approval' : loading ? '...' : '--') : temp.toFixed(1) + ' C', size: '2em', weight: 'bold' }),
     h(Button, { label: 'Dim displays', variant: 'soft', onPress: () => { dispatch('displays.setBrightness', { id: '1', value: 20 }); } }),
