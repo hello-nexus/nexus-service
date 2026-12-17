@@ -172,6 +172,23 @@ public sealed class WindowsDeviceIdentityKeyStore : IDeviceIdentityKeyProvider
             }
 
             // If this install previously provisioned a TPM key, never downgrade to Software CNG.
+            if (persisted is not null && persisted.Backend == DeviceKeyStorageBackend.WindowsTpm
+                && tpmProbe == ProbeOutcome.KeyAbsent)
+            {
+                // The TPM answered and the key is gone (a TPM clear or reset). Provision a fresh TPM key and
+                // overwrite the recorded state; the audit store archives receipts signed by the old key.
+                // Never falls back to Software CNG here.
+                _log($"[assist-identity] Previously provisioned TPM key {persisted.FingerprintHex} is gone; provisioning a new TPM key.");
+                return TryCreateAndCache(
+                    PlatformCryptoProviderName,
+                    DeviceKeyStorageBackend.WindowsTpm,
+                    isHardwareBacked: true,
+                    allowFallbackOnUnsupportedCreateError: false,
+                    out key,
+                    out status,
+                    out _);
+            }
+
             if (persisted is not null && persisted.Backend == DeviceKeyStorageBackend.WindowsTpm)
             {
                 key = null;

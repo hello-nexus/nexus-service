@@ -376,42 +376,12 @@ public static class AuditChainVerifier
 
             writer.WriteStartArray("entries");
             for (var i = 0; i < receipt.Entries.Count; i++)
-            {
-                var e = receipt.Entries[i];
-                writer.WriteStartObject();
-                writer.WriteNumber("event_seq", e.EventSeq);
-                writer.WriteString("local_session_id", e.LocalSessionId);
-                writer.WriteString("session_id", e.SessionId);
-                if (e.TranscriptHash is not null)
-                    writer.WriteString("t_hash", Convert.ToHexStringLower(e.TranscriptHash));
-                else
-                    writer.WriteNull("t_hash");
-                writer.WriteNumber("timestamp_mono_ms", e.TimestampMonoMs);
-                writer.WriteNumber("timestamp_utc_ms", e.TimestampUtcMs);
-                writer.WriteString("event_type", e.EventType);
-                writer.WriteString("route_template", e.RouteTemplate);
-                writer.WriteString("route_class", e.RouteClass);
-                writer.WriteNumber("grant_epoch", e.GrantEpoch);
-                writer.WriteNumber("change_seq", e.ChangeSeq);
-                writer.WriteNumber("result_code", e.ResultCode);
-                writer.WriteString("redacted_summary", e.RedactedSummary);
-                writer.WriteString("prev_hash", e.PrevHashHex);
-                writer.WriteString("entry_hash", e.EntryHashHex);
-                writer.WriteEndObject();
-            }
+                WriteEntryObject(writer, receipt.Entries[i]);
             writer.WriteEndArray();
 
             writer.WriteStartArray("checkpoints");
             for (var i = 0; i < receipt.Checkpoints.Count; i++)
-            {
-                var cp = receipt.Checkpoints[i];
-                writer.WriteStartObject();
-                writer.WriteNumber("event_seq", cp.EventSeq);
-                writer.WriteString("event_type", cp.EventType);
-                writer.WriteString("chain_head", cp.ChainHeadHex);
-                writer.WriteString("envelope_b64", Convert.ToBase64String(cp.EnvelopeBytes));
-                writer.WriteEndObject();
-            }
+                WriteCheckpointObject(writer, receipt.Checkpoints[i]);
             writer.WriteEndArray();
 
             if (receipt.FinalCheckpoint is { } finalCp)
@@ -432,6 +402,69 @@ public static class AuditChainVerifier
         }
 
         return ms.ToArray();
+    }
+
+    internal static void WriteEntryObject(Utf8JsonWriter writer, AuditEntry e)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("event_seq", e.EventSeq);
+        writer.WriteString("local_session_id", e.LocalSessionId);
+        writer.WriteString("session_id", e.SessionId);
+        if (e.TranscriptHash is not null)
+            writer.WriteString("t_hash", Convert.ToHexStringLower(e.TranscriptHash));
+        else
+            writer.WriteNull("t_hash");
+        writer.WriteNumber("timestamp_mono_ms", e.TimestampMonoMs);
+        writer.WriteNumber("timestamp_utc_ms", e.TimestampUtcMs);
+        writer.WriteString("event_type", e.EventType);
+        writer.WriteString("route_template", e.RouteTemplate);
+        writer.WriteString("route_class", e.RouteClass);
+        writer.WriteNumber("grant_epoch", e.GrantEpoch);
+        writer.WriteNumber("change_seq", e.ChangeSeq);
+        writer.WriteNumber("result_code", e.ResultCode);
+        writer.WriteString("redacted_summary", e.RedactedSummary);
+        writer.WriteString("prev_hash", e.PrevHashHex);
+        writer.WriteString("entry_hash", e.EntryHashHex);
+        writer.WriteEndObject();
+    }
+
+    internal static void WriteCheckpointObject(Utf8JsonWriter writer, AuditSignedCheckpoint cp)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("event_seq", cp.EventSeq);
+        writer.WriteString("event_type", cp.EventType);
+        writer.WriteString("chain_head", cp.ChainHeadHex);
+        writer.WriteString("envelope_b64", Convert.ToBase64String(cp.EnvelopeBytes));
+        writer.WriteEndObject();
+    }
+
+    /// <summary>Parses a JSON array of entry objects (the journal replays entries in the receipt's own shape).</summary>
+    internal static bool TryParseEntryArray(ReadOnlySpan<byte> arrayJson, out List<AuditEntry> entries, out string? error)
+    {
+        entries = new List<AuditEntry>();
+        if (!StrictJsonReader.ValidateStructure(arrayJson, out error))
+            return false;
+        var reader = new Utf8JsonReader(arrayJson, StrictJsonReader.StrictOptions);
+        if (!reader.Read())
+        {
+            error = "Empty entry array.";
+            return false;
+        }
+        return TryReadEntries(ref reader, out entries, out error);
+    }
+
+    internal static bool TryParseCheckpointArray(ReadOnlySpan<byte> arrayJson, out List<AuditSignedCheckpoint> checkpoints, out string? error)
+    {
+        checkpoints = new List<AuditSignedCheckpoint>();
+        if (!StrictJsonReader.ValidateStructure(arrayJson, out error))
+            return false;
+        var reader = new Utf8JsonReader(arrayJson, StrictJsonReader.StrictOptions);
+        if (!reader.Read())
+        {
+            error = "Empty checkpoint array.";
+            return false;
+        }
+        return TryReadCheckpoints(ref reader, out checkpoints, out error);
     }
 
     public static bool TryParseReceiptJson(
