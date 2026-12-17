@@ -61,9 +61,15 @@ public static class WingmanWidgetRoutes
 
         // Asked before a delete, so the confirmation can name the screens the widget disappears from.
         app.MapGet("/wingman/widgets/{id}/usage", (string id, WingmanWidgetStore store, IConfigStore config) =>
-            store.TryGet(id, out _)
-                ? Results.Json(new WingmanWidgetUsageResponse { Uses = WingmanWidgetUsage.Find(config.Load(), id) }, AppJsonContext.Default.WingmanWidgetUsageResponse)
-                : NotFound());
+        {
+            if (!store.TryGet(id, out _))
+            {
+                return NotFound();
+            }
+            var usage = new WingmanWidgetUsageResponse();
+            config.Read(s => usage.Uses = WingmanWidgetUsage.Find(s, id));
+            return Results.Json(usage, AppJsonContext.Default.WingmanWidgetUsageResponse);
+        });
 
         app.MapDelete("/wingman/widgets/{id}", (string id, WingmanWidgetStore store) =>
         {

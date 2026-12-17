@@ -2962,6 +2962,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetStore>();
 #endif
         services.AddSingleton<Nexus.Service.Panel.DashboardLayoutRevision>();
+        services.AddSingleton<Nexus.Service.Panel.DeletedWidgetTypes>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer>();
 #if WINGMAN
         services.AddSingleton<Nexus.Service.Wingman.WingmanAuthoringGate>();

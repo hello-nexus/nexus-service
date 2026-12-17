@@ -19,6 +19,7 @@ public sealed class WingmanWidgetUsageTests : IDisposable
     private readonly TestableConfigStore _config;
     private readonly DashboardLayoutRevision _revision = new();
     private readonly WingmanWidgetPlacer _placer;
+    private readonly PanelDeviceRegistry _panels;
     private readonly WingmanWidgetStore _store;
 
     public WingmanWidgetUsageTests()
@@ -27,9 +28,11 @@ public sealed class WingmanWidgetUsageTests : IDisposable
         _config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
         var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(root, AppInstallPaths.Source.Wingman) });
         var hub = new MultiplexHub();
-        _placer = new WingmanWidgetPlacer(_config, hub, _revision);
+        var deleted = new DeletedWidgetTypes(registry);
+        _placer = new WingmanWidgetPlacer(_config, hub, _revision, deleted: deleted);
+        _panels = new PanelDeviceRegistry(_config, deleted: deleted);
         _store = new WingmanWidgetStore(registry, new WingmanWidgetApprovals(_config), new WingmanWidgetErrors(), hub,
-            new PanelDeviceRegistry(_config), () => root, placer: _placer);
+            _panels, () => root, placer: _placer);
         Assert.True(_store.Create(null, WingmanWidgetValidatorTests.Good()).Ok);
     }
 
@@ -112,10 +115,18 @@ public sealed class WingmanWidgetUsageTests : IDisposable
     }
 
     [Fact]
-    public void A_save_based_on_a_later_revision_may_hold_a_widget_made_again_under_the_same_id()
+    public void A_widget_made_again_under_the_same_id_can_be_placed_again()
     {
-        _config.Update(s => s.Panel.DashboardLayout = Layout("clock", Type));
+        _config.Update(s =>
+        {
+            s.Panel.DashboardLayout = Layout("clock", Type);
+            s.PanelDevices["a"] = new PanelDeviceRecord { Id = "a", DisplayName = "Kitchen", Layout = Layout(Type) };
+        });
         Assert.True(_store.Delete(Id).Ok);
+        Assert.True(_store.Create(null, WingmanWidgetValidatorTests.Good()).Ok);
+        Assert.True(_store.TryGet(Id, out _));
+        _panels.Patch("a", new PanelDevicePatch { Layout = Layout(Type) });
+        Assert.Equal(new[] { Type }, Types(_config.Load().PanelDevices["a"].Layout));
         var later = Layout("clock", Type);
         _placer.KeepRecent(later, _revision.Current, _config.Load().Panel.DashboardLayout);
         Assert.Equal(new[] { "clock", Type }, Types(later));
@@ -128,5 +139,58 @@ public sealed class WingmanWidgetUsageTests : IDisposable
         var before = _revision.Current;
         Assert.True(_store.Delete(Id).Ok);
         Assert.Equal(before, _revision.Current);
+        var stale = Layout("clock", Type);
+        _placer.KeepRecent(stale, before, _config.Load().Panel.DashboardLayout);
+        Assert.Equal(new[] { "clock" }, Types(stale));
+    }
+
+    [Fact]
+    public void A_panel_save_made_before_the_delete_cannot_bring_the_widget_back()
+    {
+        _config.Update(s => s.PanelDevices["a"] = new PanelDeviceRecord { Id = "a", DisplayName = "Kitchen", Layout = Layout("clock", Type) });
+        Assert.True(_store.Delete(Id).Ok);
+        _panels.Patch("a", new PanelDevicePatch { Layout = Layout(Type, "clock", "app:local.wingman.other") });
+        Assert.Equal(new[] { "clock", "app:local.wingman.other" }, Types(_config.Load().PanelDevices["a"].Layout));
+    }
+
+    [Fact]
+    public void The_portrait_layout_of_a_saved_panel_preset_counts_and_is_cleaned()
+    {
+        _config.Update(s => s.PanelDevices["a"] = new PanelDeviceRecord
+        {
+            Id = "a", DisplayName = "Kitchen", Layout = Layout("clock"),
+            Presets = new List<PanelPreset> { new() { Id = "p1", Name = "Night", Layout = Layout("clock"), PortraitLayout = Layout(Type, "clock") } },
+        });
+        Assert.True(Assert.Single(WingmanWidgetUsage.Find(_config.Load(), Id)).PresetOnly);
+        Assert.True(_store.Delete(Id).Ok);
+        Assert.Equal(new[] { "clock" }, Types(_config.Load().PanelDevices["a"].Presets![0].PortraitLayout));
+    }
+
+    [Fact]
+    public void A_panel_that_only_plays_the_widget_in_its_playlist_counts_and_stops_playing_it()
+    {
+        PanelLayoutDto Playing(bool enabled)
+        {
+            var layout = Layout("clock");
+            layout.WidgetPlaylist = new PanelWidgetPlaylistDto
+            {
+                Enabled = enabled, Types = { "clock", Type }, Order = { Type, "clock" }, Cursor = new PanelWidgetPlaylistCursorDto { Type = Type, At = 5 },
+            };
+            return layout;
+        }
+        _config.Update(s =>
+        {
+            s.PanelDevices["a"] = new PanelDeviceRecord { Id = "a", DisplayName = "Cooler", Layout = Playing(true) };
+            s.PanelDevices["b"] = new PanelDeviceRecord { Id = "b", DisplayName = "Playlist off", Layout = Playing(false) };
+        });
+        Assert.Equal(new[] { "Cooler" }, WingmanWidgetUsage.Find(_config.Load(), Id).Select(u => u.Name));
+        Assert.True(_store.Delete(Id).Ok);
+        foreach (var id in new[] { "a", "b" })
+        {
+            var playlist = _config.Load().PanelDevices[id].Layout!.WidgetPlaylist!;
+            Assert.Equal(new[] { "clock" }, playlist.Types);
+            Assert.Equal(new[] { "clock" }, playlist.Order);
+            Assert.Null(playlist.Cursor);
+        }
     }
 }

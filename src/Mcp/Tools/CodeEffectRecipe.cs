@@ -33,7 +33,7 @@ internal static class CodeEffectRecipe
 
     public sealed record Param(string Name, string Label, double Min, double Max, double Def);
 
-    /// <summary>One color picker: uniforms Name + Hue, Sat and Val, each 0 to 1.</summary>
+    /// <summary>One color picker: the uniforms Name + Hue, Sat and Val.</summary>
     public sealed record Color(string Name, string Label, double Hue, double Sat, double Val);
 
     public sealed record Controls(IReadOnlyList<Param> Params, IReadOnlyList<Color> Colors, string? Error = null)

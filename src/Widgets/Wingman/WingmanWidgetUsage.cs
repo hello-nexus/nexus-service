@@ -25,7 +25,7 @@ public static class WingmanWidgetUsage
         foreach (var device in s.PanelDevices.Values.OrderBy(d => d.DisplayName, StringComparer.OrdinalIgnoreCase))
         {
             Add(uses, WingmanWidgetUseSurfaces.Panel, device.DisplayName, PanelLayoutSlots.All(device).Sum(layout => Count(layout, type)),
-                device.Presets?.Any(p => p.Id != device.ActivePresetId && Count(p.Layout, type) > 0) ?? false);
+                device.Presets?.Any(p => p.Id != device.ActivePresetId && Count(p.Layout, type) + Count(p.PortraitLayout, type) > 0) ?? false);
         }
         return uses;
     }
@@ -38,6 +38,9 @@ public static class WingmanWidgetUsage
         }
     }
 
-    private static int Count(PanelLayoutDto? layout, string type) =>
-        layout?.Pages.Sum(p => p.Widgets.Count(w => string.Equals(w.Type, type, StringComparison.Ordinal))) ?? 0;
+    /// <summary>Tiles of the widget, plus its turn in a playlist that is on.</summary>
+    private static int Count(PanelLayoutDto? layout, string type) => layout is null
+        ? 0
+        : layout.Pages.Sum(p => p.Widgets.Count(w => string.Equals(w.Type, type, StringComparison.Ordinal)))
+            + (layout.WidgetPlaylist is { Enabled: true } playlist && playlist.Types.Contains(type) ? 1 : 0);
 }

@@ -29,8 +29,11 @@ public sealed class PanelDeviceRegistry
 
     private readonly Streams.IFirmwareRotationSource? _firmwareRotation;
 
-    public PanelDeviceRegistry(IConfigStore store, Streams.IFirmwareRotationSource? firmwareRotation = null)
+    private readonly DeletedWidgetTypes? _deleted;
+
+    public PanelDeviceRegistry(IConfigStore store, Streams.IFirmwareRotationSource? firmwareRotation = null, DeletedWidgetTypes? deleted = null)
     {
+        _deleted = deleted;
         _store = store;
         _firmwareRotation = firmwareRotation;
     }
@@ -648,12 +651,22 @@ public sealed class PanelDeviceRegistry
         return changed;
     }
 
-    /// <summary>Drops every placement of one widget type from one layout and returns how many there were.</summary>
+    /// <summary>Drops one widget type from one layout, its pages and its playlist, and returns how many entries there were.</summary>
     internal static int RemoveFromLayout(PanelLayoutDto layout, string widgetType)
     {
         var removed = 0;
         foreach (var page in layout.Pages)
             removed += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
+        if (layout.WidgetPlaylist is { } playlist)
+        {
+            removed += playlist.Types.RemoveAll(t => string.Equals(t, widgetType, StringComparison.Ordinal));
+            removed += playlist.Order.RemoveAll(t => string.Equals(t, widgetType, StringComparison.Ordinal));
+            if (string.Equals(playlist.Cursor?.Type, widgetType, StringComparison.Ordinal))
+            {
+                playlist.Cursor = null;
+                removed++;
+            }
+        }
         if (removed == 0) return 0;
         var mark = layout.ImmersiveOnLoadWidgetId;
         if (!string.IsNullOrEmpty(mark)
@@ -665,8 +678,14 @@ public sealed class PanelDeviceRegistry
     }
 
     private static bool HasWidgetType(PanelDeviceRecord record, string widgetType)
-        => PanelLayoutSlots.All(record).Any(layout =>
-            layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal))));
+        => PanelLayoutSlots.All(record).Any(layout => HasWidgetType(layout, widgetType));
+
+    /// <summary>Whether <see cref="RemoveFromLayout"/> would change the layout.</summary>
+    internal static bool HasWidgetType(PanelLayoutDto layout, string widgetType)
+        => layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)))
+            || (layout.WidgetPlaylist is { } playlist
+                && (playlist.Types.Contains(widgetType) || playlist.Order.Contains(widgetType)
+                    || string.Equals(playlist.Cursor?.Type, widgetType, StringComparison.Ordinal)));
 
     internal static PanelDeviceRecord? FindNewestY70(NexusSettings settings)
     {
@@ -813,7 +832,10 @@ public sealed class PanelDeviceRegistry
                 record.Portrait = null;
             }
             if (patch.Layout is not null)
+            {
+                _deleted?.DropFrom(patch.Layout);
                 PanelLayoutSlots.SetActiveLayout(record, patch.Layout);
+            }
             if (patch.ThemeMode is not null)
                 record.ThemeMode = NullIfEmpty(patch.ThemeMode);
             if (patch.AccentColor is not null)
