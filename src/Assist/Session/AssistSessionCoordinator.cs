@@ -928,13 +928,17 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         // Re-verify app eligibility, directory, and deadlines after HTTP round-trip, then flush durable audit checkpoint BEFORE entering ACTIVE_CONNECTED.
         var monoAfterActivate = _clock.MonotonicNowSeconds;
         var estNow = clockAnchor!.EstimateServerNow(monoAfterActivate);
-        if (monoAfterActivate >= Math.Min(leaseDeadlineMono, localMaxSessionMono) ||
-            !_appEligibility.IsAppEligible(appId!, out _) ||
+        if (monoAfterActivate >= Math.Min(leaseDeadlineMono, localMaxSessionMono))
+        {
+            await TerminateSessionAsync("lease_expired", sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+            return false;
+        }
+        if (!_appEligibility.IsAppEligible(appId!, out _) ||
             !_directoryService.TryFindActiveBrandForApp(appId!, estNow, out var activeBrand, out _) ||
             activeBrand is null ||
             !string.Equals(activeBrand.BrandId, brand!.BrandId, StringComparison.Ordinal))
         {
-            await TerminateSessionAsync("lease_expired", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
+            await TerminateSessionAsync("local_error", sendSealedEnd: true, notifyApiDeviceEnd: true).ConfigureAwait(false);
             return false;
         }
 
@@ -1722,7 +1726,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         }
         else if (termReason is not null)
         {
-            var notifyApi = termReason is "identity_timeout" or "local_error";
+            var notifyApi = ShouldNotifyApiForTerminationReason(termReason);
             await TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: notifyApi, fromDeadlineWatcher: fromDeadlineWatcher).ConfigureAwait(false);
         }
         else if (freezeForLiveness)
@@ -2259,7 +2263,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     stillCurrent = _state == AssistProtocolState.OfferOpen && ReferenceEquals(_inFlightAttempt, attemptToSign);
                 attemptToSign.ServerCPaceReady.TrySetResult(null);
                 if (stillCurrent)
-                    await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                    await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
                 return;
             }
 
@@ -2528,7 +2532,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 Console.Error.WriteLine($"[assist] device key signing failed during handshake: {ex.GetType().Name}");
-                await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                await TerminateSessionAsync("device_key_error", sendSealedEnd: false, notifyApiDeviceEnd: true).ConfigureAwait(false);
                 return;
             }
         }
@@ -3635,7 +3639,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 {
                     if (!string.IsNullOrEmpty(termReason))
                     {
-                        await TerminateSessionAsync(termReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+                        await TerminateSessionAsync(
+                            termReason,
+                            sendSealedEnd: true,
+                            notifyApiDeviceEnd: ShouldNotifyApiForTerminationReason(termReason)).ConfigureAwait(false);
                     }
                     return;
                 }
@@ -3693,6 +3700,16 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             }
         }
     }
+
+    private static bool ShouldNotifyApiForTerminationReason(string reason) => reason is
+        "customer_end" or
+        "identity_declined" or
+        "identity_timeout" or
+        "idle_timeout" or
+        "local_error" or
+        "client_ready_timeout" or
+        "reconnect_timeout" or
+        "resume_ready_timeout";
 
     private async Task<bool> TerminateSessionAsync(
         string reason,

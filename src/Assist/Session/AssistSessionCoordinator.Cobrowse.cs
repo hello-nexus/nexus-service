@@ -306,7 +306,10 @@ public sealed partial class AssistSessionCoordinator
 
         if (terminateReason is not null)
         {
-            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+            await TerminateSessionAsync(
+                terminateReason,
+                sendSealedEnd: true,
+                notifyApiDeviceEnd: ShouldNotifyApiForTerminationReason(terminateReason)).ConfigureAwait(false);
             return;
         }
 
@@ -630,7 +633,10 @@ public sealed partial class AssistSessionCoordinator
         if (terminateReason is not null)
         {
             var reason = terminateReason;
-            _ = Task.Run(() => TerminateSessionAsync(reason, sendSealedEnd: true, notifyApiDeviceEnd: false));
+            _ = Task.Run(() => TerminateSessionAsync(
+                reason,
+                sendSealedEnd: true,
+                notifyApiDeviceEnd: ShouldNotifyApiForTerminationReason(reason)));
             return Task.FromResult(false);
         }
 

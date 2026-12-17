@@ -246,14 +246,14 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
             "15587238c240d7f463d2374e33a61fba18e7eea1758bdf8f08f675f1a155d699",
             Convert.ToHexStringLower(SHA256.HashData(popMsg)));
 
-        // Sign and verify with a real device key across all 5 allowed end_reason values.
+        // Sign and verify with a real device key across all 6 allowed end_reason values.
         using var store = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
         var key = store.GetOrCreateKey();
 
         var activateSig = DeviceSignatureContracts.SignSessionActivate(key, sessionId, challenge);
         Assert.True(key.VerifyData(DeviceSignatureContracts.BuildSessionActivateMessage(sessionId, key.Fingerprint.Span, challenge), activateSig));
 
-        foreach (var reason in new[] { "customer_end", "identity_declined", "identity_timeout", "offer_burned", "local_error" })
+        foreach (var reason in new[] { "customer_end", "identity_declined", "identity_timeout", "idle_timeout", "offer_burned", "local_error" })
         {
             var sig = DeviceSignatureContracts.SignDeviceEnd(key, sessionId, reason, challenge);
             Assert.True(key.VerifyData(DeviceSignatureContracts.BuildDeviceEndMessage(sessionId, key.Fingerprint.Span, reason, challenge), sig));

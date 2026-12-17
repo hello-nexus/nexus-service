@@ -1910,11 +1910,22 @@ public sealed class AssistSessionEndToEndTests
         public bool IsExportable => false;
 
         public volatile bool FailSigning;
+        public int FailNextSignings;
 
-        public byte[] SignData(ReadOnlySpan<byte> data) =>
-            FailSigning
-                ? throw new CryptographicException("test signing failure")
-                : _ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        public byte[] SignData(ReadOnlySpan<byte> data)
+        {
+            if (FailSigning)
+                throw new CryptographicException("test signing failure");
+            while (true)
+            {
+                var remaining = Volatile.Read(ref FailNextSignings);
+                if (remaining <= 0)
+                    break;
+                if (Interlocked.CompareExchange(ref FailNextSignings, remaining - 1, remaining) == remaining)
+                    throw new CryptographicException("transient test signing failure");
+            }
+            return _ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
 
         public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature) =>
             _ecdsa.VerifyData(data, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
