@@ -176,6 +176,12 @@ public sealed class CustomEffectStore
         }
     }
 
+    public static string? ValidateName(string? name) =>
+        (name ?? "").Trim().Length is 0 or > MaxNameLength ? $"name must be 1 to {MaxNameLength} characters" : null;
+
+    /// <summary>How two names are compared for sameness: trimmed, composed and case-folded.</summary>
+    public static string NameKey(string? name) => (name ?? "").Trim().Normalize(System.Text.NormalizationForm.FormC).ToLowerInvariant();
+
     /// <summary>The first problem with the request, or null. Checks everything except the GL compile and the entry count.</summary>
     public static string? Validate(string? id, string? name, string? recipe, string? frag)
     {
@@ -183,10 +189,9 @@ public sealed class CustomEffectStore
         {
             return "id must be 1 to 32 lowercase letters or digits";
         }
-        var trimmed = (name ?? "").Trim();
-        if (trimmed.Length is 0 or > MaxNameLength)
+        if (ValidateName(name) is { } nameProblem)
         {
-            return $"name must be 1 to {MaxNameLength} characters";
+            return nameProblem;
         }
         if (System.Text.Encoding.UTF8.GetByteCount(recipe ?? "") > MaxRecipeBytes)
         {
@@ -541,6 +546,37 @@ public sealed class CustomEffectStore
             ShaderLibrary.RegisterCustom(id, frag);
         }
         return (Clone(saved), null);
+    }
+
+    /// <summary>Changes only the name of a stored effect: its source, recipe and market link are untouched. Missing is true when no such effect exists.</summary>
+    public (CustomEffectEntry? Entry, string? Error, bool Missing) Rename(string id, string name)
+    {
+        EnsureAvailable();
+        lock (_lock)
+        {
+            if (_unavailable)
+            {
+                return (null, UnavailableMessage, false);
+            }
+            var idx = _entries.FindIndex(x => x.Id == id);
+            if (idx < 0)
+            {
+                return (null, null, true);
+            }
+            var key = NameKey(name);
+            if (_entries.Any(x => x.Id != id && NameKey(x.Name) == key))
+            {
+                return (null, "another effect already uses this name", false);
+            }
+            var next = new List<CustomEffectEntry>(_entries);
+            var saved = Clone(next[idx]);
+            saved.Name = name.Trim();
+            saved.UpdatedAt = Math.Max(_clock(), next.Max(x => x.UpdatedAt) + 1);
+            next[idx] = saved;
+            Write(next, _skipped);
+            _entries = next;
+            return (Clone(saved), null, false);
+        }
     }
 
     public bool Delete(string id)

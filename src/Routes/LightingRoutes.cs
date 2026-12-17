@@ -746,6 +746,31 @@ public static class LightingRoutes
             PanelTopics.BroadcastLighting(hub);
             return Results.Json(ToResponse(entry), AppJsonContext.Default.CustomEffectResponse);
         });
+        // The name alone, atomically in the store: a client never has to send a source back, so a rename cannot undo a save made meanwhile.
+        app.MapPatch("/lighting/custom-effects/{id}", (string id, Nexus.Service.Models.Lighting.CustomEffectRenameBody? body,
+            Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom, MultiplexHub hub) =>
+        {
+            if (!custom.EnsureAvailable())
+            {
+                return CustomEffectUnavailable();
+            }
+            var problem = Nexus.Service.Lighting.CustomEffects.CustomEffectStore.ValidateName(body?.Name);
+            if (problem is not null)
+            {
+                return CustomEffectError(problem);
+            }
+            var (entry, error, missing) = custom.Rename(id, body!.Name!);
+            if (missing)
+            {
+                return Results.NotFound();
+            }
+            if (entry is null)
+            {
+                return CustomEffectError(error ?? "rejected");
+            }
+            PanelTopics.BroadcastLighting(hub);
+            return Results.Json(ToResponse(entry), AppJsonContext.Default.CustomEffectResponse);
+        });
         app.MapDelete("/lighting/custom-effects/{id}", (string id,
             Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom,
             ILightingProvider l, MultiplexHub hub, Nexus.Service.Persistence.IConfigStore config) =>

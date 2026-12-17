@@ -641,4 +641,31 @@ public sealed class CustomEffectStoreTests : IDisposable
     {
         Assert.Equal(ok, CustomEffectStore.ValidateMarketLink(marketId, marketAuthor) is null);
     }
+
+    [Fact]
+    public void Rename_changes_only_the_name_persists_and_reports_missing_or_taken()
+    {
+        var store = new CustomEffectStore(_dir);
+        var a = CustomFrags.NewId();
+        var b = CustomFrags.NewId();
+        store.Put(a, "Alpha", "{\"k\":1}", CustomFrags.Frag(), "3f2504e0-4f89-41d3-9a0c-0305e82c3301", "alice", true);
+        store.Put(b, "Beta", "", CustomFrags.Frag());
+
+        var (renamed, error, missing) = store.Rename(a, "  Gamma ");
+        Assert.Null(error);
+        Assert.False(missing);
+        Assert.Equal("Gamma", renamed!.Name);
+        Assert.Equal("{\"k\":1}", renamed.Recipe);
+        Assert.Equal(CustomFrags.Frag(), renamed.Frag);
+        Assert.Equal("alice", renamed.MarketAuthor);
+        Assert.True(renamed.Downloaded);
+
+        Assert.True(store.Rename("nope1", "X").Missing);
+        Assert.Contains("already uses", store.Rename(b, " gamma").Error);
+        Assert.Null(store.Rename(a, "GAMMA").Error);
+
+        var reopened = new CustomEffectStore(_dir);
+        Assert.Equal("GAMMA", reopened.Get(a)!.Name);
+        Assert.Equal(CustomFrags.Frag(), reopened.Get(a)!.Frag);
+    }
 }

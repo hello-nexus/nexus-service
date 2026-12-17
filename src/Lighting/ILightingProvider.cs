@@ -96,6 +96,10 @@ public interface ILightingProvider
     /// </summary>
     void ReloadCustomEffect(string key) { }
 
+    /// <summary>True only while the engine itself is rendering this effect; the stored sync mode can name an effect that is not running (lighting off).</summary>
+    bool IsRunningEffect(string key) => false;
+
+
     /// <summary>
     /// A custom effect was deleted: drop its cached thumbnails and saved looks,
     /// and move the running animate effect to rainbow if it was the one.

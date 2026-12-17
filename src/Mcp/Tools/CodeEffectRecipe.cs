@@ -25,7 +25,7 @@ internal static class CodeEffectRecipe
 
     private static readonly Regex NamePattern = new(@"^u_[A-Za-z][A-Za-z0-9_]{0,31}$", RegexOptions.CultureInvariant);
     // A uniform declaration on its own line: the type, then the name. Reading the lines in order gives the slider order.
-    private static readonly Regex Declaration = new(@"^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(u_\w+)", RegexOptions.CultureInvariant);
+    private static readonly Regex Declaration = new(@"^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(u_\w+)(\s*\[)?", RegexOptions.CultureInvariant);
     private static readonly Regex WordBreak = new(@"(?<=[a-z0-9])(?=[A-Z])|_+", RegexOptions.CultureInvariant);
 
     public sealed record Param(string Name, string Label, double Min, double Max, double Def);
@@ -42,13 +42,13 @@ internal static class CodeEffectRecipe
         {
             return (Array.Empty<Param>(), "a hint_range has a number that is not valid; write plain decimals like 0.05");
         }
-        var declared = new List<(string Name, string Type)>();
+        var declared = new List<(string Name, string Type, bool Array)>();
         foreach (var line in source.Split('\n'))
         {
             var m = Declaration.Match(line);
             if (m.Success)
             {
-                declared.Add((m.Groups[2].Value, m.Groups[1].Value));
+                declared.Add((m.Groups[2].Value, m.Groups[1].Value, m.Groups[3].Success));
             }
         }
         var found = new List<ShaderParamSpec>();
@@ -58,6 +58,10 @@ internal static class CodeEffectRecipe
             if (at < 0)
             {
                 return (Array.Empty<Param>(), $"slider {spec.Name} must be declared alone on its line, as: uniform float {spec.Name}; // hint_range(min, max, step) = default");
+            }
+            if (declared[at].Array)
+            {
+                return (Array.Empty<Param>(), $"{spec.Name} is an array; a hint_range slider must be a single float");
             }
             if (declared[at].Type != "float")
             {

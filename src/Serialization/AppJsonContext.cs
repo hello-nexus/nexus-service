@@ -632,6 +632,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(CustomEffectResponse))]
 [JsonSerializable(typeof(List<CustomEffectResponse>))]
 [JsonSerializable(typeof(CustomEffectPutBody))]
+[JsonSerializable(typeof(CustomEffectRenameBody))]
 [JsonSerializable(typeof(StudioLiveBody))]
 [JsonSerializable(typeof(StudioLiveResponse))]
 [JsonSerializable(typeof(CurrentSyncResponse))]

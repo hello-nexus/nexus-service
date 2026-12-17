@@ -13,6 +13,12 @@ public sealed class CustomEffectResponse
     public bool? Downloaded { get; set; }
 }
 
+/// <summary>PATCH body for /lighting/custom-effects/{id}: the new name, nothing else changes.</summary>
+public sealed class CustomEffectRenameBody
+{
+    public string? Name { get; set; }
+}
+
 /// <summary>PUT body for /lighting/custom-effects/{id}.</summary>
 public sealed class CustomEffectPutBody
 {

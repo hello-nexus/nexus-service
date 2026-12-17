@@ -468,4 +468,71 @@ public sealed class CustomEffectRoutesTests : IClassFixture<CustomEffectAppFacto
         Assert.False(entry.TryGetProperty("marketId", out var d) && d.ValueKind != JsonValueKind.Null);
         Assert.False(entry.TryGetProperty("downloaded", out var e2) && e2.ValueKind != JsonValueKind.Null);
     }
+
+    private static StringContent RenameBody(string? name) =>
+        new(JsonSerializer.Serialize(new { name }), Encoding.UTF8, "application/json");
+
+    private static Task<HttpResponseMessage> Patch(HttpClient http, string id, StringContent body) =>
+        http.SendAsync(new HttpRequestMessage(HttpMethod.Patch, Url(id)) { Content = body });
+
+    [Fact]
+    public async Task Patch_changes_only_the_name_and_keeps_the_source_recipe_and_link()
+    {
+        var id = CustomFrags.NewId();
+        var http = Desktop();
+        await http.PutAsync(Url(id), LinkBody("Before " + id, MarketGuid, "alice"));
+        var listed = await Read(await http.GetAsync("/lighting/custom-effects"));
+        var before = listed.EnumerateArray().First(e => e.GetProperty("id").GetString() == id);
+
+        var res = await Patch(http, id, RenameBody("  After " + id + " "));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var json = await Read(res);
+        Assert.Equal("After " + id, json.GetProperty("name").GetString());
+        Assert.Equal(MarketGuid, json.GetProperty("marketId").GetString());
+        Assert.Equal("alice", json.GetProperty("marketAuthor").GetString());
+        Assert.True(json.GetProperty("updatedAt").GetInt64() > before.GetProperty("updatedAt").GetInt64());
+        Assert.Equal(CustomFrags.Frag(), (await Read(await http.GetAsync("/lighting/shaders/custom:" + id))).GetProperty("frag").GetString());
+    }
+
+    [Fact]
+    public async Task Patch_after_a_newer_save_keeps_that_save()
+    {
+        var id = CustomFrags.NewId();
+        var http = Desktop();
+        await http.PutAsync(Url(id), Body("Old " + id, "{\"v\":1}", CustomFrags.Frag()));
+        await http.PutAsync(Url(id), Body("Old " + id, "{\"v\":2}", CustomFrags.Frag(audio: true)));
+
+        // A client that renames from what it last read never sends the source or the recipe back.
+        var res = await Patch(http, id, RenameBody("Renamed " + id));
+
+        var json = await Read(res);
+        Assert.Equal("{\"v\":2}", json.GetProperty("recipe").GetString());
+        Assert.True(json.GetProperty("audio").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Patch_refuses_a_blank_or_long_name_a_name_another_effect_uses_and_a_missing_effect()
+    {
+        var a = CustomFrags.NewId();
+        var b = CustomFrags.NewId();
+        var http = Desktop();
+        await http.PutAsync(Url(a), Body("Taken " + a, "", CustomFrags.Frag()));
+        await http.PutAsync(Url(b), Body("Other " + b, "", CustomFrags.Frag()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Patch(http, b, RenameBody("   "))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Patch(http, b, RenameBody(new string('n', CustomEffectStore.MaxNameLength + 1)))).StatusCode);
+        var clash = await Patch(http, b, RenameBody("  taken " + a.ToUpperInvariant() + " "));
+        Assert.Equal(HttpStatusCode.BadRequest, clash.StatusCode);
+        Assert.Contains("already uses", (await Read(clash)).GetProperty("msg").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await Patch(http, CustomFrags.NewId(), RenameBody("Nothing"))).StatusCode);
+        // Its own name stays savable.
+        Assert.Equal(HttpStatusCode.OK, (await Patch(http, b, RenameBody("Other " + b))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Patch_requires_auth()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Patch(_factory.CreateClient(), "abc", RenameBody("n"))).StatusCode);
+    }
 }

@@ -161,8 +161,12 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error("Do not write #version or the header; the tool adds it. Start with your uniform declarations or helper functions.");
         }
 
+        // Availability first: the lookups below read the store, which may be recovering.
+        if (!_store.EnsureAvailable())
+        {
+            return McpToolExecutionResult.Error(CustomEffectStore.UnavailableMessage);
+        }
         var frag = Header + source;
-        // The effect's current name finds it; a rename on the Lighting page keeps the id, so the id says nothing about the name.
         var own = FindOwn(name);
         var id = own?.Id ?? FreshId(name);
         var (sliders, sliderProblem) = CodeEffectRecipe.FromSource(source);
@@ -171,11 +175,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             return Refused(sliderProblem);
         }
         var recipe = CodeEffectRecipe.Json(sliders);
-        // The save route's order: availability, the store's own rules, the GL compile, then the write.
-        if (!_store.EnsureAvailable())
-        {
-            return McpToolExecutionResult.Error(CustomEffectStore.UnavailableMessage);
-        }
+        // The save route's order from here: the store's own rules, the GL compile, then the write.
         var problem = CustomEffectStore.Validate(id, name, recipe, frag);
         if (problem is not null)
         {
@@ -204,7 +204,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
         string? applyNote = null;
         var applied = false;
-        var wasRunning = existed && _lighting.GetSync() == key;
+        var wasRunning = existed && _lighting.IsRunningEffect(key);
         if (McpArgs.BoolArg(args, "apply") || wasRunning)
         {
             (applied, applyNote) = await ApplyAsync(key, ct).ConfigureAwait(false);
@@ -230,6 +230,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     /// <summary>The guide, and for the name of an effect Wingman already made, its current source and sliders after it.</summary>
     private string GuideFor(string? name)
     {
+        _store.EnsureAvailable();
         var trimmed = (name ?? "").Trim();
         var entry = trimmed.Length == 0 ? null : FindOwn(trimmed);
         if (entry is null)
@@ -251,9 +252,8 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     /// <summary>The effect Wingman made that is called this now, ignoring case. The id says nothing here: a rename on the Lighting page changes the name and keeps the id.</summary>
     private CustomEffectEntry? FindOwn(string name)
     {
-        var trimmed = name.Trim();
-        return _store.List().FirstOrDefault(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal)
-            && string.Equals(e.Name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
+        var key = CustomEffectStore.NameKey(name);
+        return _store.List().FirstOrDefault(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal) && CustomEffectStore.NameKey(e.Name) == key);
     }
 
     /// <summary>The id a new effect of this name takes: the name's own, unless a renamed effect still holds it.</summary>
@@ -293,7 +293,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     /// <summary>The store id for a name: the prefix, a short ASCII slug for readability and a hash of the case-folded full name, so one name always maps to one id and two names never share one.</summary>
     internal static string IdFor(string name)
     {
-        var folded = name.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant();
+        var folded = CustomEffectStore.NameKey(name);
         var slug = new string(folded.Where(c => c is >= 'a' and <= 'z' or >= '0' and <= '9').Take(SlugChars).ToArray());
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folded)))[..HashChars].ToLowerInvariant();
         return IdPrefix + slug + hash;

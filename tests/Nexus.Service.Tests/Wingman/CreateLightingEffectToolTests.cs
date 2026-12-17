@@ -595,7 +595,50 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.Contains("u_tint is a vec3", result.Text);
         Assert.Contains("only a float uniform", result.Text);
         Assert.Empty(_store.List());
-        Assert.Contains("Only float uniforms can have a hint_range", LightingEffectGuide.Text);
+        Assert.Contains("Only a single float uniform", LightingEffectGuide.Text);
+    }
+
+    [Fact]
+    public async Task An_array_uniform_cannot_be_a_slider()
+    {
+        var result = await Run(new { name = "Arr", source = "uniform float u_w[4]; // hint_range(0.0, 1.0, 0.1) = 0.5\n" + Wrapped("fragColor = vec4(u_w[0]);") });
+        Assert.True(result.IsError);
+        Assert.Contains("u_w is an array", result.Text);
+        Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public async Task An_edit_with_lighting_off_only_saves_even_when_the_stored_sync_names_the_effect()
+    {
+        await Run(new { name = "Dormant", source = LightingEffectGuide.Sweep });
+        var key = "custom:" + _store.List().Single().Id;
+        _provider.SetSync(key);
+        Assert.Equal(key, _provider.GetSync());
+        Assert.False(_provider.IsRunningEffect(key));
+        var edit = await Run(new { name = "Dormant", source = LightingEffectGuide.Rings });
+        using var doc = JsonDocument.Parse(edit.Text);
+        Assert.False(doc.RootElement.GetProperty("applied").GetBoolean());
+        Assert.False(doc.RootElement.TryGetProperty("note", out _));
+    }
+
+    [Fact]
+    public async Task Names_compare_the_way_ids_are_made_so_case_and_edge_spaces_are_one_effect()
+    {
+        Assert.Equal(CustomEffectStore.NameKey("  Fire "), CustomEffectStore.NameKey("FIRE"));
+        Assert.Equal(CreateLightingEffectTool.IdFor("  Fire "), CreateLightingEffectTool.IdFor("fIRE"));
+        await Run(new { name = "Fire", source = LightingEffectGuide.Sweep });
+        var again = await Run(new { name = "  FIRE ", source = LightingEffectGuide.Rings });
+        Assert.Contains("\"replaced\"", again.Text);
+        Assert.Single(_store.List());
+    }
+
+    [Fact]
+    public void The_guide_keeps_flash_sliders_slow_and_does_not_ask_for_a_second_speed_slider()
+    {
+        Assert.Contains("maximum is also at most 3 per second", LightingEffectGuide.Text);
+        Assert.Contains("u_speed already is the speed slider", LightingEffectGuide.Text);
+        Assert.DoesNotContain("spin speed", LightingEffectGuide.Text);
+        Assert.Contains("at most " + CodeEffectRecipe.MaxParams + " in all", LightingEffectGuide.Text);
     }
 
     [Fact]
