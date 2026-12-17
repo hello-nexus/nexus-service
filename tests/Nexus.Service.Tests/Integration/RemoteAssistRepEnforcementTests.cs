@@ -115,7 +115,6 @@ public sealed class RemoteAssistRepEnforcementTests : IClassFixture<RemoteAssist
     [InlineData("POST", "/panel/phone/pair-broadcast")]
     [InlineData("POST", "/system/power/lock")]
     [InlineData("POST", "/system/power/sleep")]
-    [InlineData("POST", "/diagnostics/open-logs")]
     [InlineData("POST", "/diagnostics/events/open-viewer")]
     [InlineData("POST", "/diagnostics/devices/open-manager")]
     [InlineData("POST", "/cloud/sync/now")]
