@@ -663,6 +663,9 @@ public sealed class PanelDeviceRegistry
         => PanelLayoutSlots.All(record).Any(layout =>
             layout.AllWidgets().Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)));
 
+    /// <summary>The web client's active page id for its trailing blank page, which is never stored.</summary>
+    private const string BlankPageId = "blank-page";
+
     /// <summary>
     /// Switches the active page of <paramref name="id"/> by stable page id (<c>goto</c>) or step (<c>next</c> / <c>prev</c>).
     /// A <c>goto</c> naming a deleted or unknown page id is a no-op. Returns true when <see cref="PanelLayoutDto.ActivePageId"/> changed.
@@ -690,10 +693,10 @@ public sealed class PanelDeviceRegistry
                 case "next":
                 case "prev":
                 {
-                    var currentIndex = string.IsNullOrEmpty(layout.ActivePageId)
-                        ? 0
-                        : layout.Pages.FindIndex(p => string.Equals(p.Id, layout.ActivePageId, StringComparison.Ordinal));
-                    if (currentIndex < 0) currentIndex = 0;
+                    // The blank page sits after the last stored one.
+                    var currentIndex = string.Equals(layout.ActivePageId, BlankPageId, StringComparison.Ordinal)
+                        ? layout.Pages.Count
+                        : Math.Max(0, layout.Pages.FindIndex(p => string.Equals(p.Id, layout.ActivePageId, StringComparison.Ordinal)));
                     var delta = op == "next" ? 1 : -1;
                     var nextIndex = Math.Clamp(currentIndex + delta, 0, layout.Pages.Count - 1);
                     targetId = layout.Pages[nextIndex].Id;

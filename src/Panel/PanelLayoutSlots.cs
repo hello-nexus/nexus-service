@@ -32,9 +32,9 @@ public static class PanelLayoutSlots
     public static PanelLayoutDto? Active(PanelDeviceRecord record) =>
         UsesPortraitSlot(record) ? record.PortraitLayout : record.Layout;
 
-    public static void SetActiveLayout(PanelDeviceRecord record, PanelLayoutDto? layout)
+    /// <summary>Only a Deck can be docked; any other widget goes back on the first page.</summary>
+    public static void KeepOnlyDeckDocked(PanelLayoutDto? layout)
     {
-        // Only a Deck can be docked; any other widget goes back on the first page.
         if (layout?.Docked is { } docked && !string.Equals(docked.Type, DeckLayoutPolicy.DeckWidgetType, StringComparison.Ordinal))
         {
             if (layout.Pages.Count == 0)
@@ -44,6 +44,11 @@ public static class PanelLayoutSlots
             layout.Pages[0].Widgets.Add(docked);
             layout.Docked = null;
         }
+    }
+
+    public static void SetActiveLayout(PanelDeviceRecord record, PanelLayoutDto? layout)
+    {
+        KeepOnlyDeckDocked(layout);
         if (UsesPortraitSlot(record))
         {
             record.PortraitLayout = layout;

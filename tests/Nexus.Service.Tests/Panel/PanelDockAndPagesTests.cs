@@ -113,6 +113,61 @@ public sealed class PanelDockAndPagesTests
     }
 
     [Fact]
+    public void LoadingAPreset_PutsADockedWidgetThatIsNoDeckBackOnThePage()
+    {
+        var store = new InMemoryConfigStore();
+        var registry = new PanelDeviceRegistry(store);
+        var id = registry.Allocate("Y70", new PanelDeviceCapabilities { Surface = "y70", Touch = true }).Id;
+        static PanelLayoutDto Docking(string type) => new()
+        {
+            LayoutSchemaVersion = 2,
+            Surface = "y70",
+            Pages = { new PanelPageDto { Id = "p1", Widgets = { new PanelWidgetDto { Id = "w1", Type = "weather", Size = "2x2" } } } },
+            Docked = new PanelWidgetDto { Id = "dock", Type = type, Size = "4x1" },
+        };
+        store.Update(s => s.PanelDevices[id].Presets = new List<PanelPreset>
+        {
+            new() { Id = "clock", Name = "Clock", Layout = Docking("clock") },
+            new() { Id = "deck", Name = "Deck", Layout = Docking("deck") },
+        });
+
+        Assert.NotNull(registry.ActivatePreset(id, "clock"));
+        var loaded = registry.Get(id)!.Layout!;
+        Assert.Null(loaded.Docked);
+        Assert.Equal(new[] { "w1", "dock" }, loaded.Pages[0].Widgets.ConvertAll(w => w.Id));
+
+        Assert.NotNull(registry.ActivatePreset(id, "deck"));
+        Assert.Equal("dock", registry.Get(id)!.Layout!.Docked?.Id);
+    }
+
+    [Theory]
+    [InlineData("blank-page", "prev", "p3")]
+    [InlineData("blank-page", "next", "p3")]
+    [InlineData("p2", "prev", "p1")]
+    [InlineData("p3", "next", "p3")]
+    [InlineData(null, "next", "p2")]
+    [InlineData("gone", "next", "p2")]
+    public void SetActivePage_StepsFromTheShownPage(string? active, string op, string expected)
+    {
+        var registry = new PanelDeviceRegistry(new InMemoryConfigStore());
+        var id = registry.Allocate("Y70", new PanelDeviceCapabilities { Surface = "y70", Touch = true }).Id;
+        registry.Patch(id, new PanelDevicePatch
+        {
+            Layout = new PanelLayoutDto
+            {
+                LayoutSchemaVersion = 2,
+                Surface = "y70",
+                ActivePageId = active,
+                Pages = { new PanelPageDto { Id = "p1" }, new PanelPageDto { Id = "p2" }, new PanelPageDto { Id = "p3" } },
+            },
+        });
+
+        registry.SetActivePage(id, op, null);
+
+        Assert.Equal(expected, registry.Get(id)!.Layout!.ActivePageId);
+    }
+
+    [Fact]
     public void DeckActionConverter_RoundTripsPanelPageAction()
     {
         var action = new DeckAction
