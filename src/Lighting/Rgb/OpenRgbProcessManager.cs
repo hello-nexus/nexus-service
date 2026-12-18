@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -90,37 +91,30 @@ public sealed class OpenRgbProcessManager : IDisposable
         };
 
     /// <summary>
-    /// Kill any OpenRGB-headless processes left behind by a crashed or force-killed
-    /// service. Called on startup before spawning a new instance.
+    /// Kills Nexus-owned OpenRGB-headless processes left behind by a crashed or
+    /// force-killed service. Never stops a user's separate OpenRGB install.
     /// </summary>
     public static void CleanupOrphans()
+        => OpenRgbOrphanCleanup.Cleanup(ResolveDefaultPath(), ResolveConfigDir());
+
+    internal static void CleanupOrphans(string expectedExePath, string expectedConfigDir)
+        => OpenRgbOrphanCleanup.Cleanup(expectedExePath, expectedConfigDir);
+
+    // A listener left after the orphan sweep may be the user's own OpenRGB or a Nexus process the sweep logged as still alive.
+    internal static bool LogForeignPortHolder(int port = DefaultPort)
     {
         try
         {
-            var name = OperatingSystem.IsWindows() ? "OpenRGB-headless" : "openrgb-headless";
-            foreach (var proc in Process.GetProcessesByName(name))
-            {
-                try
-                {
-                    proc.Kill(entireProcessTree: true);
-                    if (proc.WaitForExit(1000))
-                    {
-                        ServiceLog.Info($"[openrgb-proc] killed orphan PID {proc.Id}");
-                        SmbusMutexReclaimer.Reclaim("after orphan kill");
-                    }
-                    else
-                    {
-                        ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} still alive 1s after kill");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} kill failed: {ex.GetType().Name}: {ex.Message}");
-                }
-                finally { proc.Dispose(); }
-            }
+            if (!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == port))
+                return false;
+            ServiceLog.Warn($"[openrgb-proc] port conflict: port {port} is still in use after the orphan sweep; whatever holds it is left running");
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            ServiceLog.Info($"[openrgb-proc] port check skipped: {ex.GetType().Name}");
+            return false;
+        }
     }
 
     public bool IsRunning
@@ -160,10 +154,9 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     /// <summary>
     /// Resolved path: <c>{AppContext.BaseDirectory}/openrgb/&lt;binary&gt;</c>. The
-    /// bundled binary name differs per platform - Windows ships
-    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux the
-    /// lowercase <c>openrgb-headless</c> (which is also what <see cref="CleanupOrphans"/>
-    /// greps for off-Windows).
+    /// bundled binary name differs per platform: Windows ships
+    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux
+    /// <c>openrgb-headless</c>.
     /// </summary>
     public static string ResolveDefaultPath()
     {
@@ -696,7 +689,8 @@ public sealed class OpenRgbProcessManager : IDisposable
             }
 
             CleanupProcessLocked();
-            CleanupOrphans();
+            CleanupOrphans(_exePath, ResolveConfigDir());
+            _ = LogForeignPortHolder();
             // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
             SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
 

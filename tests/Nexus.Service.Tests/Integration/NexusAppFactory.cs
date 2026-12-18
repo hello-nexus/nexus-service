@@ -101,6 +101,13 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             // timing nondeterminism - so strip them all.
             services.RemoveAll<IHostedService>();
 
+            // A test build carries no build credential, which hides every /assist route.
+            if (services.Any(d => d.ServiceType == typeof(Nexus.Service.Assist.Session.AssistBuildCredential)))
+            {
+                services.RemoveAll<Nexus.Service.Assist.Session.AssistBuildCredential>();
+                services.AddSingleton(new Nexus.Service.Assist.Session.AssistBuildCredential("test-build-credential"));
+            }
+
             // The IP location lookup would otherwise reach the network from a route.
             services.RemoveAll<Nexus.Service.Platform.Weather.IWeatherProvider>();
             services.AddSingleton<FakeWeatherProvider>();

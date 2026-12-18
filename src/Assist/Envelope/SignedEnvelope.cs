@@ -15,9 +15,6 @@ public enum EnvelopeVerificationFailure
     InvalidPayloadBounds,
     TrailingBytes,
     UnknownKid,
-    RevokedKid,
-    PurposeMismatch,
-    KeyOutsideValidityWindow,
     InvalidSignature,
 }
 
@@ -70,7 +67,7 @@ public static class SignedEnvelope
         if (domainBytes.Length == 0)
             throw new ArgumentException("domainSeparator must not be empty.", nameof(domainSeparator));
 
-        if (!PinnedKeyEntry.IsValidKid(kid))
+        if (!AssistPublicKey.IsValidKid(kid))
             throw new ArgumentException("kid must be 1..64 NUL-free ASCII characters.", nameof(kid));
 
         if (payload.Length < MinPayloadLength || payload.Length > MaxPayloadLength)
@@ -115,46 +112,8 @@ public static class SignedEnvelope
     }
 
     /// <summary>
-    /// Verifies exact wire bounds, looks up kid in the active non-revoked keyset for the required
-    /// purpose and validity window, and verifies the ECDSA-P256-SHA256 P1363 signature over the
-    /// exact received bytes before returning the payload for parsing.
-    /// </summary>
-    public static EnvelopeVerificationResult Verify(
-        ReadOnlySpan<byte> envelopeBytes,
-        string expectedDomainSeparator,
-        string requiredPurpose,
-        PinnedKeySet keySet,
-        long trustedNowUnixSeconds)
-    {
-        ArgumentNullException.ThrowIfNull(keySet);
-
-        if (!TryParseFrame(envelopeBytes, out var kid, out var signedPart, out var payload, out var signature, out var parseFailure, out var parseError))
-            return EnvelopeVerificationResult.Fail(parseFailure, parseError!);
-
-        if (!keySet.TryResolveActiveKey(kid, requiredPurpose, trustedNowUnixSeconds, out var keyEntry, out var keyFailure))
-            return EnvelopeVerificationResult.Fail(keyFailure, $"Key lookup failed for kid '{kid}': {keyFailure}.");
-
-        var domainBytes = AssistWireEncoding.EncodeAsciiNoNul(expectedDomainSeparator, nameof(expectedDomainSeparator));
-        if (domainBytes.Length == 0)
-            return EnvelopeVerificationResult.Fail(EnvelopeVerificationFailure.InvalidFormat, "Domain separator must not be empty.");
-
-        var sigInput = new byte[domainBytes.Length + signedPart.Length];
-        domainBytes.CopyTo(sigInput, 0);
-        signedPart.CopyTo(sigInput.AsSpan(domainBytes.Length));
-
-        if (!keyEntry!.VerifyP1363(sigInput, signature))
-            return EnvelopeVerificationResult.Fail(EnvelopeVerificationFailure.InvalidSignature, "Envelope signature verification failed.");
-
-        var payloadCopy = payload.ToArray();
-        var sigCopy = signature.ToArray();
-        var payloadHash = SHA256.HashData(payloadCopy);
-
-        return EnvelopeVerificationResult.Ok(new VerifiedEnvelope(kid, payloadCopy, sigCopy, payloadHash));
-    }
-
-    /// <summary>
-    /// Verifies a SignedEnvelope directly against a single canonical P-256 SPKI public key
-    /// (for example, verifying a device-signed local audit checkpoint against K_dev).
+    /// Verifies exact wire bounds, the key id when given, and the signature over the exact received bytes
+    /// against one canonical P-256 SPKI public key, before returning the payload for parsing.
     /// </summary>
     public static EnvelopeVerificationResult VerifyWithSpki(
         ReadOnlySpan<byte> envelopeBytes,
@@ -162,7 +121,7 @@ public static class SignedEnvelope
         ReadOnlySpan<byte> expectedSpkiDer,
         string? expectedKid = null)
     {
-        if (!PinnedKeyEntry.IsValidCanonicalP256Spki(expectedSpkiDer))
+        if (!AssistPublicKey.IsValidCanonicalP256Spki(expectedSpkiDer))
             return EnvelopeVerificationResult.Fail(EnvelopeVerificationFailure.InvalidFormat, "Expected SPKI is not a canonical P-256 public key.");
 
         if (!TryParseFrame(envelopeBytes, out var kid, out var signedPart, out var payload, out var signature, out var parseFailure, out var parseError))
@@ -179,7 +138,7 @@ public static class SignedEnvelope
         domainBytes.CopyTo(sigInput, 0);
         signedPart.CopyTo(sigInput.AsSpan(domainBytes.Length));
 
-        var entry = new PinnedKeyEntry(kid, expectedSpkiDer, long.MinValue, long.MaxValue, [AssistKeyPurposes.DeviceAudit]);
+        var entry = new AssistPublicKey(kid, expectedSpkiDer);
         if (!entry.VerifyP1363(sigInput, signature))
             return EnvelopeVerificationResult.Fail(EnvelopeVerificationFailure.InvalidSignature, "Envelope signature verification failed.");
 

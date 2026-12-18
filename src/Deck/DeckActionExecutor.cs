@@ -611,6 +611,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "fanProfile":
                 if (_gates.Cooling && !string.IsNullOrEmpty(na.Profile))
                 {
+                    using var cause = CoolingChangeCause.Begin(CoolingChangeCause.UserKey);
                     FanProfiles.Apply(na.Profile, _fans, _store);
                     PanelTopics.BroadcastCooling(_hub);
                 }
@@ -618,6 +619,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "coolingPreset":
                 if (_gates.Cooling && !string.IsNullOrEmpty(na.PresetId))
                 {
+                    using var cause = CoolingChangeCause.Begin(CoolingChangeCause.UserKey);
                     if (CoolingPresets.Activate(na.PresetId, _store, _fans))
                     {
                         PanelTopics.BroadcastCooling(_hub);

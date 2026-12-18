@@ -142,6 +142,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// <summary>OTA self-update settings. NOT profile-scoped: workstation-level.</summary>
     public UpdateSettings Update { get; set; } = new();
 
+    /// <summary>BIOS version read at the last start, so a BIOS update shows in the log (<see cref="Nexus.Service.Diagnostics.BoardFirmware"/>). NOT profile-scoped: it describes this PC.</summary>
+    public string? LastBiosVersion { get; set; }
+
     /// <summary>Seconds (0-60, 0 disables) to hold one-shot hardware enumeration - LHM's open and the OpenRGB spawn - after service start, so a boot-time bus burst from third-party vendor tools drains first. See <see cref="Nexus.Service.Lifecycle.StartupDelayGate"/>. NOT profile-scoped: workstation-level.</summary>
     public int StartupDelaySeconds { get; set; }
 
@@ -3050,7 +3053,7 @@ public sealed class RyujinDisplaySettings
     /// <summary>Armoury Crate's default, and the value assumed until the user changes it.</summary>
     public int Brightness { get; set; } = Nexus.Service.Peripherals.Ryujin.RyujinMonitorProtocol.DefaultBrightness;
 
-    /// <summary>0 or 90, the two values Armoury Crate sends.</summary>
+    /// <summary>0 or 90 on Extreme; 0, 90, 180, or 270 on STRIX LC III.</summary>
     public int Rotation { get; set; }
 
     /// <summary>How many readings the screen shows, from MinCount to MaxCount.</summary>

@@ -18,10 +18,10 @@ public interface IAssistClock
     /// <summary>Monotonic elapsed whole seconds (MonotonicNowMs / 1000).</summary>
     long MonotonicNowSeconds { get; }
 
-    /// <summary>Current UTC Unix timestamp in whole seconds (used for pre-network directory checks and audit).</summary>
+    /// <summary>Current UTC Unix timestamp in whole seconds.</summary>
     long UtcNowUnixSeconds { get; }
 
-    /// <summary>Current UTC Unix timestamp in milliseconds (used for audit entries).</summary>
+    /// <summary>Current UTC Unix timestamp in milliseconds.</summary>
     ulong UtcNowUnixMs { get; }
 
     /// <summary>Waits for the specified monotonic duration (cancellable).</summary>

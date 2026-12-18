@@ -72,6 +72,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/setup-dotnet@v5
         with:
@@ -81,6 +83,6 @@ jobs:
       - run: dotnet restore tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj
 
       # CI has no client token, so only DevTools compiles the Assist routes and DI the guard has to scan.
-      - run: dotnet build tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-restore -c Release -p:BuildWeb=false -p:BuildApps=false -p:DevTools=true -p:TreatWarningsAsErrors=true
+      - run: dotnet build tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-restore -c Release -p:BuildWeb=false -p:BuildApps=false -p:DevTools=true -p:TreatWarningsAsErrors=true ${{ matrix.os == 'windows-latest' && '-p:PlatformTarget=x64' || '' }}
 
       - run: dotnet test tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-build -c Release -p:BuildWeb=false -p:BuildApps=false --filter "FullyQualifiedName~RemoteAssistDenylistGuardTests"

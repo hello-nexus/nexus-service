@@ -216,7 +216,11 @@ public static class ServiceLog
         }
 
         WriteToFile($"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level} {message}", newLine: true);
+        LineWritten?.Invoke(message);
     }
+
+    /// <summary>Every message written, for tests that count their own lines; the recent-lines ring is too small for that while other tests log.</summary>
+    internal static event Action<string>? LineWritten;
 
     private static string ResolveLogsDir()
     {
