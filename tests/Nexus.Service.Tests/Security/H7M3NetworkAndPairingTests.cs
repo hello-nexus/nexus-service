@@ -536,10 +536,15 @@ public class H7M3NetworkAndPairingTests
 
         _ = pairing.CreatePairQr("desktop");
         pairing.ReleaseWifiPairingHold("desktop");
-        _ = pairing.CreatePairQr("desktop");
-        _ = pairing.StartPairCode("desktop");
+        var lateQr = pairing.CreatePairQr("desktop");
+        var lateCode = pairing.StartPairCode("desktop");
         Assert.False(pairing.IsWifiPairingArmed());
         Assert.False(pairing.ArmWifiPairing(holdId: "desktop").Armed);
+        Assert.Contains("pair=", lateQr.Url);
+        Assert.Matches("^[0-9]{6}$", lateCode.Code);
+
+        _ = pairing.CreatePairQr("reopened");
+        Assert.True(pairing.IsWifiPairingArmed());
     }
 
     [Fact]
