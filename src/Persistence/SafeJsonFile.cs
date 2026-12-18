@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -12,12 +13,12 @@ namespace Nexus.Service.Persistence;
 
 /// <summary>
 /// Writer and reader for files that must survive a stop at any point: app saves, profile files and the profile list.
-/// A write keeps the current file, when it checks out, as the last good copy at "&lt;path&gt;.bak", then swaps the new
-/// version in from "&lt;path&gt;.tmp" with one rename. The file starts with a <c>nexusChecksum</c> member over the rest,
+/// A write keeps the current file, when it checks out, as the last good copy at "&lt;path&gt;.bak" by a hard link (a full copy
+/// where links fail), then swaps the new version in from "&lt;path&gt;.tmp" with one rename, so no file is written in place. The file starts with a <c>nexusChecksum</c> member over the rest,
 /// which older builds read as an unknown member. A read that finds the file missing, cut off or failing its checksum
 /// finishes an interrupted swap from the temp file or falls back to the last good copy, keeping the damaged file aside.
 /// </summary>
-public static class SafeJsonFile
+public static partial class SafeJsonFile
 {
     private const string CheckName = "nexusChecksum";
     private static readonly byte[] CheckPrefix = Encoding.UTF8.GetBytes("{\"" + CheckName + "\":\"");
@@ -28,8 +29,8 @@ public static class SafeJsonFile
 
     public static string LastGoodPathFor(string path) => AtomicJsonFile.BackupPathFor(path);
 
-    /// <summary>Writes <paramref name="json"/> (a JSON object) to <paramref name="path"/>. The temp file and the last good copy get the security of the file they replace, or the restricted default when there is none.</summary>
-    public static void Write(string path, string json)
+    /// <summary>Writes <paramref name="json"/> (a JSON object) to <paramref name="path"/>. The temp file gets the security of the file it replaces, or the restricted default when there is none. <paramref name="missingMeansDeleted"/> as in <see cref="ReadBytes(string, string?, out Source, string?, Func{byte[], bool}?, bool)"/>.</summary>
+    public static void Write(string path, string json, bool missingMeansDeleted = true)
     {
         var content = Encoding.UTF8.GetBytes(json);
         if (Array.IndexOf(content, (byte)'{') != 0 || ContainsCheck(content))
@@ -56,35 +57,112 @@ public static class SafeJsonFile
         try
         {
             current = ReadIfExists(path);
-            if (current is null)
-            {
-                // A last good copy with no file is a deleted file's; left, it would stand behind this new one.
-                DeleteLastGood(path);
-            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Held by another process: the swap still runs, and the last good copy stays the previous one.
-            current = null;
+            current = Array.Empty<byte>();
         }
-        if (current is not null && IsComplete(current, out _))
+        if (current is null && missingMeansDeleted)
         {
-            var lastGood = LastGoodPathFor(path);
-            PrepareStaging(path, AtomicJsonFile.TempPathFor(lastGood));
-            AtomicJsonFile.Write(lastGood, current, renameOver: true);
+            try
+            {
+                // A last good copy with no file is a deleted file's; left, it would stand behind this new one.
+                DeleteLastGood(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log(path, $"is gone, and its last good copy could not be removed ({ex.GetType().Name})");
+            }
+        }
+        if (current is { Length: > 0 } && IsComplete(current, out _))
+        {
+            KeepLastGood(path, current);
         }
         PrepareStaging(path, AtomicJsonFile.TempPathFor(path));
         AtomicJsonFile.Write(path, file, renameOver: true);
     }
 
+    /// <summary>Makes the current file the last good copy. A hard link writes no data and shares the file's security, attributes and times; a full flushed copy where links fail.</summary>
+    private static void KeepLastGood(string path, byte[] current)
+    {
+        var lastGood = LastGoodPathFor(path);
+        var staging = AtomicJsonFile.TempPathFor(lastGood);
+        // A staging file left by a stop can be a link to the current file, which writing or securing it would change.
+        File.Delete(staging);
+        StepDone?.Invoke(path, "cleared");
+        string? failed = null;
+        try
+        {
+            HardLinkStep(Path.GetFullPath(path), Path.GetFullPath(staging));
+        }
+        catch (Exception ex)
+        {
+            failed = $"{ex.GetType().Name}: {ex.Message}";
+        }
+        if (failed is null)
+        {
+            StepDone?.Invoke(path, "linked");
+            try
+            {
+                AtomicJsonFile.RenameLinkOver(staging, lastGood);
+                // rename(2) of a name onto another name of the same file does nothing, as after a stop at "kept".
+                File.Delete(staging);
+                StepDone?.Invoke(path, "kept");
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failed = $"{ex.GetType().Name}: {ex.Message}";
+                File.Delete(staging);
+            }
+        }
+        if (LinkFallbackLogged.TryAdd(path, 0))
+        {
+            ServiceLog.Warn($"[safe-file] {path} could not keep its last good copy by a hard link ({failed}); it is copied instead");
+        }
+        PrepareStaging(path, staging);
+        AtomicJsonFile.Write(lastGood, current, renameOver: true);
+    }
+
+    /// <summary>Links an existing file under a second name. Tests swap in a failing step.</summary>
+    internal static Action<string, string> HardLinkStep = HardLink;
+
+    /// <summary>Called with the path after each step of keeping the last good copy; tests stop a write there.</summary>
+    internal static Action<string, string>? StepDone;
+
+    private static readonly ConcurrentDictionary<string, byte> LinkFallbackLogged = new(StringComparer.Ordinal);
+
+    /// <summary>True once a write of <paramref name="path"/> fell back to a copy this run; tests only.</summary>
+    internal static bool HasLoggedLinkFallback(string path) => LinkFallbackLogged.ContainsKey(path);
+
+    private static void HardLink(string existing, string link)
+    {
+        if (OperatingSystem.IsWindows() ? CreateHardLinkW(link, existing, IntPtr.Zero) : UnixLink(existing, link) == 0)
+        {
+            return;
+        }
+        var error = Marshal.GetLastPInvokeError();
+        throw new IOException($"{Marshal.GetPInvokeErrorMessage(error)} ({error})");
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateHardLinkW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CreateHardLinkW(string fileName, string existingFileName, IntPtr securityAttributes);
+
+    [LibraryImport("libc", EntryPoint = "link", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int UnixLink(string existing, string link);
+
     /// <summary>
-    /// The file's content without the checksum member. A missing file comes back only from a complete temp file (an
-    /// interrupted swap); with none it was deleted, and its last good copy and temp file are removed. A file that does not
-    /// parse falls back to a complete, newer temp file or to the last good copy, keeps the damaged file aside and lists the
-    /// problem; with no good copy its bytes come back as they are, so the caller's own handling applies. A file that parses
-    /// but fails its checksum was edited and is accepted. Null when there is no file. Throws when the file, or the temp file standing in for a missing one, cannot be opened.
+    /// The file's content without the checksum member. A missing file comes back from a complete temp file (an interrupted
+    /// swap). With none, where <paramref name="missingMeansDeleted"/> (older builds delete the file with a bare delete) it
+    /// was deleted and its last good copy and temp file are removed; otherwise it comes back from its last good copy. A
+    /// file that does not parse falls back to a complete, newer temp file or to the last good copy, keeps the damaged file
+    /// aside and lists the problem; with no good copy its bytes come back as they are, so the caller's own handling applies.
+    /// A file that parses but fails its checksum was edited and is accepted, unless <paramref name="isDocument"/> refuses
+    /// it. Null when there is no file. Throws when the file, or the temp file standing in for a missing one, cannot be opened.
     /// </summary>
-    public static byte[]? ReadBytes(string path, string? keepAs, out Source source, string? appId = null)
+    public static byte[]? ReadBytes(string path, string? keepAs, out Source source, string? appId = null, Func<byte[], bool>? isDocument = null, bool missingMeansDeleted = true)
     {
         source = Source.Current;
         if (Directory.Exists(path))
@@ -96,10 +174,10 @@ public static class SafeJsonFile
         var tmp = AtomicJsonFile.TempPathFor(path);
         if (raw is null)
         {
-            switch (ReadTemp(tmp, out var tmpRaw, out var tmpContent))
+            switch (ReadTemp(tmp, out _, out var tmpContent))
             {
                 case TempState.Complete:
-                    AtomicJsonFile.Write(path, tmpRaw!, renameOver: true);
+                    AtomicJsonFile.RenameWrittenOver(tmp, path);
                     source = Source.Temp;
                     Log(path, "was missing; finished the interrupted write from its temp file");
                     return tmpContent;
@@ -107,11 +185,25 @@ public static class SafeJsonFile
                     // It may hold the only copy: reported like a file that cannot be opened, so nothing is written over it.
                     throw new IOException($"The temp file of {Path.GetFileName(path)} could not be opened; it is left for the next read.");
                 default:
-                    RemoveLeftovers(path);
-                    return null;
+                    if (missingMeansDeleted)
+                    {
+                        RemoveLeftovers(path);
+                        return null;
+                    }
+                    var missingLastGood = LastGoodPathFor(path);
+                    if (!ReadComplete(missingLastGood, out var lastGoodRaw, out var lastGoodContent))
+                    {
+                        return null;
+                    }
+                    PrepareStaging(missingLastGood, tmp);
+                    AtomicJsonFile.Write(path, lastGoodRaw!, renameOver: true);
+                    source = Source.LastGood;
+                    Log(path, "was missing; restored its last good copy");
+                    return lastGoodContent;
             }
         }
-        if (IsComplete(raw, out var content, out var edited))
+        // A checksum mismatch on a document its caller cannot use is damage, not an edit.
+        if (IsComplete(raw, out var content, out var edited) && !(edited && isDocument is not null && !isDocument(content)))
         {
             if (edited)
             {
@@ -137,11 +229,15 @@ public static class SafeJsonFile
         {
             return raw;
         }
-        if (fromLastGood)
+        if (fromTemp)
+        {
+            AtomicJsonFile.RenameWrittenOver(tmp, path);
+        }
+        else
         {
             PrepareStaging(lastGood, tmp);
+            AtomicJsonFile.Write(path, newerRaw!, renameOver: true);
         }
-        AtomicJsonFile.Write(path, newerRaw!, renameOver: true);
         source = fromTemp ? Source.Temp : Source.LastGood;
         Log(path, fromTemp ? "was damaged; finished the interrupted write from its temp file" : "was damaged; restored its last good copy");
         if (fromLastGood)
@@ -153,10 +249,10 @@ public static class SafeJsonFile
 
     public static byte[]? ReadBytes(string path, string? keepAs = null) => ReadBytes(path, keepAs, out _);
 
-    /// <summary><see cref="ReadBytes(string, string?, out Source)"/> as text, honoring a byte order mark.</summary>
-    public static string? ReadText(string path, string? keepAs, out Source source)
+    /// <summary><see cref="ReadBytes(string, string?, out Source, string?, Func{byte[], bool}?, bool)"/> as text, honoring a byte order mark.</summary>
+    public static string? ReadText(string path, string? keepAs, out Source source, bool missingMeansDeleted = true)
     {
-        var bytes = ReadBytes(path, keepAs, out source);
+        var bytes = ReadBytes(path, keepAs, out source, missingMeansDeleted: missingMeansDeleted);
         if (bytes is null)
         {
             return null;

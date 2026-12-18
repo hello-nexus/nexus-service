@@ -108,13 +108,42 @@ public static partial class AtomicJsonFile
                 File.Move(tmp, path);
         }, retryAccessDenied: renameOver);
 
-        if (flushToDisk && !OperatingSystem.IsWindows())
+        if (flushToDisk)
         {
-            var parentDir = Path.GetDirectoryName(Path.GetFullPath(path));
-            if (!string.IsNullOrEmpty(parentDir))
-            {
-                FsyncDirectoryUnix(parentDir);
-            }
+            FsyncParent(path);
+        }
+    }
+
+    /// <summary>Finishes a <see cref="Write"/> with <c>renameOver</c> stopped after its temp file was complete: flushes it and renames it onto <paramref name="path"/>, never rewriting it.</summary>
+    internal static void RenameWrittenOver(string tmp, string path)
+    {
+        Retry(() =>
+        {
+            using var fs = new FileStream(tmp, FileMode.Open, FileAccess.Write, FileShare.Read);
+            fs.Flush(flushToDisk: true);
+        });
+        Retry(() => RenameOver(tmp, path), retryAccessDenied: true);
+        FsyncParent(path);
+    }
+
+    /// <summary>Renames a hard link onto <paramref name="path"/>. Leaves out the metadata copy and File.Replace of <see cref="RenameOver"/>, which would change the file the link shares.</summary>
+    internal static void RenameLinkOver(string link, string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            File.Move(link, path, overwrite: true);
+            return;
+        }
+        Retry(() => RenameOverOnWindows(link, path, TryPosixRename, static (t, p) => File.Move(t, p, overwrite: true),
+            static (_, p) => throw new UnauthorizedAccessException($"{Path.GetFileName(p)} is held open")), retryAccessDenied: true);
+    }
+
+    private static void FsyncParent(string path)
+    {
+        var parentDir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!OperatingSystem.IsWindows() && !string.IsNullOrEmpty(parentDir))
+        {
+            FsyncDirectoryUnix(parentDir);
         }
     }
 

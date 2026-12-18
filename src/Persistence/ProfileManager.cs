@@ -228,7 +228,7 @@ public sealed partial class ProfileManager : IDisposable
                 problem = null;
                 return new ProfileManifest();
             }
-            json = SafeJsonFile.ReadText(manifestPath, null, out var source) ?? throw new FileNotFoundException(null, manifestPath);
+            json = SafeJsonFile.ReadText(manifestPath, null, out var source, missingMeansDeleted: false) ?? throw new FileNotFoundException(null, manifestPath);
             parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.ProfileManifest);
             if (source != SafeJsonFile.Source.Current)
             {
@@ -270,8 +270,10 @@ public sealed partial class ProfileManager : IDisposable
         {
             SalvageEntries(manifest, badList.Raw);
         }
-        // A rebuilt list can be older than the profiles on disk; an entry whose file is gone was deleted since.
-        manifest.Profiles.RemoveAll(p => !SafeJsonFile.Exists(ProfileFilePath(p.Id)));
+        // A rebuilt list can be older than the profiles on disk; an entry whose file is gone was deleted since. A list finished
+        // from its temp file is the newest, so its active entry stays and gets its file written at boot.
+        var keep = problem == "restored" ? interrupted?.ActiveProfileId : null;
+        manifest.Profiles.RemoveAll(p => p.Id != keep && !SafeJsonFile.Exists(ProfileFilePath(p.Id)));
         AddProfilesFoundOnDisk(manifest);
         if (manifest.Profiles.Count > 0 && manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
         {
@@ -1492,7 +1494,14 @@ public sealed partial class ProfileManager : IDisposable
         }
         WriteManifest(File.ReadAllText(stagedManifest));
         // The write kept the outgoing list as the last good copy; restored, it would list the outgoing library again.
-        SafeJsonFile.DeleteLastGood(ManifestPath());
+        try
+        {
+            SafeJsonFile.DeleteLastGood(ManifestPath());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServiceLog.Warn($"[profiles] the outgoing list's last good copy could not be removed after a library swap ({ex.GetType().Name}); the next list write replaces it");
+        }
         // The manifest on disk is the staged one now, so it is known and safe to write again.
         _manifestUnreadable = false;
         return manifest;
@@ -2343,7 +2352,8 @@ public sealed partial class ProfileManager : IDisposable
     private void WriteManifest(string json)
     {
         var path = ManifestPath();
-        SafeJsonFile.Write(path, json);
+        // Nothing deletes the list on purpose, so a missing one keeps its last good copy.
+        SafeJsonFile.Write(path, json, missingMeansDeleted: false);
         LoadProblems.NoteWritten(path, json);
     }
 

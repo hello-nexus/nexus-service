@@ -288,6 +288,176 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.Null(SafeJsonFile.ReadText(FilePath));
     }
 
+    // ── the last good copy is a hard link ───────────────────────────────
+
+    private static readonly DateTime Old = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private sealed class Stopped : Exception;
+
+    private sealed class Restore(Action undo) : IDisposable
+    {
+        public void Dispose() => undo();
+    }
+
+    /// <summary>Hard links fail for files in this test's folder, as on FAT or a share without links.</summary>
+    private Restore FailLinks()
+    {
+        var step = SafeJsonFile.HardLinkStep;
+        var dir = Path.GetFullPath(_dir);
+        SafeJsonFile.HardLinkStep = (existing, link) =>
+        {
+            if (link.StartsWith(dir, StringComparison.Ordinal))
+            {
+                throw new IOException("injected: no hard links here");
+            }
+            step(existing, link);
+        };
+        return new Restore(() => SafeJsonFile.HardLinkStep = step);
+    }
+
+    /// <summary>Runs <paramref name="onStep"/> after each step of keeping a last good copy of a file in this test's folder.</summary>
+    private Restore OnStep(Action<string, string> onStep)
+    {
+        var dir = Path.GetFullPath(_dir);
+        SafeJsonFile.StepDone = (path, step) =>
+        {
+            if (Path.GetFullPath(path).StartsWith(dir, StringComparison.Ordinal))
+            {
+                onStep(path, step);
+            }
+        };
+        return new Restore(() => SafeJsonFile.StepDone = null);
+    }
+
+    private static byte[] ReadAll(FileStream held)
+    {
+        using var copy = new MemoryStream();
+        held.Position = 0;
+        held.CopyTo(copy);
+        return copy.ToArray();
+    }
+
+    private static FileStream Hold(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    [Fact]
+    public void The_last_good_copy_is_the_replaced_file_itself_and_no_later_write_reaches_it()
+    {
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        File.SetLastWriteTimeUtc(FilePath, Old);
+        var first = File.ReadAllBytes(FilePath);
+
+        SafeJsonFile.Write(FilePath, """{"v":2}""");
+
+        Assert.Equal(first, File.ReadAllBytes(LastGood));
+        // A copy is a new file with a new write time; a link is the replaced file.
+        Assert.Equal(Old, File.GetLastWriteTimeUtc(LastGood));
+        Assert.False(SafeJsonFile.HasLoggedLinkFallback(FilePath));
+        var second = File.ReadAllBytes(FilePath);
+        using (var held = Hold(FilePath))
+        {
+            SafeJsonFile.Write(FilePath, """{"v":3}""");
+
+            Assert.Equal(second, ReadAll(held));
+            Assert.Equal(second, File.ReadAllBytes(LastGood));
+        }
+        Assert.Equal(3, V(Read(out _)));
+        Assert.False(File.Exists(AtomicJsonFile.TempPathFor(LastGood)));
+    }
+
+    [Fact]
+    public void Where_hard_links_fail_the_last_good_copy_is_a_full_copy_and_the_fallback_is_logged()
+    {
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        File.SetLastWriteTimeUtc(FilePath, Old);
+        var first = File.ReadAllBytes(FilePath);
+
+        using (FailLinks())
+        {
+            SafeJsonFile.Write(FilePath, """{"v":2}""");
+        }
+
+        Assert.Equal(first, File.ReadAllBytes(LastGood));
+        Assert.NotEqual(Old, File.GetLastWriteTimeUtc(LastGood));
+        Assert.True(SafeJsonFile.HasLoggedLinkFallback(FilePath));
+        Assert.Equal(2, V(Read(out _)));
+        Assert.False(File.Exists(AtomicJsonFile.TempPathFor(LastGood)));
+    }
+
+    [Fact]
+    public void A_staging_file_left_linked_to_the_current_file_is_never_written_through()
+    {
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        File.SetLastWriteTimeUtc(FilePath, Old);
+        var first = File.ReadAllBytes(FilePath);
+        SafeJsonFile.HardLinkStep(Path.GetFullPath(FilePath), Path.GetFullPath(AtomicJsonFile.TempPathFor(LastGood)));
+
+        using (var held = Hold(FilePath))
+        {
+            using (FailLinks())
+            {
+                SafeJsonFile.Write(FilePath, """{"v":2}""");
+            }
+
+            Assert.Equal(first, ReadAll(held));
+            Assert.Equal(Old, File.GetLastWriteTimeUtc(held.SafeFileHandle));
+        }
+        Assert.Equal(first, File.ReadAllBytes(LastGood));
+        Assert.Equal(2, V(Read(out _)));
+    }
+
+    [Theory]
+    [InlineData("cleared", 1)]
+    [InlineData("linked", 1)]
+    [InlineData("kept", 2)]
+    public void A_write_stopped_after_any_step_of_keeping_the_last_good_copy_leaves_the_file_and_a_good_copy(string stopAt, int lastGoodThen)
+    {
+        TwoVersions();
+        var second = File.ReadAllBytes(FilePath);
+
+        using (OnStep((_, step) => { if (step == stopAt) throw new Stopped(); }))
+        {
+            Assert.Throws<Stopped>(() => SafeJsonFile.Write(FilePath, """{"v":3}"""));
+        }
+
+        Assert.Equal(2, V(Read(out var source)));
+        Assert.Equal(SafeJsonFile.Source.Current, source);
+        Assert.True(SafeJsonFile.IsComplete(File.ReadAllBytes(LastGood), out var kept));
+        Assert.Equal(lastGoodThen, V(Encoding.UTF8.GetString(kept)));
+
+        SafeJsonFile.Write(FilePath, """{"v":3}""");
+
+        Assert.Equal(3, V(Read(out _)));
+        Assert.Equal(second, File.ReadAllBytes(LastGood));
+        Assert.False(File.Exists(AtomicJsonFile.TempPathFor(LastGood)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_swap_is_finished_by_renaming_its_complete_temp_file_never_by_rewriting_it(bool damaged)
+    {
+        TwoVersions();
+        var next = Path.Combine(_dir, "next.json");
+        SafeJsonFile.Write(next, """{"v":3}""");
+        File.Move(next, Temp);
+        if (damaged)
+        {
+            File.WriteAllText(FilePath, "{ cut");
+            File.SetLastWriteTimeUtc(FilePath, Old.AddDays(-1));
+        }
+        else
+        {
+            File.Delete(FilePath);
+        }
+        File.SetLastWriteTimeUtc(Temp, Old);
+
+        Assert.Equal(3, V(Read(out var source)));
+        Assert.Equal(SafeJsonFile.Source.Temp, source);
+        // A rewrite stamps a new write time, and a stop inside it leaves a cut temp file and no file.
+        Assert.Equal(Old, File.GetLastWriteTimeUtc(FilePath));
+        Assert.False(File.Exists(Temp));
+    }
+
     [WindowsOnlyFact]
     public void A_write_keeps_the_owner_and_access_list_of_the_file_it_replaces_on_the_file_and_its_last_good_copy()
     {
@@ -439,6 +609,23 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.Equal(1, data!.Value.GetProperty("fish").GetInt32());
         Assert.Empty(Store().MovedAsideKeys("p1"));
         Assert.Single(Directory.GetFiles(Path.Combine(_dir, ".kept", "p1", "com.test.app"), "save.json.corrupt-*"));
+    }
+
+    [Fact]
+    public void A_stamped_app_save_that_fails_its_checksum_and_is_not_a_save_comes_back_from_its_last_good_copy()
+    {
+        var store = Store();
+        store.Put("p1", "com.test.app", "save", 0, J("""{"fish":1}"""));
+        store.Put("p1", "com.test.app", "save", 1, J("""{"fish":2}"""));
+        var stamped = File.ReadAllText(SavePath);
+        // Parses as an object under its old checksum, with no save in it.
+        File.WriteAllText(SavePath, stamped[..(stamped.IndexOf(',') + 1)] + "\"x\":1}");
+
+        var (revision, _, data) = Store().Get("p1", "com.test.app", "save");
+
+        Assert.Equal(1, revision);
+        Assert.Equal(1, data!.Value.GetProperty("fish").GetInt32());
+        Assert.Empty(Store().MovedAsideKeys("p1"));
     }
 
     [Fact]
@@ -718,10 +905,11 @@ public sealed class SafeJsonFileTests : IDisposable
         using (profiles)
         {
             profiles.ReplaceLibrary([("cloud-1", "Incoming", new NexusSettings())]);
+
+            // Before the next list write, which closing the manager makes, replaces it anyway.
+            Assert.DoesNotContain(other, File.Exists(SafeJsonFile.LastGoodPathFor(ListPath)) ? File.ReadAllText(SafeJsonFile.LastGoodPathFor(ListPath)) : "");
         }
 
-        // Any last good copy left is of the incoming list.
-        Assert.DoesNotContain(other, File.Exists(SafeJsonFile.LastGoodPathFor(ListPath)) ? File.ReadAllText(SafeJsonFile.LastGoodPathFor(ListPath)) : "");
         Assert.Empty(Directory.GetFiles(_dir, $"profile-{other}.json*"));
         File.WriteAllText(ListPath, "{ cut");
 
@@ -747,5 +935,85 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.False(store.Load().ExtensionData?.ContainsKey("nexusChecksum") ?? false);
         Assert.DoesNotContain("nexusChecksum", File.ReadAllText(SettingsPath));
         Assert.DoesNotContain("nexusChecksum", profiles.ExportProfileJson(other)!);
+    }
+
+    [Fact]
+    public void A_missing_profile_list_comes_back_from_its_last_good_copy_with_names_and_order_and_the_copy_stays()
+    {
+        var other = ProfileWithTwoVersions();
+        List<string> order;
+        var (store, profiles) = Boot();
+        using (store)
+        using (profiles)
+        {
+            profiles.RenameProfile(other, "Renamed");
+            profiles.RenameProfile(profiles.ActiveProfileId, "First");
+            order = profiles.GetManifest().Profiles.Select(p => p.Id).ToList();
+        }
+        File.Delete(ListPath);
+
+        var (store2, profiles2) = Boot();
+        using var _ = store2;
+        using var __ = profiles2;
+
+        // A last good copy can name the profile active one switch ago, so the live state gets a profile after these.
+        Assert.Equal(order, profiles2.GetManifest().Profiles.Select(p => p.Id).Take(order.Count));
+        Assert.Equal("Renamed", profiles2.GetManifest().Profiles.Single(p => p.Id == other).Name);
+        Assert.True(File.Exists(SafeJsonFile.LastGoodPathFor(ListPath)));
+    }
+
+    [Fact]
+    public void A_profile_list_finished_from_its_temp_file_keeps_its_active_profile_and_writes_its_file()
+    {
+        ProfileWithTwoVersions();
+        string third;
+        var (store, profiles) = Boot();
+        using (store)
+        using (profiles)
+        {
+            third = profiles.CreateProfile("Third").Id;
+            profiles.SwitchProfile(third);
+        }
+        // A stop after the list naming the new active profile was written and before its own file landed.
+        File.Move(ListPath, AtomicJsonFile.TempPathFor(ListPath));
+        SafeJsonFile.Delete(ProfileFile(third));
+
+        var (store2, profiles2) = Boot();
+        using var _ = store2;
+        using var __ = profiles2;
+
+        Assert.Equal(third, profiles2.ActiveProfileId);
+        Assert.Contains(third, profiles2.GetManifest().Profiles.Select(p => p.Id));
+        Assert.True(File.Exists(ProfileFile(third)));
+    }
+
+    [WindowsOnlyFact]
+    public void A_library_swap_finishes_when_the_outgoing_lists_last_good_copy_is_held_open()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        ProfileWithTwoVersions();
+        FileStream? held = null;
+        var list = Path.GetFullPath(ListPath);
+        var (store, profiles) = Boot();
+        using (store)
+        using (profiles)
+        // Held without delete sharing from the moment each list write keeps its last good copy until the next one starts.
+        using (OnStep((path, step) =>
+        {
+            if (Path.GetFullPath(path) != list)
+            {
+                return;
+            }
+            held?.Dispose();
+            held = step == "kept" ? new FileStream(SafeJsonFile.LastGoodPathFor(list), FileMode.Open, FileAccess.Read, FileShare.ReadWrite) : null;
+        }))
+        {
+            profiles.ReplaceLibrary([("cloud-1", "Incoming", new NexusSettings())]);
+            Assert.Equal(["cloud-1"], profiles.GetManifest().Profiles.Select(p => p.Id));
+        }
+        held?.Dispose();
     }
 }

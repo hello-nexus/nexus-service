@@ -659,7 +659,7 @@ public sealed class AppDataStore
         byte[]? raw;
         try
         {
-            raw = SafeJsonFile.ReadBytes(path, KeptPath(profileId, appId, key), out _, appId);
+            raw = SafeJsonFile.ReadBytes(path, KeptPath(profileId, appId, key), out _, appId, IsDocument);
             LoggedUnreadable.TryRemove(path, out _);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -713,6 +713,18 @@ public sealed class AppDataStore
         }
         LoadProblems.ReportKept(path, json, [], kept, appId);
         return null;
+    }
+
+    private static bool IsDocument(byte[] content)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(content, PersistenceJsonContext.Default.AppDataFile) is { } doc && doc.Data.ValueKind != JsonValueKind.Undefined;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     // Once per failure of a file: the SDK retries a 503 for as long as the app is open.
