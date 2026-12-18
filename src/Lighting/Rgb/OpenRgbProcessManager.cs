@@ -100,7 +100,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     internal static void CleanupOrphans(string expectedExePath, string expectedConfigDir)
         => OpenRgbOrphanCleanup.Cleanup(expectedExePath, expectedConfigDir);
 
-    // Runs after the orphan sweep; a listener still on the port may be the user's own OpenRGB, or a Nexus process the sweep logged as still alive, and is never stopped here.
+    // A listener left after the orphan sweep may be the user's own OpenRGB or a Nexus process the sweep logged as still alive.
     internal static bool LogForeignPortHolder(int port = DefaultPort)
     {
         try
