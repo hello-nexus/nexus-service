@@ -156,6 +156,12 @@ public sealed record StartOfferResult(
     /// <summary>nexus-api did not answer or is not set up for Remote Assist.</summary>
     public const string ServiceUnavailable = "assist_unavailable";
 
+    /// <summary>nexus-api still holds an older code of this PC (409) or refuses more codes for now (429).</summary>
+    public const string TryLater = "assist_try_later";
+
+    /// <summary>nexus-api has no Remote Assist brand for the app (404).</summary>
+    public const string NotOffered = "assist_not_offered";
+
     public static StartOfferResult Ok(SupportCodeDisplayData code, string localSessionId) =>
         new(true, code, localSessionId, null);
 
