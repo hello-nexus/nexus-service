@@ -70,6 +70,9 @@ public sealed class ConflictAppDefinition
     /// <summary>Process names to match against <c>Process.GetProcesses().ProcessName</c>.</summary>
     public string[] ProcessNames { get; init; } = Array.Empty<string>();
 
+    /// <summary>Background-service process names that hold hardware with no window app running. When only one of these matches, the app is flagged only while Nexus drives one of its competing handlers, never globally.</summary>
+    public string[] ServiceProcessNames { get; init; } = Array.Empty<string>();
+
     /// <summary>Substrings (case-insensitive) one of which the process's exe identity must contain for a name hit to count: the Authenticode signer subject, or the file's company name when unsigned. Empty keeps the name-only match. See <see cref="ConflictSignerGate"/>.</summary>
     public string[] Signers { get; init; } = Array.Empty<string>();
 
@@ -480,6 +483,9 @@ public static class ConflictAppCatalog
             AlsoHandlers = new[] { "lianli", "lianli2", "lianli3", "lianli4", "lianli-tl", "lianli-wireless", "lianli-flex", "lianli-aio", "lianli-hydroshift2", "lianli-hydroshift2-curve" },
             DisplayHandlers = new[] { "lianli-hydroshift-lcd", "lianli-galahad2-lcd", "lianli-screen88", "lianli-hydroshift2", "lianli-hydroshift2-curve", "lianli-tl-lcd", "lianli-wireless", "lianli-flex" },
             ProcessNames = new[] { "L-Connect 3", "L-Connect", "LConnect3", "LConnect" },
+            // The SYSTEM services hold USB/WinUSB handles with no L-Connect window running;
+            // flagged only while Nexus actually drives a competing Lian Li device.
+            ServiceProcessNames = new[] { "L-Connect-Service", "L-Connect-Service-Watcher" },
             // Watcher first so it cannot restart the main service.
             WindowsServiceNames = new[] { "LConnectServiceWatcher", "LConnectService" },
         },
@@ -775,6 +781,25 @@ public static class ConflictAppCatalog
             }
         }
         return displayInUse is not null && Array.Exists(def.DisplayHandlers, h => displayInUse(h));
+    }
+
+    /// <summary>
+    /// True when a background-service-only match (no window app running) should be flagged:
+    /// only while Nexus actually drives a device handler that competes with <paramref name="def"/>,
+    /// never globally.
+    /// </summary>
+    public static bool CompetesForServiceProcess(ConflictAppDefinition def, Func<string, bool>? handlerInUse)
+    {
+        if (handlerInUse is null) return false;
+        foreach (var h in Devices.DeviceControlPolicy.HandlersFor(def.Id))
+        {
+            if (handlerInUse(h)) return true;
+        }
+        foreach (var h in def.DisplayHandlers)
+        {
+            if (!Devices.DeviceControlPolicy.RequiresBeta(h) && handlerInUse(h)) return true;
+        }
+        return false;
     }
 
     /// <summary>True when an automatic end path may terminate <paramref name="def"/>: always true for non-handler-gated apps, and for dedicated-device apps only while one of <see cref="ConflictAppDefinition.Handlers"/> is driven (present and Nexus Control on).</summary>
