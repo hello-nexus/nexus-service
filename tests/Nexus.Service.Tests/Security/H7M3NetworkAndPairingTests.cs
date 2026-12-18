@@ -511,6 +511,85 @@ public class H7M3NetworkAndPairingTests
         Assert.False(pairing.IsWifiPairingArmed());
     }
 
+    [Fact]
+    public void WifiPairingHolds_ClosingOneDialogKeepsPairingArmedForTheOthers()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        _ = pairing.CreatePairQr("desktop");
+        _ = pairing.StartPairCode("panel");
+        pairing.ReleaseWifiPairingHold("desktop");
+        Assert.True(pairing.IsWifiPairingArmed());
+
+        pairing.ReleaseWifiPairingHold("panel");
+        Assert.False(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_ReleasingADialogKeepsATimedBroadcastArmed()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        pairing.SetPairBroadcast("until", DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300);
+        _ = pairing.CreatePairQr("desktop");
+        pairing.ReleaseWifiPairingHold("desktop");
+        Assert.True(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_ExpireWithoutARefreshAndAllEndOnDisarm()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        _ = pairing.CreatePairQr("desktop");
+        now += (PanelPhonePairingService.PairArmWindowSeconds + 5) * 1000L;
+        Assert.False(pairing.IsWifiPairingArmed());
+
+        _ = pairing.CreatePairQr("desktop");
+        _ = pairing.CreatePairQr("panel");
+        pairing.DisarmWifiPairing();
+        Assert.False(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_AMalformedIdArmsTheSharedWindowAndCannotReleaseIt()
+    {
+        var pairing = NewPairing();
+
+        _ = pairing.CreatePairQr("not a valid id!");
+        pairing.ReleaseWifiPairingHold("not a valid id!");
+        Assert.True(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public async Task PairArmRoute_ReleasesOnlyTheNamedHold()
+    {
+        using var factory = new Nexus.Service.Tests.Integration.NexusAppFactory();
+        var pairing = factory.Services.GetRequiredService<PanelPhonePairingService>();
+        var token = factory.Services.GetRequiredService<TokenService>().Token;
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+
+        using (var qr = await client.GetAsync("/panel/phone/pair-qr?hold=desktop"))
+            Assert.Equal(HttpStatusCode.OK, qr.StatusCode);
+        using (var code = await client.PostAsync("/panel/phone/pair-code/start?hold=panel", null))
+            Assert.Equal(HttpStatusCode.OK, code.StatusCode);
+
+        using (var release = await client.DeleteAsync("/panel/phone/pair-arm?hold=desktop"))
+            Assert.Equal(HttpStatusCode.OK, release.StatusCode);
+        Assert.True(pairing.IsWifiPairingArmed());
+
+        using (var release = await client.DeleteAsync("/panel/phone/pair-arm?hold=panel"))
+            Assert.Equal(HttpStatusCode.OK, release.StatusCode);
+        Assert.False(pairing.IsWifiPairingArmed());
+    }
+
     // ── M3: Per-device Power & ScreenCapture permissions ────────────────
 
     [Fact]

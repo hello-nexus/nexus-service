@@ -70,6 +70,9 @@ public sealed class PanelPhonePairingService
     // Unix ms until which unsolicited Wi-Fi pairing requests are accepted
     // (armed when the user opens pairing on the PC). Guarded by _pairCodeLock.
     private long _wifiPairArmedUntilMs;
+    // Per-dialog arm windows keyed by the hold id each open Pair remote surface sends; guarded by _pairCodeLock.
+    private readonly Dictionary<string, long> _wifiPairHoldsUntilMs = new(StringComparer.Ordinal);
+    private const int MaxWifiPairHolds = 32;
     // Relay pair tokens parked on a pending request (guarded by _lock). A held
     // token cannot be claimed again, so one photographed QR is one prompt.
     private readonly HashSet<string> _heldRelayTokens = new(StringComparer.Ordinal);
@@ -456,7 +459,7 @@ public sealed class PanelPhonePairingService
         return ResolveMachineName();
     }
 
-    public PanelPhonePairQrResponse CreatePairQr()
+    public PanelPhonePairQrResponse CreatePairQr(string? holdId = null)
     {
         var token = CreateToken(24);
         var expires = DateTime.UtcNow.AddSeconds(PairTtlSeconds);
@@ -466,7 +469,7 @@ public sealed class PanelPhonePairingService
             _pairTokens[token] = expires;
         }
         // Opening the Pair Remote QR dialog signals explicit user intent to pair.
-        ArmWifiPairing(PairArmWindowSeconds);
+        ArmWifiPairing(PairArmWindowSeconds, holdId);
         // A fresh outstanding token: the relay registers its pair rendezvous.
         RaisePairTokensChanged();
 
@@ -1412,7 +1415,8 @@ public sealed class PanelPhonePairingService
     /// Opens the Wi-Fi pairing arm window so <see cref="InitiatePairWifi"/>
     /// accepts requests while the user is actively pairing on the PC.
     /// </summary>
-    public PanelPhonePairArmResponse ArmWifiPairing(int? ttlSeconds = null)
+    /// <param name="holdId">Id of the Pair remote surface asking; its window is released alone by <see cref="ReleaseWifiPairingHold"/>. Null arms the shared window (timed broadcast, clients that send no id).</param>
+    public PanelPhonePairArmResponse ArmWifiPairing(int? ttlSeconds = null, string? holdId = null)
     {
         if (!GetRemoteControlEnabled())
         {
@@ -1420,23 +1424,58 @@ public sealed class PanelPhonePairingService
             return new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 };
         }
         var clamped = Math.Clamp(ttlSeconds ?? PairArmWindowSeconds, 1, PairArmMaxTtlSeconds);
-        var expiresAt = ClockMs() + clamped * 1000L;
+        var nowMs = ClockMs();
         lock (_pairCodeLock)
         {
-            if (expiresAt > _wifiPairArmedUntilMs)
-                _wifiPairArmedUntilMs = expiresAt;
-            return new PanelPhonePairArmResponse { Armed = true, ExpiresAt = _wifiPairArmedUntilMs };
+            return new PanelPhonePairArmResponse { Armed = true, ExpiresAt = ExtendArmLocked(nowMs, nowMs + clamped * 1000L, holdId) };
         }
     }
 
-    /// <summary>Closes the Wi-Fi pairing arm window immediately.</summary>
+    /// <summary>Closes every Wi-Fi pairing arm window immediately, shared and per-dialog.</summary>
     public void DisarmWifiPairing()
     {
         lock (_pairCodeLock)
         {
             _wifiPairArmedUntilMs = 0;
+            _wifiPairHoldsUntilMs.Clear();
         }
     }
+
+    /// <summary>Ends one Pair remote surface's arm window; pairing stays armed while another surface or the shared window still holds it.</summary>
+    public void ReleaseWifiPairingHold(string holdId)
+    {
+        if (!IsValidHoldId(holdId))
+            return;
+        lock (_pairCodeLock)
+        {
+            _wifiPairHoldsUntilMs.Remove(holdId);
+        }
+    }
+
+    internal static bool IsValidHoldId(string? holdId)
+        => holdId is { Length: > 0 and <= 64 } && holdId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    // Caller holds _pairCodeLock. Returns the expiry of the window that was extended.
+    private long ExtendArmLocked(long nowMs, long untilMs, string? holdId)
+    {
+        if (!IsValidHoldId(holdId))
+        {
+            if (untilMs > _wifiPairArmedUntilMs)
+                _wifiPairArmedUntilMs = untilMs;
+            return _wifiPairArmedUntilMs;
+        }
+        foreach (var expired in _wifiPairHoldsUntilMs.Where(h => h.Value <= nowMs).Select(h => h.Key).ToList())
+            _wifiPairHoldsUntilMs.Remove(expired);
+        if (!_wifiPairHoldsUntilMs.ContainsKey(holdId!) && _wifiPairHoldsUntilMs.Count >= MaxWifiPairHolds)
+            _wifiPairHoldsUntilMs.Remove(_wifiPairHoldsUntilMs.MinBy(h => h.Value).Key);
+        var held = _wifiPairHoldsUntilMs.TryGetValue(holdId!, out var prior) && prior > untilMs ? prior : untilMs;
+        _wifiPairHoldsUntilMs[holdId!] = held;
+        return held;
+    }
+
+    // Caller holds _pairCodeLock.
+    private bool IsWifiPairingArmedLocked(long nowMs)
+        => _wifiPairArmedUntilMs > nowMs || _wifiPairHoldsUntilMs.Values.Any(until => until > nowMs);
 
     /// <summary>True while Wi-Fi pairing is actively armed on the PC.</summary>
     public bool IsWifiPairingArmed()
@@ -1444,7 +1483,7 @@ public sealed class PanelPhonePairingService
         var nowMs = ClockMs();
         lock (_pairCodeLock)
         {
-            return _wifiPairArmedUntilMs > nowMs;
+            return IsWifiPairingArmedLocked(nowMs);
         }
     }
 
@@ -1965,7 +2004,7 @@ public sealed class PanelPhonePairingService
     /// when the killswitch is off, so a code that would be rejected on
     /// submit is never minted.
     /// </summary>
-    public PanelPhonePairCodeStartResponse StartPairCode()
+    public PanelPhonePairCodeStartResponse StartPairCode(string? holdId = null)
     {
         if (!GetRemoteControlEnabled())
             return new PanelPhonePairCodeStartResponse { Code = "", TtlSeconds = 0 };
@@ -1990,9 +2029,7 @@ public sealed class PanelPhonePairingService
                 Nonce = nonce,
                 ExpiresAt = expires,
             };
-            var armUntil = now + PairArmWindowSeconds * 1000L;
-            if (armUntil > _wifiPairArmedUntilMs)
-                _wifiPairArmedUntilMs = armUntil;
+            ExtendArmLocked(now, now + PairArmWindowSeconds * 1000L, holdId);
         }
 
         DropRelayPairToken(supersededRelayToken);
@@ -2193,7 +2230,7 @@ public sealed class PanelPhonePairingService
             // Unarmed requests carry no secret or code to guess, so they count
             // only toward the separate flood guard and never trip the 5-attempt
             // failed-code lockout.
-            if (!PhoneTunnelPorts.IsTunnelRequest(context) && _wifiPairArmedUntilMs <= nowMs)
+            if (!PhoneTunnelPorts.IsTunnelRequest(context) && !IsWifiPairingArmedLocked(nowMs))
             {
                 RecordUnarmedWifiProbeLocked(remoteAddress, nowMs);
                 return new PanelPhonePairCodeSubmitResponse

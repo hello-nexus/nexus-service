@@ -46,8 +46,8 @@ public static class PanelRoutes
             };
         }).AllowPanel();
 
-        app.MapGet("/panel/phone/pair-qr", (PanelPhonePairingService pairing) =>
-            pairing.CreatePairQr());
+        app.MapGet("/panel/phone/pair-qr", (string? hold, PanelPhonePairingService pairing) =>
+            pairing.CreatePairQr(hold));
 
         app.MapPost("/panel/phone/claim", (HttpContext ctx, PanelPhoneClaimBody body, PanelPhonePairingService pairing) =>
         {
@@ -265,13 +265,17 @@ public static class PanelRoutes
             return Results.Json(state, AppJsonContext.Default.PanelPhonePairArmResponse);
         });
 
-        app.MapDelete("/panel/phone/pair-arm", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        // With ?hold=<id> only that dialog's window ends; without it every window ends.
+        app.MapDelete("/panel/phone/pair-arm", (string? hold, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
 
-            pairing.DisarmWifiPairing();
-            return Results.Json(new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
+            if (hold is null)
+                pairing.DisarmWifiPairing();
+            else
+                pairing.ReleaseWifiPairingHold(hold);
+            return Results.Json(new PanelPhonePairArmResponse { Armed = pairing.IsWifiPairingArmed(), ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
         });
 
         // iOS/Android Wi-Fi discovery -> tap -> initiate. Requires pairing to be
@@ -303,11 +307,11 @@ public static class PanelRoutes
         // token (only a user at the PC can mint / approve a code). /submit
         // and /confirm are public so the phone (no session yet) can drive its
         // half; the auth bypass is added to the middleware list in Program.cs.
-        app.MapPost("/panel/phone/pair-code/start", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        app.MapPost("/panel/phone/pair-code/start", (string? hold, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
-            return Results.Json(pairing.StartPairCode(), AppJsonContext.Default.PanelPhonePairCodeStartResponse);
+            return Results.Json(pairing.StartPairCode(hold), AppJsonContext.Default.PanelPhonePairCodeStartResponse);
         });
 
         app.MapPost("/panel/phone/pair-code/submit", (HttpContext ctx, PanelPhonePairCodeSubmitBody body, PanelPhonePairingService pairing) =>
