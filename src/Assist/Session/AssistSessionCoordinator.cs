@@ -498,7 +498,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 return StartOfferResult.Fail(StartOfferResult.ServiceUnavailable);
             }
             if (brand is null)
-                return StartOfferResult.Fail($"App '{appId}' does not offer Remote Assist.");
+                return StartOfferResult.Fail(StartOfferResult.NotOffered);
 
             // 3. SMBIOS Method 1 PC proof (Spec Section 6.3).
             var proof = _smbiosProofChecker.Check(brand);
@@ -677,7 +677,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[assist] start offer failed: {ex.GetType().Name}: {ex.Message}");
-            return StartOfferResult.Fail("offer_failed");
+            return StartOfferResult.Fail(ex is AssistApiException { StatusCode: 409 or 429 } ? StartOfferResult.TryLater : "offer_failed");
         }
         finally
         {
