@@ -677,16 +677,32 @@ public sealed class AppDataStoreTests : IDisposable
     public void A_save_that_cannot_be_opened_is_logged_once_however_often_it_is_asked_for()
     {
         WriteRaw("""{"revision":1,"updatedAt":"t","data":1}""");
-
-        using (new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None))
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        void Collect(string line)
         {
-            for (var i = 0; i < 3; i++)
+            if (line.Contains(SavePath()))
             {
-                Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+                lines.Enqueue(line);
             }
         }
 
-        Assert.Single(Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n'), l => l.Contains(SavePath()));
+        Nexus.Service.Platform.ServiceLog.LineWritten += Collect;
+        try
+        {
+            using (new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                for (var i = 0; i < 3; i++)
+                {
+                    Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+                }
+            }
+        }
+        finally
+        {
+            Nexus.Service.Platform.ServiceLog.LineWritten -= Collect;
+        }
+
+        Assert.Single(lines);
     }
 
     [Fact]
