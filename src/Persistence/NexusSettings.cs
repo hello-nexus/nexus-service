@@ -2708,10 +2708,12 @@ public sealed class DeckInstance
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    /// <summary>"custom" | "recentApps" | "appAware". Unrecognized reads as "custom".</summary>
+    /// <summary>"custom" | "recentApps" | "appAware" | "pageSwitcher". Unrecognized reads as "custom".</summary>
     public string Mode { get; set; } = "custom";
     /// <summary>The preset this instance shows in Custom/App Aware mode. Null only transiently, before the first preset is assigned.</summary>
     public string? ActivePresetId { get; set; }
+    /// <summary>Whether keys in "pageSwitcher" mode display page numbers. Null defaults to true on clients.</summary>
+    public bool? ShowPageNumbers { get; set; }
 }
 
 /// <summary>One entry of the host-wide Recent Apps MRU ring.</summary>

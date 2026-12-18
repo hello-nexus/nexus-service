@@ -60,10 +60,10 @@ public static class GalleryPlaylistUsage
     }
 
     private static IEnumerable<string> PlayingIds(PanelLayoutDto layout, string playlistId) =>
-        layout.Pages.SelectMany(p => p.Widgets).Where(w => w.Type == GalleryType && Plays(w.Config, playlistId)).Select(w => w.Id);
+        layout.AllWidgets().Where(w => w.Type == GalleryType && Plays(w.Config, playlistId)).Select(w => w.Id);
 
     private static int CountInLayout(PanelLayoutDto? layout, string playlistId) =>
-        layout?.Pages.Sum(p => p.Widgets.Count(w => w.Type == GalleryType && Plays(w.Config, playlistId))) ?? 0;
+        layout?.AllWidgets().Count(w => w.Type == GalleryType && Plays(w.Config, playlistId)) ?? 0;
 
     private static bool Plays(Dictionary<string, JsonElement>? config, string playlistId) =>
         config is not null

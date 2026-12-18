@@ -110,9 +110,14 @@ public static class PanelDeckRoutes
         {
             return null;
         }
+        var instanceId = DeckInstanceResolver.WidgetInstanceId(body.WidgetId);
+        if (DeckInstanceResolver.ResolveMode(settings, instanceId) == "pageSwitcher")
+        {
+            return null;
+        }
         var grid = DeckConfigNavigation.InnerGridForSize(widget.Size);
         var config = DeckInstanceResolver.ResolveFittedConfig(
-            settings, DeckInstanceResolver.WidgetInstanceId(body.WidgetId), grid.Cols, grid.Rows, DeckTargetKind.Widget);
+            settings, instanceId, grid.Cols, grid.Rows, DeckTargetKind.Widget);
 
         var indices = new List<int>(body.FolderPath ?? new List<int>()) { body.Slot };
         var action = DeckConfigNavigation.ResolveSlot(config, body.Page, indices)?.Action;
@@ -129,20 +134,6 @@ public static class PanelDeckRoutes
 
     private static PanelWidgetDto? FindWidget(PanelLayoutDto? layout, string widgetId)
     {
-        if (layout is null)
-        {
-            return null;
-        }
-        foreach (var page in layout.Pages)
-        {
-            foreach (var widget in page.Widgets)
-            {
-                if (string.Equals(widget.Id, widgetId, StringComparison.Ordinal))
-                {
-                    return widget;
-                }
-            }
-        }
-        return null;
+        return layout?.AllWidgets().FirstOrDefault(w => string.Equals(w.Id, widgetId, StringComparison.Ordinal));
     }
 }

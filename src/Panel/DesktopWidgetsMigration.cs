@@ -240,8 +240,8 @@ public sealed class DesktopWidgetsMigration
             var o = s.Overlay;
             if (!o.MigratedToPanels || o.MigratedRecordId is not { } id || !HasLegacyFields(o)) return;
             if (!s.PanelDevices.TryGetValue(id, out var record)) return;
-            var held = (record.Layout?.Pages ?? new List<PanelPageDto>())
-                .SelectMany(p => p.Widgets.Select(w => w.Id))
+            var held = (record.Layout?.AllWidgets() ?? Enumerable.Empty<PanelWidgetDto>())
+                .Select(w => w.Id)
                 .Concat(record.DesktopImport?.Widgets.Select(w => w.Id) ?? Enumerable.Empty<string>())
                 .ToHashSet(StringComparer.Ordinal);
             var missing = Migratable(o).Where(w => !held.Contains(w.Id)).ToList();
