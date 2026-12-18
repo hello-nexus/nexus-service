@@ -176,6 +176,8 @@ public class UnknownFieldPersistenceTests : IDisposable
             pm.Dispose();
             var manifestPath = Path.Combine(_dir, "profiles.json");
             var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+            // As a newer build writes it: its own checksum, or none.
+            manifest.Remove("nexusChecksum");
             manifest["futureManifest"] = JsonNode.Parse("""{"sync":[1,2]}""");
             manifest["profiles"]![1]!["futureEntry"] = JsonNode.Parse("\"e\"");
             File.WriteAllText(manifestPath, manifest.ToJsonString());

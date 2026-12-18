@@ -34,6 +34,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Lifecycle.ResumeSelfRestart? _selfRestart;
     private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
+    private readonly Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? _ryujin;
 #if WINDOWS
     private const uint DeviceNotifyCallback = 2;
     private const uint PbtApmSuspend = 0x0004;
@@ -52,8 +53,9 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     public static event Action? SystemSuspending;
 #endif
 
-    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null)
+    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null)
     {
+        _ryujin = ryujin;
         _curveEngine = curveEngine;
         _selfRestart = selfRestart;
         _curve = curve;
@@ -138,6 +140,8 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II Curve resume failed: {ex.Message}"); }
             try { _aio?.OnSystemResumed(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II resume failed: {ex.Message}"); }
+            try { _ryujin?.OnSystemResumed(); }
+            catch (Exception ex) { ServiceLog.Warn($"[power-events] Ryujin resume failed: {ex.Message}"); }
         }
     }
 #endif
