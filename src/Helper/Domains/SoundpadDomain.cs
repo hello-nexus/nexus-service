@@ -93,13 +93,16 @@ public static class SoundpadPipe
     private const int MaxReplyBytes = Framing.MaxFrameBytes;
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
-    public static async Task<SoundpadRcReply> SendAsync(string command, CancellationToken ct)
+    public static Task<SoundpadRcReply> SendAsync(string command, CancellationToken ct) =>
+        SendAsync(command, SoundpadProtocol.PipeName, ConnectTimeoutMs, ct);
+
+    internal static async Task<SoundpadRcReply> SendAsync(string command, string pipeName, int connectTimeoutMs, CancellationToken ct)
     {
         // One exchange at a time, so concurrent key presses never compete for Soundpad's pipe instance.
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await SendLockedAsync(command, ct).ConfigureAwait(false);
+            return await SendLockedAsync(command, pipeName, connectTimeoutMs, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -107,17 +110,22 @@ public static class SoundpadPipe
         }
     }
 
-    private static async Task<SoundpadRcReply> SendLockedAsync(string command, CancellationToken ct)
+    private static async Task<SoundpadRcReply> SendLockedAsync(string command, string pipeName, int connectTimeoutMs, CancellationToken ct)
     {
-        await using var pipe = new NamedPipeClientStream(".", SoundpadProtocol.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        // ConnectAsync waits out its whole timeout when the pipe does not exist.
+        if (!PipeExists(pipeName))
+        {
+            return new SoundpadRcReply { Status = "notRunning" };
+        }
+        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         try
         {
-            await pipe.ConnectAsync(ConnectTimeoutMs, ct).ConfigureAwait(false);
+            await pipe.ConnectAsync(connectTimeoutMs, ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             // A connect also times out when the pipe exists but another client holds it.
-            return PipeExists()
+            return PipeExists(pipeName)
                 ? new SoundpadRcReply { Status = "error", Text = "Soundpad is busy" }
                 : new SoundpadRcReply { Status = "notRunning" };
         }
@@ -178,13 +186,13 @@ public static class SoundpadPipe
         }
     }
 
-    private static bool PipeExists()
+    private static bool PipeExists(string pipeName)
     {
         try
         {
             foreach (var path in Directory.EnumerateFiles(@"\\.\pipe\"))
             {
-                if (string.Equals(Path.GetFileName(path), SoundpadProtocol.PipeName, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(Path.GetFileName(path), pipeName, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
