@@ -167,7 +167,10 @@ public sealed class LyricsResolver : ILyricsResolver
             }
         }
 
-        var searchUrl = $"{_baseUrl}/api/search?track_name={Uri.EscapeDataString(title)}&artist_name={Uri.EscapeDataString(artist)}";
+        // Player titles carry edition noise ("Song - 2011 Remaster") the catalog entry lacks.
+        var searchTitle = AlbumArtHdResolver.StripDecorations(title);
+        if (searchTitle.Length == 0) searchTitle = title;
+        var searchUrl = $"{_baseUrl}/api/search?track_name={Uri.EscapeDataString(searchTitle)}&artist_name={Uri.EscapeDataString(artist)}";
         var (searchStatus, searchBody) = await SendAsync(client, searchUrl).ConfigureAwait(false);
         if (searchStatus != HttpStatusCode.OK)
         {

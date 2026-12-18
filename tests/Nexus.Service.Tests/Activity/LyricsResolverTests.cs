@@ -158,6 +158,20 @@ public sealed class LyricsResolverTests : IDisposable
     }
 
     [Fact]
+    public async Task Search_fallback_drops_edition_decorations_from_the_title()
+    {
+        using var stub = new Stub
+        {
+            Respond = line => line.Contains("/api/search?track_name=Song&") ? Http(200, "OK", $"[{Record()}]") : Http(404, "Not Found", "{\"code\":404}"),
+        };
+
+        var lyrics = await NewResolver(stub).GetLyricsAsync(Song(title: "Song - 2011 Remaster", album: "Best Of"), 200_000);
+
+        Assert.NotNull(lyrics);
+        Assert.Equal(2, stub.Requests.Count);
+    }
+
+    [Fact]
     public async Task Instrumental_is_returned_as_such()
     {
         using var stub = new Stub { Respond = _ => Http(200, "OK", Record(synced: "", plain: "", instrumental: true)) };
