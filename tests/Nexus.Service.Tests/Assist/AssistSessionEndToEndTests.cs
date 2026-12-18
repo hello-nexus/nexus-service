@@ -1130,6 +1130,7 @@ public sealed class AssistSessionEndToEndTests
         public bool CancelOfferCalled { get; private set; }
         public string? LastCreatedOfferSessionId { get; private set; }
         public string? LastCancelledOfferSessionId { get; private set; }
+        public int? FailCancelOfferWithStatus { get; set; }
         public bool BurnOfferCalled { get; private set; }
         public bool DeviceEndCalled { get; private set; }
         public string? LastDeviceEndReason { get; private set; }
@@ -1199,7 +1200,9 @@ public sealed class AssistSessionEndToEndTests
         }
 
         public Task<AssistChallengeResponse> RequestOfferCancelChallengeAsync(string sessionId, CancellationToken ct) =>
-            Task.FromResult(new AssistChallengeResponse(RandomNumberGenerator.GetBytes(32), _clock.UtcNowUnixSeconds + 30));
+            FailCancelOfferWithStatus is int status
+                ? throw new AssistApiException(status, $"nexus-api POST /assist/offers/{sessionId}/cancel/challenge failed with HTTP {status}.")
+                : Task.FromResult(new AssistChallengeResponse(RandomNumberGenerator.GetBytes(32), _clock.UtcNowUnixSeconds + 30));
 
         public Task CancelOfferAsync(string sessionId, byte[] challenge, byte[] cancelSig, CancellationToken ct)
         {

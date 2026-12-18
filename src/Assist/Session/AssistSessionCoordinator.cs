@@ -755,9 +755,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             var sig = DeviceSignatureContracts.SignOfferCancel(deviceKey, sessionId, ch.Challenge);
             await _apiClient.CancelOfferAsync(sessionId, ch.Challenge, sig, ct).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
             // Best-effort cancellation to nexus-api; local PRS and socket are already destroyed.
+            Console.Error.WriteLine($"[assist] offer cancel failed: {ex.GetType().Name}{(ex is AssistApiException api ? $" HTTP {api.StatusCode}" : "")}");
         }
     }
 
