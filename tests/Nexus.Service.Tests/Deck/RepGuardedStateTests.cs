@@ -74,6 +74,10 @@ public sealed class RepGuardedStateTests : IDisposable
             s => s.Panel.DashboardPresets = [new DashboardPreset { Id = "d", Layout = WebViewLayout("https://preset.example/") }],
             s => s.PanelDevices["wide"] = new PanelDeviceRecord { Layout = WebViewLayout("https://panel.example/") },
             s => s.PanelDevices["tall"] = new PanelDeviceRecord { PortraitLayout = WebViewLayout("https://portrait.example/") },
+            s => s.PanelDevices["docked-deck"] = new PanelDeviceRecord
+            {
+                Layout = new PanelLayoutDto { Docked = new PanelWidgetDto { Type = "deck", Config = OsDeckWidgetConfig() } },
+            },
             s => s.PanelDevices["docked"] = new PanelDeviceRecord
             {
                 Layout = new PanelLayoutDto { Docked = new PanelWidgetDto { Type = "web-view", Config = WebViewConfig("https://docked.example/") } },
