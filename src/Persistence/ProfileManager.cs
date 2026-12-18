@@ -1500,7 +1500,7 @@ public sealed partial class ProfileManager : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ServiceLog.Warn($"[profiles] the outgoing list's last good copy could not be removed after a library swap ({ex.GetType().Name}); the next list write replaces it");
+            ServiceLog.Warn($"[profiles] the outgoing list's last good copy could not be removed after a library swap ({ex.GetType().Name}); it stays until a later list write can replace it");
         }
         // The manifest on disk is the staged one now, so it is known and safe to write again.
         _manifestUnreadable = false;
