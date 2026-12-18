@@ -100,14 +100,14 @@ public sealed class OpenRgbProcessManager : IDisposable
     internal static void CleanupOrphans(string expectedExePath, string expectedConfigDir)
         => OpenRgbOrphanCleanup.Cleanup(expectedExePath, expectedConfigDir);
 
-    // Runs after the orphan sweep, so a listener left on the port is not Nexus's daemon; it may be the user's own OpenRGB and is never stopped.
+    // Runs after the orphan sweep; a listener still on the port may be the user's own OpenRGB, or a Nexus process the sweep logged as still alive, and is never stopped here.
     internal static bool LogForeignPortHolder(int port = DefaultPort)
     {
         try
         {
             if (!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == port))
                 return false;
-            ServiceLog.Warn($"[openrgb-proc] port conflict: another program listens on port {port}; it is not Nexus's OpenRGB and is left running");
+            ServiceLog.Warn($"[openrgb-proc] port conflict: port {port} is still in use after the orphan sweep; whatever holds it is left running");
             return true;
         }
         catch (Exception ex)
