@@ -103,6 +103,43 @@ public sealed class ProfileResetCoolingTests
     }
 
     [Fact]
+    public async Task CoolingChangesOverHttp_AreLoggedAsTheUsers()
+    {
+        var (factory, client, _) = Boot();
+        using (factory)
+        {
+            var id = await ActiveProfileId(factory, client);
+            // Creating a profile makes it the active one.
+            await CreateProfile(client, "Other");
+            var lines = new List<string>();
+            _ = new CoolingChangeLog(factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(), lines.Add);
+            lines.Clear();
+
+            Assert.True((await client.PostAsJsonAsync("/cooling/profile/silent", new { })).IsSuccessStatusCode);
+            Assert.Contains(lines, l => l.StartsWith("[cooling] preset ") && l.EndsWith(" -> silent, cause: user"));
+            Assert.Contains("[cooling] fan fan1 curve none -> silent, cause: user", lines);
+            lines.Clear();
+
+            Assert.True((await client.PostAsJsonAsync($"/profiles/{id}/switch", new { })).IsSuccessStatusCode);
+            Assert.NotEmpty(lines);
+            Assert.All(lines, l => Assert.EndsWith("cause: user (profile switch)", l));
+            lines.Clear();
+
+            client.DefaultRequestHeaders.Add(Nexus.Service.Auth.RemoteAssistDenylist.ActorHeader, Nexus.Service.Auth.RemoteAssistDenylist.ActorRep);
+            Assert.True((await client.PostAsJsonAsync("/cooling/profile/turbo", new { })).IsSuccessStatusCode);
+            Assert.Contains(lines, l => l.EndsWith(" -> turbo, cause: support rep (Remote Assist)"));
+            lines.Clear();
+
+            await CreateProfile(client, "Third");
+            Assert.True((await client.PostAsJsonAsync("/cooling/profile/silent", new { })).IsSuccessStatusCode);
+            lines.Clear();
+            Assert.True((await client.PostAsJsonAsync($"/profiles/{id}/switch", new { })).IsSuccessStatusCode);
+            Assert.NotEmpty(lines);
+            Assert.All(lines, l => Assert.EndsWith("cause: support rep (Remote Assist, profile switch)", l));
+        }
+    }
+
+    [Fact]
     public async Task SharedCooling_ResetOnAnotherProfile_StillReleases()
     {
         var (factory, client, fans) = Boot();

@@ -23,8 +23,8 @@ public sealed class DeckAction
     /// <summary>
     /// launchApp | openFile | openFolder | openUrl | system | hotkey | text |
     /// power | audioOutput | audioInput | nexus | sequence | toggle | page |
-    /// pageIndicator | deckBrightness | deckSleep | hotkeySwitch | monitoring |
-    /// weather | playAudio | soundpad.
+    /// pageIndicator | panelPage | deckBrightness | deckSleep | hotkeySwitch |
+    /// monitoring | weather | playAudio | soundpad.
     /// </summary>
     public string Type { get; set; } = "";
 
@@ -44,7 +44,7 @@ public sealed class DeckAction
     /// <summary>lock | sleep | shutdown | restart | logout.</summary>
     public string? PowerAction { get; set; }
 
-    /// <summary>audioOutput / audioInput device id.</summary>
+    /// <summary>audioOutput / audioInput device id, or panelPage target panel device id (unset targets the panel the deck sits on).</summary>
     public string? DeviceId { get; set; }
 
     public List<DeckSequenceStep>? Steps { get; set; }
@@ -55,10 +55,12 @@ public sealed class DeckAction
     public DeckAction? Off { get; set; }
     public DeckToggleState? State { get; set; }
 
-    /// <summary>page: next | prev | goto. deckBrightness: set | up | down. soundpad: play | stop.</summary>
+    /// <summary>page: next | prev | goto. panelPage: goto | next | prev. deckBrightness: set | up | down. soundpad: play | stop.</summary>
     public string? Op { get; set; }
     /// <summary>page goto: 0-based target page index.</summary>
     public int? Target { get; set; }
+    /// <summary>panelPage goto: stable PanelPage.id (never a positional index).</summary>
+    public string? PageId { get; set; }
     /// <summary>deckBrightness set: target percent, 0-100.</summary>
     public int? Value { get; set; }
     /// <summary>deckBrightness up/down: step percent; unset falls back to DeckActionExecutor.DeckBrightnessStep.</summary>

@@ -100,6 +100,7 @@ public sealed class UpdateDeckInstanceRequest
 {
     public string? Mode { get; set; }
     public string? ActivePresetId { get; set; }
+    public bool? ShowPageNumbers { get; set; }
 }
 
 /// <summary>

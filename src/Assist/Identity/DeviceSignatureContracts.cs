@@ -20,8 +20,10 @@ public static class DeviceSignatureContracts
     private static readonly HashSet<string> AllowedDeviceEndReasons = new(StringComparer.Ordinal)
     {
         "customer_end",
+        "rep_end",
         "identity_declined",
         "identity_timeout",
+        "idle_timeout",
         "offer_burned",
         "local_error",
     };

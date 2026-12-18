@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -38,8 +39,12 @@ public sealed class StoreInstallProvenance
     [JsonPropertyName("declaredSupportAssist")]
     public bool DeclaredSupportAssist { get; set; }
 
-    [JsonPropertyName("supportAssistApproved")]
-    public bool SupportAssistApproved { get; set; }
+    /// <summary>OS user ids (SID or uid) that approved <c>support.assist</c>; an approval counts only for the user who gave it.</summary>
+    [JsonPropertyName("supportAssistApprovedBy")]
+    public List<string> SupportAssistApprovedBy { get; set; } = new();
+
+    public bool IsSupportAssistApprovedBy(string userId)
+        => SupportAssistApprovedBy.Contains(userId, StringComparer.OrdinalIgnoreCase);
 
     [JsonPropertyName("installedAtUtc")]
     public string InstalledAtUtc { get; set; } = "";
@@ -72,7 +77,8 @@ public sealed class StoreProvenanceStore
     private readonly Action<string> _log;
     private Dictionary<string, StoreInstallProvenance> _records = new(StringComparer.Ordinal);
 
-    public event Action<string, string>? CapabilityRevokedOrRemoved;
+    /// <summary>Raised with the app id, the reason, and the user who withdrew approval (null: it ended for every user).</summary>
+    public event Action<string, string, string?>? CapabilityRevokedOrRemoved;
 
     internal int CapabilityRevokedOrRemovedSubscriberCountForTest
         => CapabilityRevokedOrRemoved?.GetInvocationList().Length ?? 0;
@@ -109,9 +115,8 @@ public sealed class StoreProvenanceStore
 
     /// <summary>
     /// Records a verified Marketplace install/update.
-    /// Approve-on-update rule: if the new version declares <c>support.assist</c> and the previous
-    /// Marketplace version did NOT already have user-approved <c>support.assist</c>, approval
-    /// stays false until the user explicitly approves it.
+    /// Approve-on-update rule: an update keeps the approvals of the previous Marketplace version;
+    /// a version that newly declares <c>support.assist</c> starts with none.
     /// </summary>
     public void RecordMarketplaceInstall(
         string appId,
@@ -120,7 +125,6 @@ public sealed class StoreProvenanceStore
         string signature,
         string manifestSha256,
         bool declaredSupportAssist,
-        bool explicitUserInstallApproval = false,
         bool isDeveloperMode = false)
     {
         bool revoked = false;
@@ -132,7 +136,7 @@ public sealed class StoreProvenanceStore
                 && prev is not null
                 && !prev.IsDeveloperMode
                 && prev.DeclaredSupportAssist
-                && prev.SupportAssistApproved;
+                && prev.SupportAssistApprovedBy.Count > 0;
 
             // Persist provenance records only for apps that declare support.assist.
             // Non-assist apps perform zero disk I/O; if an update drops support.assist,
@@ -156,8 +160,8 @@ public sealed class StoreProvenanceStore
             }
             else
             {
-                var nextApproved = !isDeveloperMode && (hadPreviousApproval || explicitUserInstallApproval);
-                if (hadPreviousApproval && !nextApproved)
+                var keepApprovals = hadPreviousApproval && !isDeveloperMode;
+                if (hadPreviousApproval && !keepApprovals)
                     revoked = true;
                 var record = new StoreInstallProvenance
                 {
@@ -168,7 +172,7 @@ public sealed class StoreProvenanceStore
                     ManifestSha256 = manifestSha256.ToLowerInvariant(),
                     IsDeveloperMode = isDeveloperMode,
                     DeclaredSupportAssist = true,
-                    SupportAssistApproved = nextApproved,
+                    SupportAssistApprovedBy = keepApprovals ? [.. prev!.SupportAssistApprovedBy] : [],
                     InstalledAtUtc = DateTimeOffset.UtcNow.ToString("O"),
                 };
                 _records[appId] = record;
@@ -189,12 +193,13 @@ public sealed class StoreProvenanceStore
         }
 
         if (revoked)
-            CapabilityRevokedOrRemoved?.Invoke(appId, "capability_revoked");
+            CapabilityRevokedOrRemoved?.Invoke(appId, "capability_revoked", null);
         if (saveError is not null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(saveError).Throw();
     }
 
-    public bool SetSupportAssistApproved(string appId, bool approved)
+    /// <summary>Records or withdraws the approval of one OS user; other users keep theirs.</summary>
+    public bool SetSupportAssistApproved(string appId, string userId, bool approved)
     {
         bool notifyRevoked = false;
         Exception? saveError = null;
@@ -206,8 +211,11 @@ public sealed class StoreProvenanceStore
             if (approved && (existing.IsDeveloperMode || !existing.DeclaredSupportAssist))
                 return false;
 
-            var wasApproved = existing.SupportAssistApproved;
-            existing.SupportAssistApproved = approved;
+            var wasApproved = existing.IsSupportAssistApprovedBy(userId);
+            if (approved && !wasApproved)
+                existing.SupportAssistApprovedBy.Add(userId);
+            else if (!approved)
+                existing.SupportAssistApprovedBy.RemoveAll(u => string.Equals(u, userId, StringComparison.OrdinalIgnoreCase));
             notifyRevoked = wasApproved && !approved;
             try
             {
@@ -218,7 +226,8 @@ public sealed class StoreProvenanceStore
                 if (approved)
                 {
                     // Fail closed: do not leave an unpersisted approval in memory.
-                    existing.SupportAssistApproved = wasApproved;
+                    if (!wasApproved)
+                        existing.SupportAssistApprovedBy.Remove(userId);
                     throw;
                 }
                 // Keep in-memory revocation (fail closed) and still fire event below before rethrowing.
@@ -227,7 +236,7 @@ public sealed class StoreProvenanceStore
         }
 
         if (notifyRevoked)
-            CapabilityRevokedOrRemoved?.Invoke(appId, "capability_revoked");
+            CapabilityRevokedOrRemoved?.Invoke(appId, "capability_revoked", userId);
         if (saveError is not null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(saveError).Throw();
         return true;
@@ -241,7 +250,7 @@ public sealed class StoreProvenanceStore
         {
             if (_records.TryGetValue(appId, out var existing))
             {
-                notify = existing.SupportAssistApproved;
+                notify = existing.SupportAssistApprovedBy.Count > 0;
                 _records.Remove(appId);
                 try
                 {
@@ -256,7 +265,7 @@ public sealed class StoreProvenanceStore
         }
 
         if (notify)
-            CapabilityRevokedOrRemoved?.Invoke(appId, reason);
+            CapabilityRevokedOrRemoved?.Invoke(appId, reason, null);
         if (saveError is not null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(saveError).Throw();
     }
@@ -325,7 +334,7 @@ public sealed class StoreProvenanceStore
         ManifestSha256 = src.ManifestSha256,
         IsDeveloperMode = src.IsDeveloperMode,
         DeclaredSupportAssist = src.DeclaredSupportAssist,
-        SupportAssistApproved = src.SupportAssistApproved,
+        SupportAssistApprovedBy = [.. src.SupportAssistApprovedBy],
         InstalledAtUtc = src.InstalledAtUtc,
     };
 }

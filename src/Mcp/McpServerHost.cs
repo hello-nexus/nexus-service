@@ -242,6 +242,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     private async Task HandlePostAsync(HttpContext ctx)
     {
+        using var cause = Cooling.CoolingChangeCause.Begin(Cooling.CoolingChangeCause.Assistant);
         var origin = ctx.Request.Headers.Origin.ToString();
         if (!string.IsNullOrEmpty(origin) && !IsLoopbackOrigin(origin))
         {

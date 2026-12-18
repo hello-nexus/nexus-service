@@ -16,7 +16,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Assist.Crypto;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
 using Nexus.Service.Assist.Session;
@@ -27,29 +26,11 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Assist;
 
-public sealed class AssistSessionUnitTests : IDisposable
+public sealed class AssistSessionUnitTests
 {
     private const long BaseNow = 1_790_000_000L;
     private const string ValidWebCommit = "0123456789abcdef0123456789abcdef01234567";
     private const string ValidRelayUrl = "wss://relay.hellonexus.com:443/ws/support";
-
-    private readonly string _tempRoot;
-
-    public AssistSessionUnitTests()
-    {
-        _tempRoot = Path.Combine(Path.GetTempPath(), "nexus-assist-session-unit-" + Guid.NewGuid().ToString("N"));
-        System.IO.Directory.CreateDirectory(_tempRoot);
-    }
-
-    public void Dispose()
-    {
-        try
-        {
-            if (System.IO.Directory.Exists(_tempRoot))
-                System.IO.Directory.Delete(_tempRoot, recursive: true);
-        }
-        catch { }
-    }
 
     [Fact]
     public void SupportCodeGenerator_RejectionSampling_RejectsAtAndAboveBound()
@@ -219,7 +200,7 @@ public sealed class AssistSessionUnitTests : IDisposable
     [Fact]
     public void AssistLeaseValidator_EnforcesFirstLeaseAndSubsequentContinuityRules()
     {
-        var policy = new BrandSessionPolicy(DefaultDurationMin: 60, MaxDurationMin: 120, AllowedChangeGroups: []);
+        var policy = MakeBrand();
         Assert.True(AssistServerClockAnchor.TryCreate(100, 101, BaseNow, out var anchor, out _));
         var sessionId = Guid.NewGuid().ToString("D");
         var devFp = new string('a', 64);
@@ -231,7 +212,7 @@ public sealed class AssistSessionUnitTests : IDisposable
             return new LeasePayload(
                 3, sessionId, "ibuypower", "rep-1", devFp, conFp,
                 "ridrest_1234567890abcd", "ridlive_1234567890abcd",
-                seq, iat, exp, maxBytes, maxSessionExp, "api-1",
+                seq, iat, exp, maxBytes, maxSessionExp,
                 env, SHA256.HashData(env));
         }
 
@@ -365,9 +346,8 @@ public sealed class AssistSessionUnitTests : IDisposable
     [Fact]
     public void AssistProtocolPayloadParser_ValidatesRepCredentialAndRevocationNotice()
     {
-        using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var dirService = CreateBrandDirectoryService(dirKey, apiKey, "api-k1");
+        var apiPublicKey = new AssistPublicKey("api-k1", apiKey.ExportSubjectPublicKeyInfo());
         var sessionId = Guid.NewGuid().ToString("D");
         var devFp = new string('1', 64);
         var conFp = new string('2', 64);
@@ -391,18 +371,18 @@ public sealed class AssistSessionUnitTests : IDisposable
         """;
         var repEnv = SignEnvelope(apiKey, "api-k1", AssistDomainSeparators.RepCredential, repJson);
 
-        Assert.True(AssistProtocolPayloadParser.TryVerifyAndParseRepCredential(repEnv, dirService, BaseNow + 5, out var cred, out _));
+        Assert.True(AssistProtocolPayloadParser.TryVerifyAndParseRepCredential(repEnv, apiPublicKey, BaseNow + 5, out var cred, out _));
         Assert.Equal("Jane D.", cred!.RepDisplayName);
 
         // Reject wrong auth_method (no TOTP fallback)
         var totpJson = repJson.Replace("webauthn_passkey", "totp");
         var totpEnv = SignEnvelope(apiKey, "api-k1", AssistDomainSeparators.RepCredential, totpJson);
-        Assert.False(AssistProtocolPayloadParser.TryVerifyAndParseRepCredential(totpEnv, dirService, BaseNow + 5, out _, out _));
+        Assert.False(AssistProtocolPayloadParser.TryVerifyAndParseRepCredential(totpEnv, apiPublicKey, BaseNow + 5, out _, out _));
 
         // Revocation notice verifies cleanly
         var revJson = $$"""{"v":3,"session_id":"{{sessionId}}","reason":"rep_suspended","iat":{{BaseNow}}}""";
         var revEnv = SignEnvelope(apiKey, "api-k1", AssistDomainSeparators.Revoke, revJson);
-        Assert.True(AssistProtocolPayloadParser.TryVerifyAndParseRevocationNotice(revEnv, dirService, BaseNow + 5, out var notice, out _));
+        Assert.True(AssistProtocolPayloadParser.TryVerifyAndParseRevocationNotice(revEnv, apiPublicKey, BaseNow + 5, out var notice, out _));
         Assert.Equal("rep_suspended", notice!.Reason);
     }
 
@@ -424,9 +404,8 @@ public sealed class AssistSessionUnitTests : IDisposable
     [Fact]
     public void AssistProtocolPayloadParser_HostTicket_RejectsFutureIat()
     {
-        using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var dirService = CreateBrandDirectoryService(dirKey, apiKey, "api-k1");
+        var apiPublicKey = new AssistPublicKey("api-k1", apiKey.ExportSubjectPublicKeyInfo());
         var sessionId = Guid.NewGuid().ToString("D");
         var devFp = new string('1', 64);
 
@@ -445,10 +424,10 @@ public sealed class AssistSessionUnitTests : IDisposable
 
         // iat == trustedNow + 30 is allowed; iat == trustedNow + 31 MUST be rejected (M6).
         var okEnv = SignEnvelope(apiKey, "api-k1", AssistDomainSeparators.HostTicket, MakeTicketJson(BaseNow + 30, BaseNow + 630));
-        Assert.True(AssistProtocolPayloadParser.TryVerifyAndParseHostTicket(okEnv, dirService, BaseNow, out _, out _));
+        Assert.True(AssistProtocolPayloadParser.TryVerifyAndParseHostTicket(okEnv, apiPublicKey, BaseNow, out _, out _));
 
         var futureEnv = SignEnvelope(apiKey, "api-k1", AssistDomainSeparators.HostTicket, MakeTicketJson(BaseNow + 31, BaseNow + 631));
-        Assert.False(AssistProtocolPayloadParser.TryVerifyAndParseHostTicket(futureEnv, dirService, BaseNow, out _, out var err));
+        Assert.False(AssistProtocolPayloadParser.TryVerifyAndParseHostTicket(futureEnv, apiPublicKey, BaseNow, out _, out var err));
         Assert.Contains("future", err, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -510,24 +489,20 @@ public sealed class AssistSessionUnitTests : IDisposable
     }
 
     [Fact]
-    public async Task WebSocketSupportRelayTransport_EnforcesAllowlistTrustedTimeSubprotocolNoRedirectsAndChallengeHelloPop()
+    public async Task WebSocketSupportRelayTransport_EnforcesRelayUrlSubprotocolNoRedirectsAndChallengeHelloPop()
     {
-        using var dirKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var devEcdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var devKey = new TestDeviceKey(devEcdsa);
-        var dirService = CreateBrandDirectoryService(dirKey, apiKey, "api-k1");
         var sessionId = Guid.NewGuid().ToString("D");
 
-        // 1. Disallowed URL shapes rejected before connecting (ws://, IP literal, localhost, userinfo, port/path mismatch, query).
-        var rawTransport = new WebSocketSupportRelayTransport(dirService, new FixedClock(BaseNow));
+        // 1. Disallowed URL shapes rejected before connecting (ws://, IP literal, localhost, userinfo, path mismatch, query).
+        var rawTransport = new WebSocketSupportRelayTransport();
         string[] badUrls =
         [
             "ws://relay.hellonexus.com:443/ws/support",
             "wss://127.0.0.1:443/ws/support",
             "wss://localhost:443/ws/support",
             "wss://user:pass@relay.hellonexus.com:443/ws/support",
-            "wss://relay.hellonexus.com:8443/ws/support",
             "wss://relay.hellonexus.com:443/ws/other",
             "wss://relay.hellonexus.com:443/ws/support?x=1",
             "wss://relay.hellonexus.com:443/ws/../ws/support",
@@ -536,26 +511,18 @@ public sealed class AssistSessionUnitTests : IDisposable
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() => rawTransport.ConnectHostAsync(
                 bad,
-                new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "cred", new byte[] { 1, 2 }, null, null, TrustedNowUnixSeconds: BaseNow),
+                new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "cred", new byte[] { 1, 2 }, null, null),
                 CancellationToken.None));
         }
 
-        // 2. TrustedNowUnixSeconds overrides skewed local clock (H10).
-        // Local clock is expired (BaseNow + 200_000), but TrustedNowUnixSeconds is valid (BaseNow + 10) -> allowlist passes and proceeds to connect.
-        // Local clock is valid (BaseNow), but TrustedNowUnixSeconds is expired (BaseNow + 200_000) -> rejected by allowlist!
-        var validClockTransport = new WebSocketSupportRelayTransport(dirService, new FixedClock(BaseNow));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => validClockTransport.ConnectHostAsync(
-            ValidRelayUrl,
-            new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "cred", new byte[] { 1, 2 }, null, null, TrustedNowUnixSeconds: BaseNow + 200_000),
-            CancellationToken.None));
-
-        // 3. Real local TLS Kestrel WebSocket server to verify subprotocol negotiation, no-redirect, challenge, and hello JSON/PoP.
+        // 2. Real local TLS Kestrel WebSocket server to verify subprotocol negotiation, no-redirect, challenge, and hello JSON/PoP.
         using var certKey = RSA.Create(2048);
         var certReq = new CertificateRequest("CN=relay.hellonexus.com", certKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var san = new SubjectAlternativeNameBuilder();
         san.AddDnsName("relay.hellonexus.com");
         certReq.CertificateExtensions.Add(san.Build());
-        using var cert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        using var ephemeralCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        using var cert = ReloadForSchannel(ephemeralCert);
 
         var mode = "ticket";
         var receivedHelloTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -603,8 +570,6 @@ public sealed class AssistSessionUnitTests : IDisposable
 
         // Route relay.hellonexus.com:443 to our local Kestrel TLS listener via SocketsHttpHandler.ConnectCallback.
         var transport = new WebSocketSupportRelayTransport(
-            dirService,
-            new FixedClock(BaseNow + 200_000), // skewed local clock proves TrustedNowUnixSeconds is used!
             handlerFactory: () => new SocketsHttpHandler
             {
                 SslOptions = { RemoteCertificateValidationCallback = (_, _, _, _) => true },
@@ -616,26 +581,26 @@ public sealed class AssistSessionUnitTests : IDisposable
                 },
             });
 
-        // 3a. HTTP 302 redirect rejected (AllowAutoRedirect = false).
+        // 2a. HTTP 302 redirect rejected (AllowAutoRedirect = false).
         mode = "redirect";
         await Assert.ThrowsAsync<WebSocketException>(() => transport.ConnectHostAsync(
             ValidRelayUrl,
-            new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "cred", new byte[] { 1, 2 }, null, null, TrustedNowUnixSeconds: BaseNow),
+            new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "cred", new byte[] { 1, 2 }, null, null),
             CancellationToken.None));
 
-        // 3b. Missing negotiated subprotocol rejected (H10).
+        // 2b. Missing negotiated subprotocol rejected (H10).
         mode = "no_subprotocol";
         await Assert.ThrowsAsync<InvalidOperationException>(() => transport.ConnectHostAsync(
             ValidRelayUrl,
-            new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "cred", new byte[] { 1, 2 }, null, null, TrustedNowUnixSeconds: BaseNow),
+            new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "cred", new byte[] { 1, 2 }, null, null),
             CancellationToken.None));
 
-        // 3c. Ticket hello succeeds and sends exact wire contract JSON.
+        // 2c. Ticket hello succeeds and sends exact wire contract JSON.
         mode = "ticket";
         receivedHelloTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using (var conn = await transport.ConnectHostAsync(
             ValidRelayUrl,
-            new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "build-cred-1", new byte[] { 9, 8, 7 }, null, null, TrustedNowUnixSeconds: BaseNow),
+            new SupportRelayHostAuth(sessionId, "ridrest_1234567890abcd", SupportLeg.Rest, "build-cred-1", new byte[] { 9, 8, 7 }, null, null),
             CancellationToken.None))
         {
             var hello = await receivedHelloTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -646,12 +611,12 @@ public sealed class AssistSessionUnitTests : IDisposable
             Assert.Equal(AssistControlMessages.Base64UrlEncode(new byte[] { 9, 8, 7 }), doc.RootElement.GetProperty("ticket").GetString());
         }
 
-        // 3d. Lease + K_dev host_pop hello succeeds and verifies signature against relay_nonce.
+        // 2d. Lease + K_dev host_pop hello succeeds and verifies signature against relay_nonce.
         mode = "lease";
         receivedHelloTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using (var conn = await transport.ConnectHostAsync(
             ValidRelayUrl,
-            new SupportRelayHostAuth(sessionId, "ridlive_1234567890abcd", SupportLeg.Live, "build-cred-1", null, new byte[] { 5, 4, 3 }, devKey, TrustedNowUnixSeconds: BaseNow),
+            new SupportRelayHostAuth(sessionId, "ridlive_1234567890abcd", SupportLeg.Live, "build-cred-1", null, new byte[] { 5, 4, 3 }, devKey),
             CancellationToken.None))
         {
             var hello = await receivedHelloTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -689,7 +654,8 @@ public sealed class AssistSessionUnitTests : IDisposable
         var san = new SubjectAlternativeNameBuilder();
         san.AddIpAddress(System.Net.IPAddress.Loopback);
         certReq.CertificateExtensions.Add(san.Build());
-        using var serverCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var ephemeralCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var serverCert = ReloadForSchannel(ephemeralCert);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(k =>
@@ -738,66 +704,104 @@ public sealed class AssistSessionUnitTests : IDisposable
         Assert.Equal(BaseNow + 60, chResp.ExpiresAtUnixSeconds);
     }
 
-    private BrandDirectoryService CreateBrandDirectoryService(ECDsa dirKey, ECDsa apiKey, string apiKid)
+    [Fact]
+    public async Task HttpAssistApiClient_reads_the_brand_and_refuses_incomplete_answers()
     {
-        var dirSpki = dirKey.ExportSubjectPublicKeyInfo();
-        var apiSpki = apiKey.ExportSubjectPublicKeyInfo();
-        var rootKeys = new PinnedKeySet([
-            new PinnedKeyEntry("dir-root-1", dirSpki, BaseNow - 3600, BaseNow + 86400, [AssistKeyPurposes.BrandDirectory]),
-        ]);
-        var svc = new BrandDirectoryService(rootKeys, pinnedMinVersion: 1, protectedDataRoot: _tempRoot);
-        var json = $$"""
-        {
-          "version": 1,
-          "issued_at": {{BaseNow - 60}},
-          "expires_at": {{BaseNow + 86400}},
-          "global_kill_switch": false,
-          "relay_allowlist": ["{{ValidRelayUrl}}"],
-          "api_keys": [
-            {
-              "kid": "{{apiKid}}",
-              "spki_der": "{{AssistControlMessages.Base64UrlEncode(apiSpki)}}",
-              "not_before": {{BaseNow - 60}},
-              "not_after": {{BaseNow + 86400}},
-              "purposes": ["rep_cred", "lease", "host_ticket", "revoke"]
-            }
-          ],
-          "revoked_api_kids": [],
-          "console_bundles": {
-            "min_security_version": 1,
-            "allowed_bundles": [
-              {
-                "web_commit": "{{ValidWebCommit}}",
-                "security_version": 1,
-                "bundle_integrity_digest": "sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-              }
-            ],
-            "revoked_web_commits": []
-          },
-          "brands": [
-            {
-              "brand_id": "ibuypower",
-              "brand_name": "iBUYPOWER",
-              "status": "active",
-              "entry_point_app_ids": ["com.ibuypower.control"],
-              "pc_proof": {
-                "min_level": 1,
-                "smbios_manufacturers": ["iBUYPOWER"],
-                "attestation_pubkeys": []
-              },
-              "session_policy": {
-                "default_duration_min": 60,
-                "max_duration_min": 120,
-                "allowed_change_groups": ["lighting", "cooling"]
-              }
-            }
-          ]
-        }
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var spki = AssistControlMessages.Base64UrlEncode(key.ExportSubjectPublicKeyInfo());
+        var valid = $$"""
+        {"brand_id":"ibuypower","brand_name":"iBUYPOWER","smbios_manufacturers":["iBUYPOWER"],"default_duration_min":60,"max_duration_min":120,"api_key":{"kid":"api-1","spki_der":"{{spki}}" } }
         """;
-        var env = SignEnvelope(dirKey, "dir-root-1", AssistDomainSeparators.BrandDirectory, json);
-        var applied = svc.ApplySignedDirectory(env, BaseNow);
-        Assert.True(applied.IsValid, applied.Error);
-        return svc;
+        var status = HttpStatusCode.OK;
+        var body = valid;
+        using var http = new HttpClient(new StubHttpHandler(req =>
+        {
+            Assert.Equal(HttpMethod.Get, req.Method);
+            Assert.Equal("/assist/apps/com.ibuypower.control", req.RequestUri!.AbsolutePath);
+            return new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        }));
+        using var client = new HttpAssistApiClient("https://api.hellonexus.com", http);
+        Task<AssistBrand?> Get() => client.GetBrandAsync("com.ibuypower.control", CancellationToken.None);
+
+        var brand = (await Get())!;
+        Assert.Equal(("ibuypower", "iBUYPOWER", 60, 120, "api-1"), (brand.BrandId, brand.BrandName, brand.DefaultDurationMin, brand.MaxDurationMin, brand.ApiKey.Kid));
+        Assert.Equal(["iBUYPOWER"], brand.SmbiosManufacturers);
+        Assert.Equal(key.ExportSubjectPublicKeyInfo(), brand.ApiKey.SpkiDer.ToArray());
+
+        foreach (var (from, to) in new[]
+        {
+            ("\"ibuypower\"", "\"\""),
+            ("\"brand_name\":\"iBUYPOWER\"", "\"brand_name\":\" \""),
+            ("[\"iBUYPOWER\"]", "\"iBUYPOWER\""),
+            ("\"default_duration_min\":60", "\"default_duration_min\":0"),
+            ("\"default_duration_min\":60", "\"default_duration_min\":121"),
+            ("\"max_duration_min\":120", "\"max_duration_min\":121"),
+            ("\"kid\":\"api-1\"", "\"kid\":\"\""),
+            (spki, spki[..^2]),
+            ("\"brand_id\"", "\"brand\""),
+        })
+        {
+            body = valid.Replace(from, to, StringComparison.Ordinal);
+            Assert.NotEqual(valid, body);
+            Assert.Equal(502, (await Assert.ThrowsAsync<AssistApiException>(Get)).StatusCode);
+        }
+
+        status = HttpStatusCode.NotFound;
+        Assert.Null(await Get());
+        foreach (var refused in new[] { HttpStatusCode.Forbidden, HttpStatusCode.ServiceUnavailable })
+        {
+            status = refused;
+            Assert.Equal((int)refused, (await Assert.ThrowsAsync<AssistApiException>(Get)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task HttpAssistApiClient_stamps_the_build_credential_on_every_request()
+    {
+        var seen = new List<(string Call, string? Credential)>();
+        using var http = new HttpClient(new StubHttpHandler(req =>
+        {
+            seen.Add((
+                $"{req.Method} {req.RequestUri!.Host}{req.RequestUri.AbsolutePath}",
+                req.Headers.TryGetValues(Nexus.Service.Common.ClientCredential.HeaderName, out var v) ? v.Single() : null));
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        }));
+        using var client = new HttpAssistApiClient("https://api.hellonexus.com", http, "payload.signature");
+        const string id = "11111111-1111-4111-8111-111111111111";
+        var bytes = new byte[32];
+        var ct = CancellationToken.None;
+
+        var calls = new Func<Task>[]
+        {
+            () => client.GetBrandAsync("com.ibuypower.control", ct),
+            () => client.RequestOfferChallengeAsync("ibuypower", "fp", ct),
+            () => client.CreateOfferAsync(new AssistCreateOfferRequest("ibuypower", "com.ibuypower.control", "m", "m", "1.0.0", "c", bytes, "fp", bytes, bytes), ct),
+            () => client.RequestOfferCancelChallengeAsync(id, ct),
+            () => client.CancelOfferAsync(id, bytes, bytes, ct),
+            () => client.RequestOfferBurnChallengeAsync(id, ct),
+            () => client.BurnOfferAsync(id, bytes, bytes, ct),
+            () => client.RequestActivateChallengeAsync(id, ct),
+            () => client.ActivateSessionAsync(id, bytes, bytes, ct),
+            () => client.RequestDeviceEndChallengeAsync(id, ct),
+            () => client.EndSessionByDeviceAsync(id, "customer_ended", bytes, bytes, ct),
+            () => client.ExtendSessionAsync(id, bytes, ct),
+        };
+        foreach (var call in calls)
+            await Assert.ThrowsAsync<AssistApiException>(call);
+
+        Assert.Equal(calls.Length, seen.Count);
+        Assert.All(seen, s => Assert.StartsWith("api.hellonexus.com/assist/", s.Call.Split(' ')[1]));
+        Assert.All(seen, s => Assert.Equal("payload.signature", s.Credential));
+    }
+
+    // Schannel cannot serve TLS from an in-memory key, so the certificate round-trips through PKCS#12.
+    private static X509Certificate2 ReloadForSchannel(X509Certificate2 cert) =>
+        X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pfx), null);
+
+    private static AssistBrand MakeBrand()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return new AssistBrand("ibuypower", "iBUYPOWER", ["iBUYPOWER"], 60, 120, new AssistPublicKey("api-1", key.ExportSubjectPublicKeyInfo()));
     }
 
     private static byte[] SignEnvelope(ECDsa key, string kid, string domainSep, string payloadJson)

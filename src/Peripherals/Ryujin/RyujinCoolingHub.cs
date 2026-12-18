@@ -172,6 +172,34 @@ public sealed class RyujinCoolingHub : IDisposable
         return Interlocked.Exchange(ref _brightnessRequested, 0) == 1;
     }
 
+    private int _rotationRequested;
+
+    /// <summary>A user asked for a rotation on a stored-display cooler; the worker writes it once and the request is spent.</summary>
+    public void NoteRotationRequest() => Volatile.Write(ref _rotationRequested, 1);
+
+    internal bool TakeRotationRequest()
+    {
+        return Interlocked.Exchange(ref _rotationRequested, 0) == 1;
+    }
+
+    private int _resumePending;
+
+    /// <summary>
+    /// Host resumed from sleep: for non-cooling profiles (which skip periodic HID polls), wake the worker so it
+    /// reopens a fresh HID handle and re-asserts stored media. No-op when disconnected or for cooling-capable Ryujin models.
+    /// </summary>
+    public void OnSystemResumed()
+    {
+        if (!_connected || RyujinDisplayProfile.For(_productId).HasCooling)
+        {
+            return;
+        }
+        Volatile.Write(ref _resumePending, 1);
+        Wake.Release();
+    }
+
+    internal bool TakeResumeRequest() => Interlocked.Exchange(ref _resumePending, 0) == 1;
+
     private int _readBackBrightness = -1;
 
     /// <summary>The brightness the screen last reported this session; null before it has reported one.</summary>
@@ -189,6 +217,27 @@ public sealed class RyujinCoolingHub : IDisposable
             lock (_stateLock)
             {
                 _readBackBrightness = value ?? -1;
+            }
+        }
+    }
+
+    private int _readBackRotation = -1;
+
+    /// <summary>The rotation the screen last reported this session; null before it has reported one.</summary>
+    public int? ReadBackRotation
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _readBackRotation < 0 ? null : _readBackRotation;
+            }
+        }
+        set
+        {
+            lock (_stateLock)
+            {
+                _readBackRotation = value ?? -1;
             }
         }
     }
@@ -216,9 +265,15 @@ public sealed class RyujinCoolingHub : IDisposable
                 _upload = RyujinUploadState.Idle;
             }
             _productId = productId;
-            Volatile.Write(ref _brightnessRequested, 0);
+            if (RyujinDisplayProfile.For(productId).HasCooling)
+            {
+                Volatile.Write(ref _brightnessRequested, 0);
+                Volatile.Write(ref _rotationRequested, 0);
+            }
+            Volatile.Write(ref _resumePending, 0);
             _firmware = "";
             _readBackBrightness = -1;
+            _readBackRotation = -1;
             _statusHeld = false;
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Envelope;
 
 namespace Nexus.Service.Assist.Session;
@@ -24,7 +23,6 @@ public sealed record RepCredentialPayload(
     long AuthTimeUnixSeconds,
     long IssuedAtUnixSeconds,
     long ExpiresAtUnixSeconds,
-    string SigningKid,
     byte[] EnvelopeSha256)
 {
     public string SanitizedRepDisplayName => StrictJsonReader.SanitizeDisplayText(RepDisplayName, 64);
@@ -47,7 +45,6 @@ public sealed record LeasePayload(
     long ExpiresAtUnixSeconds,
     ulong MaxBytes,
     long MaxSessionExpUnixSeconds,
-    string SigningKid,
     byte[] EnvelopeBytes,
     byte[] EnvelopeSha256);
 
@@ -63,7 +60,6 @@ public sealed record HostTicketPayload(
     string RidLive,
     long IssuedAtUnixSeconds,
     long ExpiresAtUnixSeconds,
-    string SigningKid,
     byte[] EnvelopeBytes);
 
 /// <summary>
@@ -73,13 +69,12 @@ public sealed record RevocationNoticePayload(
     int Version,
     string SessionId,
     string Reason,
-    long IssuedAtUnixSeconds,
-    string SigningKid);
+    long IssuedAtUnixSeconds);
 
 /// <summary>
 /// Strict AOT-safe envelope verifiers and RFC 8259 JSON payload parsers for
 /// Rep Credential, Lease, Host Ticket, and Revocation Notice (Spec Sections 3.3, 3.4, 5.2, 5.4).
-/// Always verifies exact envelope bounds and ECDSA signature against active non-revoked K_api keys
+/// Always verifies exact envelope bounds and the ECDSA signature against the API key
 /// BEFORE parsing JSON payload bytes.
 /// </summary>
 public static class AssistProtocolPayloadParser
@@ -93,19 +88,19 @@ public static class AssistProtocolPayloadParser
 
     public static bool TryVerifyAndParseRepCredential(
         ReadOnlySpan<byte> envelopeBytes,
-        IBrandDirectoryService directoryService,
+        AssistPublicKey apiKey,
         long trustedNowUnixSeconds,
         out RepCredentialPayload? credential,
         out string? error)
     {
         credential = null;
-        ArgumentNullException.ThrowIfNull(directoryService);
+        ArgumentNullException.ThrowIfNull(apiKey);
 
-        var envResult = directoryService.VerifyApiEnvelope(
+        var envResult = SignedEnvelope.VerifyWithSpki(
             envelopeBytes,
             AssistDomainSeparators.RepCredential,
-            AssistKeyPurposes.RepCred,
-            trustedNowUnixSeconds);
+            apiKey.SpkiDer.Span,
+            apiKey.Kid);
         if (!envResult.IsValid || envResult.Envelope is not { } verified)
         {
             error = envResult.Error ?? "Rep credential envelope verification failed.";
@@ -360,7 +355,6 @@ public static class AssistProtocolPayloadParser
             AuthTimeUnixSeconds: authTime.Value,
             IssuedAtUnixSeconds: iat.Value,
             ExpiresAtUnixSeconds: exp.Value,
-            SigningKid: verified.Kid,
             EnvelopeSha256: SHA256.HashData(envelopeBytes));
         error = null;
         return true;
@@ -368,19 +362,19 @@ public static class AssistProtocolPayloadParser
 
     public static bool TryVerifyAndParseLease(
         ReadOnlySpan<byte> envelopeBytes,
-        IBrandDirectoryService directoryService,
+        AssistPublicKey apiKey,
         long trustedNowUnixSeconds,
         out LeasePayload? lease,
         out string? error)
     {
         lease = null;
-        ArgumentNullException.ThrowIfNull(directoryService);
+        ArgumentNullException.ThrowIfNull(apiKey);
 
-        var envResult = directoryService.VerifyApiEnvelope(
+        var envResult = SignedEnvelope.VerifyWithSpki(
             envelopeBytes,
             AssistDomainSeparators.Lease,
-            AssistKeyPurposes.Lease,
-            trustedNowUnixSeconds);
+            apiKey.SpkiDer.Span,
+            apiKey.Kid);
         if (!envResult.IsValid || envResult.Envelope is not { } verified)
         {
             error = envResult.Error ?? "Lease envelope verification failed.";
@@ -599,7 +593,6 @@ public static class AssistProtocolPayloadParser
             ExpiresAtUnixSeconds: exp.Value,
             MaxBytes: maxBytes.Value,
             MaxSessionExpUnixSeconds: maxSessionExp.Value,
-            SigningKid: verified.Kid,
             EnvelopeBytes: envelopeBytes.ToArray(),
             EnvelopeSha256: SHA256.HashData(envelopeBytes));
         error = null;
@@ -608,19 +601,19 @@ public static class AssistProtocolPayloadParser
 
     public static bool TryVerifyAndParseHostTicket(
         ReadOnlySpan<byte> envelopeBytes,
-        IBrandDirectoryService directoryService,
+        AssistPublicKey apiKey,
         long trustedNowUnixSeconds,
         out HostTicketPayload? ticket,
         out string? error)
     {
         ticket = null;
-        ArgumentNullException.ThrowIfNull(directoryService);
+        ArgumentNullException.ThrowIfNull(apiKey);
 
-        var envResult = directoryService.VerifyApiEnvelope(
+        var envResult = SignedEnvelope.VerifyWithSpki(
             envelopeBytes,
             AssistDomainSeparators.HostTicket,
-            AssistKeyPurposes.HostTicket,
-            trustedNowUnixSeconds);
+            apiKey.SpkiDer.Span,
+            apiKey.Kid);
         if (!envResult.IsValid || envResult.Envelope is not { } verified)
         {
             error = envResult.Error ?? "Host ticket envelope verification failed.";
@@ -796,7 +789,6 @@ public static class AssistProtocolPayloadParser
             RidLive: ridLive!,
             IssuedAtUnixSeconds: iat.Value,
             ExpiresAtUnixSeconds: exp.Value,
-            SigningKid: verified.Kid,
             EnvelopeBytes: envelopeBytes.ToArray());
         error = null;
         return true;
@@ -804,19 +796,19 @@ public static class AssistProtocolPayloadParser
 
     public static bool TryVerifyAndParseRevocationNotice(
         ReadOnlySpan<byte> envelopeBytes,
-        IBrandDirectoryService directoryService,
+        AssistPublicKey apiKey,
         long trustedNowUnixSeconds,
         out RevocationNoticePayload? notice,
         out string? error)
     {
         notice = null;
-        ArgumentNullException.ThrowIfNull(directoryService);
+        ArgumentNullException.ThrowIfNull(apiKey);
 
-        var envResult = directoryService.VerifyApiEnvelope(
+        var envResult = SignedEnvelope.VerifyWithSpki(
             envelopeBytes,
             AssistDomainSeparators.Revoke,
-            AssistKeyPurposes.Revoke,
-            trustedNowUnixSeconds);
+            apiKey.SpkiDer.Span,
+            apiKey.Kid);
         if (!envResult.IsValid || envResult.Envelope is not { } verified)
         {
             error = envResult.Error ?? "Revocation notice envelope verification failed.";
@@ -919,8 +911,7 @@ public static class AssistProtocolPayloadParser
             Version: v.Value,
             SessionId: sessionId!,
             Reason: reason!,
-            IssuedAtUnixSeconds: iat.Value,
-            SigningKid: verified.Kid);
+            IssuedAtUnixSeconds: iat.Value);
         error = null;
         return true;
     }
@@ -930,7 +921,7 @@ public static class AssistProtocolPayloadParser
         ReadOnlySpan<byte> message,
         ReadOnlySpan<byte> ieeeP1363Signature)
     {
-        if (!PinnedKeyEntry.IsValidCanonicalP256Spki(canonicalSpkiDer) ||
+        if (!AssistPublicKey.IsValidCanonicalP256Spki(canonicalSpkiDer) ||
             ieeeP1363Signature.Length != SignedEnvelope.SignatureLength)
         {
             return false;

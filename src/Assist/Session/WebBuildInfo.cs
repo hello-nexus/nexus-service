@@ -14,7 +14,7 @@ public static class WebBuildInfo
 {
     public const string FileName = "build-info.json";
 
-    /// <summary>Placeholder used when the bundle carries no commit; no directory entry can allow it, so Remote Assist fails closed.</summary>
+    /// <summary>Sent when the bundle carries no commit.</summary>
     public const string MissingCommit = "0000000000000000000000000000000000000000";
 
     private const int MaxFileBytes = 4096;
@@ -24,7 +24,7 @@ public static class WebBuildInfo
         if (!string.IsNullOrWhiteSpace(webRootPath) && TryReadWebCommit(Path.Combine(webRootPath, FileName), out var commit))
             return commit;
 
-        (log ?? Console.Error.WriteLine)("[assist] web build commit unavailable (build-info.json missing or invalid); Remote Assist cannot match an allowed bundle.");
+        (log ?? Console.Error.WriteLine)("[assist] web build commit unavailable (build-info.json missing or invalid).");
         return MissingCommit;
     }
 

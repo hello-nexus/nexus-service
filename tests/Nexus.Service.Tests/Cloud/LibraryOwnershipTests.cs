@@ -652,6 +652,22 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
+    public async Task A_held_cooling_edit_that_is_discarded_is_logged_as_cloud_sync()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Cooling.ActivePreset = "turbo");
+        var lines = new List<string>();
+        _ = new CoolingChangeLog(_store, lines.Add);
+        lines.Clear();
+
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.Equal(new[] { "[cooling] preset turbo -> off, cause: automation (cloud sync)" }, lines);
+    }
+
+    [Fact]
     public async Task The_owners_unflushed_edit_is_saved_by_the_hold_not_by_a_timer()
     {
         await _sync.StartAsync(CancellationToken.None);
@@ -2113,5 +2129,7 @@ internal sealed class FlushFailingStore(JsonConfigStore inner) : IConfigStore, I
         add => inner.OnChanged += value;
         remove => inner.OnChanged -= value;
     }
+
+    public event Action<NexusSettings>? OnMutated { add => inner.OnMutated += value; remove => inner.OnMutated -= value; }
     public void Dispose() => inner.Dispose();
 }

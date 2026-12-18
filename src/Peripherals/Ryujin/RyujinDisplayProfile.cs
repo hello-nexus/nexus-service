@@ -17,10 +17,11 @@ internal sealed record RyujinDisplayProfile(
     bool HasHardwareMonitor,
     bool HasDisplay = true,
     bool HasCooling = true,
-    bool HasBrightness = true)
+    bool HasBrightness = true,
+    bool HasRotation = false)
 {
     public static readonly RyujinDisplayProfile Extreme = new(
-        "extreme", RyujinMediaAvi.Width, RyujinMediaAvi.Height, "avi", RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, HasHardwareMonitor: true);
+        "extreme", RyujinMediaAvi.Width, RyujinMediaAvi.Height, "avi", RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, HasHardwareMonitor: true, HasRotation: true);
 
     public static readonly RyujinDisplayProfile White = new(
         "white", RyujinWhiteProtocol.Width, RyujinWhiteProtocol.Height, "gif", RyujinWhiteProtocol.BulkWritePipe, RyujinWhiteProtocol.BulkReadPipe, HasHardwareMonitor: false);
@@ -29,13 +30,18 @@ internal sealed record RyujinDisplayProfile(
         "ryujin2", 0, 0, "", 0, 0, HasHardwareMonitor: false, HasDisplay: false);
 
     public static readonly RyujinDisplayProfile StrixLc3 = new(
-        "strix-lc3", StrixLc3Protocol.Width, StrixLc3Protocol.Height, "jpg", StrixLc3Protocol.BulkWritePipe, StrixLc3Protocol.BulkReadPipe, HasHardwareMonitor: false, HasDisplay: true, HasCooling: false, HasBrightness: false);
+        "strix-lc3", StrixLc3Protocol.Width, StrixLc3Protocol.Height, "jpg", StrixLc3Protocol.BulkWritePipe, StrixLc3Protocol.BulkReadPipe, HasHardwareMonitor: false, HasDisplay: true, HasCooling: false, HasBrightness: true, HasRotation: true);
 
     public bool IsWhite => ReferenceEquals(this, White);
 
     public bool IsStrixLc3 => ReferenceEquals(this, StrixLc3);
 
     public bool UsesStoredDisplay => IsWhite || IsStrixLc3;
+
+    public bool IsValidRotation(int degrees) =>
+        HasRotation && (IsStrixLc3 ? StrixLc3Protocol.IsValidRotation(degrees) : degrees is 0 or 90);
+
+    public int NormalizeRotation(int degrees) => IsValidRotation(degrees) ? degrees : 0;
 
     public string MediaFileName => "media." + Container;
 

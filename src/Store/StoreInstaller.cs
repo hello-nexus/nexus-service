@@ -217,7 +217,6 @@ public sealed class StoreInstaller
                             signature: req.Signature!,
                             manifestSha256: manifestSha256,
                             declaredSupportAssist: true,
-                            explicitUserInstallApproval: false,
                             isDeveloperMode: false);
                     }
                     else
@@ -231,7 +230,6 @@ public sealed class StoreInstaller
                             signature: req.Signature!,
                             manifestSha256: manifestSha256 ?? string.Empty,
                             declaredSupportAssist: false,
-                            explicitUserInstallApproval: false,
                             isDeveloperMode: false);
                     }
                 }

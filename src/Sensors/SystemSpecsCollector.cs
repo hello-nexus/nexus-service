@@ -132,7 +132,7 @@ public sealed class SystemSpecsCollector
     [SupportedOSPlatform("windows")]
     private static (string? Manufacturer, string? Product)? ReadWindowsBoard() => WindowsSpecsNative.ReadBaseboard();
 
-    private static string? ReadDmi(string file)
+    internal static string? ReadDmi(string file)
     {
         try
         {

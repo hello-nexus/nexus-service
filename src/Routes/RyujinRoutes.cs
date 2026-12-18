@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -22,7 +23,7 @@ public static partial class DevicesRoutes
     private static void MapRyujinEndpoints(WebApplication app)
     {
         app.MapGet("/devices/asus-ryujin-extreme/display", (IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
-            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId), AppJsonContext.Default.RyujinDisplayStateResponse));
+            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId, hub.ReadBackRotation), AppJsonContext.Default.RyujinDisplayStateResponse));
 
         app.MapPut("/devices/asus-ryujin-extreme/display", (RyujinDisplayRequest body, IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
         {
@@ -39,6 +40,10 @@ public static partial class DevicesRoutes
             if (body.Brightness is not null)
             {
                 hub.NoteBrightnessRequest();
+            }
+            if (body.Rotation is not null)
+            {
+                hub.NoteRotationRequest();
             }
             hub.Wake.Release();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
@@ -105,7 +110,8 @@ public static partial class DevicesRoutes
                 }
                 var avi = encoded.Media!;
                 var sha = Convert.ToHexString(SHA256.HashData(avi));
-                var path = RyujinCoolingWorker.MediaPath(profile);
+                int? strixSlot = profile.IsStrixLc3 ? StrixLc3Protocol.SlotForPayload(avi) : null;
+                var path = RyujinCoolingWorker.MediaPath(profile, strixSlot);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var tmp = path + ".tmp";
                 try
@@ -119,7 +125,9 @@ public static partial class DevicesRoutes
                     return Results.Json(ApiResponse.Fail("The stored file is in use; try again in a moment"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
                 }
                 ServiceLog.Info(profile.IsStrixLc3
-                    ? $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} JPEG"
+                    ? (StrixLc3Protocol.IsAviPayload(avi)
+                        ? $"[ryujin-upload] picked {file.Length} byte source as {encoded.Frames} frame(s), {avi.Length} byte {profile.Width}x{profile.Height} AVI"
+                        : $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} JPEG")
                     : profile.IsWhite
                         ? $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} GIF"
                         : $"[ryujin-upload] picked {file.Length} byte source as {encoded.Frames} frame(s), {avi.Length} byte AVI");
@@ -136,6 +144,10 @@ public static partial class DevicesRoutes
                     d.MediaName = name;
                     d.MediaSha = sha;
                     d.MediaPid = pid;
+                    if (strixSlot is int slot)
+                    {
+                        d.StoredSlot = slot;
+                    }
                     d.UploadedSha = "";
                     d.UploadFailedSha = "";
                     d.ScreenMode = RyujinCoolingWorker.ModeImage;
@@ -168,8 +180,8 @@ public static partial class DevicesRoutes
     private static readonly string RyujinTooLargeMessage = $"File too large (max {RyujinMediaBodyLimit / 1024 / 1024} MB)";
     private static readonly SemaphoreSlim RyujinMediaGate = new(1, 1);
 
-    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null, int productId = 0) =>
-        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload, connected, productId), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness);
+    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null, int productId = 0, int? readBackRotation = null) =>
+        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload, connected, productId), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness, readBackRotation);
 
     private static RyujinUploadState EffectiveUpload(RyujinDisplaySettings settings, RyujinUploadState? upload, bool connected, int productId) =>
         upload is { State: not "idle" } ? upload
@@ -177,12 +189,14 @@ public static partial class DevicesRoutes
         : settings.MediaSha.Length > 0 && settings.UploadFailedSha == settings.MediaSha ? new RyujinUploadState("failed", 0, 0, "the last upload of this file failed", RyujinCoolingWorker.ReasonFailed)
         : RyujinUploadState.Idle;
 
-    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload, RyujinDisplayProfile profile, int? readBackBrightness) => new()
+    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload, RyujinDisplayProfile profile, int? readBackBrightness, int? readBackRotation) => new()
     {
         IsConnected = connected,
         Model = profile.Key,
         Brightness = readBackBrightness ?? settings.Brightness,
-        Rotation = settings.Rotation,
+        Rotation = profile.IsStrixLc3 && connected
+            ? readBackRotation
+            : readBackRotation ?? profile.NormalizeRotation(settings.Rotation),
         SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
         Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
         AvailableSensors = new List<string>(RyujinMonitorSensors.Available),
@@ -205,14 +219,18 @@ public static partial class DevicesRoutes
         }
         if (!profile.HasHardwareMonitor)
         {
-            if (body.Rotation is not null || body.SensorCount is not null || body.Slots is not null)
+            if (body.SensorCount is not null || body.Slots is not null)
             {
-                return "this model's screen has no rotation or sensor readings to set";
+                return "this model's screen has no sensor readings to set";
             }
             if (body.ScreenMode is { } whiteMode && whiteMode is not (RyujinCoolingWorker.ModeDefault or RyujinCoolingWorker.ModeImage))
             {
                 return "screenMode must be default or image";
             }
+        }
+        if (!profile.HasRotation && body.Rotation is not null)
+        {
+            return "this model's screen does not support rotation";
         }
         if (!profile.HasBrightness && body.Brightness is not null)
         {
@@ -222,9 +240,9 @@ public static partial class DevicesRoutes
         {
             return $"brightness must be {RyujinMonitorProtocol.MinBrightness} to {RyujinMonitorProtocol.MaxBrightness}";
         }
-        if (body.Rotation is int rotation && rotation is not (0 or 90))
+        if (body.Rotation is int rotation && !profile.IsValidRotation(rotation))
         {
-            return "rotation must be 0 or 90";
+            return profile.IsStrixLc3 ? "rotation must be 0, 90, 180, or 270" : "rotation must be 0 or 90";
         }
         if (profile.HasHardwareMonitor && body.ScreenMode is { } mode && mode is not (RyujinCoolingWorker.ModeMonitor or RyujinCoolingWorker.ModeImage))
         {
@@ -293,7 +311,8 @@ public sealed class RyujinDisplayStateResponse
     public string Model { get; set; } = "extreme";
     public int Brightness { get; set; }
 
-    public int Rotation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public int? Rotation { get; set; }
     public int SensorCount { get; set; }
     public List<string> Slots { get; set; } = new();
     public List<string> AvailableSensors { get; set; } = new();

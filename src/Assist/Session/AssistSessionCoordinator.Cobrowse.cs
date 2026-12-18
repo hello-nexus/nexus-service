@@ -8,8 +8,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using Nexus.Service.Assist.Audit;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Envelope;
 
 namespace Nexus.Service.Assist.Session;
@@ -66,7 +64,10 @@ public sealed partial class AssistSessionCoordinator
     private int _cobrowsePumpStarted;
     private WebSocket? _cobrowseHost;
 
+    private int _repCobrowseFramesHandledForTest;
+
     internal int CobrowseCreditsAvailableForTest => Volatile.Read(ref _cobrowseCredits).CurrentCount;
+    internal int RepCobrowseFramesHandledForTest => Volatile.Read(ref _repCobrowseFramesHandledForTest);
 
     private static int MaxCobrowseEncodedChars => (MaxCobrowseMessageBytes + 2) / 3 * 4;
 
@@ -283,32 +284,28 @@ public sealed partial class AssistSessionCoordinator
             {
                 terminateReason = "idle_timeout";
             }
-            else
+            else if (_cobrowseHost is { State: WebSocketState.Open })
             {
-                var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                if (!_directoryService.TryFindActiveBrandForApp(_appId!, estNow, out var activeBrand, out _) ||
-                    activeBrand is null ||
-                    !string.Equals(activeBrand.BrandId, _brand.BrandId, StringComparison.Ordinal))
-                {
-                    terminateReason = "directory_invalid";
-                }
-                else
-                {
-                    // Any rep frame is interactive activity.
-                    _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
-                    accepted = true;
-                }
+                // Rep frames reset idle only while a customer page is attached to receive them.
+                _idleDeadlineMono = checked(nowMono + IdleTimeoutSeconds);
+                accepted = true;
             }
         }
 
         if (terminateReason is not null)
         {
-            await TerminateSessionAsync(terminateReason, sendSealedEnd: true, notifyApiDeviceEnd: false).ConfigureAwait(false);
+            await TerminateSessionAsync(
+                terminateReason,
+                sendSealedEnd: true,
+                notifyApiDeviceEnd: ShouldNotifyApiForTerminationReason(terminateReason)).ConfigureAwait(false);
             return;
         }
 
         if (accepted)
             await EnqueueCobrowseToPageAsync(input).ConfigureAwait(false);
+
+        Interlocked.Increment(ref _repCobrowseFramesHandledForTest);
+        ProgressChangedForTest?.Invoke();
     }
 
     /// <summary>
@@ -412,75 +409,6 @@ public sealed partial class AssistSessionCoordinator
         return host;
     }
 
-    /// <summary>A rep change is signed at most once per this many milliseconds; the entries between are covered by the next signature.</summary>
-    private const ulong RepChangeCheckpointWindowMs = 3000;
-
-    internal const long RepChangeCheckpointWindowSecondsForTest = (long)(RepChangeCheckpointWindowMs / 1000);
-
-    private string? _repCheckpointLocalSessionId;
-    private ulong _repCheckpointMonoMs;
-
-    /// <summary>
-    /// Records one rep-marked request that reached the service, so the receipt shows what the rep did. Only the
-    /// method, the route template and the status are written. Every request is appended at once, in order, with its
-    /// own timestamp. A successful change carries a signed checkpoint over the chain head at most once per window;
-    /// the session end and crash recovery add the final checkpoint that covers any trailing entries.
-    /// </summary>
-    public void AuditRepRequest(string method, string routeTemplate, int status)
-    {
-        var isChange = !(string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(method, "OPTIONS", StringComparison.OrdinalIgnoreCase));
-        var resultCode = (ushort)Math.Clamp(status, 0, ushort.MaxValue);
-        string? localSessionId;
-        string sessionId;
-        byte[]? transcriptHash;
-        lock (_gate)
-        {
-            if (_state != AssistProtocolState.ActiveConnected)
-                return;
-            localSessionId = _localSessionId;
-            sessionId = _sessionId ?? string.Empty;
-            transcriptHash = _transcriptHash?.ToArray();
-        }
-        if (string.IsNullOrEmpty(localSessionId))
-            return;
-
-        // Signing can be a TPM round trip, so it runs outside the state gate; the lifecycle lock keeps the entries in order.
-        try
-        {
-            lock (_auditLifecycleLock)
-            {
-                var nowMono = _clock.MonotonicNowMs;
-                var sign = isChange && status is >= 200 and < 300
-                    && (!string.Equals(_repCheckpointLocalSessionId, localSessionId, StringComparison.Ordinal)
-                        || nowMono - _repCheckpointMonoMs >= RepChangeCheckpointWindowMs);
-                _auditStore.Append(
-                    localSessionId,
-                    new AuditEntryInput(
-                        EventType: AuditEventTypes.RouteRequest,
-                        TimestampMonoMs: nowMono,
-                        TimestampUtcMs: _clock.UtcNowUnixMs,
-                        SessionId: sessionId,
-                        TranscriptHash: transcriptHash,
-                        RouteTemplate: routeTemplate,
-                        RouteClass: isChange ? AuditRouteClasses.Change : AuditRouteClasses.View,
-                        ResultCode: resultCode,
-                        RedactedSummary: $"{method} {routeTemplate}"),
-                    forceCheckpoint: sign);
-                if (sign)
-                {
-                    _repCheckpointLocalSessionId = localSessionId;
-                    _repCheckpointMonoMs = nowMono;
-                }
-            }
-        }
-        catch
-        {
-            // A failed append or signature leaves the chain as it was; the session end checkpoint covers every earlier entry.
-        }
-    }
-
     /// <summary>Two-priority outbound queue: control and live-adjacent frames go ahead of bulk frames.</summary>
     internal sealed class RestOutbox
     {
@@ -538,7 +466,7 @@ public sealed partial class AssistSessionCoordinator
     }
 
     /// <summary>
-    /// Queues one bulk frame, synchronously and in call order, after re-checking lease, ceilings and directory state.
+    /// Queues one bulk frame, synchronously and in call order, after re-checking lease and ceilings.
     /// The returned task completes true once the frame is written and false when it was refused or lost; it always
     /// completes, because the writer fails whatever it still holds when it exits.
     /// </summary>
@@ -591,40 +519,19 @@ public sealed partial class AssistSessionCoordinator
             }
             else
             {
-                var estNow = _clockAnchor.EstimateServerNow(nowMono);
-                if (!_directoryService.TryGetActiveDirectory(estNow, out var dir, out var dirFail) || dir is null)
-                {
-                    terminateReason = dirFail == BrandDirectoryFailure.GlobalKillSwitchActive
-                        ? "global_kill_switch"
-                        : "directory_invalid";
-                }
-                else
-                {
-                    var currentBrand = dir.FindBrandById(_brand.BrandId);
-                    if (currentBrand is null || currentBrand.Status != BrandStatus.Active)
-                    {
-                        terminateReason = "brand_suspended";
-                    }
-                    else if (IsSigningKidRevoked(dir, _repCredential?.SigningKid)
-                        || IsSigningKidRevoked(dir, _activeLease?.SigningKid)
-                        || IsSigningKidRevoked(dir, _hostTicket?.SigningKid))
-                    {
-                        terminateReason = "api_key_revoked";
-                    }
-                    else
-                    {
-                        sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                        if (!_outboundQueue.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs, IsBulk: true)))
-                            return Task.FromResult(false);
-                    }
-                }
+                sentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!_outboundQueue.TryWrite(new OutboundRestRecord(framePlaintextUtf8, SentCompletion: sentTcs, IsBulk: true)))
+                    return Task.FromResult(false);
             }
         }
 
         if (terminateReason is not null)
         {
             var reason = terminateReason;
-            _ = Task.Run(() => TerminateSessionAsync(reason, sendSealedEnd: true, notifyApiDeviceEnd: false));
+            _ = Task.Run(() => TerminateSessionAsync(
+                reason,
+                sendSealedEnd: true,
+                notifyApiDeviceEnd: ShouldNotifyApiForTerminationReason(reason)));
             return Task.FromResult(false);
         }
 

@@ -369,7 +369,15 @@ public sealed class CloudProfileSyncService : BackgroundService
         Action? reapply = null;
         if (_profiles.HeldFor is { } held && !string.Equals(held, now, StringComparison.Ordinal))
         {
-            reapply = _profiles.DiscardHeldEdits();
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
+            if (_profiles.DiscardHeldEdits() is { } notify)
+            {
+                reapply = () =>
+                {
+                    using var reapplyCause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
+                    notify();
+                };
+            }
         }
         if (now is not null)
         {
@@ -1027,7 +1035,10 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             // Checked before the settings are written, so a save the replace below could not read leaves the profile as it was.
             _appData.ThrowIfUnreadable(profileId);
-            _profiles.ImportProfileWithId(profileId, name, dto.Payload!.Settings!);
+            using (CoolingChangeCause.Begin(CoolingChangeCause.CloudSync))
+            {
+                _profiles.ImportProfileWithId(profileId, name, dto.Payload!.Settings!);
+            }
             // The pull awaited the network: if another account became active meanwhile, this app data must not reach its session.
             if (_accounts.ActiveAccountId != accountId || CloudLibraryOwnership.IsForeign(_store, accountId))
             {
@@ -1070,6 +1081,7 @@ public sealed class CloudProfileSyncService : BackgroundService
     {
         try
         {
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
             _profiles.DeleteProfile(profileId);
         }
         catch (LibraryDecisionPendingException)
