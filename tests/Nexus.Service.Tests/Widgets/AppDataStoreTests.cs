@@ -700,10 +700,13 @@ public sealed class AppDataStoreTests : IDisposable
         }
 
         FailOnce();
+        Assert.True(AppDataStore.HasLoggedUnreadable(SavePath()));
         Assert.Equal(1, _store.Get(P, "com.test.app", "save").Revision);
+        // The shared log ring is too small to count lines in while other tests log, so the once-per-failure mark is checked.
+        Assert.False(AppDataStore.HasLoggedUnreadable(SavePath()));
         FailOnce();
 
-        Assert.Equal(2, Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n').Count(l => l.Contains(SavePath())));
+        Assert.True(AppDataStore.HasLoggedUnreadable(SavePath()));
     }
 
     [Fact]

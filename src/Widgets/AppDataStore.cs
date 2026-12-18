@@ -730,6 +730,9 @@ public sealed class AppDataStore
     // Once per failure of a file: the SDK retries a 503 for as long as the app is open.
     private static readonly ConcurrentDictionary<string, byte> LoggedUnreadable = new(StringComparer.Ordinal);
 
+    /// <summary>True while a failure of <paramref name="path"/> is logged and not yet cleared by a good read; tests only.</summary>
+    internal static bool HasLoggedUnreadable(string path) => LoggedUnreadable.ContainsKey(path);
+
     private static AppDataUnreadableException Unreadable(string path, string why, Exception? inner = null)
     {
         if (LoggedUnreadable.TryAdd(path, 0))
