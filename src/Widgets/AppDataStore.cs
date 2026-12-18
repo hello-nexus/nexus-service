@@ -59,6 +59,11 @@ public sealed class AppDataStore
     // Outside profiles/, so no replace, delete, archive or export of a profile reaches the copies.
     private string KeptPath(string profileId, string appId, string key) => Path.Combine(RootDir, ".kept", profileId, appId, key + ".json");
 
+    private const string MovedSuffix = ".json.moved";
+
+    /// <summary>Present while a save moved aside has not been written again; the cloud backup keeps the cloud's copy of that key meanwhile.</summary>
+    private string MovedMarker(string profileId, string appId, string key) => Path.Combine(RootDir, ".kept", profileId, appId, key + MovedSuffix);
+
     private object AppLock(string profileId, string appId) => _appLocks.GetOrAdd(profileId + "/" + appId, static _ => new object());
 
     /// <summary>A profile id becomes a folder name. Local ids are short hex; a cloud row can carry any string, so only plain id characters pass.</summary>
@@ -167,6 +172,7 @@ public sealed class AppDataStore
                 Data = data,
             };
             WriteFile(appDir, path, file);
+            ClearMoved(profileId, appId, key);
             DocumentChanged?.Invoke(profileId, appId, key);
             return new PutResult { Outcome = PutOutcome.Ok, Revision = file.Revision, UpdatedAt = now, Data = data };
         }
@@ -197,6 +203,7 @@ public sealed class AppDataStore
             Data = data,
         };
         WriteFile(AppDir(profileId, appId), path, file);
+        ClearMoved(profileId, appId, key);
         DocumentChanged?.Invoke(profileId, appId, key);
         return file;
     }
@@ -208,6 +215,7 @@ public sealed class AppDataStore
         {
             var path = FilePath(profileId, appId, key);
             var existed = File.Exists(path);
+            ClearMoved(profileId, appId, key);
             try { File.Delete(path); } catch { /* already gone */ }
             if (existed)
             {
@@ -220,6 +228,7 @@ public sealed class AppDataStore
     public void DeleteProfile(string profileId)
     {
         EnsureValidProfile(profileId);
+        ClearMovedApps(profileId, null);
         var dir = ProfileDir(profileId);
         if (!Directory.Exists(dir))
         {
@@ -334,6 +343,90 @@ public sealed class AppDataStore
         return result;
     }
 
+    /// <summary>The keys of the profile, by app, whose save was moved aside and not written again since.</summary>
+    public Dictionary<string, List<string>> MovedAsideKeys(string profileId)
+    {
+        EnsureValidProfile(profileId);
+        var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var dir = Path.Combine(RootDir, ".kept", profileId);
+        if (!Directory.Exists(dir))
+        {
+            return result;
+        }
+        foreach (var keptDir in Directory.EnumerateDirectories(dir))
+        {
+            var appId = Path.GetFileName(keptDir);
+            if (!AppIds.IsValid(appId))
+            {
+                continue;
+            }
+            lock (AppLock(profileId, appId))
+            {
+                var keys = Directory.EnumerateFiles(keptDir, "*" + MovedSuffix)
+                    .Select(f => Path.GetFileName(f)[..^MovedSuffix.Length])
+                    .Where(k => AppDataKeys.IsValid(k) && !File.Exists(FilePath(profileId, appId, k)))
+                    .Order(StringComparer.Ordinal)
+                    .ToList();
+                if (keys.Count > 0)
+                {
+                    result[appId] = keys;
+                }
+            }
+        }
+        return result;
+    }
+
+    private void MarkMoved(string profileId, string appId, string key)
+    {
+        var marker = MovedMarker(profileId, appId, key);
+        // Flushed before the save is deleted, so the delete never survives a power loss without it.
+        using (var stream = new FileStream(marker, FileMode.Create, FileAccess.Write))
+        {
+            stream.Flush(flushToDisk: true);
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            AtomicJsonFile.FsyncDirectoryUnix(Path.GetDirectoryName(marker)!);
+        }
+    }
+
+    private void ClearMoved(string profileId, string appId, string key)
+    {
+        try
+        {
+            File.Delete(MovedMarker(profileId, appId, key));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"[app-data] could not clear the moved-aside mark of {appId}/{key}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Clears the marks of one app, or of every app when <paramref name="appId"/> is null.</summary>
+    private void ClearMovedApps(string profileId, string? appId)
+    {
+        var dir = Path.Combine(RootDir, ".kept", profileId);
+        if (appId is not null)
+        {
+            dir = Path.Combine(dir, appId);
+        }
+        if (!Directory.Exists(dir))
+        {
+            return;
+        }
+        foreach (var marker in Directory.EnumerateFiles(dir, "*" + MovedSuffix, SearchOption.AllDirectories).ToList())
+        {
+            try
+            {
+                File.Delete(marker);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"[app-data] could not clear {marker}: {ex.Message}");
+            }
+        }
+    }
+
     /// <summary>Throws <see cref="AppDataUnreadableException"/> when a save of the profile cannot be opened, so a caller can refuse a replace before it writes anything.</summary>
     public void ThrowIfUnreadable(string profileId)
     {
@@ -394,6 +487,7 @@ public sealed class AppDataStore
                     }
                 }
                 try { Directory.Delete(appDir, recursive: true); } catch { /* best effort */ }
+                ClearMovedApps(profileId, appId);
             }
             removed = true;
         }
@@ -466,6 +560,7 @@ public sealed class AppDataStore
                 {
                     ImportUnlocked(profileId, appId, key, data);
                 }
+                ClearMovedApps(profileId, appId);
             }
         }
 
@@ -571,6 +666,14 @@ public sealed class AppDataStore
         if (kept is null)
         {
             throw Unreadable(path, "is not a document and could not be kept aside");
+        }
+        try
+        {
+            MarkMoved(profileId, appId, key);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw Unreadable(path, $"is not a document and could not be marked as moved aside ({ex.GetType().Name}: {ex.Message})", ex);
         }
         // Left in place it would hold back every backup and export of the profile, with no way out for an app that never rewrites it.
         try

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -772,5 +773,39 @@ public sealed class AppDataStoreTests : IDisposable
 
         Assert.False(File.Exists(SavePath()));
         Assert.Equal(Assert.Single(KeptCopies()), Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+    }
+
+    [Fact]
+    public void A_save_moved_aside_is_listed_until_the_app_writes_or_deletes_it_or_a_restore_replaces_the_app()
+    {
+        WriteRaw("{ broken");
+        WriteRaw("{ broken", "other");
+        _store.Get(P, "com.test.app", "save");
+        _store.Get(P, "com.test.app", "other");
+        Assert.Equal(new[] { "other", "save" }, _store.MovedAsideKeys(P)["com.test.app"]);
+        Assert.Empty(_store.MovedAsideKeys(Q));
+
+        _store.Put(P, "com.test.app", "save", 0, Json("1"));
+        Assert.Equal(new[] { "other" }, _store.MovedAsideKeys(P)["com.test.app"]);
+
+        _store.Delete(P, "com.test.app", "other");
+        Assert.Empty(_store.MovedAsideKeys(P));
+
+        WriteRaw("{ broken again");
+        _store.Get(P, "com.test.app", "save");
+        Assert.Single(_store.MovedAsideKeys(P));
+        _store.ReplaceApps(P, new Dictionary<string, Dictionary<string, JsonElement>> { ["com.test.app"] = new() { ["other"] = Json("2") } });
+        Assert.Empty(_store.MovedAsideKeys(P));
+    }
+
+    [Fact]
+    public void A_save_that_cannot_be_marked_as_moved_aside_stays_in_place()
+    {
+        WriteRaw("{ broken");
+        Directory.CreateDirectory(Path.Combine(KeptDir, "save.json.moved"));
+
+        Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+
+        Assert.True(File.Exists(SavePath()));
     }
 }

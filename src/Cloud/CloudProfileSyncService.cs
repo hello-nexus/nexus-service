@@ -233,7 +233,12 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             return CloudActionResult.Fail("app_data_unreadable", "Some app data could not be read. Try again.", 503);
         }
-        if (AppDataTooLarge(appData))
+        var (bundle, cloudFailure) = await WithMovedAsideFromCloudAsync(accountId, profileId, appData, ct).ConfigureAwait(false);
+        if (bundle is null)
+        {
+            return CloudActionResult.FromError(cloudFailure!);
+        }
+        if (AppDataTooLarge(bundle))
         {
             return CloudActionResult.Fail("app_data_too_large", "This profile's app data is too large to back up.", 413);
         }
@@ -243,7 +248,7 @@ public sealed class CloudProfileSyncService : BackgroundService
             Name = conflict.Name,
             BaseRevision = conflict.CloudRevision,
             Payload = localExport,
-            AppData = AttachSetup(appData, accountId, profileId, manual: true, out var pushedSetup, out var pushedCooling),
+            AppData = AttachSetup(bundle, accountId, profileId, manual: true, out var pushedSetup, out var pushedCooling),
         };
         var result = await _accounts.WithAuthAsync(accountId, token => _api.PutProfileAsync(token, OwnInstallId(), profileId, request, ct), ct).ConfigureAwait(false);
 
@@ -911,6 +916,16 @@ public sealed class CloudProfileSyncService : BackgroundService
     /// <returns>True only when the push actually landed a new revision. False on a conflict or an offline/server error - callers must not clear their own dirty-tracking state in that case, or a failed push stops being retried until the profile changes again.</returns>
     private async Task<bool> PushAsync(string accountId, string profileId, string name, ProfileExport payload, Dictionary<string, Dictionary<string, JsonElement>> appData, string localHash, int baseRevision, bool manual, CancellationToken ct)
     {
+        var (bundle, cloudFailure) = await WithMovedAsideFromCloudAsync(accountId, profileId, appData, ct).ConfigureAwait(false);
+        if (bundle is null)
+        {
+            if (cloudFailure!.StatusCode is >= 400 and < 500 && !string.IsNullOrEmpty(cloudFailure.ErrorCode))
+            {
+                _pushFailure = new PushFailure(cloudFailure.ErrorCode, cloudFailure.StatusCode, cloudFailure.ErrorMessage ?? cloudFailure.ErrorCode);
+            }
+            return false;
+        }
+        appData = bundle;
         if (AppDataTooLarge(appData))
         {
             _pushFailure = new PushFailure("app_data_too_large", 413, "This profile's app data is too large to back up.");
@@ -946,6 +961,52 @@ public sealed class CloudProfileSyncService : BackgroundService
 
         SetSyncRecord(accountId, profileId, revision, localHash, pushedSetup, pushedCooling);
         return true;
+    }
+
+    /// <summary>
+    /// <paramref name="appData"/> plus the cloud's copy of each save this PC moved aside and has not written since: the api replaces a
+    /// profile's app data wholesale, so leaving the key out would delete the last good copy. Null bundle when the cloud copy could not be read.
+    /// </summary>
+    private async Task<(Dictionary<string, Dictionary<string, JsonElement>>? Bundle, CloudApiResult<CloudProfileDto>? Failure)> WithMovedAsideFromCloudAsync(
+        string accountId, string profileId, Dictionary<string, Dictionary<string, JsonElement>> appData, CancellationToken ct)
+    {
+        var moved = _appData.MovedAsideKeys(profileId);
+        if (moved.Count == 0)
+        {
+            return (appData, null);
+        }
+        var result = await _accounts.WithAuthAsync(accountId, token => _api.GetProfileAsync(token, OwnInstallId(), profileId, ct), ct).ConfigureAwait(false);
+        if (result.StatusCode == 404)
+        {
+            return (appData, null);
+        }
+        if (!result.Success || result.Value is null)
+        {
+            return (null, result);
+        }
+        var cloud = ProfileBundle.Sanitize(result.Value.AppData);
+        var bundle = appData.ToDictionary(a => a.Key, a => new Dictionary<string, JsonElement>(a.Value, StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (var (appId, keys) in moved)
+        {
+            if (!cloud.TryGetValue(appId, out var cloudDocs))
+            {
+                continue;
+            }
+            foreach (var key in keys)
+            {
+                if (!cloudDocs.TryGetValue(key, out var doc))
+                {
+                    continue;
+                }
+                if (!bundle.TryGetValue(appId, out var docs))
+                {
+                    docs = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                    bundle[appId] = docs;
+                }
+                docs.TryAdd(key, doc);
+            }
+        }
+        return (bundle, null);
     }
 
     /// <summary>False when a local save could not be read; the pull then changed nothing, unless a save became unreadable while it ran.</summary>
