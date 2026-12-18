@@ -427,6 +427,27 @@ public sealed class AssistSessionEndToEndTests
         }
     }
 
+    [Fact]
+    public async Task A_start_that_fails_after_the_api_created_the_offer_cancels_that_offer()
+    {
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            env.Relay.FailNextHostConnects = 1;
+            var res = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
+            Assert.False(res.Succeeded);
+            Assert.NotNull(env.Api.LastCreatedOfferSessionId);
+            Assert.Equal(env.Api.LastCreatedOfferSessionId, env.Api.LastCancelledOfferSessionId);
+            Assert.True((await env.Coordinator.StartOfferAsync("com.ibuypower.control")).Succeeded);
+        }
+
+        await using (var env = await TestHarness.CreateAsync())
+        {
+            env.Api.CorruptHostTicketSignature = true;
+            Assert.False((await env.Coordinator.StartOfferAsync("com.ibuypower.control")).Succeeded);
+            Assert.Equal(env.Api.LastCreatedOfferSessionId, env.Api.LastCancelledOfferSessionId);
+        }
+    }
+
     /// <summary>The OS user of NexusAppFactory's default desktop caller.</summary>
     internal static readonly string TestUserId = OperatingSystem.IsWindows() ? "S-1-5-18" : "0";
 
@@ -1107,6 +1128,8 @@ public sealed class AssistSessionEndToEndTests
         public Func<string, byte[], CancellationToken, Task<AssistExtendResponse>>? OnExtendSessionAsync { get; set; }
         public bool ActivateCalled { get; private set; }
         public bool CancelOfferCalled { get; private set; }
+        public string? LastCreatedOfferSessionId { get; private set; }
+        public string? LastCancelledOfferSessionId { get; private set; }
         public bool BurnOfferCalled { get; private set; }
         public bool DeviceEndCalled { get; private set; }
         public string? LastDeviceEndReason { get; private set; }
@@ -1149,6 +1172,7 @@ public sealed class AssistSessionEndToEndTests
                 _clock.AdvanceSeconds(SimulatedOfferRttSeconds);
 
             var sessionId = Guid.NewGuid().ToString("D");
+            LastCreatedOfferSessionId = sessionId;
             LastRidRest = AssistControlMessages.Base64UrlEncode(RandomNumberGenerator.GetBytes(16));
             LastRidLive = AssistControlMessages.Base64UrlEncode(RandomNumberGenerator.GetBytes(16));
             var ticketSessionId = MismatchHostTicketSessionId ? Guid.NewGuid().ToString("D") : sessionId;
@@ -1182,6 +1206,7 @@ public sealed class AssistSessionEndToEndTests
             var msg = DeviceSignatureContracts.BuildOfferCancelMessage(sessionId, _deviceKey.Fingerprint.Span, challenge);
             Assert.True(_deviceKey.VerifyData(msg, cancelSig));
             CancelOfferCalled = true;
+            LastCancelledOfferSessionId = sessionId;
             return Task.CompletedTask;
         }
 
