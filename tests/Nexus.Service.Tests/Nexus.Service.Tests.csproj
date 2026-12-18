@@ -92,4 +92,66 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <!-- Mirror the service csproj's RID-keyed Compile Remove groups: a build for one RID drops the
+       other platforms' sources, so their tests are dropped too. A RID-less build keeps them all. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('osx'))">
+    <Compile Remove="Activity/MacAppDetectionProviderTests.cs" />
+    <Compile Remove="Activity/MacProcessIconProviderTests.cs" />
+    <Compile Remove="Activity/MacScreenTimeProviderTests.cs" />
+    <Compile Remove="Activity/MacShortcutsProviderTests.cs" />
+    <Compile Remove="Clipboard/MacClipboardSurfaceTests.cs" />
+    <Compile Remove="Lifecycle/MacStartupProviderTests.cs" />
+    <Compile Remove="MacAppWindowTests.cs" />
+    <Compile Remove="MacProcInfoTests.cs" />
+    <Compile Remove="MacSensorProviderTests.cs" />
+    <Compile Remove="NetworkParsingTests.cs" />
+    <Compile Remove="Peripherals/MacHidEnumeratorTests.cs" />
+    <Compile Remove="Platform/MacScreenOffTimeoutTests.cs" />
+    <Compile Remove="UsbEnumeratorTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('linux'))">
+    <Compile Remove="Clipboard/LinuxClipboardSurfaceTests.cs" />
+    <Compile Remove="DBusConnectionPendingCallTests.cs" />
+    <Compile Remove="DBusConnectionSocketPathTests.cs" />
+    <Compile Remove="DBusVariantParsingTests.cs" />
+    <Compile Remove="DBusWriteInt64Tests.cs" />
+    <Compile Remove="DisplayTopologyTests.cs" />
+    <Compile Remove="Hyte/HubResumeTests.cs" />
+    <Compile Remove="KWinScriptInstallTests.cs" />
+    <Compile Remove="Keeb/LinuxHidParseTests.cs" />
+    <Compile Remove="Kraken/LinuxKrakenLcdTransportFactoryTests.cs" />
+    <Compile Remove="LianLiWireless/LinuxSlv3DiscoveryTests.cs" />
+    <Compile Remove="LightingSleepBlackoutTests.cs" />
+    <Compile Remove="LinuxDisplayBrightnessTests.cs" />
+    <Compile Remove="LinuxFanControlProviderTests.cs" />
+    <Compile Remove="LinuxInputterTests.cs" />
+    <Compile Remove="LinuxKioskShutdownTests.cs" />
+    <Compile Remove="LinuxLiquidctlProviderTests.cs" />
+    <Compile Remove="LinuxMediaProviderTests.cs" />
+    <Compile Remove="LinuxNetworkProviderTests.cs" />
+    <Compile Remove="LinuxNotifyTests.cs" />
+    <Compile Remove="LinuxNvidiaFanProviderTests.cs" />
+    <Compile Remove="LinuxPanelKioskHostTests.cs" />
+    <Compile Remove="LinuxScreenTimeKWinMetadataTests.cs" />
+    <Compile Remove="LinuxSerialDiscoveryTests.cs" />
+    <Compile Remove="LinuxSessionTests.cs" />
+    <Compile Remove="LinuxStartupProviderTests.cs" />
+    <Compile Remove="LinuxSysfsTests.cs" />
+    <Compile Remove="LinuxUsb/LinuxUsbSysfsTests.cs" />
+    <Compile Remove="LinuxVolumeProviderTests.cs" />
+    <Compile Remove="LiquidctlOwnershipTests.cs" />
+    <Compile Remove="Panel/LinuxDesktopWallpaperProviderTests.cs" />
+    <Compile Remove="Platform/HyprlandPanelTests.cs" />
+    <Compile Remove="Platform/KioskPidOwnershipTests.cs" />
+    <Compile Remove="Platform/LinuxBrowsersTests.cs" />
+    <Compile Remove="Platform/LinuxDisplayOrientationProviderTests.cs" />
+    <Compile Remove="Platform/LinuxGpuRenderTests.cs" />
+    <Compile Remove="Platform/LinuxKeyInputGateTests.cs" />
+    <Compile Remove="Platform/LinuxKeyPressWatcherTests.cs" />
+    <Compile Remove="Platform/LinuxX11OutputsTests.cs" />
+    <Compile Remove="ScreenCastPortalMarshallingTests.cs" />
+    <Compile Remove="UsbEnumeratorTests.cs" />
+  </ItemGroup>
+
 </Project>
