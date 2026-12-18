@@ -12,7 +12,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Crypto;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
@@ -33,7 +32,38 @@ public sealed class AssistSessionEndToEndTests
     private const string ValidRelayUrl = "wss://relay.hellonexus.com:443/ws/support";
 
     [Fact]
-    public async Task EndToEnd_HappyPath_HandshakeViewOnlyAuthLeaseRenewalAndAuditChain()
+    public async Task History_lists_allowed_sessions_for_their_owner_only_with_a_sanitized_rep_name()
+    {
+        await using var env = await TestHarness.CreateAsync();
+        env.Api.RepDisplayNameOverride = "\u0007\u202EJane\nSupport";
+
+        // A declined session is not listed.
+        var declined = await env.Coordinator.StartOfferAsync("com.ibuypower.control", ownerUserId: "user-a");
+        Assert.True(declined.Succeeded, declined.FailureReason);
+        var declinedConsole = env.CreateConsole(declined.Code!.SessionId, declined.Code.Locator4);
+        await declinedConsole.CompleteInitialHandshakeAsync(ExtractPrsFromDisplayCode(declined.Code.DisplayCode));
+        await env.WaitForIdentityPromptAsync();
+        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: false));
+        await env.WaitForEndedAsync();
+        Assert.Empty(env.Coordinator.GetHistory("user-a"));
+
+        var allowedAtMs = (long)env.Clock.UtcNowUnixMs;
+        _ = await env.StartActiveSessionAsync("user-a");
+        env.Clock.AdvanceSeconds(10);
+        Assert.Empty(env.Coordinator.GetHistory("user-a"));
+
+        await env.Coordinator.EndSessionByCustomerAsync();
+        await env.WaitForEndedAsync();
+
+        var entry = Assert.Single(env.Coordinator.GetHistory("user-a"));
+        Assert.Equal(allowedAtMs, entry.StartedAtUtcMs);
+        Assert.Equal(10, entry.DurationSeconds);
+        Assert.Equal("JaneSupport", entry.RepDisplayName);
+        Assert.Empty(env.Coordinator.GetHistory("user-b"));
+    }
+
+    [Fact]
+    public async Task EndToEnd_HappyPath_HandshakeViewOnlyAuthAndLeaseRenewal()
     {
         await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
 
@@ -90,9 +120,6 @@ public sealed class AssistSessionEndToEndTests
         await env.CobrowseHostRun!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(AssistSessionCoordinator.CobrowseCloseMessageTooLarge, env.CobrowseHost.CloseCode);
 
-        // A rep-marked request the gate saw is audited into the verified chain
-        env.Coordinator.AuditRepRequest("POST", "/e2e/change", 200);
-
         // Lease renewal (seq = 2) advances lease_deadline_mono
         var oldDeadline = env.Coordinator.LeaseDeadlineMonoSeconds;
         env.Clock.AdvanceSeconds(10);
@@ -100,7 +127,7 @@ public sealed class AssistSessionEndToEndTests
         await console.SendSealedAsync(AssistControlMessages.SerializeLeaseUpdate(lease2));
         await env.WaitForAsync(() => env.Coordinator.LeaseDeadlineMonoSeconds > oldDeadline, "lease deadline advance");
 
-        // Customer ends session -> sealed session_end + API device_end + verified audit chain
+        // Customer ends session -> sealed session_end + API device_end
         await env.Coordinator.EndSessionByCustomerAsync();
         Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
         Assert.True(env.Api.DeviceEndCalled);
@@ -108,26 +135,6 @@ public sealed class AssistSessionEndToEndTests
         var endMsg = await console.ReadNextSealedJsonAsync();
         Assert.Equal("session_end", endMsg.RootElement.GetProperty("t").GetString());
         Assert.Equal("customer_end", endMsg.RootElement.GetProperty("reason").GetString());
-
-        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
-        Assert.NotNull(receipt);
-        Assert.True(receipt!.IsClosed);
-        var verify = AuditChainVerifier.VerifyChain(
-            receipt.Entries,
-            receipt.Checkpoints,
-            env.DeviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: true,
-            requireTerminalEvent: true);
-        Assert.True(verify.IsValid, verify.Error);
-
-        // Explicitly assert every expected lifecycle EventType is present in the audit chain (weak test #5 fix).
-        var eventTypes = new HashSet<string>(receipt.Entries.Select(e => e.EventType), StringComparer.Ordinal);
-        Assert.Contains(AuditEventTypes.OfferCreated, eventTypes);
-        Assert.Contains(AuditEventTypes.HandshakeComplete, eventTypes);
-        Assert.Contains(AuditEventTypes.IdentityDecision, eventTypes);
-        Assert.Contains(AuditEventTypes.RouteRequest, eventTypes);
-        Assert.Contains(AuditEventTypes.LeaseUpdate, eventTypes);
-        Assert.Contains(AuditEventTypes.SessionEnd, eventTypes);
     }
 
     [Fact]
@@ -254,120 +261,6 @@ public sealed class AssistSessionEndToEndTests
     }
 
     [Fact]
-    public async Task A_rep_marked_request_is_audited_with_method_route_and_status()
-    {
-        await using var env = await TestHarness.CreateAsync();
-        var (offerRes, _) = await env.StartActiveSessionAsync();
-
-        env.Coordinator.AuditRepRequest("POST", "/system/open-url", 403);
-
-        var entry = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Entries
-            .Single(e => e.EventType == AuditEventTypes.RouteRequest);
-        Assert.Equal("/system/open-url", entry.RouteTemplate);
-        Assert.Equal(403, entry.ResultCode);
-        Assert.Equal("POST /system/open-url", entry.RedactedSummary);
-    }
-
-    [Fact]
-    public async Task A_rep_change_is_classified_as_a_change_and_only_a_success_is_covered_by_a_checkpoint()
-    {
-        await using var env = await TestHarness.CreateAsync();
-        var (offerRes, _) = await env.StartActiveSessionAsync();
-
-        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
-        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 500);
-
-        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
-        var routes = receipt.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
-        Assert.All(routes, e => Assert.Equal(AuditRouteClasses.Change, e.RouteClass));
-        var ok = routes.Single(e => e.ResultCode == 200);
-        Assert.Contains(receipt.Checkpoints, c => c.EventSeq == ok.EventSeq);
-        Assert.DoesNotContain(receipt.Checkpoints, c => c.EventSeq == routes.Single(e => e.ResultCode == 500).EventSeq);
-    }
-
-    [Fact]
-    public async Task A_burst_of_rep_changes_is_journaled_one_entry_each_in_order_and_signed_once_per_window()
-    {
-        await using var env = await TestHarness.CreateAsync();
-        var (offerRes, _) = await env.StartActiveSessionAsync();
-        var before = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Checkpoints.Count;
-
-        for (var i = 0; i < 20; i++)
-        {
-            if (i == 10)
-                env.Clock.AdvanceSeconds(1);
-            env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness/" + i, 200);
-        }
-
-        // Every request is on the journal at once, with its own timestamp; only the first of the window was signed.
-        var mid = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
-        var midRoutes = mid.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
-        Assert.Equal(20, midRoutes.Count);
-        Assert.Equal(before + 1, mid.Checkpoints.Count);
-        Assert.Equal(midRoutes.Select(e => e.RouteTemplate), Enumerable.Range(0, 20).Select(i => "/lighting/global-brightness/" + i));
-        Assert.True(midRoutes[^1].TimestampMonoMs > midRoutes[0].TimestampMonoMs);
-
-        // An open chain with trailing uncovered changes verifies; closing it adds the checkpoint that covers them.
-        Assert.True(AuditChainVerifier.VerifyChain(
-            mid.Entries, mid.Checkpoints, env.DeviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: false, requireTerminalEvent: false).IsValid);
-        Assert.False(AuditChainVerifier.VerifyChain(
-            mid.Entries, mid.Checkpoints, env.DeviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: true, requireTerminalEvent: false).IsValid);
-
-        await env.Coordinator.EndSessionByCustomerAsync();
-
-        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
-        Assert.Equal(20, receipt.Entries.Count(e => e.EventType == AuditEventTypes.RouteRequest));
-        Assert.DoesNotContain(receipt.Entries, e => e.RouteTemplate == "batch");
-        var verify = AuditChainVerifier.VerifyChain(
-            receipt.Entries,
-            receipt.Checkpoints,
-            env.DeviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: true,
-            requireTerminalEvent: true);
-        Assert.True(verify.IsValid, verify.Error);
-    }
-
-    [Fact]
-    public async Task A_rep_change_after_the_window_is_signed_again()
-    {
-        await using var env = await TestHarness.CreateAsync();
-        var (offerRes, _) = await env.StartActiveSessionAsync();
-        var before = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Checkpoints.Count;
-
-        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
-        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
-        env.Clock.AdvanceSeconds((long)(AssistSessionCoordinator.RepChangeCheckpointWindowSecondsForTest));
-        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
-
-        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
-        Assert.Equal(before + 2, receipt.Checkpoints.Count);
-        var routes = receipt.Entries.Where(e => e.EventType == AuditEventTypes.RouteRequest).ToList();
-        Assert.Contains(receipt.Checkpoints, c => c.EventSeq == routes[0].EventSeq);
-        Assert.DoesNotContain(receipt.Checkpoints, c => c.EventSeq == routes[1].EventSeq);
-        Assert.Contains(receipt.Checkpoints, c => c.EventSeq == routes[2].EventSeq);
-    }
-
-    [Fact]
-    public async Task Crash_recovery_adds_the_checkpoint_that_covers_trailing_rep_changes()
-    {
-        await using var env = await TestHarness.CreateAsync();
-        var (offerRes, _) = await env.StartActiveSessionAsync();
-        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
-        env.Coordinator.AuditRepRequest("POST", "/lighting/global-brightness", 200);
-
-        var recovered = env.AuditStore.RecoverUnclosedSessions(env.Clock.MonotonicNowMs, env.Clock.UtcNowUnixMs);
-
-        Assert.Equal(new[] { offerRes.LocalSessionId! }, recovered);
-        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!)!;
-        Assert.True(receipt.IsClosed);
-        Assert.True(AuditChainVerifier.VerifyChain(
-            receipt.Entries, receipt.Checkpoints, env.DeviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: true, requireTerminalEvent: true).IsValid);
-    }
-
-    [Fact]
     public async Task EndToEnd_ReplayAndCounterSkip_FreezeAndResumeCleanly()
     {
         await using var env = await TestHarness.CreateAsync(enableLiveHub: true);
@@ -466,9 +359,7 @@ public sealed class AssistSessionEndToEndTests
         await env.Coordinator.CheckDeadlinesOnceAsync();
 
         Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-        var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
-        Assert.NotNull(receipt);
-        Assert.Equal("lease_expired", receipt!.Entries[^1].RedactedSummary);
+        Assert.Equal("lease_expired", env.UiSink.LastEndedReason);
     }
 
     [Fact]
@@ -616,7 +507,6 @@ public sealed class AssistSessionEndToEndTests
 
         public FakeAssistClock Clock { get; }
         public TestDeviceKey DeviceKey { get; }
-        public ILocalAuditChainStore AuditStore { get; }
         public FakeAssistApiClient Api { get; }
         public InMemorySupportRelay Relay { get; }
         public MultiplexHub? LiveHub { get; }
@@ -669,7 +559,6 @@ public sealed class AssistSessionEndToEndTests
             ECDsa devEcdsa,
             FakeAssistClock clock,
             TestDeviceKey deviceKey,
-            ILocalAuditChainStore auditStore,
             FakeAssistApiClient api,
             InMemorySupportRelay relay,
             MultiplexHub? liveHub,
@@ -685,7 +574,6 @@ public sealed class AssistSessionEndToEndTests
             _devEcdsa = devEcdsa;
             Clock = clock;
             DeviceKey = deviceKey;
-            AuditStore = auditStore;
             Api = api;
             Relay = relay;
             LiveHub = liveHub;
@@ -699,7 +587,6 @@ public sealed class AssistSessionEndToEndTests
 
         public static async Task<TestHarness> CreateAsync(
             bool enableLiveHub = false,
-            Func<IDeviceIdentityKeyProvider, string, ILocalAuditChainStore>? auditStoreFactory = null,
             int brandMaxDurationMin = 120,
             IAppEligibilityChecker? eligibilityOverride = null,
             IApprovalService? approvalOverride = null,
@@ -723,7 +610,6 @@ public sealed class AssistSessionEndToEndTests
             clock.OnDelayRegistered += signals.Notify;
 
             var smbios = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70-Test"));
-            var auditStore = auditStoreFactory?.Invoke(keyProvider, tempRoot) ?? new LocalAuditChainStore(keyProvider, protectedDataRoot: tempRoot);
             var api = new FakeAssistApiClient(apiKey, "api-1", devKey, clock, signals, brandMaxDurationMin);
             var relay = new InMemorySupportRelay(signals);
             var liveHub = enableLiveHub ? new MultiplexHub() : null;
@@ -744,7 +630,6 @@ public sealed class AssistSessionEndToEndTests
             var coordinator = new AssistSessionCoordinator(
                 keyProvider,
                 smbios,
-                auditStore,
                 api,
                 relay,
                 authMgr,
@@ -754,12 +639,13 @@ public sealed class AssistSessionEndToEndTests
                 approval: effectiveApproval,
                 environmentMonitor: environmentMonitorOverride ?? envMonitor,
                 appEligibility: eligibility,
-                clock: clock);
+                clock: clock,
+                history: new AssistSessionHistory(tempRoot));
             coordinator.ProgressChangedForTest += signals.Notify;
 
             harnessRef = new TestHarness(
                 tempRoot, apiKey, devEcdsa, clock, devKey,
-                auditStore, api, relay, liveHub, uiSink, approval, envMonitor, authMgr, coordinator, signals);
+                api, relay, liveHub, uiSink, approval, envMonitor, authMgr, coordinator, signals);
             return harnessRef;
         }
 

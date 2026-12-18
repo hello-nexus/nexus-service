@@ -16,7 +16,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
@@ -679,10 +678,10 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
         Assert.Equal(0, env.Api.BrandRequests);
 
-        // Valid appId and consentVersion but not locally eligible -> 403 and no API request
+        // Valid appId but not locally eligible -> 403 and no API request
         using var ineligibleResp = await client.PostAsync(
             "/assist/offers",
-            new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json"));
+            new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.Forbidden, ineligibleResp.StatusCode);
         Assert.Equal(0, env.Api.BrandRequests);
     }
@@ -734,15 +733,14 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.OK, respA.StatusCode);
         }
 
-        // Pair User B -> status, app status, receipts, receipt export, cancel, end, extend ALL return 403!
+        // Pair User B -> status, history, app status, cancel, end, extend ALL return 403!
         peerResolver.CurrentPeer = userBPeer;
         var tokenB = await PairDesktopTokenAsync(client);
         foreach (var (method, path) in new[]
         {
             (HttpMethod.Get, "/assist/status"),
+            (HttpMethod.Get, "/assist/history"),
             (HttpMethod.Get, "/assist/apps/com.ibuypower.control/status"),
-            (HttpMethod.Get, "/assist/receipts"),
-            (HttpMethod.Get, $"/assist/receipts/{startRes.LocalSessionId}/export"),
             (HttpMethod.Post, "/assist/offers/cancel"),
             (HttpMethod.Post, "/assist/session/end"),
             (HttpMethod.Post, "/assist/session/extend"),
@@ -759,7 +757,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task Another_windows_user_cannot_approve_revoke_end_or_read_receipts_for_the_first()
+    public async Task Another_windows_user_cannot_approve_revoke_or_end_for_the_first()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -797,8 +795,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
                     services.AddSingleton<IAppEligibilityChecker>(checker);
                     services.RemoveAll<IAssistApiClient>();
                     services.AddSingleton<IAssistApiClient>(env.Api);
-                    services.RemoveAll<ILocalAuditChainStore>();
-                    services.AddSingleton<ILocalAuditChainStore>(env.AuditStore);
                     services.RemoveAll<AssistSessionCoordinator>();
                     services.AddSingleton(env.Coordinator);
                 });
@@ -831,7 +827,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(new[] { userB, userA }, new StoreProvenanceStore(tempRoot).TryGet(appId, out var saved) ? saved!.SupportAssistApprovedBy : []);
 
             // B withdraws while A is in a session: only B's approval goes, A's session goes on.
-            var (offer, _) = await env.StartActiveSessionAsync(userA, ownerSessionId: 1);
+            _ = await env.StartActiveSessionAsync(userA, ownerSessionId: 1);
             Assert.Equal(HttpStatusCode.OK, (await As(userB, HttpMethod.Delete, $"/assist/apps/{appId}/approve")).Status);
             Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
             Assert.Equal(HttpStatusCode.Forbidden, (await As(userB, HttpMethod.Post, "/assist/session/end")).Status);
@@ -841,14 +837,16 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.Equal(HttpStatusCode.OK, (await As(userA, HttpMethod.Delete, $"/assist/apps/{appId}/approve")).Status);
             await env.WaitForEndedAsync("app_capability_revoked");
 
-            // Only A sees the receipt, and it carries no account id.
-            var export = $"/assist/receipts/{offer.LocalSessionId}/export";
-            Assert.DoesNotContain(offer.LocalSessionId!, (await As(userB, HttpMethod.Get, "/assist/receipts")).Body, StringComparison.Ordinal);
-            Assert.Equal(HttpStatusCode.NotFound, (await As(userB, HttpMethod.Get, export)).Status);
-            Assert.Contains(offer.LocalSessionId!, (await As(userA, HttpMethod.Get, "/assist/receipts")).Body, StringComparison.Ordinal);
-            var exported = await As(userA, HttpMethod.Get, export);
-            Assert.Equal(HttpStatusCode.OK, exported.Status);
-            Assert.DoesNotContain(userA, exported.Body, StringComparison.Ordinal);
+            // Only A sees the session in the history.
+            var historyA = await As(userA, HttpMethod.Get, "/assist/history");
+            Assert.Equal(HttpStatusCode.OK, historyA.Status);
+            using (var doc = JsonDocument.Parse(historyA.Body))
+            {
+                var session = Assert.Single(doc.RootElement.GetProperty("sessions").EnumerateArray().ToList());
+                Assert.Equal("Jane D.", session.GetProperty("repDisplayName").GetString());
+                Assert.Equal(3, session.EnumerateObject().Count());
+            }
+            Assert.Equal("{\"sessions\":[]}", (await As(userB, HttpMethod.Get, "/assist/history")).Body);
         }
         finally
         {
@@ -1021,7 +1019,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task HostElement_PostOffers_ConsentVersion_RequiredValidatedAndRecordedInAuditReceipt()
+    public async Task HostElement_PostOffers_StartsAnOffer_AndReportsAnApiOutage()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -1042,24 +1040,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         var token = await PairDesktopTokenAsync(client);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        // 1. Missing consentVersion -> 400 and no API request
-        using (var missingResp = await client.PostAsync(
-            "/assist/offers",
-            new StringContent("{\"appId\":\"com.ibuypower.control\"}", Encoding.UTF8, "application/json")))
-        {
-            Assert.Equal(HttpStatusCode.BadRequest, missingResp.StatusCode);
-        }
-
-        // 2. Invalid consentVersion formats -> 400 and no API request
-        foreach (var bad in new[] { "", "v1", "2026-12-15", "2026-13-01-v1", "2026-12-15-v0", "2026-12-15-v1;evil=1", "2026-12-15-v1234567890123456789012345" })
-        {
-            var json = JsonSerializer.Serialize(new { appId = "com.ibuypower.control", consentVersion = bad });
-            using var badResp = await client.PostAsync("/assist/offers", new StringContent(json, Encoding.UTF8, "application/json"));
-            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
-        }
-        Assert.Equal(0, env.Api.BrandRequests);
-
-        // 3. Valid consentVersion -> 200 and recorded in OfferCreated local audit entry
+        // 1. An offer starts; a consentVersion an older page still sends is ignored.
         using (var okResp = await client.PostAsync(
             "/assist/offers",
             new StringContent("{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}", Encoding.UTF8, "application/json")))
@@ -1069,17 +1050,12 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             var localSessionId = doc.RootElement.GetProperty("localSessionId").GetString();
             Assert.False(string.IsNullOrEmpty(localSessionId));
-
-            var receipt = env.AuditStore.LoadSession(localSessionId!);
-            Assert.NotNull(receipt);
-            var offerEntry = receipt!.Entries.First(e => e.EventType == AuditEventTypes.OfferCreated);
-            Assert.Contains("consent=2026-12-15-v1", offerEntry.RedactedSummary, StringComparison.Ordinal);
         }
 
-        // 4. nexus-api down -> 503 with a fixed error the page turns into plain words; a 404 refuses the offer
+        // 2. nexus-api down -> 503 with a fixed error the page turns into plain words; a 404 refuses the offer
         await env.Coordinator.CancelOfferAsync();
         await env.WaitForEndedAsync();
-        const string valid = "{\"appId\":\"com.ibuypower.control\",\"consentVersion\":\"2026-12-15-v1\"}";
+        const string valid = "{\"appId\":\"com.ibuypower.control\"}";
         env.Api.FailBrand = true;
         using (var downResp = await client.PostAsync("/assist/offers", new StringContent(valid, Encoding.UTF8, "application/json")))
         {
@@ -1098,62 +1074,41 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task HostElement_GetReceipts_IncludesSanitizedRepDisplayName_BrandName_ConsentVersion()
+    public async Task Rep_marked_end_ends_the_session_as_the_reps_and_other_assist_writes_stay_refused()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
 
         await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
-
-        // Start offer with explicit consentVersion and drive to ActiveConnected.
-        var startRes = await env.Coordinator.StartOfferAsync(
-            "com.ibuypower.control",
-            CancellationToken.None,
-            ownerUserId: UserId,
-            consentVersion: "2026-12-15-v1");
-        Assert.True(startRes.Succeeded, startRes.FailureReason);
-        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(startRes.Code!.DisplayCode);
-        var console = env.CreateConsole(startRes.Code.SessionId, startRes.Code.Locator4);
-        await console.CompleteInitialHandshakeAsync(prs);
-        await env.WaitForIdentityPromptAsync();
-        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true));
-        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active connected");
-
-        _ = await console.ReadNextSealedJsonAsync();
-        _ = await console.ReadNextSealedJsonAsync();
-
-        await env.Coordinator.EndSessionByCustomerAsync();
-        await env.WaitForEndedAsync();
+        var (_, console) = await env.StartActiveSessionAsync();
+        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
 
         using var factory = _factory.WithWebHostBuilder(b =>
         {
             b.ConfigureTestServices(services =>
             {
-                services.RemoveAll<IAssistClock>();
-                services.AddSingleton<IAssistClock>(env.Clock);
-                services.RemoveAll<ILocalAuditChainStore>();
-                services.AddSingleton<ILocalAuditChainStore>(env.AuditStore);
                 services.RemoveAll<AssistSessionCoordinator>();
                 services.AddSingleton(env.Coordinator);
             });
         });
 
         using var client = factory.CreateClient();
-        var token = await PairDesktopTokenAsync(client);
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await PairDesktopTokenAsync(client));
+        client.DefaultRequestHeaders.Add(RemoteAssistDenylist.ActorHeader, RemoteAssistDenylist.ActorRep);
 
-        using var resp = await client.GetAsync("/assist/receipts");
-        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
-        var json = await resp.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        var receipts = doc.RootElement.GetProperty("receipts");
-        Assert.Equal(1, receipts.GetArrayLength());
-        var summary = receipts[0];
+        foreach (var path in new[] { "/assist/session/extend", "/assist/offers/cancel", "/assist/offers", "/assist/approval/decide", "/assist/apps/com.ibuypower.control/approve" })
+        {
+            using var refused = await client.PostAsync(path, new StringContent("{}", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        }
+        using (var revoke = await client.DeleteAsync("/assist/apps/com.ibuypower.control/approve"))
+            Assert.Equal(HttpStatusCode.Forbidden, revoke.StatusCode);
+        Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
 
-        Assert.Equal(startRes.LocalSessionId, summary.GetProperty("localSessionId").GetString());
-        Assert.Equal("iBUYPOWER", summary.GetProperty("brandName").GetString());
-        Assert.Equal("2026-12-15-v1", summary.GetProperty("consentVersion").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(summary.GetProperty("repDisplayName").GetString()));
+        using var ended = await client.PostAsync("/assist/session/end", content: null);
+        Assert.Equal(HttpStatusCode.OK, ended.StatusCode);
+        await env.WaitForEndedAsync("rep_end");
+        await env.WaitForAsync(() => env.Api.LastDeviceEndReason == "rep_end", "device end reported as the rep's");
     }
 
     [Fact]
@@ -1329,194 +1284,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         finally
         {
             TryDeleteDir(tempRoot);
-        }
-    }
-
-    [Fact]
-    public async Task HostElement_ConsentVersion_BoundaryDates_StartOfferValidation_AndAuditChainVerification()
-    {
-        if (!ShouldAssistBeRegisteredInCurrentBuild())
-            return;
-
-        // Boundary validation unit checks (L2: DateOnly.TryParseExact)
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-00-15-v1")); // month 00
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-12-00-v1")); // day 00
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-12-32-v1")); // day 32
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2026-02-31-v1")); // impossible date
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion("2025-02-29-v1")); // non-leap year
-        Assert.True(AssistSessionCoordinator.IsValidConsentVersion("2024-02-29-v1"));  // leap year
-        var exact32 = "2026-12-15-v12345678901234567890";
-        Assert.Equal(32, exact32.Length);
-        Assert.True(AssistSessionCoordinator.IsValidConsentVersion(exact32));
-        Assert.False(AssistSessionCoordinator.IsValidConsentVersion(exact32 + "1")); // length 33
-
-        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
-
-        // Direct StartOfferAsync rejects invalid non-null consentVersion (defense in depth, L2).
-        var badDirect = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-02-31-v1");
-        Assert.False(badDirect.Succeeded);
-        var badInject = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: "2026-12-15-v1;evil=1");
-        Assert.False(badInject.Succeeded);
-
-        // 1. Receipt WITH whitespace-padded consentVersion -> trimmed, stored, and passes AuditChainVerifier + ExportReceiptJson
-        var consentOffer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: " 2026-12-15-v1 ");
-        Assert.True(consentOffer.Succeeded, consentOffer.FailureReason);
-        var consentLocalId = consentOffer.LocalSessionId!;
-        await env.Coordinator.CancelOfferAsync();
-        await env.WaitForEndedAsync();
-
-        var consentReceipt = env.AuditStore.LoadSession(consentLocalId);
-        Assert.NotNull(consentReceipt);
-        var consentVerify = AuditChainVerifier.VerifyChain(
-            consentReceipt!.Entries,
-            consentReceipt.Checkpoints,
-            env.DeviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: true,
-            requireTerminalEvent: true);
-        Assert.True(consentVerify.IsValid, consentVerify.Error);
-        var consentExportJson = Encoding.UTF8.GetString(env.AuditStore.ExportReceiptJson(consentLocalId));
-        Assert.Contains("consent=2026-12-15-v1", consentExportJson, StringComparison.Ordinal);
-
-        // 2. Legacy receipt WITHOUT consentVersion -> passes AuditChainVerifier + ExportReceiptJson
-        var legacyOffer = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, consentVersion: null);
-        Assert.True(legacyOffer.Succeeded, legacyOffer.FailureReason);
-        var legacyLocalId = legacyOffer.LocalSessionId!;
-        await env.Coordinator.CancelOfferAsync();
-        await env.WaitForEndedAsync();
-
-        var legacyReceipt = env.AuditStore.LoadSession(legacyLocalId);
-        Assert.NotNull(legacyReceipt);
-        var legacyVerify = AuditChainVerifier.VerifyChain(
-            legacyReceipt!.Entries,
-            legacyReceipt.Checkpoints,
-            env.DeviceKey.PublicKeySpkiDer.Span,
-            requireFinalCheckpoint: true,
-            requireTerminalEvent: true);
-        Assert.True(legacyVerify.IsValid, legacyVerify.Error);
-        var legacyExportJson = Encoding.UTF8.GetString(env.AuditStore.ExportReceiptJson(legacyLocalId));
-        Assert.DoesNotContain("consent=", legacyExportJson, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task HostElement_GetReceipts_HostileRepName_Legacy_AndNoSecrets()
-    {
-        if (!ShouldAssistBeRegisteredInCurrentBuild())
-            return;
-
-        await using var env = await AssistSessionEndToEndTests.TestHarness.CreateAsync();
-
-        // Inject hostile repDisplayName (control chars, bidi override U+202E, semicolon injection; <=64 chars for handshake).
-        var hostileRep = "\u0007\u202EJane;consent=evil\nSupport";
-        env.Api.RepDisplayNameOverride = hostileRep;
-
-        var startRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, ownerUserId: UserId, consentVersion: "2026-12-15-v1");
-        Assert.True(startRes.Succeeded, startRes.FailureReason);
-        var displayCode = startRes.Code!.DisplayCode;
-        var locator4 = startRes.Code.Locator4;
-        var prs = AssistSessionEndToEndTests.ExtractPrsFromDisplayCode(displayCode);
-        var console = env.CreateConsole(startRes.Code.SessionId, locator4);
-        await console.CompleteInitialHandshakeAsync(prs);
-        await env.WaitForIdentityPromptAsync();
-        Assert.True(await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true));
-        await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected, "active connected");
-
-        _ = await console.ReadNextSealedJsonAsync(); // identity_decision
-        _ = await console.ReadNextSealedJsonAsync(); // initial liveness_challenge
-
-        await env.Coordinator.EndSessionByCustomerAsync();
-        await env.WaitForEndedAsync();
-
-        // Also create a legacy receipt without consent= or rep_name=, AND a receipt with a >64-char hostile rep_name in audit.
-        var legacyStart = await env.Coordinator.StartOfferAsync("com.ibuypower.control", CancellationToken.None, ownerUserId: UserId, consentVersion: null);
-        Assert.True(legacyStart.Succeeded, legacyStart.FailureReason);
-        await env.Coordinator.CancelOfferAsync();
-        await env.WaitForEndedAsync();
-
-        var overlongLocalId = Guid.NewGuid().ToString("D");
-        var overlongSessionId = Guid.NewGuid().ToString("D");
-        var overlongTh = new byte[32];
-        overlongTh[0] = 0x55;
-        env.AuditStore.StartSession(
-            overlongLocalId,
-            new AuditEntryInput(
-                EventType: AuditEventTypes.OfferCreated,
-                TimestampMonoMs: env.Clock.MonotonicNowMs,
-                TimestampUtcMs: env.Clock.UtcNowUnixMs,
-                SessionId: overlongSessionId,
-                RedactedSummary: $"brand=ibuypower;locator=ABCD;owner={AuditReceiptOwner.Tag(UserId)}"));
-        env.Clock.AdvanceSeconds(1);
-        env.AuditStore.Append(
-            overlongLocalId,
-            new AuditEntryInput(
-                EventType: AuditEventTypes.HandshakeComplete,
-                TimestampMonoMs: env.Clock.MonotonicNowMs,
-                TimestampUtcMs: env.Clock.UtcNowUnixMs,
-                SessionId: overlongSessionId,
-                TranscriptHash: overlongTh,
-                RedactedSummary: "rep=rep-9;epoch=0;rep_name=\u0007\u202E" + new string('Z', 80)));
-        env.Clock.AdvanceSeconds(1);
-        env.AuditStore.FinalizeSession(
-            overlongLocalId,
-            env.Clock.MonotonicNowMs,
-            env.Clock.UtcNowUnixMs,
-            overlongSessionId,
-            transcriptHash: overlongTh,
-            endReason: "customer_ended");
-
-        using var factory = _factory.WithWebHostBuilder(b =>
-        {
-            b.ConfigureTestServices(services =>
-            {
-                services.RemoveAll<IAssistClock>();
-                services.AddSingleton<IAssistClock>(env.Clock);
-                services.RemoveAll<ILocalAuditChainStore>();
-                services.AddSingleton<ILocalAuditChainStore>(env.AuditStore);
-                services.RemoveAll<AssistSessionCoordinator>();
-                services.AddSingleton(env.Coordinator);
-            });
-        });
-
-        using var client = factory.CreateClient();
-        var token = await PairDesktopTokenAsync(client);
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
-        using (var resp = await client.GetAsync("/assist/receipts"))
-        {
-            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
-            var json = await resp.Content.ReadAsStringAsync();
-
-            // Negative assertions: no PRS, displayCode, locator4, or key material in receipt summaries.
-            Assert.DoesNotContain(displayCode, json, StringComparison.Ordinal);
-            Assert.DoesNotContain(prs, json, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(locator4, json, StringComparison.Ordinal);
-            Assert.DoesNotContain("BEGIN PRIVATE KEY", json, StringComparison.Ordinal);
-
-            using var doc = JsonDocument.Parse(json);
-            var receipts = doc.RootElement.GetProperty("receipts").EnumerateArray().ToList();
-            var mainSummary = receipts.Single(r => r.GetProperty("localSessionId").GetString() == startRes.LocalSessionId);
-
-            // Hostile repDisplayName must be sanitized: no control chars, no U+202E, no ';', <= 64 chars, consentVersion intact.
-            var repName = mainSummary.GetProperty("repDisplayName").GetString()!;
-            Assert.True(repName.Length is > 0 and <= 64, repName);
-            Assert.DoesNotContain('\u0007', repName);
-            Assert.DoesNotContain('\u202E', repName);
-            Assert.DoesNotContain('\n', repName);
-            Assert.DoesNotContain(';', repName);
-            Assert.Equal("2026-12-15-v1", mainSummary.GetProperty("consentVersion").GetString());
-            Assert.Equal("iBUYPOWER", mainSummary.GetProperty("brandName").GetString());
-
-            // Legacy receipt has no repDisplayName and no consentVersion.
-            var legacySummary = receipts.Single(r => r.GetProperty("localSessionId").GetString() == legacyStart.LocalSessionId);
-            Assert.False(legacySummary.TryGetProperty("repDisplayName", out _));
-            Assert.False(legacySummary.TryGetProperty("consentVersion", out _));
-
-            // Overlong (>64 chars) hostile rep_name in audit is sanitized and truncated to <= 64 chars on read.
-            var overlongSummary = receipts.Single(r => r.GetProperty("localSessionId").GetString() == overlongLocalId);
-            var overlongRep = overlongSummary.GetProperty("repDisplayName").GetString()!;
-            Assert.False(overlongSummary.TryGetProperty("brandName", out _)); // recorded without brand_name
-            Assert.Equal(64, overlongRep.Length);
-            Assert.DoesNotContain('\u0007', overlongRep);
-            Assert.DoesNotContain('\u202E', overlongRep);
         }
     }
 
@@ -1792,69 +1559,6 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         // Passing desktop token via ?token= query parameter without Authorization header MUST be rejected (401).
         using var resp = await client.GetAsync($"/assist/status?token={Uri.EscapeDataString(desktopToken)}");
         Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
-    }
-
-    // =========================================================================
-    // Untested Rule 4: Receipt export negative cases (400, 404, 409)
-    // =========================================================================
-
-    [Fact]
-    public async Task UntestedRule4_Receipt_export_rejects_invalid_uuid_400_missing_404_and_tampered_409()
-    {
-        if (!ShouldAssistBeRegisteredInCurrentBuild())
-            return;
-
-        var tempRoot = CreateTempDir();
-        try
-        {
-            using var keyProvider = new ProtectedFileDeviceIdentityKeyStore(tempRoot);
-            var auditStore = new LocalAuditChainStore(keyProvider, tempRoot);
-            var tamperedId = Guid.NewGuid().ToString("D");
-            var tamperedSessionId = Guid.NewGuid().ToString("D");
-            auditStore.StartSession(tamperedId, new AuditEntryInput(
-                EventType: AuditEventTypes.OfferCreated,
-                TimestampMonoMs: 1000,
-                TimestampUtcMs: 1_780_000_000_000UL,
-                SessionId: tamperedSessionId,
-                RedactedSummary: $"brand=ibuypower;owner={AuditReceiptOwner.Tag(UserId)}"));
-            auditStore.FinalizeSession(tamperedId, 2000, 1_780_000_001_000UL, tamperedSessionId, null, "customer_end");
-
-            // Tamper the persisted receipt file on disk so ExportReceiptJson fails verification (409).
-            var receiptFile = Directory.GetFiles(tempRoot, $"*{tamperedId}*", SearchOption.AllDirectories).First();
-            var original = File.ReadAllText(receiptFile);
-            File.WriteAllText(receiptFile, original.Replace("brand=ibuypower", "brand=tampered!", StringComparison.Ordinal));
-            var reloadedAuditStore = new LocalAuditChainStore(keyProvider, tempRoot);
-
-            using var factory = _factory.WithWebHostBuilder(b =>
-            {
-                b.ConfigureServices(services =>
-                {
-                    services.RemoveAll<ILocalAuditChainStore>();
-                    services.AddSingleton<ILocalAuditChainStore>(reloadedAuditStore);
-                });
-            });
-
-            using var client = factory.CreateClient();
-            var token = await PairDesktopTokenAsync(client);
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
-            // 1. Non-UUID / path traversal -> 400
-            using var badUuid = await client.GetAsync("/assist/receipts/not-a-uuid/export");
-            Assert.Equal(HttpStatusCode.BadRequest, badUuid.StatusCode);
-
-            // 2. Missing receipt -> 404
-            var missingId = Guid.NewGuid().ToString("D");
-            using var missing = await client.GetAsync($"/assist/receipts/{missingId}/export");
-            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
-
-            // 3. Tampered receipt -> 409
-            using var tampered = await client.GetAsync($"/assist/receipts/{tamperedId}/export");
-            Assert.Equal(HttpStatusCode.Conflict, tampered.StatusCode);
-        }
-        finally
-        {
-            TryDeleteDir(tempRoot);
-        }
     }
 
     // =========================================================================

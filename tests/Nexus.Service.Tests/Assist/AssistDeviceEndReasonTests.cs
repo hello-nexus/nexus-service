@@ -200,7 +200,7 @@ public sealed class AssistDeviceEndReasonTests
             var console = env.CreateConsole(offerRes.Code!.SessionId, offerRes.Code.Locator4);
             await console.ReconnectRestAsync(env.Relay);
 
-            // Fail the single ServerCPace signing call; subsequent audit finalization and device end signing succeed.
+            // Fail the single ServerCPace signing call; the device end signing succeeds.
             env.DeviceKey.FailNextSignings = 1;
             var lease = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds);
             await console.SendRawHandshakeAsync(console.BuildSignedClientInitWithSameNonce(RandomNumberGenerator.GetBytes(16), lease));

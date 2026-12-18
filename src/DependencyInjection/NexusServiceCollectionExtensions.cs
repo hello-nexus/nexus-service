@@ -3529,10 +3529,6 @@ public static class NexusServiceCollectionExtensions
             return new Nexus.Service.Assist.Enrollment.SmbiosProofChecker(oemInfo);
         });
 
-        services.AddSingleton<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(sp =>
-            new Nexus.Service.Assist.Audit.LocalAuditChainStore(
-                sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>()));
-
         services.AddSingleton<Nexus.Service.Assist.Session.IAssistApiClient>(sp =>
         {
 #if DEV_TOOLS
@@ -3628,7 +3624,6 @@ public static class NexusServiceCollectionExtensions
             var coordinator = new Nexus.Service.Assist.Session.AssistSessionCoordinator(
                 deviceKeyProvider: sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(),
                 smbiosProofChecker: sp.GetRequiredService<Nexus.Service.Assist.Enrollment.ISmbiosProofChecker>(),
-                auditStore: sp.GetRequiredService<Nexus.Service.Assist.Audit.ILocalAuditChainStore>(),
                 apiClient: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistApiClient>(),
                 relayTransport: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportRelayTransport>(),
                 authSessionManager: sp.GetRequiredService<SupportSessionManager>(),
@@ -3638,7 +3633,8 @@ public static class NexusServiceCollectionExtensions
                 approval: sp.GetRequiredService<Nexus.Service.Assist.Session.IApprovalService>(),
                 environmentMonitor: sp.GetRequiredService<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(),
                 appEligibility: sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>(),
-                clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>());
+                clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>(),
+                history: new Nexus.Service.Assist.Session.AssistSessionHistory());
 
             var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
             coordinator.AttachProvenanceStore(provenance);

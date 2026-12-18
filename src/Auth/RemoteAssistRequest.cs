@@ -15,7 +15,6 @@ namespace Nexus.Service.Auth;
 public static class RemoteAssistRequest
 {
     private const string RepMarkedItem = "Nexus.AssistRepMarked";
-    private const int MaxAuditTemplateChars = 128;
 
     public static bool IsRepMarked(HttpContext ctx)
         => ctx.Items.TryGetValue(RepMarkedItem, out var v) && v is true;
@@ -53,11 +52,9 @@ public static class RemoteAssistRequest
 
     /// <summary>
     /// Marks a rep-marked request and refuses a denylisted write or read; returns true when it was refused (403 already written).
-    /// Runs only after the caller authenticated, so an unauthenticated caller gets the normal auth response and cannot write audit entries.
     /// The marker applies with or without a session: it only reduces rights, so a rep write that arrives after End is still refused.
     /// </summary>
-    /// <param name="auditable">True only for the local dashboard caller; the coordinator records the request only while a session exists.</param>
-    internal static async System.Threading.Tasks.Task<bool> EnforceAsync(HttpContext ctx, bool auditable)
+    internal static async System.Threading.Tasks.Task<bool> EnforceAsync(HttpContext ctx)
     {
         if (!string.Equals(ctx.Request.Headers[RemoteAssistDenylist.ActorHeader].ToString(), RemoteAssistDenylist.ActorRep, StringComparison.OrdinalIgnoreCase))
             return false;
@@ -69,26 +66,12 @@ public static class RemoteAssistRequest
         if (isRead && !RemoteAssistDenylist.IsReadDenied(template, ctx.Request.Path.Value))
             return false;
 
-        var coordinator = auditable ? ctx.RequestServices.GetService<AssistSessionCoordinator>() : null;
-        var auditTemplate = template ?? "unmatched";
-        if (auditTemplate.Length > MaxAuditTemplateChars)
-            auditTemplate = auditTemplate[..MaxAuditTemplateChars];
-
         if (isRead || RemoteAssistDenylist.IsRouteDenied(template) || RemoteAssistDenylist.IsPathDenied(ctx.Request.Path.Value))
         {
-            coordinator?.AuditRepRequest(method, auditTemplate, StatusCodes.Status403Forbidden);
             await AuthErrorResponse.WriteAsync(ctx, StatusCodes.Status403Forbidden, "SupportForbidden", "This action is not permitted in a support session.");
             return true;
         }
 
-        if (coordinator is not null)
-        {
-            ctx.Response.OnCompleted(() =>
-            {
-                coordinator.AuditRepRequest(method, auditTemplate, ctx.Response.StatusCode);
-                return System.Threading.Tasks.Task.CompletedTask;
-            });
-        }
         return false;
     }
 }

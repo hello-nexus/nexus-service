@@ -88,7 +88,6 @@ public sealed class WindowsDeviceIdentityKeyStoreTests : IDisposable
         Assert.Equal(DeviceKeyStorageBackend.WindowsTpm, status.Backend);
         Assert.NotEqual(firstFingerprint, key2!.FingerprintHex);
         Assert.DoesNotContain(WindowsDeviceIdentityKeyStore.SoftwareKeyStorageProviderName, backend.CreateCalls);
-        Assert.Equal(new[] { firstFingerprint }, second.PreviousKeyFingerprintsHex);
     }
 
     [Theory]

@@ -196,6 +196,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/tryx/cloud/cover/{id:int}"] = "fixed game store and service hosts",
         ["/tryx/cloud/install"] = "fixed game store and service hosts",
         ["/assist/apps/{appId}/status"] = "fixed nexus-api host, and a rep may only read",
+        ["/assist/session/end"] = "fixed nexus-api host; only reports the end of the running session",
         ["/apps-api/proxy"] = "hosts come from the installed app's manifest, private addresses are refused, and a rep may only read",
         ["/apps-api/store/apps"] = "Nexus API and its download host",
         ["/apps-api/store/apps/{appId}"] = "Nexus API and its download host",
@@ -496,6 +497,9 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/panel/phone/pair-code/start")]
     [InlineData("/assist/status")]
     [InlineData("/assist/approval/decide")]
+    [InlineData("/assist/session/extend")]
+    [InlineData("/assist/session")]
+    [InlineData("/assist/session/end/{id}")]
     [InlineData("/assist/cobrowse")]
     [InlineData("/pair/request")]
     [InlineData("/cloud/logout")]
@@ -556,6 +560,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/hotkeys/{id}")]
     [InlineData("/clipboard/history/{id}")]
     [InlineData("/cooling/fan/{id}/speed")]
+    [InlineData("/assist/session/end")]
     public void Nexus_internal_routes_stay_reachable(string template)
     {
         Assert.False(RemoteAssistDenylist.IsRouteDenied(template));
@@ -744,6 +749,8 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/system/open-url.")]
     [InlineData("/cloud/../cloud/login")]
     [InlineData("/ASSIST/cobrowse/")]
+    [InlineData("/assist/session/end/../extend")]
+    [InlineData("/assist/session/end%2F..%2Fextend")]
     public void Obfuscated_paths_to_denylisted_routes_are_denied_after_normalization(string path)
     {
         Assert.True(RemoteAssistDenylist.IsPathDenied(path));
@@ -775,6 +782,8 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/lighting/global-brightness")]
     [InlineData("/apps-api/store/install")]
     [InlineData("/system/volume")]
+    [InlineData("/assist/session/end")]
+    [InlineData("/ASSIST/session//end/")]
     public void Ordinary_paths_stay_allowed_after_normalization(string path)
     {
         Assert.False(RemoteAssistDenylist.IsPathDenied(path));

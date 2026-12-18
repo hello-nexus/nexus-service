@@ -16,7 +16,6 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
@@ -64,7 +63,6 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
         Assert.NotNull(sp.GetService<AssistBrandLookup>());
         Assert.NotNull(sp.GetService<IDeviceIdentityKeyProvider>());
         Assert.NotNull(sp.GetService<ISmbiosProofChecker>());
-        Assert.NotNull(sp.GetService<ILocalAuditChainStore>());
         Assert.NotNull(sp.GetService<IAssistApiClient>());
         Assert.NotNull(sp.GetService<ISupportRelayTransport>());
         Assert.NotNull(sp.GetService<IAppEligibilityChecker>());
@@ -81,8 +79,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/end")]
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("POST", "/assist/approval/decide")]
-    [InlineData("GET", "/assist/receipts")]
-    [InlineData("GET", "/assist/receipts/00000000-0000-0000-0000-000000000001/export")]
+    [InlineData("GET", "/assist/history")]
     [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
@@ -120,7 +117,8 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
         foreach (var ep in assistEndpoints)
         {
-            Assert.True(RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
+            // Ending the session is the one assist write a rep may make.
+            Assert.Equal(ep.RoutePattern.RawText != "/assist/session/end", RemoteAssistDenylist.IsRouteDenied(ep.RoutePattern.RawText));
             Assert.NotNull(ep.Metadata.GetMetadata<LocalhostOnlyAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPanelAccess>());
             Assert.Null(ep.Metadata.GetMetadata<AllowPublicAccess>());
@@ -171,8 +169,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     [InlineData("POST", "/assist/session/end")]
     [InlineData("POST", "/assist/session/extend")]
     [InlineData("POST", "/assist/approval/decide")]
-    [InlineData("GET", "/assist/receipts")]
-    [InlineData("GET", "/assist/receipts/00000000-0000-0000-0000-000000000001/export")]
+    [InlineData("GET", "/assist/history")]
     [InlineData("GET", "/assist/apps/com.ibuypower.control/status")]
     [InlineData("POST", "/assist/apps/com.ibuypower.control/approve")]
     [InlineData("DELETE", "/assist/apps/com.ibuypower.control/approve")]
@@ -259,7 +256,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
             }
         });
         Assert.NotEqual(StatusCodes.Status401Unauthorized, desktopCtx.Response.StatusCode);
-        if (path == "/assist/status" || path == "/assist/receipts" || path == "/assist/offers/cancel" || path == "/assist/session/end" || path == "/assist/apps/com.ibuypower.control/approve" && method == "DELETE")
+        if (path == "/assist/status" || path == "/assist/history" || path == "/assist/offers/cancel" || path == "/assist/session/end" || path == "/assist/apps/com.ibuypower.control/approve" && method == "DELETE")
         {
             Assert.Equal(StatusCodes.Status200OK, desktopCtx.Response.StatusCode);
         }
@@ -439,7 +436,6 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
         try
         {
             using var keyProvider = new ProtectedFileDeviceIdentityKeyStore(tempRoot);
-            var auditStore = new LocalAuditChainStore(keyProvider, tempRoot);
             using var authMgr = new SupportSessionManager();
             var options = new AssistCoordinatorOptions("2.0.0", new string('0', 40), "cred");
             var smbios = new SmbiosProofChecker(() => ("iBUYPOWER", "Y70"));
@@ -448,7 +444,7 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
 
             // Windows + NullSessionEnvironmentMonitor -> refused
             await using var coordNullMonitor = new AssistSessionCoordinator(
-                keyProvider, smbios, auditStore, apiClient, relay, authMgr, options,
+                keyProvider, smbios, apiClient, relay, authMgr, options,
                 multiplexHub: null,
                 uiSink: NullSupportHostUiSink.Instance,
                 approval: new DummyApprovalService(),
@@ -468,61 +464,8 @@ public sealed class AssistWiringTests : IClassFixture<NexusAppFactory>
     }
 
     // =========================================================================
-    // 6. Receipts List & Export + Approve-on-Update Flow
+    // 6. Approve-on-Update Flow
     // =========================================================================
-
-    [Fact]
-    public async Task Provisioned_receipts_list_and_export_return_signed_receipt_for_desktop_caller()
-    {
-        AssertAssistRegistrationMatchesBuildFlags();
-        if (!ShouldAssistBeRegisteredInCurrentBuild())
-            return;
-
-        var tempRoot = CreateTempDir();
-        try
-        {
-            using var keyProvider = new ProtectedFileDeviceIdentityKeyStore(tempRoot);
-            var auditStore = new LocalAuditChainStore(keyProvider, tempRoot);
-            var localSessionId = Guid.NewGuid().ToString("D");
-            var sessionId = Guid.NewGuid().ToString("D");
-            auditStore.StartSession(localSessionId, new AuditEntryInput(
-                EventType: AuditEventTypes.OfferCreated,
-                TimestampMonoMs: 1000,
-                TimestampUtcMs: 1_780_000_000_000UL,
-                SessionId: sessionId,
-                RedactedSummary: $"brand=ibuypower;locator=1234;owner={AuditReceiptOwner.Tag(UserId)}"));
-            auditStore.FinalizeSession(localSessionId, 2000, 1_780_000_001_000UL, sessionId, null, "customer_end");
-
-            using var factory = _factory.WithWebHostBuilder(b =>
-            {
-                b.ConfigureServices(services =>
-                {
-                    services.RemoveAll<ILocalAuditChainStore>();
-                    services.AddSingleton<ILocalAuditChainStore>(auditStore);
-                });
-            });
-
-            using var client = factory.CreateClient();
-            var token = factory.Services.GetRequiredService<TokenService>().Token;
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
-            using var listResp = await client.GetAsync("/assist/receipts");
-            Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
-            var listJson = await listResp.Content.ReadAsStringAsync();
-            Assert.Contains(localSessionId, listJson, StringComparison.Ordinal);
-            Assert.Contains("customer_end", listJson, StringComparison.Ordinal);
-
-            using var exportResp = await client.GetAsync($"/assist/receipts/{localSessionId}/export");
-            Assert.Equal(HttpStatusCode.OK, exportResp.StatusCode);
-            var exportJson = await exportResp.Content.ReadAsStringAsync();
-            Assert.Contains(localSessionId, exportJson, StringComparison.Ordinal);
-            Assert.Contains("checkpoints", exportJson, StringComparison.Ordinal);
-        }
-        finally
-        {
-            TryDeleteDir(tempRoot);
-        }
-    }
 
     [Fact]
     public void StoreProvenanceStore_requires_approve_on_update_when_support_assist_is_newly_added()
