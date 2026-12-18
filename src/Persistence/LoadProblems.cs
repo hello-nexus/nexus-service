@@ -20,6 +20,9 @@ public sealed class LoadProblem
     /// <summary>Set when the file is an app's save; the app was moved aside and started over.</summary>
     public string? AppId { get; set; }
 
+    /// <summary>Set when the file did not read and its last good copy was put back, so nothing started over.</summary>
+    public bool Restored { get; set; }
+
     /// <summary>The installed app's manifest name, filled when the list is served; null when the app is not installed.</summary>
     public string? AppName { get; set; }
 
@@ -119,9 +122,9 @@ public static class LoadProblems
     }
 
     /// <summary>For a caller that keeps its own copy: lists the problem once per content and copy, so a copy named later is listed again even after a dismiss.</summary>
-    internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept, string? appId = null)
+    internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept, string? appId = null, bool restored = false)
     {
-        var seen = (Hash(content), string.Join(",", sections) + "\n" + kept);
+        var seen = (Hash(content), string.Join(",", sections) + "\n" + kept + (restored ? "\nrestored" : ""));
         lock (Gate)
         {
             if (Seen.TryGetValue(path, out var known) && known == seen)
@@ -130,14 +133,14 @@ public static class LoadProblems
             }
             Seen[path] = seen;
         }
-        List(path, sections, kept, appId);
+        List(path, sections, kept, appId, restored);
     }
 
-    private static void List(string path, IReadOnlyList<string> sections, string? kept, string? appId = null)
+    private static void List(string path, IReadOnlyList<string> sections, string? kept, string? appId = null, bool restored = false)
     {
         var file = Path.GetFileName(path);
         var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
-        ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}); the original is kept at {kept ?? "(no copy could be made)"}");
+        ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}){(restored ? "; its last good copy was restored" : "")}; the original is kept at {kept ?? "(no copy could be made)"}");
 
         lock (Gate)
         {
@@ -151,6 +154,7 @@ public static class LoadProblems
                 KeptPath = kept,
                 At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 AppId = appId,
+                Restored = restored,
             });
         }
         Changed?.Invoke();

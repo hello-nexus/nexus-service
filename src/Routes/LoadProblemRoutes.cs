@@ -33,6 +33,7 @@ public static class LoadProblemRoutes
             KeptPath = p.KeptPath,
             At = p.At,
             AppId = p.AppId,
+            Restored = p.Restored,
             AppName = nameOf(p.AppId) is { Length: > 0 } name ? name : null,
         }).ToList();
 }
