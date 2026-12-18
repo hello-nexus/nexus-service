@@ -298,9 +298,23 @@ public sealed class AppDataStore
         foreach (var appDir in Directory.EnumerateDirectories(dir))
         {
             var appId = Path.GetFileName(appDir);
-            if (AppIds.IsValid(appId) && StoredKeys(appDir).Count > 0)
+            if (!AppIds.IsValid(appId))
             {
-                result.Add(appId);
+                continue;
+            }
+            lock (AppLock(profileId, appId))
+            {
+                try
+                {
+                    if (StoredKeys(appDir, removeLeftovers: true).Count > 0)
+                    {
+                        result.Add(appId);
+                    }
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    // Removed since the listing.
+                }
             }
         }
         result.Sort(StringComparer.Ordinal);
@@ -533,7 +547,7 @@ public sealed class AppDataStore
                 var appDir = AppDir(profileId, appId);
                 if (Directory.Exists(appDir))
                 {
-                    foreach (var key in StoredKeys(appDir))
+                    foreach (var key in StoredKeys(appDir, removeLeftovers: true))
                     {
                         if (accepted.ContainsKey(key))
                         {
@@ -598,32 +612,42 @@ public sealed class AppDataStore
         }
     }
 
-    /// <summary>Keys with a save, a last good copy or a temp file, sorted: a stop mid-write can leave only the latter two, and a read restores the save from them.</summary>
-    private static List<string> StoredKeys(string appDir)
+    /// <summary>
+    /// Keys a read finds, sorted: a save, or a complete temp file an interrupted swap left. A last good copy or temp file
+    /// with neither belongs to a deleted key; with <paramref name="removeLeftovers"/> (under the app's lock) it is removed.
+    /// </summary>
+    private static List<string> StoredKeys(string appDir, bool removeLeftovers = false)
     {
-        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        var names = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(appDir))
         {
             var name = Path.GetFileName(file);
             var key = name.EndsWith(".json", StringComparison.Ordinal) ? name[..^5]
                 : name.EndsWith(".json.bak", StringComparison.Ordinal) || name.EndsWith(".json.tmp", StringComparison.Ordinal) ? name[..^9]
+                : name.EndsWith(".json.bak.tmp", StringComparison.Ordinal) ? name[..^13]
                 : null;
             if (key is not null && AppDataKeys.IsValid(key))
             {
-                keys.Add(key);
+                names.Add(key);
             }
         }
-        return keys.ToList();
+        var keys = new List<string>(names.Count);
+        foreach (var key in names)
+        {
+            var path = Path.Combine(appDir, key + ".json");
+            if (SafeJsonFile.Exists(path))
+            {
+                keys.Add(key);
+            }
+            else if (removeLeftovers)
+            {
+                try { SafeJsonFile.Delete(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the next listing retries */ }
+            }
+        }
+        return keys;
     }
 
-    private static int CountKeys(string appDir)
-    {
-        if (!Directory.Exists(appDir))
-        {
-            return 0;
-        }
-        return Directory.EnumerateFiles(appDir, "*.json").Count();
-    }
+    private static int CountKeys(string appDir) => Directory.Exists(appDir) ? StoredKeys(appDir).Count : 0;
 
     /// <summary>
     /// Null only when the file is missing, or when its content is not a document and has been moved to its kept copy, which
@@ -635,7 +659,7 @@ public sealed class AppDataStore
         byte[]? raw;
         try
         {
-            raw = SafeJsonFile.ReadBytes(path, KeptPath(profileId, appId, key));
+            raw = SafeJsonFile.ReadBytes(path, KeptPath(profileId, appId, key), out _, appId);
             LoggedUnreadable.TryRemove(path, out _);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -680,7 +704,7 @@ public sealed class AppDataStore
         {
             MarkMoved(profileId, appId, key);
             // Left in place it would hold back every backup and export of the profile, with no way out for an app that never rewrites it.
-            File.Delete(path);
+            SafeJsonFile.Delete(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

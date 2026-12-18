@@ -22,6 +22,7 @@ public static class SafeJsonFile
     private const string CheckName = "nexusChecksum";
     private static readonly byte[] CheckPrefix = Encoding.UTF8.GetBytes("{\"" + CheckName + "\":\"");
     private const int HashChars = 64;
+    private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
     public enum Source { Current, Temp, LastGood }
 
@@ -55,6 +56,11 @@ public static class SafeJsonFile
         try
         {
             current = ReadIfExists(path);
+            if (current is null)
+            {
+                // A last good copy with no file is a deleted file's; left, it would stand behind this new one.
+                DeleteLastGood(path);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -72,12 +78,13 @@ public static class SafeJsonFile
     }
 
     /// <summary>
-    /// The file's content without the checksum member, after finishing an interrupted swap or falling back to the last
-    /// good copy when the file is missing, cut off or fails its checksum. Damaged bytes come back as they are when no
-    /// good copy exists, so the caller's own handling of an unreadable file applies; null when there is no file at all.
-    /// Throws when the file exists but cannot be opened.
+    /// The file's content without the checksum member. A missing file comes back only from a complete temp file (an
+    /// interrupted swap); with none it was deleted, and its last good copy and temp file are removed. A file that does not
+    /// parse falls back to a complete, newer temp file or to the last good copy, keeps the damaged file aside and lists the
+    /// problem; with no good copy its bytes come back as they are, so the caller's own handling applies. A file that parses
+    /// but fails its checksum was edited and is accepted. Null when there is no file. Throws when the file, or the temp file standing in for a missing one, cannot be opened.
     /// </summary>
-    public static byte[]? ReadBytes(string path, string? keepAs, out Source source)
+    public static byte[]? ReadBytes(string path, string? keepAs, out Source source, string? appId = null)
     {
         source = Source.Current;
         if (Directory.Exists(path))
@@ -86,42 +93,62 @@ public static class SafeJsonFile
             return null;
         }
         var raw = ReadIfExists(path);
-        if (raw is not null && IsComplete(raw, out var content))
+        var tmp = AtomicJsonFile.TempPathFor(path);
+        if (raw is null)
         {
+            switch (ReadTemp(tmp, out var tmpRaw, out var tmpContent))
+            {
+                case TempState.Complete:
+                    AtomicJsonFile.Write(path, tmpRaw!, renameOver: true);
+                    source = Source.Temp;
+                    Log(path, "was missing; finished the interrupted write from its temp file");
+                    return tmpContent;
+                case TempState.Unopenable:
+                    // It may hold the only copy: reported like a file that cannot be opened, so nothing is written over it.
+                    throw new IOException($"The temp file of {Path.GetFileName(path)} could not be opened; it is left for the next read.");
+                default:
+                    RemoveLeftovers(path);
+                    return null;
+            }
+        }
+        if (IsComplete(raw, out var content, out var edited))
+        {
+            if (edited)
+            {
+                Log(path, "does not match its checksum but reads in full; kept as edited, and the next save stamps it again");
+            }
+            else
+            {
+                ForgetLogged(path);
+            }
             return content;
         }
 
-        var tmp = AtomicJsonFile.TempPathFor(path);
         var lastGood = LastGoodPathFor(path);
-        var fromTemp = ReadComplete(tmp, out var tmpRaw, out var tmpContent);
-        var fromLastGood = ReadComplete(lastGood, out var lastGoodRaw, out var lastGoodContent);
-        // A temp file older than what it would replace is left over from an earlier failed write.
-        if (fromTemp && ((fromLastGood && File.GetLastWriteTimeUtc(lastGood) > File.GetLastWriteTimeUtc(tmp))
-            || (raw is not null && File.GetLastWriteTimeUtc(path) > File.GetLastWriteTimeUtc(tmp))))
-        {
-            fromTemp = false;
-        }
+        var fromTemp = ReadComplete(tmp, out var newerRaw, out var newerContent)
+            && File.GetLastWriteTimeUtc(tmp) >= File.GetLastWriteTimeUtc(path);
+        var fromLastGood = !fromTemp && ReadComplete(lastGood, out newerRaw, out newerContent);
         if (!fromTemp && !fromLastGood)
         {
             return raw;
         }
-        if (raw is not null && LoadProblems.KeepCopy(keepAs ?? path, raw) is null)
+        var kept = LoadProblems.KeepCopy(keepAs ?? path, raw);
+        if (kept is null)
         {
             return raw;
         }
-
-        if (fromTemp)
+        if (fromLastGood)
         {
-            AtomicJsonFile.Write(path, tmpRaw!, renameOver: true);
-            source = Source.Temp;
-            Log(path, $"{(raw is null ? "was missing" : "was damaged")}; finished the interrupted write from its temp file");
-            return tmpContent;
+            PrepareStaging(lastGood, tmp);
         }
-        PrepareStaging(lastGood, tmp);
-        AtomicJsonFile.Write(path, lastGoodRaw!, renameOver: true);
-        source = Source.LastGood;
-        Log(path, $"{(raw is null ? "was missing" : "was damaged")}; restored its last good copy");
-        return lastGoodContent;
+        AtomicJsonFile.Write(path, newerRaw!, renameOver: true);
+        source = fromTemp ? Source.Temp : Source.LastGood;
+        Log(path, fromTemp ? "was damaged; finished the interrupted write from its temp file" : "was damaged; restored its last good copy");
+        if (fromLastGood)
+        {
+            LoadProblems.ReportKept(path, Encoding.UTF8.GetString(raw), [], kept, appId, restored: true);
+        }
+        return newerContent;
     }
 
     public static byte[]? ReadBytes(string path, string? keepAs = null) => ReadBytes(path, keepAs, out _);
@@ -154,9 +181,75 @@ public static class SafeJsonFile
         }
     }
 
-    /// <summary>True when <paramref name="raw"/> is whole: its checksum matches, or, written without one, it is one JSON object.</summary>
-    internal static bool IsComplete(byte[] raw, out byte[] content)
+    /// <summary>True when a read finds the file: it exists, or a complete temp file of an interrupted swap stands in for it.</summary>
+    public static bool Exists(string path) =>
+        File.Exists(path) || (!Directory.Exists(path) && ReadTemp(AtomicJsonFile.TempPathFor(path), out _, out _) is TempState.Complete or TempState.Unopenable);
+
+    private enum TempState { Missing, Partial, Complete, Unopenable }
+
+    private static TempState ReadTemp(string tmp, out byte[]? raw, out byte[]? content)
     {
+        content = null;
+        try
+        {
+            raw = ReadIfExists(tmp);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            raw = null;
+            Log(tmp, $"could not be opened ({ex.GetType().Name}) and was left for the next read");
+            return TempState.Unopenable;
+        }
+        if (raw is null)
+        {
+            return TempState.Missing;
+        }
+        if (IsComplete(raw, out var whole))
+        {
+            content = whole;
+            return TempState.Complete;
+        }
+        return TempState.Partial;
+    }
+
+    /// <summary>True when something is logged for <paramref name="path"/> and not yet forgotten by a clean read; tests only.</summary>
+    internal static bool HasLogged(string path) => Logged.ContainsKey(path);
+
+    /// <summary>Removes the last good copy, so a damaged file can no longer fall back to what it held before.</summary>
+    public static void DeleteLastGood(string path)
+    {
+        var lastGood = LastGoodPathFor(path);
+        File.Delete(lastGood);
+        File.Delete(AtomicJsonFile.TempPathFor(lastGood));
+    }
+
+    private static void RemoveLeftovers(string path)
+    {
+        try
+        {
+            Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log(path, $"is gone, and its last good copy or temp file could not be removed ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>True when <paramref name="raw"/> is one JSON object, with or without a byte order mark.</summary>
+    internal static bool IsComplete(byte[] raw, out byte[] content) => IsComplete(raw, out content, out _);
+
+    /// <summary>
+    /// True when <paramref name="raw"/> is one JSON object, with or without a byte order mark; <paramref name="content"/>
+    /// is it without the mark and the checksum member. <paramref name="edited"/> is set when it carries a checksum that
+    /// does not match: it parses, so it was changed outside Nexus rather than cut off.
+    /// </summary>
+    internal static bool IsComplete(byte[] raw, out byte[] content, out bool edited)
+    {
+        edited = false;
+        if (raw.AsSpan().StartsWith(Utf8Bom))
+        {
+            raw = raw[Utf8Bom.Length..];
+        }
         content = raw;
         if (raw.AsSpan().StartsWith(CheckPrefix) && raw.Length > CheckPrefix.Length + HashChars
             && raw[CheckPrefix.Length + HashChars] == (byte)'"')
@@ -166,27 +259,34 @@ public static class SafeJsonFile
             {
                 after++;
             }
-            content = new byte[1 + raw.Length - after];
-            content[0] = (byte)'{';
-            raw.AsSpan(after).CopyTo(content.AsSpan(1));
+            var stamped = new byte[1 + raw.Length - after];
+            stamped[0] = (byte)'{';
+            raw.AsSpan(after).CopyTo(stamped.AsSpan(1));
             var expected = Encoding.ASCII.GetString(raw, CheckPrefix.Length, HashChars);
-            return string.Equals(expected, Convert.ToHexStringLower(SHA256.HashData(content)), StringComparison.Ordinal);
+            if (string.Equals(expected, Convert.ToHexStringLower(SHA256.HashData(stamped)), StringComparison.Ordinal))
+            {
+                content = stamped;
+                return true;
+            }
+            edited = true;
         }
         try
         {
             using var doc = JsonDocument.Parse(raw);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
+                edited = false;
                 return false;
             }
         }
         catch (JsonException)
         {
+            edited = false;
             return false;
         }
         if (ContainsCheck(raw))
         {
-            // Written by this build, then rewritten by an older one that carried the member along as unknown.
+            // Edited, or written by this build and rewritten by an older one that carried the member along as unknown.
             content = Encoding.UTF8.GetBytes(WithoutCheck(Encoding.UTF8.GetString(raw)));
         }
         return true;
@@ -255,13 +355,24 @@ public static class SafeJsonFile
     /// <summary>Gives <paramref name="staging"/> the security of <paramref name="like"/> before content lands in it, as ReplaceFile keeps the replaced file's; the restricted default when there is no such file.</summary>
     private static void PrepareStaging(string like, string staging)
     {
-        if (OperatingSystem.IsWindows() && File.Exists(like))
+        if (CopySecurityStep is { } copySecurity && File.Exists(like))
         {
-            CopySecurity(like, staging);
-            return;
+            try
+            {
+                copySecurity(like, staging);
+                return;
+            }
+            catch (Exception ex)
+            {
+                // The restricted default below overwrites whatever part of the copy landed, so the file is never looser.
+                Log(staging, $"could not take the security of {Path.GetFileName(like)} ({ex.GetType().Name}: {ex.Message}); given the restricted default");
+            }
         }
         NexusDataPaths.CreateRestricted(staging);
     }
+
+    /// <summary>Copies the replaced file's security onto the staging file; null where files carry none to copy. Tests swap in a failing step.</summary>
+    internal static Action<string, string>? CopySecurityStep = OperatingSystem.IsWindows() ? CopySecurity : null;
 
     [SupportedOSPlatform("windows")]
     private static void CopySecurity(string from, string to)
@@ -289,13 +400,21 @@ public static class SafeJsonFile
         }
     }
 
-    private static readonly ConcurrentDictionary<string, byte> Logged = new(StringComparer.Ordinal);
+    // path -> what was logged for it: once per fact, forgotten when the file reads clean again.
+    private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Logged = new(StringComparer.Ordinal);
 
     private static void Log(string path, string what)
     {
-        if (Logged.TryAdd(path + "\n" + what, 0))
+        if (Logged.GetOrAdd(path, static _ => new(StringComparer.Ordinal)).TryAdd(what, 0))
         {
             ServiceLog.Warn($"[safe-file] {path} {what}");
         }
+    }
+
+    private static void ForgetLogged(string path)
+    {
+        Logged.TryRemove(path, out _);
+        Logged.TryRemove(AtomicJsonFile.TempPathFor(path), out _);
+        Logged.TryRemove(LastGoodPathFor(path), out _);
     }
 }

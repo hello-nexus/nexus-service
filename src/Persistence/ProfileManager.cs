@@ -270,6 +270,8 @@ public sealed partial class ProfileManager : IDisposable
         {
             SalvageEntries(manifest, badList.Raw);
         }
+        // A rebuilt list can be older than the profiles on disk; an entry whose file is gone was deleted since.
+        manifest.Profiles.RemoveAll(p => !SafeJsonFile.Exists(ProfileFilePath(p.Id)));
         AddProfilesFoundOnDisk(manifest);
         if (manifest.Profiles.Count > 0 && manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
         {
@@ -1489,6 +1491,8 @@ public sealed partial class ProfileManager : IDisposable
             WriteStagedText(Path.Combine(_dataDir, Path.GetFileName(staged)), File.ReadAllText(staged));
         }
         WriteManifest(File.ReadAllText(stagedManifest));
+        // The write kept the outgoing list as the last good copy; restored, it would list the outgoing library again.
+        SafeJsonFile.DeleteLastGood(ManifestPath());
         // The manifest on disk is the staged one now, so it is known and safe to write again.
         _manifestUnreadable = false;
         return manifest;
