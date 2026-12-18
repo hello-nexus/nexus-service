@@ -83,46 +83,86 @@ public static partial class SafeJsonFile
         AtomicJsonFile.Write(path, file, renameOver: true);
     }
 
-    /// <summary>Makes the current file the last good copy. A hard link writes no data and shares the file's security, attributes and times; a full flushed copy where links fail.</summary>
+    /// <summary>Makes the current file the last good copy. A hard link writes no data and shares the file's security, attributes and times; a full flushed copy where links fail. Best effort: where neither can replace the last good copy, the older one stays and the save goes on.</summary>
     private static void KeepLastGood(string path, byte[] current)
     {
         var lastGood = LastGoodPathFor(path);
         var staging = AtomicJsonFile.TempPathFor(lastGood);
-        // A staging file left by a stop can be a link to the current file, which writing or securing it would change.
-        File.Delete(staging);
+        try
+        {
+            // A staging file left by a stop can be a link to the current file, which writing or securing it would change.
+            File.Delete(staging);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            NotKept(path, $"{Path.GetFileName(staging)} could not be removed ({ex.GetType().Name}: {ex.Message})");
+            return;
+        }
         StepDone?.Invoke(path, "cleared");
-        string? failed = null;
+        string? linkFailed = null;
         try
         {
             HardLinkStep(Path.GetFullPath(path), Path.GetFullPath(staging));
         }
         catch (Exception ex)
         {
-            failed = $"{ex.GetType().Name}: {ex.Message}";
+            linkFailed = $"{ex.GetType().Name}: {ex.Message}";
         }
-        if (failed is null)
+        if (linkFailed is null)
         {
             StepDone?.Invoke(path, "linked");
             try
             {
                 AtomicJsonFile.RenameLinkOver(staging, lastGood);
-                // rename(2) of a name onto another name of the same file does nothing, as after a stop at "kept".
-                File.Delete(staging);
-                StepDone?.Invoke(path, "kept");
-                return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                failed = $"{ex.GetType().Name}: {ex.Message}";
-                File.Delete(staging);
+                // The last good copy is held: a copy would retry against the same handle, so this save keeps the older one.
+                RemoveStaging(staging);
+                NotKept(path, $"{ex.GetType().Name}: {ex.Message}");
+                return;
             }
+            // rename(2) of a name onto another name of the same file does nothing, as after a stop at "kept".
+            RemoveStaging(staging);
+            StepDone?.Invoke(path, "kept");
+            return;
         }
         if (LinkFallbackLogged.TryAdd(path, 0))
         {
-            ServiceLog.Warn($"[safe-file] {path} could not keep its last good copy by a hard link ({failed}); it is copied instead");
+            ServiceLog.Warn($"[safe-file] {path} could not keep its last good copy by a hard link ({linkFailed}); it is copied instead");
         }
-        PrepareStaging(path, staging);
-        AtomicJsonFile.Write(lastGood, current, renameOver: true);
+        try
+        {
+            PrepareStaging(path, staging);
+            AtomicJsonFile.Write(lastGood, current, renameOver: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            RemoveStaging(staging);
+            NotKept(path, $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void RemoveStaging(string staging)
+    {
+        try
+        {
+            File.Delete(staging);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The next save removes it before anything writes there.
+        }
+    }
+
+    private static readonly ConcurrentDictionary<string, byte> NotKeptLogged = new(StringComparer.Ordinal);
+
+    private static void NotKept(string path, string why)
+    {
+        if (NotKeptLogged.TryAdd(path, 0))
+        {
+            ServiceLog.Warn($"[safe-file] {path} could not refresh its last good copy ({why}); the older copy stays and the save goes on");
+        }
     }
 
     /// <summary>Links an existing file under a second name. Tests swap in a failing step.</summary>

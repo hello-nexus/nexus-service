@@ -987,6 +987,70 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.True(File.Exists(ProfileFile(third)));
     }
 
+    /// <summary>Held without delete or write sharing, as a backup agent or a scanner can hold it.</summary>
+    private static FileStream HoldLocked(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+    private static void AssertOlderCompleteCopy(byte[] before, string lastGood)
+    {
+        var after = File.ReadAllBytes(lastGood);
+        Assert.Equal(before, after);
+        Assert.True(SafeJsonFile.IsComplete(after, out _, out var edited));
+        Assert.False(edited);
+    }
+
+    [WindowsOnlyFact]
+    public void A_list_write_lands_while_its_last_good_copy_is_held_open_and_the_older_copy_stays()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var other = ProfileWithTwoVersions();
+        var lastGood = SafeJsonFile.LastGoodPathFor(ListPath);
+        var (store, profiles) = Boot();
+        using (store)
+        using (profiles)
+        {
+            var before = File.ReadAllBytes(lastGood);
+            using (HoldLocked(lastGood))
+            {
+                profiles.RenameProfile(other, "Renamed");
+
+                Assert.Contains("Renamed", Encoding.UTF8.GetString(SafeJsonFile.ReadBytes(ListPath)!));
+                AssertOlderCompleteCopy(before, lastGood);
+            }
+        }
+    }
+
+    [WindowsOnlyFact]
+    public void An_app_save_lands_while_its_last_good_copy_is_held_open_by_link_or_by_copy()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        foreach (var failLinks in new[] { false, true })
+        {
+            var appId = failLinks ? "com.test.copy" : "com.test.link";
+            var store = Store();
+            store.Put("p1", appId, "save", 0, J("""{"fish":1}"""));
+            store.Put("p1", appId, "save", 1, J("""{"fish":2}"""));
+            var lastGood = SafeJsonFile.LastGoodPathFor(Path.Combine(_dir, "profiles", "p1", appId, "save.json"));
+            var before = File.ReadAllBytes(lastGood);
+
+            using (failLinks ? FailLinks() : null)
+            using (HoldLocked(lastGood))
+            {
+                Assert.Equal(AppDataStore.PutOutcome.Ok, store.Put("p1", appId, "save", 2, J("""{"fish":3}""")).Outcome);
+
+                AssertOlderCompleteCopy(before, lastGood);
+            }
+            var (revision, _, data) = Store().Get("p1", appId, "save");
+            Assert.Equal(3, revision);
+            Assert.Equal(3, data!.Value.GetProperty("fish").GetInt32());
+        }
+    }
+
     [WindowsOnlyFact]
     public void A_library_swap_finishes_when_the_outgoing_lists_last_good_copy_is_held_open()
     {
