@@ -208,7 +208,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 _brightnessPending = false;
                 _rotationPending = false;
-                _screenOffDuringSleepPending = false;
                 ServiceLog.Info("[asus-ryujin-cooling] session ends: Nexus control of the cooler was turned off");
                 return;
             }
@@ -226,8 +225,25 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 _whiteHid?.ClearLinkFailed();
                 _uploadDisplay = null;
-                screenRan = ApplyScreenMode(ct);
-                displayChanged = ApplyDisplayChange();
+                if (_hub.TakeDarkRequest() is { } darkRequest)
+                {
+                    // Alone in its cycle: the host is suspending, so nothing else may delay the dark writes.
+                    try
+                    {
+                        DarkenForSleep();
+                    }
+                    finally
+                    {
+                        darkRequest.TrySetResult();
+                    }
+                    screenRan = false;
+                    displayChanged = false;
+                }
+                else
+                {
+                    screenRan = ApplyScreenMode(ct);
+                    displayChanged = ApplyDisplayChange();
+                }
                 linkFailed = (_whiteHid?.LinkFailed ?? false) || (_uploadDisplay?.LinkFailed ?? false);
             }
             if (screenRan | displayChanged)
@@ -324,7 +340,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private string _failedPlay = "";
     private bool _brightnessPending;
     private bool _rotationPending;
-    private bool _screenOffDuringSleepPending;
 
     /// <summary>
     /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
@@ -381,6 +396,20 @@ public sealed class RyujinCoolingWorker : BackgroundService
             else
             {
                 ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports rotation {StrixLc3Protocol.RawRotation(status)}, outside the angles Nexus sets; not shown as its setting");
+            }
+        }
+        if (profile.IsStrixLc3)
+        {
+            _hub.ScreenOffDuringSleep = stored.ScreenOffDuringSleep;
+            // A reopen while the host is still suspended (Modern Standby keeps the service running) must not light the screen.
+            if (stored.ScreenDarkForSleep && !_hub.HostSuspended)
+            {
+                RestoreAfterSleep(stored);
+                if (white.LinkFailed)
+                {
+                    ServiceLog.Warn("[asus-ryujin-cooling] the link failed during the restore after sleep; reopening the handle");
+                    return false;
+                }
             }
         }
         return true;
@@ -566,31 +595,116 @@ public sealed class RyujinCoolingWorker : BackgroundService
     }
 
     /// <summary>
-    /// Sends the STRIX LC III standby sequence for the stored switch value only when the user flipped it; never on
-    /// connect, reopen or resume. A link failure leaves the request pending so it runs once more after the reopen.
+    /// A STRIX LC III "Screen off during sleep" flip sends nothing, except that turning it off restores a screen
+    /// still darkened for sleep.
     /// </summary>
     private void ApplyStrixScreenOffDuringSleep(RyujinDisplaySettings wanted, bool requested)
+    {
+        _hub.ScreenOffDuringSleep = wanted.ScreenOffDuringSleep;
+        if (requested && !wanted.ScreenOffDuringSleep && wanted.ScreenDarkForSleep)
+        {
+            _hub.HostSuspended = false;
+            RestoreAfterSleep(wanted);
+        }
+    }
+
+    /// <summary>
+    /// The host is suspending with "Screen off during sleep" on: reads the status, marks the screen as darkened
+    /// (with the brightness it had) before any dark write, so a partial run is restored too, then darkens it.
+    /// </summary>
+    private void DarkenForSleep()
+    {
+        var wanted = _store.Load().Devices.RyujinDisplay;
+        if (_whiteHid is not { } white || !RyujinDisplayProfile.For(_hub.ProductId).IsStrixLc3 || !wanted.ScreenOffDuringSleep || _hub.DarkSinceResume)
+        {
+            return;
+        }
+        var before = white.ReadStatus();
+        if (before is null)
+        {
+            ServiceLog.Warn("[asus-ryujin-cooling] screen off during sleep: the status read failed; the screen stays as it is");
+            return;
+        }
+        if (!wanted.ScreenDarkForSleep)
+        {
+            int brightness = StrixLc3Protocol.Brightness(before);
+            _store.Update(s =>
+            {
+                s.Devices.RyujinDisplay.ScreenDarkForSleep = true;
+                s.Devices.RyujinDisplay.BrightnessBeforeSleep = brightness;
+            });
+        }
+        if (white.DarkenStrixScreen(before))
+        {
+            _hub.ReadBackBrightness = StrixLc3Protocol.ScreenDarkBrightness;
+            _hub.DarkSinceResume = true;
+        }
+    }
+
+    /// <summary>
+    /// Brightness a screen darkened for sleep gets back: the user's Nexus setting, else what the screen reported
+    /// before it was darkened, else the brightness Armoury Crate's "Standby Mode on" ends at.
+    /// </summary>
+    internal static int BrightnessAfterSleep(RyujinDisplaySettings settings) =>
+        settings.BrightnessSet ? settings.Brightness
+        : settings.BrightnessBeforeSleep is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness ? settings.BrightnessBeforeSleep
+        : StrixLc3Protocol.StandbyOnBrightness;
+
+    /// <summary>
+    /// Content first, brightness last: the content writes (<c>EC 5D</c>/<c>EC 51</c>) carry no brightness, and the
+    /// brightness writes re-send the status just read with only bytes 5/9/15 changed, so the last write leaves
+    /// the content alone; Armoury Crate's recorded sequences also send <c>EC 51</c> before their final <c>EC 5C</c>.
+    /// The mark is cleared only when both went through, so a failed restore runs again at the next session start.
+    /// </summary>
+    private void RestoreAfterSleep(RyujinDisplaySettings wanted)
     {
         if (_whiteHid is not { } white)
         {
             return;
         }
-        if (requested)
+        bool contentOk;
+        if (ImageWanted(wanted) && wanted.UploadedSha == wanted.MediaSha)
         {
-            _screenOffDuringSleepPending = true;
+            int slot = PlaySlot();
+            contentOk = white.PlayStored(slot);
+            if (contentOk)
+            {
+                _appliedMode = ModeImage;
+                _failedPlay = "";
+            }
+            else
+            {
+                _failedPlay = $"stored:{slot}:{wanted.MediaSha}";
+            }
         }
-        if (!_screenOffDuringSleepPending)
+        else if (ImageWanted(wanted) && wanted.MediaSha != wanted.UploadFailedSha)
         {
-            return;
+            // The pending upload plays the new pick once it lands.
+            contentOk = true;
         }
-        _screenOffDuringSleepPending = false;
-        if (white.SetStrixScreenOffDuringSleep(wanted.ScreenOffDuringSleep, out int? brightness) && brightness is { } onScreen)
+        else
         {
-            _hub.ReadBackBrightness = onScreen;
+            contentOk = white.PlayStrixStandbyOnContent();
         }
-        if (white.LinkFailed)
+        int level = BrightnessAfterSleep(wanted);
+        var result = white.SetBrightness(level, out int? actual);
+        if (actual is { } reported)
         {
-            _screenOffDuringSleepPending = true;
+            _hub.ReadBackBrightness = reported;
+        }
+        if (contentOk && result != RyujinWhiteWrite.Failed)
+        {
+            _store.Update(s =>
+            {
+                s.Devices.RyujinDisplay.ScreenDarkForSleep = false;
+                s.Devices.RyujinDisplay.BrightnessBeforeSleep = 0;
+            });
+            _hub.DarkSinceResume = false;
+            ServiceLog.Info($"[asus-ryujin-cooling] screen restored after sleep at brightness {level} (set in Nexus: {wanted.BrightnessSet}, read before the dark: {wanted.BrightnessBeforeSleep})");
+        }
+        else
+        {
+            ServiceLog.Warn("[asus-ryujin-cooling] screen restore after sleep did not complete; it runs again at the next session start");
         }
     }
 

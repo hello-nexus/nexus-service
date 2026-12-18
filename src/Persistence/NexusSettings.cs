@@ -3056,8 +3056,17 @@ public sealed class RyujinDisplaySettings
     /// <summary>0 or 90 on Extreme; 0, 90, 180, or 270 on STRIX LC III.</summary>
     public int Rotation { get; set; }
 
-    /// <summary>STRIX LC III "Screen off during sleep"; the cooler is written only when the user flips it.</summary>
+    /// <summary>True once the user has set <see cref="Brightness"/> in Nexus; until then it is only the default.</summary>
+    public bool BrightnessSet { get; set; }
+
+    /// <summary>STRIX LC III "Screen off during sleep": Nexus darkens the screen as the PC suspends and restores it on wake.</summary>
     public bool ScreenOffDuringSleep { get; set; }
+
+    /// <summary>Nexus darkened the STRIX LC III screen for sleep and has not restored it yet.</summary>
+    public bool ScreenDarkForSleep { get; set; }
+
+    /// <summary>Brightness the STRIX LC III reported just before Nexus darkened it; 0 when unknown.</summary>
+    public int BrightnessBeforeSleep { get; set; }
 
     /// <summary>How many readings the screen shows, from MinCount to MaxCount.</summary>
     public int SensorCount { get; set; } = Nexus.Service.Peripherals.Ryujin.RyujinMonitorSensors.MaxCount;

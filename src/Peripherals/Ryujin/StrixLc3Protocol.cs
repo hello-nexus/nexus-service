@@ -207,10 +207,10 @@ internal static class StrixLc3Protocol
     public readonly record struct StandbyStatusEdit(byte? Bytes5And9, byte? Byte15, byte? Byte16);
 
     /// <summary>
-    /// "Standby Mode off", sent after <c>EC 51 00</c>, each write behind an <c>EC DC</c> read.
-    /// Bytes 5 and 9 stay as read until the last write sets them to 1 whatever they held before.
+    /// Armoury Crate's "Standby Mode off" (capture 4), which darkens the screen at once: sent after <c>EC 51 00</c>,
+    /// each write behind an <c>EC DC</c> read. Bytes 5 and 9 stay as read until the last write sets them to 1.
     /// </summary>
-    public static readonly StandbyStatusEdit[] StandbyOffWrites =
+    public static readonly StandbyStatusEdit[] ScreenDarkWrites =
     {
         new(null, null, null),
         new(null, null, 0x14),
@@ -218,16 +218,11 @@ internal static class StrixLc3Protocol
         new(0x01, 0x01, 0x00),
     };
 
-    /// <summary>"Standby Mode on" (capture 4), the write before the clock, list and mode commands.</summary>
-    public static readonly StandbyStatusEdit StandbyOnFirstWrite = new(0x02, 0x01, 0x00);
+    /// <summary>Brightness bytes 5, 9 and 15 after <see cref="ScreenDarkWrites"/>.</summary>
+    public const int ScreenDarkBrightness = 0x01;
 
-    /// <summary>"Standby Mode on", the writes after the clock, list and mode commands, each behind an <c>EC DC</c> read.</summary>
-    public static readonly StandbyStatusEdit[] StandbyOnLastWrites =
-    {
-        new(0x02, 0x01, 0x14),
-        new(0x02, 0x01, 0x00),
-        new(0x64, 0x64, 0x00),
-    };
+    /// <summary>Brightness Armoury Crate's "Standby Mode on" ends at (capture 4); restored when no other value is known.</summary>
+    public const int StandbyOnBrightness = 0x64;
 
     public static byte[] EncodeStandbyStatusWrite(ReadOnlySpan<byte> before, StandbyStatusEdit edit)
     {
@@ -249,10 +244,10 @@ internal static class StrixLc3Protocol
     }
 
     /// <summary>"Standby Mode off" opens with <c>EC 51 00</c> (capture 4).</summary>
-    public static byte[] EncodeStandbyOffMode() => Report(0x51);
+    public static byte[] EncodeScreenDarkMode() => Report(0x51);
 
-    /// <summary>"Standby Mode on" (capture 4): clock, <c>EC 5D 00 01 14 01 00 00 00 01</c>, <c>EC 51 14 01</c>.</summary>
-    public static byte[][] EncodeStandbyOnModes(DateTime local)
+    /// <summary>The content writes of "Standby Mode on" (capture 4): <c>EC 5D 00 01 14 01 00 00 00 01</c>, <c>EC 51 14 01</c>.</summary>
+    public static byte[][] EncodeStandbyOnContent()
     {
         var list = Report(0x5D);
         list[3] = 0x01;
@@ -262,7 +257,7 @@ internal static class StrixLc3Protocol
         var mode = Report(0x51);
         mode[2] = ModeDefault;
         mode[3] = 0x01;
-        return new[] { RyujinMonitorProtocol.EncodeClock(local), list, mode };
+        return new[] { list, mode };
     }
 
     /// <summary>4096-byte bulk chunks with the final chunk zero-padded to 4096 bytes, matching the capture.</summary>

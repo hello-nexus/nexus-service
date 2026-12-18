@@ -38,6 +38,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
 #if WINDOWS
     private const uint DeviceNotifyCallback = 2;
     private const uint PbtApmSuspend = 0x0004;
+    private const uint PbtApmResumeAutomatic = 0x0012;
     private bool _subscribed;
     private IntPtr _suspendResumeHandle;
 #endif
@@ -48,9 +49,15 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     /// May fire more than once per suspend transition (on S3 systems where both
     /// <c>SystemEvents.PowerModeChanged</c> and <c>PowerRegisterSuspendResumeNotification</c>
     /// deliver suspend) and may execute on a native power-callback thread.
-    /// Subscribers MUST be idempotent, thread-safe, and non-blocking.
+    /// Subscribers MUST be idempotent and thread-safe, and may block only for a short bounded wait.
     /// </summary>
     public static event Action? SystemSuspending;
+
+    /// <summary>
+    /// Raised by the suspend/resume notification on <c>PBT_APMRESUMEAUTOMATIC</c>: the only resume signal on
+    /// Modern Standby, and a second one on S3 next to <c>PowerModeChanged</c>. Subscribers MUST be idempotent.
+    /// </summary>
+    public static event Action? SystemStandbyResumed;
 #endif
 
     public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null)
@@ -91,6 +98,11 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             // same listener so both S3 and S0ix suspend fire SystemSuspending without
             // triggering on plain display-off.
             RegisterModernStandbyNotification();
+            if (_ryujin is not null)
+            {
+                SystemSuspending += _ryujin.OnSystemSuspending;
+                SystemStandbyResumed += _ryujin.OnStandbyResumed;
+            }
         }
 #endif
         return Task.CompletedTask;
@@ -156,6 +168,11 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
                 _subscribed = false;
             }
+            if (_ryujin is not null)
+            {
+                SystemSuspending -= _ryujin.OnSystemSuspending;
+                SystemStandbyResumed -= _ryujin.OnStandbyResumed;
+            }
             var handle = Interlocked.Exchange(ref _suspendResumeHandle, IntPtr.Zero);
             if (handle != IntPtr.Zero)
             {
@@ -200,6 +217,11 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         if (type == PbtApmSuspend)
         {
             try { SystemSuspending?.Invoke(); }
+            catch { /* native callback must not throw */ }
+        }
+        else if (type == PbtApmResumeAutomatic)
+        {
+            try { SystemStandbyResumed?.Invoke(); }
             catch { /* native callback must not throw */ }
         }
         return 0;

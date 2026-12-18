@@ -283,6 +283,7 @@ public static partial class DevicesRoutes
         if (body.Brightness is int b)
         {
             target.Brightness = b;
+            target.BrightnessSet = true;
         }
         if (body.Rotation is int r)
         {
