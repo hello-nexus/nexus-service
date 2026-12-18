@@ -1,0 +1,219 @@
+using System.Text;
+using System.Text.Json;
+using Nexus.Service.Persistence;
+using Nexus.Service.Serialization;
+using Nexus.Service.Widgets;
+
+namespace Nexus.Service.Tests.Persistence;
+
+/// <summary>src/Persistence/SafeJsonFile.cs and its three callers: app saves, profile files and the profile list.</summary>
+public sealed class SafeJsonFileTests : IDisposable
+{
+    private readonly string _dir;
+
+    public SafeJsonFileTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "nexus-safe-file-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_dir);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    private string FilePath => Path.Combine(_dir, "save.json");
+    private string LastGood => SafeJsonFile.LastGoodPathFor(FilePath);
+    private string Temp => AtomicJsonFile.TempPathFor(FilePath);
+
+    private string Read(out SafeJsonFile.Source source) => SafeJsonFile.ReadText(FilePath, null, out source)!;
+
+    private string[] Kept() => Directory.GetFiles(_dir, "save.json.corrupt-*");
+
+    /// <summary>Two writes: the first is then the last good copy.</summary>
+    private void TwoVersions()
+    {
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        SafeJsonFile.Write(FilePath, """{"v":2}""");
+    }
+
+    private static int V(string json) => JsonDocument.Parse(json).RootElement.GetProperty("v").GetInt32();
+
+    [Fact]
+    public void A_written_file_carries_its_checksum_and_reads_back_without_it()
+    {
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+
+        Assert.StartsWith("""{"nexusChecksum":""", File.ReadAllText(FilePath));
+        Assert.Equal("""{"v":1}""", Read(out var source));
+        Assert.Equal(SafeJsonFile.Source.Current, source);
+        Assert.False(File.Exists(Temp));
+    }
+
+    [Fact]
+    public void A_write_keeps_the_version_it_replaces_as_the_last_good_copy()
+    {
+        TwoVersions();
+
+        Assert.True(SafeJsonFile.IsComplete(File.ReadAllBytes(LastGood), out var content));
+        Assert.Equal(1, V(Encoding.UTF8.GetString(content)));
+        Assert.Equal(2, V(Read(out _)));
+    }
+
+    [Theory]
+    [InlineData("truncated")]
+    [InlineData("checksum")]
+    [InlineData("empty")]
+    public void A_damaged_file_comes_back_from_its_last_good_copy_and_is_kept_aside(string damage)
+    {
+        TwoVersions();
+        var good = File.ReadAllBytes(FilePath);
+        var damaged = damage switch
+        {
+            "truncated" => good[..(good.Length / 2)],
+            // Still one whole JSON object, with a value that is not what was written.
+            "checksum" => Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(good).Replace("\"v\": 2", "\"v\": 7").Replace("\"v\":2", "\"v\":7")),
+            _ => [],
+        };
+        Assert.NotEqual(good, damaged);
+        File.WriteAllBytes(FilePath, damaged);
+
+        Assert.Equal(1, V(Read(out var source)));
+
+        Assert.Equal(SafeJsonFile.Source.LastGood, source);
+        Assert.Equal(damaged, File.ReadAllBytes(Assert.Single(Kept())));
+        Assert.Equal(1, V(Read(out var again)));
+        Assert.Equal(SafeJsonFile.Source.Current, again);
+    }
+
+    [Fact]
+    public void A_missing_file_comes_back_from_its_last_good_copy()
+    {
+        TwoVersions();
+        File.Delete(FilePath);
+
+        Assert.Equal(1, V(Read(out var source)));
+        Assert.Equal(SafeJsonFile.Source.LastGood, source);
+        Assert.True(File.Exists(FilePath));
+    }
+
+    [Fact]
+    public void A_swap_stopped_with_the_file_gone_is_finished_from_a_complete_temp_file()
+    {
+        TwoVersions();
+        // A stop inside a multi-step replace: the new version is whole in the temp file and the target is gone.
+        File.Move(FilePath, Temp);
+        File.SetLastWriteTimeUtc(Temp, DateTime.UtcNow.AddMinutes(1));
+
+        Assert.Equal(2, V(Read(out var source)));
+        Assert.Equal(SafeJsonFile.Source.Temp, source);
+        Assert.False(File.Exists(Temp));
+    }
+
+    [Fact]
+    public void A_partial_temp_file_is_ignored_and_left_in_place()
+    {
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        var whole = File.ReadAllBytes(FilePath);
+        File.Delete(FilePath);
+        File.WriteAllBytes(Temp, whole[..(whole.Length - 3)]);
+
+        Assert.Null(SafeJsonFile.ReadText(FilePath));
+        Assert.True(File.Exists(Temp));
+        Assert.False(File.Exists(FilePath));
+    }
+
+    [Fact]
+    public void A_stale_temp_file_never_replaces_a_good_file_or_a_newer_last_good_copy()
+    {
+        SafeJsonFile.Write(FilePath, """{"v":0}""");
+        var v0 = File.ReadAllBytes(FilePath);
+        TwoVersions();
+        // Left by a write that failed before its swap, older than both versions since.
+        File.WriteAllBytes(Temp, v0);
+        File.SetLastWriteTimeUtc(Temp, DateTime.UtcNow.AddMinutes(-10));
+
+        Assert.Equal(2, V(Read(out _)));
+        Assert.True(File.Exists(Temp));
+
+        File.WriteAllText(FilePath, "{ cut");
+        Assert.Equal(1, V(Read(out var source)));
+        Assert.Equal(SafeJsonFile.Source.LastGood, source);
+    }
+
+    [Fact]
+    public void A_file_written_without_a_checksum_still_loads()
+    {
+        File.WriteAllText(FilePath, "{\n  \"v\": 3\n}");
+
+        Assert.Equal(3, V(Read(out var source)));
+        Assert.Equal(SafeJsonFile.Source.Current, source);
+    }
+
+    [Fact]
+    public void Delete_removes_the_last_good_copy_and_the_temp_files()
+    {
+        TwoVersions();
+        File.WriteAllText(Temp, "{}");
+        File.WriteAllText(AtomicJsonFile.TempPathFor(LastGood), "{}");
+
+        SafeJsonFile.Delete(FilePath);
+
+        Assert.Empty(Directory.GetFiles(_dir));
+        Assert.Null(SafeJsonFile.ReadText(FilePath));
+    }
+
+    // ── older builds read what this one writes ───────────────────────────
+
+    [Fact]
+    public void An_app_save_written_now_reads_through_the_older_app_save_contract()
+    {
+        var store = new AppDataStore(() => _dir, () => "p1");
+        store.Put("p1", "com.test.app", "save", 0, JsonDocument.Parse("""{"fish":1}""").RootElement);
+        var path = Path.Combine(_dir, "profiles", "p1", "com.test.app", "save.json");
+
+        // The read an older build does: the whole file into AppDataFile, unknown members skipped.
+        var doc = JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.AppDataFile)!;
+
+        Assert.Equal(1, doc.Revision);
+        Assert.Equal(1, doc.Data.GetProperty("fish").GetInt32());
+    }
+
+    [Fact]
+    public void A_profile_list_rewritten_by_an_older_build_loads_without_a_stale_checksum()
+    {
+        var list = new ProfileManifest { ActiveProfileId = "a", Profiles = [new ProfileEntry { Id = "a", Name = "A" }] };
+        SafeJsonFile.Write(FilePath, JsonSerializer.Serialize(list, PersistenceJsonContext.Default.ProfileManifest));
+
+        // An older build keeps the member as unknown data and writes the list back without a checksum of its own.
+        var old = JsonSerializer.Deserialize(File.ReadAllText(FilePath), PersistenceJsonContext.Default.ProfileManifest)!;
+        Assert.True(old.ExtensionData!.ContainsKey("nexusChecksum"));
+        old.ActiveProfileId = "b";
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(old, PersistenceJsonContext.Default.ProfileManifest));
+
+        var text = Read(out var source);
+
+        Assert.Equal(SafeJsonFile.Source.Current, source);
+        Assert.DoesNotContain("nexusChecksum", text);
+        Assert.Equal("b", JsonSerializer.Deserialize(text, PersistenceJsonContext.Default.ProfileManifest)!.ActiveProfileId);
+    }
+
+    [Fact]
+    public void A_profile_file_rewritten_by_an_older_build_loads_without_a_stale_checksum()
+    {
+        var settings = new NexusSettings();
+        settings.Lighting.GlobalBrightness = 0.25f;
+        SafeJsonFile.Write(FilePath, PersistedJson.Serialize(settings));
+
+        var parsed = TolerantJson.Parse(File.ReadAllText(FilePath), PersistenceJsonContext.Default.NexusSettings)!;
+        Assert.Empty(parsed.Failures);
+        parsed.Value.Lighting.GlobalBrightness = 0.75f;
+        File.WriteAllText(FilePath, PersistedJson.Serialize(parsed.Value));
+
+        var text = Read(out var source);
+
+        Assert.Equal(SafeJsonFile.Source.Current, source);
+        Assert.DoesNotContain("nexusChecksum", text);
+        Assert.Equal(0.75f, TolerantJson.Parse(text, PersistenceJsonContext.Default.NexusSettings)!.Value.Lighting.GlobalBrightness);
+    }
+}
