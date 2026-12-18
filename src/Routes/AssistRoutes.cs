@@ -257,7 +257,7 @@ public static class AssistRoutes
             if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
                 return wrongOwner;
 
-            await coordinator.EndSessionByCustomerAsync().ConfigureAwait(false);
+            await coordinator.EndSessionByCustomerAsync(RemoteAssistRequest.IsRepMarked(ctx)).ConfigureAwait(false);
             return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
         }).LocalhostOnly();
 

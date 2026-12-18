@@ -1074,7 +1074,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
     }
 
     [Fact]
-    public async Task Rep_marked_end_ends_the_session_and_other_assist_writes_stay_refused()
+    public async Task Rep_marked_end_ends_the_session_as_the_reps_and_other_assist_writes_stay_refused()
     {
         if (!ShouldAssistBeRegisteredInCurrentBuild())
             return;
@@ -1107,7 +1107,8 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
 
         using var ended = await client.PostAsync("/assist/session/end", content: null);
         Assert.Equal(HttpStatusCode.OK, ended.StatusCode);
-        await env.WaitForEndedAsync("customer_end");
+        await env.WaitForEndedAsync("rep_end");
+        await env.WaitForAsync(() => env.Api.LastDeviceEndReason == "rep_end", "device end reported as the rep's");
     }
 
     [Fact]

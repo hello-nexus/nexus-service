@@ -884,10 +884,10 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
 
     /// <summary>
     /// Customer-initiated immediate session end (Spec Sections 4, 7.1, 7.3).
-    /// Always wins over any pending resumption or activation.
+    /// Always wins over any pending resumption or activation. A rep-marked request is reported as the rep's end.
     /// </summary>
-    public Task EndSessionByCustomerAsync() =>
-        TerminateSessionAsync("customer_end", sendSealedEnd: true, notifyApiDeviceEnd: true);
+    public Task EndSessionByCustomerAsync(bool repMarked = false) =>
+        TerminateSessionAsync(repMarked ? "rep_end" : "customer_end", sendSealedEnd: true, notifyApiDeviceEnd: true);
 
     /// <summary>
     /// Returns a read-only status snapshot for the host-owned ui-support-assist element.
