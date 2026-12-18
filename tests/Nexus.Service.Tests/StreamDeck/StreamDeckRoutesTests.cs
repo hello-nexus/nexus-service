@@ -183,8 +183,7 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     [Fact]
     public async Task GetDecks_ListsANeverDrivenGalleonWhoseInterfaceNodeEnumeratedFirst()
     {
-        // A fresh Windows install enumerated the Galleon's HID interface node
-        // before its device node; the deck must still list under its real serial.
+        // The deck lists under its device-node serial whatever the enumeration order.
         var (factory, client) = Boot();
         using (factory)
         {

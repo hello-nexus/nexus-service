@@ -79,9 +79,7 @@ public class UsbEnumeratorTests
     [Fact]
     public void Windows_Composite_Device_Node_Replaces_An_Interface_Node_Seen_First()
     {
-        // Enumeration order is per install: a Galleon 100 SD reported its HID
-        // interface node before the device node, and keeping the interface
-        // node lost the deck's serial (EA3DCFA2B70CBA) to a synthetic parent id.
+        // Enumeration order is per install; only the device node carries the real serial.
         var (result, seen) = NewSink();
         Append(result, seen, @"USB\VID_1B1C&PID_2B18&MI_00\c&336b5ff6&0&0000", busReported: "CORSAIR GALLEON 100 SD", className: "HIDClass");
         Append(result, seen, @"USB\VID_1B1C&PID_2B18\EA3DCFA2B70CBA", busReported: "CORSAIR GALLEON 100 SD", className: "USB");
