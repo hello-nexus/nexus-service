@@ -807,6 +807,13 @@ public sealed class AppDataStoreTests : IDisposable
         Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
 
         Assert.True(File.Exists(SavePath()));
+        // The notice must say the save stayed, not that the app started over.
+        Assert.Null(Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+
+        Directory.Delete(Path.Combine(KeptDir, "save.json.moved"));
+        _store.Get(P, "com.test.app", "save");
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(Assert.Single(KeptCopies()), Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
     }
 
     [Fact]

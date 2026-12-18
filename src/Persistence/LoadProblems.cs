@@ -118,13 +118,13 @@ public static class LoadProblems
         return kept;
     }
 
-    /// <summary>For a caller that keeps its own copy: lists the problem once per content, naming <paramref name="kept"/>, and lists it again when the copy it names changed.</summary>
+    /// <summary>For a caller that keeps its own copy: lists the problem once per content and copy, so a copy named later is listed again even after a dismiss.</summary>
     internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept, string? appId = null)
     {
-        var seen = (Hash(content), string.Join(",", sections));
+        var seen = (Hash(content), string.Join(",", sections) + "\n" + kept);
         lock (Gate)
         {
-            if (Seen.TryGetValue(path, out var known) && known == seen && !Current.Any(p => p.Path == path && p.KeptPath != kept))
+            if (Seen.TryGetValue(path, out var known) && known == seen)
             {
                 return;
             }

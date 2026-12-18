@@ -660,30 +660,25 @@ public sealed class AppDataStore
         {
             return doc;
         }
-        // A repeat read finds the copy it made before; the notice always names the copy that exists.
+        // A repeat read finds the copy it made before. The notice names the copy only once the save is gone, as the app then starts over.
         var kept = LoadProblems.KeepCopy(KeptPath(profileId, appId, key), raw);
-        LoadProblems.ReportKept(path, json, [], kept, appId);
         if (kept is null)
         {
+            LoadProblems.ReportKept(path, json, [], null, appId);
             throw Unreadable(path, "is not a document and could not be kept aside");
         }
         try
         {
             MarkMoved(profileId, appId, key);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw Unreadable(path, $"is not a document and could not be marked as moved aside ({ex.GetType().Name}: {ex.Message})", ex);
-        }
-        // Left in place it would hold back every backup and export of the profile, with no way out for an app that never rewrites it.
-        try
-        {
+            // Left in place it would hold back every backup and export of the profile, with no way out for an app that never rewrites it.
             File.Delete(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            LoadProblems.ReportKept(path, json, [], null, appId);
             throw Unreadable(path, $"is not a document and could not be moved aside ({ex.GetType().Name}: {ex.Message})", ex);
         }
+        LoadProblems.ReportKept(path, json, [], kept, appId);
         return null;
     }
 
