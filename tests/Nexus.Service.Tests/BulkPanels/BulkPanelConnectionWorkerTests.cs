@@ -213,17 +213,23 @@ public class BulkPanelConnectionWorkerTests
     public void BulkPipeLiveness_RepeatedlyBumpedKey_SurvivesEviction()
     {
         const string hot = @"\\?\usb#vid_1cbe&pid_a088#hot-key#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+        // Each removal stores two keys (the link and its parent instance id). Insert hot first, then
+        // fill the map to exactly MaxTrackedKeys so hot is the first-inserted entry.
         BulkPipeLiveness.ObserveUsbRemoval(hot);
-        for (int i = 0; i <= BulkPipeLiveness.MaxTrackedKeys * 2; i++)
+        for (int i = 0; i < (BulkPipeLiveness.MaxTrackedKeys / 2) - 1; i++)
         {
             BulkPipeLiveness.ObserveUsbRemoval($@"\\?\usb#vid_1234&pid_0002#hot-fill-{i}#{{a5dcbf10-6530-11d2-901f-00c04fb951ed}}");
-            if (i % 8 == 0)
-            {
-                BulkPipeLiveness.ObserveUsbRemoval(hot);
-            }
         }
         BulkPipeLiveness.ObserveUsbRemoval(hot);
-        Assert.NotEqual(0, BulkPipeLiveness.RemovalEpoch(hot));
+        var bumpedEpoch = BulkPipeLiveness.RemovalEpoch(hot);
+        Assert.NotEqual(0, bumpedEpoch);
+
+        // New keys must evict the least recently removed fill entries, not hot.
+        for (int i = 0; i < 4; i++)
+        {
+            BulkPipeLiveness.ObserveUsbRemoval($@"\\?\usb#vid_1234&pid_0003#hot-new-{i}#{{a5dcbf10-6530-11d2-901f-00c04fb951ed}}");
+        }
+        Assert.Equal(bumpedEpoch, BulkPipeLiveness.RemovalEpoch(hot));
     }
 
     [Fact]
