@@ -1013,7 +1013,7 @@ public sealed class SafeJsonFileTests : IDisposable
         {
             profiles.ReplaceLibrary([("cloud-1", "Incoming", new NexusSettings())]);
             Assert.Equal(["cloud-1"], profiles.GetManifest().Profiles.Select(p => p.Id));
+            held?.Dispose();
         }
-        held?.Dispose();
     }
 }
