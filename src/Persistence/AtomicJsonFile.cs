@@ -81,6 +81,11 @@ public static partial class AtomicJsonFile
             }
             else
             {
+                if (OperatingSystem.IsWindows() && File.Exists(tmp) && (File.GetAttributes(tmp) & KeptAttributes) != 0)
+                {
+                    // CreateFile with CREATE_ALWAYS refuses a hidden or system file; a temp left over from RenameOver can be one.
+                    File.SetAttributes(tmp, FileAttributes.Normal);
+                }
                 fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None);
             }
 
@@ -120,6 +125,16 @@ public static partial class AtomicJsonFile
             File.Move(tmp, path, overwrite: true);
             return;
         }
+        if (File.Exists(path))
+        {
+            // A rename carries the temp file's metadata, where ReplaceFile keeps these of the file it replaces.
+            var old = new FileInfo(path);
+            File.SetCreationTimeUtc(tmp, old.CreationTimeUtc);
+            if ((old.Attributes & KeptAttributes) != 0)
+            {
+                File.SetAttributes(tmp, File.GetAttributes(tmp) | (old.Attributes & KeptAttributes));
+            }
+        }
         RenameOverOnWindows(tmp, path, TryPosixRename, static (t, p) => File.Move(t, p, overwrite: true), static (t, p) => File.Replace(t, p, null));
     }
 
@@ -148,6 +163,8 @@ public static partial class AtomicJsonFile
             replaceFile(tmp, path);
         }
     }
+
+    private const FileAttributes KeptAttributes = FileAttributes.Hidden | FileAttributes.System;
 
     private const uint DeleteAccess = 0x00010000;
     private const uint SynchronizeAccess = 0x00100000;

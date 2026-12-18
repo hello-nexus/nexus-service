@@ -185,6 +185,44 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.Equal(before, Sddl(LastGood));
     }
 
+    [WindowsOnlyFact]
+    public void A_write_keeps_the_hidden_and_system_attributes_and_creation_time_of_the_file_it_replaces()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        var created = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetCreationTimeUtc(FilePath, created);
+        File.SetAttributes(FilePath, FileAttributes.Hidden | FileAttributes.System);
+
+        SafeJsonFile.Write(FilePath, """{"v":2}""");
+        SafeJsonFile.Write(FilePath, """{"v":3}""");
+
+        Assert.Equal(FileAttributes.Hidden | FileAttributes.System, File.GetAttributes(FilePath) & (FileAttributes.Hidden | FileAttributes.System));
+        Assert.Equal(created, File.GetCreationTimeUtc(FilePath));
+        Assert.Contains("\"v\":3", Encoding.UTF8.GetString(SafeJsonFile.ReadBytes(FilePath)!));
+    }
+
+    [WindowsOnlyFact]
+    public void A_hidden_temp_file_left_by_a_stopped_write_does_not_block_the_next_write()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        var tmp = AtomicJsonFile.TempPathFor(FilePath);
+        File.WriteAllText(tmp, "{");
+        File.SetAttributes(tmp, FileAttributes.Hidden | FileAttributes.System);
+        File.SetLastWriteTimeUtc(tmp, File.GetLastWriteTimeUtc(FilePath).AddMinutes(-1));
+
+        SafeJsonFile.Write(FilePath, """{"v":2}""");
+
+        Assert.Contains("\"v\":2", Encoding.UTF8.GetString(SafeJsonFile.ReadBytes(FilePath)!));
+    }
+
     // ── older builds read what this one writes ───────────────────────────
 
     [Fact]
