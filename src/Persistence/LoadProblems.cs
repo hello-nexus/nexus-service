@@ -17,6 +17,12 @@ public sealed class LoadProblem
     public string? KeptPath { get; set; }
     public long At { get; set; }
 
+    /// <summary>Set when the file is an app's save; the app was moved aside and started over.</summary>
+    public string? AppId { get; set; }
+
+    /// <summary>The installed app's manifest name, filled when the list is served; null when the app is not installed.</summary>
+    public string? AppName { get; set; }
+
     /// <summary>Full path of the file, so two data folders never share a problem. Not on the wire.</summary>
     internal string Path { get; set; } = "";
 }
@@ -113,7 +119,7 @@ public static class LoadProblems
     }
 
     /// <summary>For a caller that keeps its own copy: lists the problem once per content, naming <paramref name="kept"/>, and lists it again when the copy it names changed.</summary>
-    internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept)
+    internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept, string? appId = null)
     {
         var seen = (Hash(content), string.Join(",", sections));
         lock (Gate)
@@ -124,10 +130,10 @@ public static class LoadProblems
             }
             Seen[path] = seen;
         }
-        List(path, sections, kept);
+        List(path, sections, kept, appId);
     }
 
-    private static void List(string path, IReadOnlyList<string> sections, string? kept)
+    private static void List(string path, IReadOnlyList<string> sections, string? kept, string? appId = null)
     {
         var file = Path.GetFileName(path);
         var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
@@ -144,6 +150,7 @@ public static class LoadProblems
                 Sections = sections.ToList(),
                 KeptPath = kept,
                 At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                AppId = appId,
             });
         }
         Changed?.Invoke();

@@ -808,4 +808,23 @@ public sealed class AppDataStoreTests : IDisposable
 
         Assert.True(File.Exists(SavePath()));
     }
+
+    [Fact]
+    public void The_notice_for_a_save_moved_aside_names_the_app_by_its_manifest_name_or_its_id()
+    {
+        WriteRaw("{ broken");
+        _store.Get(P, "com.test.app", "save");
+        var listed = Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath());
+        Assert.Equal("com.test.app", listed.AppId);
+
+        var other = new Nexus.Service.Persistence.LoadProblem { Id = "x", File = "settings.json" };
+        var named = Nexus.Service.Routes.LoadProblemRoutes.Named([listed, other], id => id == "com.test.app" ? "Aquarium" : null);
+        var unnamed = Nexus.Service.Routes.LoadProblemRoutes.Named([listed], _ => null);
+
+        Assert.Equal("Aquarium", named[0].AppName);
+        Assert.Equal(listed.KeptPath, named[0].KeptPath);
+        Assert.Null(listed.AppName);
+        Assert.Same(other, named[1]);
+        Assert.Null(unnamed[0].AppName);
+    }
 }

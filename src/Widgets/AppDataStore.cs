@@ -662,7 +662,7 @@ public sealed class AppDataStore
         }
         // A repeat read finds the copy it made before; the notice always names the copy that exists.
         var kept = LoadProblems.KeepCopy(KeptPath(profileId, appId, key), raw);
-        LoadProblems.ReportKept(path, json, [], kept);
+        LoadProblems.ReportKept(path, json, [], kept, appId);
         if (kept is null)
         {
             throw Unreadable(path, "is not a document and could not be kept aside");
