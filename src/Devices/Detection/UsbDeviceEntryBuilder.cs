@@ -44,7 +44,7 @@ internal static class UsbDeviceEntryBuilder
 
         var name = busReportedDesc.Length > 0 ? busReportedDesc : deviceDescription;
 
-        var entry = new UsbDeviceEntry
+        UsbDeviceEntry Entry(string interfaceNodeSerial = "") => new()
         {
             VendorId = vid,
             ProductId = pid,
@@ -56,12 +56,13 @@ internal static class UsbDeviceEntryBuilder
             Speed = "",
             Driver = driverName,
             HardwareId = $"USB\\{deviceKey}",
+            InterfaceNodeSerial = interfaceNodeSerial,
         };
 
         var dedupeKey = $"{vid:X4}:{pid:X4}:{name}";
         if (seen.Add(dedupeKey))
         {
-            result.Add(entry);
+            result.Add(Entry());
             return;
         }
         if (IsInterfaceNode(deviceKey))
@@ -72,7 +73,7 @@ internal static class UsbDeviceEntryBuilder
             && string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase) && IsInterfaceNode(e.HardwareId));
         if (kept >= 0)
         {
-            result[kept] = entry;
+            result[kept] = Entry(result[kept].Serial);
         }
     }
 

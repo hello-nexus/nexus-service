@@ -1,9 +1,11 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Models.Peripherals;
 using System.Text.Json;
 using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Peripherals.CorsairLink;
 using Nexus.Service.Peripherals.JpegPanels;
@@ -451,6 +453,36 @@ public class DeviceInventoryMapperTests
         Assert.Equal("hyte:keeb-tkl", row.ModelKey);
         Assert.Equal("keyboard", row.Category);
         Assert.Equal("usb:3402:0300", row.Key);
+    }
+
+    [Fact]
+    public void Usb_device_node_seen_after_its_interface_node_names_the_interface_key_as_previous()
+    {
+        var catalog = new[] { Cat("HYTE", "Keeb TKL", "keyboard", 0x3402, 0x0300, "nexus") };
+        var entries = new List<UsbDeviceEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300&MI_00\8&2a1b3c4d&0&0000", "Keeb TKL", "", "", "", "", "");
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300\KB0123", "Keeb TKL", "", "", "", "", "");
+
+        var row = Assert.Single(DeviceInventoryMapper.FromUsb(entries, new Nexus.Service.Devices.IDeviceHandler[0], new HashSet<string>(), new HashSet<(int, int)>(), catalog));
+
+        Assert.Equal("usb:3402:0300:KB0123", row.Key);
+        Assert.Equal("usb:3402:0300:8&2a1b3c4d&0&0000", row.PreviousKey);
+    }
+
+    [Fact]
+    public void Usb_device_node_seen_first_has_no_previous_key()
+    {
+        var catalog = new[] { Cat("HYTE", "Keeb TKL", "keyboard", 0x3402, 0x0300, "nexus") };
+        var entries = new List<UsbDeviceEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300\KB0123", "Keeb TKL", "", "", "", "", "");
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300&MI_00\8&2a1b3c4d&0&0000", "Keeb TKL", "", "", "", "", "");
+
+        var row = Assert.Single(DeviceInventoryMapper.FromUsb(entries, new Nexus.Service.Devices.IDeviceHandler[0], new HashSet<string>(), new HashSet<(int, int)>(), catalog));
+
+        Assert.Equal("usb:3402:0300:KB0123", row.Key);
+        Assert.Null(row.PreviousKey);
     }
 
     [Theory]

@@ -714,6 +714,7 @@ public static class DeviceInventoryMapper
                 Model = model,
                 Vid = entry.VendorId,
                 Pid = entry.ProductId,
+                PreviousKey = string.IsNullOrEmpty(entry.InterfaceNodeSerial) ? null : "usb:" + unit + ":" + entry.InterfaceNodeSerial,
             });
         }
         return rows;
