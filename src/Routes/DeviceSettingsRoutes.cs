@@ -6,6 +6,7 @@ using Nexus.Service.Devices;
 using Nexus.Service.Mcp.DeviceSettings;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Models.Mcp;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

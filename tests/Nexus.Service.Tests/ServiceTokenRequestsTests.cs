@@ -42,13 +42,13 @@ public sealed class ServiceTokenRequestsTests
     }
 
     [Fact]
-    public void Query_token_is_honored_the_same_way()
+    public void Query_token_is_rejected()
     {
         var tokens = new TokenService(new InMemoryConfigStore());
         var ctx = new DefaultHttpContext();
         ctx.Connection.RemoteIpAddress = IPAddress.IPv6Loopback;
         ctx.Request.Host = new HostString("127.0.0.1", 9400);
         ctx.Request.QueryString = new QueryString("?token=" + tokens.Token);
-        Assert.True(ServiceTokenRequests.HasServiceToken(ctx, tokens));
+        Assert.False(ServiceTokenRequests.HasServiceToken(ctx, tokens));
     }
 }

@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Nexus.Service.Diagnostics.Cooling;
 using Nexus.Service.Diagnostics.Storage;
 using Nexus.Service.Models.Cooling;
@@ -88,6 +89,8 @@ public static class SupportBundleBuilder
         public long MaxBundleBytes { get; init; } = DefaultMaxBundleBytes;
         /// <summary>Uncompressed bytes for the logs outside the time-windowed ones, newest files first.</summary>
         public long LogBudgetBytes { get; init; } = DefaultLogBudgetBytes;
+        /// <summary>When true (Remote Assist session download), strips non-crash app, game, process, and display names from log text (PLAN R1). Local user-saved bundles keep them.</summary>
+        public bool IsSupportSession { get; init; }
     }
 
     internal const long DefaultLogBudgetBytes = 72L * 1024 * 1024;
@@ -260,8 +263,9 @@ public static class SupportBundleBuilder
     }
 
     /// <summary>Second pass on the same handle as the plan, so a rotation in between cannot swap the content. Redacts and writes line by line.</summary>
-    private static void WriteWindow(ZipArchive zip, BundleRedactor r, FileStream stream, WindowPlan plan)
+    private static void WriteWindow(ZipArchive zip, BundleRedactor r, FileStream stream, WindowPlan plan, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         stream.Seek(-1, SeekOrigin.End);
         var endsWithNewline = stream.ReadByte() == '\n';
         stream.Seek(plan.Start, SeekOrigin.Begin);
@@ -285,17 +289,53 @@ public static class SupportBundleBuilder
         {
             reader.ReadLine();
         }
+        // When seeking mid-file (Start > 0) with SkipLines == 0 in a support session, discard the leading partial line
+        // so a split marker or untagged fragment can never leak (review2 L1); local bundles stay unchanged.
+        if (r.IsSupportSession && plan.Start > 0 && plan.SkipLines == 0)
+        {
+            reader.ReadLine();
+        }
+        var filterTags = r.IsSupportSession && IsTagFilteredLogEntry(plan.Candidate.EntryName);
+        var keepCurrentEntry = !filterTags;
         var pending = reader.ReadLine();
+        var lineCount = 0;
         while (pending is not null)
         {
+            if ((++lineCount & 1023) == 0)
+                ct.ThrowIfCancellationRequested();
             var next = reader.ReadLine();
-            writer.Write(r.Apply(pending));
-            if (next is not null || endsWithNewline)
+            bool emit = true;
+            if (filterTags)
             {
-                writer.Write('\n');
+                SupportSessionLogTagPolicy.ParseLine(pending.AsSpan(), out var isEntryStart, out var tag);
+                if (isEntryStart)
+                    keepCurrentEntry = SupportSessionLogTagPolicy.IsAllowedTag(tag);
+                emit = keepCurrentEntry;
+            }
+            if (emit)
+            {
+                writer.Write(r.Apply(pending));
+                if (next is not null || endsWithNewline)
+                {
+                    writer.Write('\n');
+                }
             }
             pending = next;
         }
+    }
+
+    private static bool IsTagFilteredLogEntry(string entryName)
+    {
+        if (string.IsNullOrEmpty(entryName))
+            return false;
+        if (entryName.Equals("logs/" + DeviceIncidentLog.FileName, StringComparison.OrdinalIgnoreCase)
+            || entryName.Equals("logs/device-incidents.1.log", StringComparison.OrdinalIgnoreCase)
+            || entryName.Equals("logs/included-spans.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return entryName.StartsWith("logs/", StringComparison.OrdinalIgnoreCase)
+            || entryName.StartsWith("launchd/", StringComparison.OrdinalIgnoreCase);
     }
 
     private const long CeilingMargin = 16 * 1024;
@@ -303,8 +343,9 @@ public static class SupportBundleBuilder
     private sealed record Shipped(WindowPlan Plan, string? TrimReason);
 
     /// <summary>Plans and writes one windowed log on a single handle. When the measured compressed size would cross the ceiling, the oldest lines are dropped at a checkpoint so the newest are kept; null when the file cannot be read.</summary>
-    private static Shipped? ShipWindowed(ZipArchive zip, MemoryStream ms, BundleRedactor r, LogCandidate c, long cap, string capName, DateTime cutoff, long ceiling)
+    private static Shipped? ShipWindowed(ZipArchive zip, MemoryStream ms, BundleRedactor r, LogCandidate c, long cap, string capName, DateTime cutoff, long ceiling, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         try
         {
             using var stream = OpenLog(c);
@@ -329,7 +370,7 @@ public static class SupportBundleBuilder
                 }
                 plan = plan with { SkipLines = mark.Line, Bytes = plan.Bytes - mark.Raw, First = mark.Stamp, CapCut = false, Trimmed = true };
             }
-            WriteWindow(zip, r, stream, plan);
+            WriteWindow(zip, r, stream, plan, ct);
             return new Shipped(plan, trim);
         }
         catch (IOException)
@@ -343,13 +384,14 @@ public static class SupportBundleBuilder
     }
 
     /// <summary>Ships one stream newest file first. The first file that is trimmed or dropped ends the stream: every older file is "not shipped", so the stream is one contiguous newest span.</summary>
-    private static (string? Reason, string First) ShipStream(ZipArchive zip, MemoryStream ms, BundleRedactor r, StringBuilder spans, IEnumerable<LogCandidate> files, long cap, string capName, bool sharedCap, DateTime cutoff, long ceiling)
+    private static (string? Reason, string First) ShipStream(ZipArchive zip, MemoryStream ms, BundleRedactor r, StringBuilder spans, IEnumerable<LogCandidate> files, long cap, string capName, bool sharedCap, DateTime cutoff, long ceiling, CancellationToken ct)
     {
         var remaining = cap;
         string? reason = null;
         var firstStamp = "";
         foreach (var c in files)
         {
+            ct.ThrowIfCancellationRequested();
             if (reason is not null)
             {
                 spans.Append(c.EntryName).Append(" not shipped, ").Append(reason).Append('\n');
@@ -362,7 +404,7 @@ public static class SupportBundleBuilder
                 spans.Append(c.EntryName).Append(" not shipped, ").Append(reason).Append('\n');
                 continue;
             }
-            if (ShipWindowed(zip, ms, r, c, fileCap, capName, cutoff, ceiling) is not { } shipped)
+            if (ShipWindowed(zip, ms, r, c, fileCap, capName, cutoff, ceiling, ct) is not { } shipped)
             {
                 continue;
             }
@@ -423,11 +465,12 @@ public static class SupportBundleBuilder
         return chosen;
     }
 
-    public static byte[] Build(Sources src)
+    public static byte[] Build(Sources src, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var now = src.NowUtc ?? DateTime.UtcNow;
         using var ms = new MemoryStream();
-        var r = new BundleRedactor(src.UserNames, src.MachineName, src.OtherHostNames, src.AccountNames);
+        var r = new BundleRedactor(src.UserNames, src.MachineName, src.OtherHostNames, src.AccountNames, stripSessionAppNames: src.IsSupportSession);
         var logs = new List<LogCandidate>();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
@@ -436,7 +479,14 @@ public static class SupportBundleBuilder
             {
                 WriteJson(zip, r, "settings.json", Redact(src.Settings), PersistenceJsonContext.Default.NexusSettings);
             }
-            WriteText(zip, r, "system-profile.txt", src.StartupSnapshot);
+            if (r.IsSupportSession)
+            {
+                WriteRawText(zip, "system-profile.txt", SupportSessionLogTagPolicy.FilterLogTextForSession(src.StartupSnapshot, r.Apply));
+            }
+            else
+            {
+                WriteText(zip, r, "system-profile.txt", src.StartupSnapshot);
+            }
             AddLogs(logs, "logs/", src.LogsDirectory, "*.log");
             foreach (var pattern in SupportBundleExtras.ExtraLogPatterns)
             {
@@ -489,7 +539,15 @@ public static class SupportBundleBuilder
             var budget = src.LogBudgetBytes;
             if (src.JournalText.Length > 0)
             {
-                WriteText(zip, r, "logs/journal-" + SupportBundleExtras.JournalUnitName + ".txt", src.JournalText);
+                var journalEntry = "logs/journal-" + SupportBundleExtras.JournalUnitName + ".txt";
+                if (r.IsSupportSession)
+                {
+                    WriteRawText(zip, journalEntry, SupportSessionLogTagPolicy.FilterLogTextForSession(src.JournalText, r.Apply));
+                }
+                else
+                {
+                    WriteText(zip, r, journalEntry, src.JournalText);
+                }
                 budget = Math.Max(0, budget - src.JournalText.Length);
             }
             var spans = new StringBuilder();
@@ -498,7 +556,7 @@ public static class SupportBundleBuilder
             // Priority is the order written: the service stream, then the link logs, then everything else, so a lower-priority log never takes room from service history.
             var serviceFiles = logs.Where(c => IsServiceStream(c.EntryName)).OrderByDescending(c => c.LastWriteUtc).ThenBy(c => c.EntryName, StringComparer.Ordinal).ToList();
             var serviceCapName = $"size cap of {MaxServiceLogBytes / (1024 * 1024)} MB";
-            var (streamReason, streamFirst) = ShipStream(zip, ms, r, spans, serviceFiles.Where(c => c.LastWriteUtc >= cutoff), MaxServiceLogBytes, serviceCapName, true, cutoff, ceiling);
+            var (streamReason, streamFirst) = ShipStream(zip, ms, r, spans, serviceFiles.Where(c => c.LastWriteUtc >= cutoff), MaxServiceLogBytes, serviceCapName, true, cutoff, ceiling, ct);
             var older = serviceFiles.Where(c => c.LastWriteUtc < cutoff).ToList();
             var rest = logs.Where(c => !IsWindowed(c.EntryName)).ToList();
             if (streamReason is null)
@@ -518,7 +576,7 @@ public static class SupportBundleBuilder
             {
                 spans.Append(c.EntryName).Append(" nothing in window\n");
             }
-            var (linkReason, linkFirst) = ShipStream(zip, ms, r, spans, linkFiles.Where(c => c.LastWriteUtc >= cutoff), MaxLogBytes, $"size cap of {MaxLogBytes / (1024 * 1024)} MB per file", false, cutoff, ceiling);
+            var (linkReason, linkFirst) = ShipStream(zip, ms, r, spans, linkFiles.Where(c => c.LastWriteUtc >= cutoff), MaxLogBytes, $"size cap of {MaxLogBytes / (1024 * 1024)} MB per file", false, cutoff, ceiling, ct);
             AppendShort(spans, "service log stream", streamReason, streamFirst, cutoff);
             AppendShort(spans, "link logs", linkReason, linkFirst, cutoff);
             var chosen = SelectWithinBudget(rest, budget);
@@ -529,6 +587,7 @@ public static class SupportBundleBuilder
             var archiveBroken = false;
             foreach (var c in chosen)
             {
+                ct.ThrowIfCancellationRequested();
                 if (IsServiceStream(c.EntryName) && (archiveBroken || afterHole.Contains(c)))
                 {
                     spans.Append(c.EntryName).Append(" not shipped, older than a missing archive\n");
@@ -646,13 +705,11 @@ public static class SupportBundleBuilder
         copy.Steam.SteamId = string.IsNullOrEmpty(copy.Steam.SteamId) ? "" : blank;
         foreach (var location in copy.Weather.Locations)
         {
-            // Saved coordinates are as precise as a street address; the label is kept only when it is a plain place name.
-            location.Lat = 0;
-            location.Lon = 0;
-            if (location.Label is { } label && label.Any(char.IsDigit))
-            {
-                location.Label = blank;
-            }
+            RedactLocation(location);
+        }
+        if (copy.Lighting.BrightnessSchedule.SunLocation is { } sunLocation)
+        {
+            RedactLocation(sunLocation);
         }
         // The install id is what the mapping registry keys provenance and caps on.
         copy.Telemetry.InstallId = blank;
@@ -667,6 +724,17 @@ public static class SupportBundleBuilder
             light.StableKey = blank;
         }
         return copy;
+
+        static void RedactLocation(WeatherSavedLocation location)
+        {
+            // Saved coordinates are as precise as a street address; the label is kept only when it is a plain place name.
+            location.Lat = 0;
+            location.Lon = 0;
+            if (location.Label is { } label && label.Any(char.IsDigit))
+            {
+                location.Label = blank;
+            }
+        }
     }
 
     /// <summary>The per-user fallback log dir of every profile, deduplicated, labeled by profile folder name.</summary>
@@ -765,15 +833,24 @@ public static class SupportBundleBuilder
             }
             var header = "";
             var cap = CapFor(name);
+            var seekedMidFile = false;
             if (stream.Length > cap)
             {
                 header = $"[support-bundle] last {cap / (1024 * 1024)} MB of {stream.Length} bytes\n";
                 stream.Seek(-cap, SeekOrigin.End);
+                seekedMidFile = true;
             }
             using var reader = new StreamReader(stream);
+            if (r.IsSupportSession && seekedMidFile)
+            {
+                // Discard the first partial line when seeking past byte 0 in a support session so a split marker cannot leak (review2 L1).
+                reader.ReadLine();
+            }
             var raw = reader.ReadToEnd();
             var (first, last) = TimestampSpan(raw);
-            var text = r.Apply(header + raw);
+            var text = r.IsSupportSession && IsTagFilteredLogEntry(name)
+                ? SupportSessionLogTagPolicy.FilterLogTextForSession(header + raw, r.Apply)
+                : r.Apply(header + raw);
             var entry = zip.CreateEntry(name);
             using var output = entry.Open();
             using var writer = new StreamWriter(output);
@@ -803,12 +880,15 @@ public static class SupportBundleBuilder
     internal static string UnescapeAngleBrackets(string json) =>
         AngleEscape.Replace(json, m => m.Groups[1].Value + (m.Groups[2].Value is "C" or "c" ? "<" : ">"));
 
-    private static void WriteText(ZipArchive zip, BundleRedactor r, string name, string content)
+    private static void WriteText(ZipArchive zip, BundleRedactor r, string name, string content) =>
+        WriteRawText(zip, name, r.Apply(content));
+
+    private static void WriteRawText(ZipArchive zip, string name, string content)
     {
         var entry = zip.CreateEntry(name);
         using var stream = entry.Open();
         using var writer = new StreamWriter(stream);
-        writer.Write(r.Apply(content));
+        writer.Write(content);
     }
 
     /// <summary>The startup-diagnostics block of the current run's log, so the hardware profile is readable without grepping the log.</summary>
@@ -858,6 +938,9 @@ public sealed class SupportInfo
     public bool DevTools { get; set; }
     public string Os { get; set; } = "";
     public string MachineName { get; set; } = "";
+
+    /// <summary>Motherboard and BIOS identity; a value the OS does not give reads "not available".</summary>
+    public BoardFirmware Firmware { get; set; } = new();
     public string ExportedAtUtc { get; set; } = "";
     public double ServiceUptimeSeconds { get; set; }
     public List<string> ConflictsRunning { get; set; } = new();

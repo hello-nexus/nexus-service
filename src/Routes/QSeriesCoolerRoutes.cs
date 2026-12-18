@@ -4,6 +4,7 @@ using System.Linq;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

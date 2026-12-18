@@ -28,8 +28,8 @@ public sealed class DeckPresetActivator
         _worker = worker;
     }
 
-    /// <summary>presetId null leaves the instance's active preset untouched (a bare mode change); mode null leaves the mode untouched.</summary>
-    public DeckInstance Activate(string instanceId, string? presetId, string? mode = null)
+    /// <summary>presetId null leaves the instance's active preset untouched (a bare mode change); mode null leaves the mode untouched; showPageNumbers null leaves the page-number preference untouched.</summary>
+    public DeckInstance Activate(string instanceId, string? presetId, string? mode = null, bool? showPageNumbers = null)
     {
         DeckInstance? result = null;
         _store.Update(s =>
@@ -46,6 +46,10 @@ public sealed class DeckPresetActivator
             if (presetId is not null)
             {
                 instance.ActivePresetId = presetId;
+            }
+            if (showPageNumbers.HasValue)
+            {
+                instance.ShowPageNumbers = showPageNumbers.Value;
             }
             result = instance;
         });

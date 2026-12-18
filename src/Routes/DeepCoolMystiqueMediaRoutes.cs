@@ -10,6 +10,7 @@ using Nexus.Service.Peripherals.DeepCool;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 
+using Nexus.Service.Auth;
 namespace Nexus.Service.Routes;
 
 public static partial class DevicesRoutes
@@ -520,7 +521,7 @@ public static partial class DevicesRoutes
             }
             var path = MystiqueSourcePath(item.Id, item.Ext);
             return Results.File(path, MediaKinds.ContentTypeFor(path));
-        });
+        }).AllowQueryToken();
 
         app.MapGet("/devices/deepcool-mystique/media/{id}/thumb", (string id) =>
         {
@@ -530,7 +531,7 @@ public static partial class DevicesRoutes
             }
             var path = Path.Combine(MystiqueMediaDir(), id + ".jpg");
             return File.Exists(path) ? Results.File(path, "image/jpeg") : Results.NotFound();
-        });
+        }).AllowQueryToken();
     }
 
     /// <summary>

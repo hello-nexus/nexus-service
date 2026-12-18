@@ -452,6 +452,15 @@ public sealed class PanelPresetNameBody
     public bool Fresh { get; set; }
 }
 
+/// <summary>POST /panel/devices/{id}/page body: switch active page by stable id or step next/prev.</summary>
+public sealed class PanelPageSwitchBody
+{
+    /// <summary>goto | next | prev.</summary>
+    public string Op { get; set; } = "goto";
+    /// <summary>Stable PanelPage.id for op "goto".</summary>
+    public string? PageId { get; set; }
+}
+
 /// <summary>
 /// Last-reported viewport hints from the device. Stored alongside the
 /// device record so the dashboard can show "this is a 2x4 portrait

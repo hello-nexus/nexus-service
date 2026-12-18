@@ -48,7 +48,7 @@ public sealed class UpdateDownloader
         Directory.CreateDirectory(StagingDir);
         if (OperatingSystem.IsWindows() && WindowsDirectorySecurity.IsLocalSystem())
         {
-            try { WindowsDirectorySecurity.Protect(StagingDir, resetOwner: true); }
+            try { WindowsDirectorySecurity.ProtectPrivateDirectory(StagingDir, resetOwner: true); }
             catch { /* never block staging on an ACL failure */ }
         }
     }

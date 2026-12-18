@@ -15098,6 +15098,38 @@
         }
       }
     },
+    "/panel/devices/{id}/page": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelPageSwitchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/panel/devices/{id}/presets": {
       "get": {
         "tags": [
@@ -28711,6 +28743,20 @@
             "items": {
               "$ref": "#/components/schemas/PanelWidgetDto"
             }
+          }
+        }
+      },
+      "PanelPageSwitchBody": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string"
+          },
+          "pageId": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

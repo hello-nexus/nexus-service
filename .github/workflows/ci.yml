@@ -62,3 +62,27 @@ jobs:
           done
           echo "::error::tests failed after 3 attempts"
           exit 1
+
+  # The denylist guard reads the routes and OS calls compiled for the running OS, so it runs on each leg.
+  denylist-guard:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+          dotnet-quality: 'preview'
+
+      - run: dotnet restore tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj
+
+      # CI has no client token, so only DevTools compiles the Assist routes and DI the guard has to scan.
+      - run: dotnet build tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-restore -c Release -p:BuildWeb=false -p:BuildApps=false -p:DevTools=true -p:TreatWarningsAsErrors=true ${{ matrix.os == 'windows-latest' && '-p:PlatformTarget=x64' || '' }}
+
+      - run: dotnet test tests/Nexus.Service.Tests/Nexus.Service.Tests.csproj --no-build -c Release -p:BuildWeb=false -p:BuildApps=false --filter "FullyQualifiedName~RemoteAssistDenylistGuardTests"

@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Nexus.Service.Lighting.Scene;
 using Nexus.Service.Models.Lighting;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

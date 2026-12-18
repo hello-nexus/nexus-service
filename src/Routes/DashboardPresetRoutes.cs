@@ -17,8 +17,13 @@ public static class DashboardPresetRoutes
         app.MapGet("/dashboard/presets", (IConfigStore store) =>
             Results.Json(DashboardPresets.ToResponse(store.Load().Panel), AppJsonContext.Default.DashboardPresetsResponse));
 
-        app.MapPost("/dashboard/presets/seed", (DashboardPresetSeedBody body, IConfigStore store, MultiplexHub hub) =>
+        app.MapPost("/dashboard/presets/seed", (DashboardPresetSeedBody body, HttpContext ctx, IConfigStore store, MultiplexHub hub) =>
         {
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(body.Presets, store.Load()))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             var seeded = false;
             DashboardPresetsResponse result = new();
             store.Update(s =>
@@ -113,6 +118,12 @@ public static class DashboardPresetRoutes
             var read = PresetPackage.Read(body, PresetPackageKind.Dashboard);
             if (!read.Ok)
                 return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Dashboard?.Layout, stored: null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
 
             var imported = false;
             DashboardPresetsResponse result = new();

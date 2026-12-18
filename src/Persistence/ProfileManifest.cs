@@ -17,8 +17,10 @@ public sealed class ProfileAssignment
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string UserId { get; set; } = "";
     public string ProfileId { get; set; } = "";
+    [SupportBundleSecret]
     public string DisplayName { get; set; } = "";
 }
 
