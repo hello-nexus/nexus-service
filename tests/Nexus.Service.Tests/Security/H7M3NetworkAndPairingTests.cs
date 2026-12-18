@@ -528,6 +528,21 @@ public class H7M3NetworkAndPairingTests
     }
 
     [Fact]
+    public void WifiPairingHolds_AQrRequestLandingAfterTheCloseDoesNotReArm()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        _ = pairing.CreatePairQr("desktop");
+        pairing.ReleaseWifiPairingHold("desktop");
+        _ = pairing.CreatePairQr("desktop");
+        _ = pairing.StartPairCode("desktop");
+        Assert.False(pairing.IsWifiPairingArmed());
+        Assert.False(pairing.ArmWifiPairing(holdId: "desktop").Armed);
+    }
+
+    [Fact]
     public void WifiPairingHolds_ReleasingADialogKeepsATimedBroadcastArmed()
     {
         var pairing = NewPairing();

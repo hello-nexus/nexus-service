@@ -72,6 +72,8 @@ public sealed class PanelPhonePairingService
     private long _wifiPairArmedUntilMs;
     // Per-dialog arm windows keyed by the hold id each open Pair remote surface sends; guarded by _pairCodeLock.
     private readonly Dictionary<string, long> _wifiPairHoldsUntilMs = new(StringComparer.Ordinal);
+    // Released hold ids, kept for one arm window so a QR or code request still in flight at close cannot re-arm them.
+    private readonly Dictionary<string, long> _wifiPairReleasedHoldsUntilMs = new(StringComparer.Ordinal);
     private const int MaxWifiPairHolds = 32;
     // Relay pair tokens parked on a pending request (guarded by _lock). A held
     // token cannot be claimed again, so one photographed QR is one prompt.
@@ -1427,7 +1429,8 @@ public sealed class PanelPhonePairingService
         var nowMs = ClockMs();
         lock (_pairCodeLock)
         {
-            return new PanelPhonePairArmResponse { Armed = true, ExpiresAt = ExtendArmLocked(nowMs, nowMs + clamped * 1000L, holdId) };
+            var expiresAt = ExtendArmLocked(nowMs, nowMs + clamped * 1000L, holdId);
+            return new PanelPhonePairArmResponse { Armed = expiresAt > nowMs, ExpiresAt = expiresAt };
         }
     }
 
@@ -1446,9 +1449,12 @@ public sealed class PanelPhonePairingService
     {
         if (!IsValidHoldId(holdId))
             return;
+        var nowMs = ClockMs();
         lock (_pairCodeLock)
         {
             _wifiPairHoldsUntilMs.Remove(holdId);
+            PruneAndCap(_wifiPairReleasedHoldsUntilMs, nowMs, holdId);
+            _wifiPairReleasedHoldsUntilMs[holdId] = nowMs + PairArmWindowSeconds * 1000L;
         }
     }
 
@@ -1464,13 +1470,21 @@ public sealed class PanelPhonePairingService
                 _wifiPairArmedUntilMs = untilMs;
             return _wifiPairArmedUntilMs;
         }
-        foreach (var expired in _wifiPairHoldsUntilMs.Where(h => h.Value <= nowMs).Select(h => h.Key).ToList())
-            _wifiPairHoldsUntilMs.Remove(expired);
-        if (!_wifiPairHoldsUntilMs.ContainsKey(holdId!) && _wifiPairHoldsUntilMs.Count >= MaxWifiPairHolds)
-            _wifiPairHoldsUntilMs.Remove(_wifiPairHoldsUntilMs.MinBy(h => h.Value).Key);
+        if (_wifiPairReleasedHoldsUntilMs.TryGetValue(holdId!, out var releasedUntil) && releasedUntil > nowMs)
+            return 0;
+        PruneAndCap(_wifiPairHoldsUntilMs, nowMs, holdId!);
         var held = _wifiPairHoldsUntilMs.TryGetValue(holdId!, out var prior) && prior > untilMs ? prior : untilMs;
         _wifiPairHoldsUntilMs[holdId!] = held;
         return held;
+    }
+
+    // Caller holds _pairCodeLock. Drops expired entries, then the earliest-expiring one if adding holdId would pass the cap.
+    private static void PruneAndCap(Dictionary<string, long> windows, long nowMs, string holdId)
+    {
+        foreach (var expired in windows.Where(h => h.Value <= nowMs).Select(h => h.Key).ToList())
+            windows.Remove(expired);
+        if (!windows.ContainsKey(holdId) && windows.Count >= MaxWifiPairHolds)
+            windows.Remove(windows.MinBy(h => h.Value).Key);
     }
 
     // Caller holds _pairCodeLock.
