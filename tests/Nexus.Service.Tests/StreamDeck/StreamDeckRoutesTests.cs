@@ -181,6 +181,30 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
+    public async Task GetDecks_ListsANeverDrivenGalleonWhoseInterfaceNodeEnumeratedFirst()
+    {
+        // A fresh Windows install enumerated the Galleon's HID interface node
+        // before its device node; the deck must still list under its real serial.
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var entries = new System.Collections.Generic.List<UsbDeviceEntry>();
+            var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in new[] { @"USB\VID_1B1C&PID_2B18&MI_00\c&336b5ff6&0&0000", @"USB\VID_1B1C&PID_2B18\EA3DCFA2B70CBA" })
+            {
+                Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, id, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+            }
+            _host.Usb.Set(entries.ToArray());
+
+            var res = await client.GetAsync("/streamdeck/decks");
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var entry = Assert.Single(doc.RootElement.GetProperty("decks").EnumerateArray());
+            Assert.Equal("EA3DCFA2B70CBA", entry.GetProperty("serial").GetString());
+            Assert.StartsWith("Corsair ", entry.GetProperty("displayName").GetString());
+        }
+    }
+
+    [Fact]
     public async Task GetDecks_PluggedInDeckWithAPersistedRecord_ListsOnce()
     {
         var (factory, client) = Boot();

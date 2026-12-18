@@ -18,7 +18,9 @@ internal static class UsbDeviceEntryBuilder
     /// Prefers the USB descriptor's own product string (BusReportedDeviceDesc)
     /// over the driver's generic Device Description. Composite-device
     /// interface nodes share the parent's BusReportedDeviceDesc, so the
-    /// (VID, PID, Name) dedupe collapses them to a single row.
+    /// (VID, PID, Name) dedupe collapses them to a single row. The device
+    /// node wins over an interface node seen first: only it carries the
+    /// device's real serial (an interface node's is a synthetic parent id).
     /// </summary>
     public static void Append(
         List<UsbDeviceEntry> result, HashSet<string> seen,
@@ -42,13 +44,7 @@ internal static class UsbDeviceEntryBuilder
 
         var name = busReportedDesc.Length > 0 ? busReportedDesc : deviceDescription;
 
-        var dedupeKey = $"{vid:X4}:{pid:X4}:{name}";
-        if (!seen.Add(dedupeKey))
-        {
-            return;
-        }
-
-        result.Add(new UsbDeviceEntry
+        var entry = new UsbDeviceEntry
         {
             VendorId = vid,
             ProductId = pid,
@@ -60,8 +56,27 @@ internal static class UsbDeviceEntryBuilder
             Speed = "",
             Driver = driverName,
             HardwareId = $"USB\\{deviceKey}",
-        });
+        };
+
+        var dedupeKey = $"{vid:X4}:{pid:X4}:{name}";
+        if (seen.Add(dedupeKey))
+        {
+            result.Add(entry);
+            return;
+        }
+        if (IsInterfaceNode(deviceKey))
+        {
+            return;
+        }
+        var kept = result.FindIndex(e => e.VendorId == vid && e.ProductId == pid
+            && string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase) && IsInterfaceNode(e.HardwareId));
+        if (kept >= 0)
+        {
+            result[kept] = entry;
+        }
     }
+
+    private static bool IsInterfaceNode(string deviceKey) => deviceKey.Contains("&MI_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Instance ID format: `USB\VID_xxxx&amp;PID_yyyy[&amp;MI_zz]\SERIAL_OR_PARENT_ID`.
