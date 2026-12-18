@@ -49,6 +49,7 @@ AppId={{8F2E3A4D-9C5B-4E7A-B1F8-3C2A5E9D0F12}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersionInfo}
+VersionInfoProductTextVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}

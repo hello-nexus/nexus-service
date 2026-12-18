@@ -81,6 +81,12 @@ public static class PanelTopics
     public const string Transfer = "transfer";
 
     /// <summary>
+    /// Clipboard history changed (item added, re-copied, removed, cleared, paused). Carries
+    /// the same payload GET /clipboard/history returns, inline; snapshot on subscribe.
+    /// </summary>
+    public const string ClipboardHistory = "clipboard-history";
+
+    /// <summary>
     /// OTA update status changed (an update became available or finished
     /// staging). Subscribers refetch GET /update/status so the sidebar banner
     /// shows on detection instead of waiting out the dashboard's 60s poll.

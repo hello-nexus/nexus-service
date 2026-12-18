@@ -6,6 +6,7 @@ using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models;
 using Nexus.Service.Peripherals.Hyte.SmartHub;
 using Nexus.Service.Persistence;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

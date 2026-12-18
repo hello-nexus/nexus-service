@@ -84,6 +84,11 @@ internal static partial class UnixUpdateApplier
 #if LINUX
     private static void ApplyLinux(string tarball, string version)
     {
+        if (!UpdateInstaller.IsWithinStagingDir(tarball))
+        {
+            throw new InvalidDataException($"Rejected Linux update tarball outside staging dir: {tarball}");
+        }
+
         var extractDir = Path.Combine(UpdateDownloader.StagingDir, LinuxExtractDirName);
         if (Directory.Exists(extractDir))
         {
@@ -97,10 +102,21 @@ internal static partial class UnixUpdateApplier
             throw new InvalidOperationException("Extracting the update failed.");
         }
 
-        var script = Path.Combine(extractDir, "nexus", "install.sh");
+        var nexusDir = Path.Combine(extractDir, "nexus");
+        if (Directory.Exists(nexusDir) && new DirectoryInfo(nexusDir).LinkTarget is not null)
+        {
+            throw new InvalidDataException("The update's nexus directory must not be a symbolic link.");
+        }
+
+        var script = Path.Combine(nexusDir, "install.sh");
         if (!File.Exists(script))
         {
             throw new InvalidDataException("The update has no install.sh.");
+        }
+
+        if (new FileInfo(script).LinkTarget is not null)
+        {
+            throw new InvalidDataException("The update's install.sh must not be a symbolic link.");
         }
 
         UpdateInstaller.PruneOldInstallLogs(UpdateDownloader.StagingDir);

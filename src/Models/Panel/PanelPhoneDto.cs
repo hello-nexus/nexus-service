@@ -72,6 +72,23 @@ public sealed class PanelPhoneSessionNameBody
     public string Name { get; set; } = "";
 }
 
+public sealed class PanelPhoneSessionPermissionsBody
+{
+    public bool? AllowPower { get; set; }
+    public bool? AllowScreenCapture { get; set; }
+}
+
+public sealed class PanelPhonePairArmBody
+{
+    public int? TtlSeconds { get; set; }
+}
+
+public sealed class PanelPhonePairArmResponse
+{
+    public bool Armed { get; set; }
+    public long ExpiresAt { get; set; }
+}
+
 public sealed class PanelHostNameBody
 {
     /// <summary>Empty / whitespace clears the override and falls back to Environment.MachineName on the next read.</summary>
@@ -110,6 +127,8 @@ public sealed class PanelPhoneSessionDto
     /// is authorized but not currently connected.
     /// </summary>
     public string? ConnectedVia { get; set; }
+    public bool AllowPower { get; set; }
+    public bool AllowScreenCapture { get; set; }
 }
 
 public sealed class PanelStatusResponse
@@ -126,6 +145,19 @@ public sealed class RemoteControlStateResponse
 }
 
 public sealed class RemoteControlToggleRequest
+{
+    public bool Enabled { get; set; }
+}
+
+public sealed class PublicNetworkStateResponse
+{
+    public bool Enabled { get; set; }
+    public bool Supported { get; set; }
+    public bool Applied { get; set; } = true;
+    public string? Error { get; set; }
+}
+
+public sealed class PublicNetworkToggleRequest
 {
     public bool Enabled { get; set; }
 }
@@ -285,6 +317,8 @@ public sealed class RelayHttpResponse
     public string? ContentType { get; set; }
     /// <summary>True when <see cref="Body"/> is base64-encoded bytes (vs raw UTF-8 text).</summary>
     public bool Base64 { get; set; }
+    /// <summary>True when the base64 <see cref="Body"/> is gzip-compressed (assist reads larger than one frame).</summary>
+    public bool Gzip { get; set; }
 }
 
 /// <summary>Wi-Fi discoverability (mDNS) preference; AirDrop-style three-state.</summary>
@@ -343,6 +377,7 @@ public sealed class PanelPhonePairCodeSubmitResponse
     public string MachineName { get; set; } = "";
     public long ExpiresAt { get; set; }
     public string Error { get; set; } = "";
+    public string? ErrorCode { get; set; }
     public int RetryAfterSeconds { get; set; }
 }
 

@@ -77,6 +77,7 @@ public class RyujinStrixRegressionTests
         Assert.True(extreme.HasDisplay);
         Assert.True(extreme.HasCooling);
         Assert.True(extreme.HasBrightness);
+        Assert.True(extreme.HasRotation);
         Assert.False(extreme.IsWhite);
         Assert.False(extreme.IsStrixLc3);
         Assert.False(extreme.UsesStoredDisplay);
@@ -92,6 +93,7 @@ public class RyujinStrixRegressionTests
         Assert.True(white.HasDisplay);
         Assert.True(white.HasCooling);
         Assert.True(white.HasBrightness);
+        Assert.False(white.HasRotation);
         Assert.True(white.IsWhite);
         Assert.False(white.IsStrixLc3);
         Assert.True(white.UsesStoredDisplay);
@@ -107,6 +109,7 @@ public class RyujinStrixRegressionTests
         Assert.False(ryujin2.HasDisplay);
         Assert.True(ryujin2.HasCooling);
         Assert.True(ryujin2.HasBrightness);
+        Assert.False(ryujin2.HasRotation);
         Assert.False(ryujin2.IsWhite);
         Assert.False(ryujin2.IsStrixLc3);
         Assert.False(ryujin2.UsesStoredDisplay);
@@ -268,6 +271,59 @@ public class RyujinStrixRegressionTests
         }
     }
 
+    [Theory]
+    [InlineData(RyujinCoolingProtocol.ProductId)]
+    [InlineData(RyujinCoolingProtocol.ProductIdWhite)]
+    [InlineData(RyujinCoolingProtocol.ProductIdRyujin2)]
+    public async Task Worker_keeps_periodic_cooling_keepalive_for_existing_models(int pid)
+    {
+        var fake = new ResponderHidDevice(pid);
+        var hid = new SingleDeviceEnumerator(fake, pid, useRyujin2Interface: pid == RyujinCoolingProtocol.ProductIdRyujin2);
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            hid, hub, new RyujinCoolingProvider(hub), gate,
+            new HardwarePresence(new OnlyPidUsb(pid)), store, new StubSensorProvider())
+        {
+            KeepaliveIntervalMs = 20,
+        };
+        gate.SetEnabled(RyujinCoolingProtocol.HandlerId, true);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && worker.Cycles >= 4, 5000));
+            await worker.StopAsync(CancellationToken.None);
+
+            Assert.True(fake.Writes.Count(w => w[1] == 0x99) >= 3, "expected periodic EC 99 status keepalive");
+            Assert.True(fake.Writes.Count(w => w[1] == 0x9A) >= 3, "expected periodic EC 9A duty keepalive");
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Theory]
+    [InlineData(RyujinCoolingProtocol.ProductId)]
+    [InlineData(RyujinCoolingProtocol.ProductIdWhite)]
+    [InlineData(RyujinCoolingProtocol.ProductIdRyujin2)]
+    public void Host_resume_signal_is_noop_for_cooling_capable_models(int pid)
+    {
+        var hub = new RyujinCoolingHub();
+        hub.Attach(new ResponderHidDevice(pid), pid);
+        try
+        {
+            hub.OnSystemResumed();
+            Assert.False(hub.TakeResumeRequest());
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
     [Fact]
     public void White_display_with_explicit_white_profile_preserves_wire_bytes_and_free_space_check()
     {
@@ -316,6 +372,18 @@ public class RyujinStrixRegressionTests
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 50, ScreenMode = "default" }, white));
         Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 80, ScreenMode = "image" }, white));
         Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 0 }, white));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90 }, white));
+    }
+
+    [Fact]
+    public void Extreme_avi_builder_preserves_640x480_15fps_header()
+    {
+        var avi = RyujinMediaAvi.Build(new[] { new byte[] { 0xFF, 0xD8, 0x00, 0xFF, 0xD9 } });
+        Assert.Equal(1_000_000u / 15u, BitConverter.ToUInt32(avi, 32));
+        Assert.Equal(0x34BC00u, BitConverter.ToUInt32(avi, 36));
+        Assert.Equal(640u, BitConverter.ToUInt32(avi, 64));
+        Assert.Equal(480u, BitConverter.ToUInt32(avi, 68));
+        Assert.Equal(15u, BitConverter.ToUInt32(avi, 132));
     }
 
     private sealed class OnlyPidUsb : IUsbEnumerator

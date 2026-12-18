@@ -11,6 +11,7 @@ using Nexus.Service.Peripherals.AsiahorseUmbra;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

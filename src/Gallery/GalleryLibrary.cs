@@ -49,11 +49,14 @@ public sealed class GalleryLibrary
 
     // Folder sources scan recursively; depth-bounded so a junction/symlink
     // cycle can't spin, inaccessible subtrees are skipped silently.
+    // Reparse points are skipped at the OS enumeration level as defense-in-depth
+    // alongside GalleryPathGuard canonicalization checks (audit H4).
     private static readonly EnumerationOptions FolderScanOptions = new()
     {
         RecurseSubdirectories = true,
         IgnoreInaccessible = true,
         MaxRecursionDepth = 8,
+        AttributesToSkip = FileAttributes.ReparsePoint,
     };
 
     private static readonly StringComparison PathComparison =
@@ -65,7 +68,7 @@ public sealed class GalleryLibrary
     private List<GallerySource>? _sources;
     private List<GalleryPlaylist> _playlists = new();
     private GallerySort _sort = new();
-    private Dictionary<string, string> _itemPaths = new();
+    private Dictionary<string, GalleryResolvedItem> _itemEntries = new();
     // Bumped on every source mutation. EnumerateItems snapshots it and only
     // swaps its map in if no mutation happened mid-scan, so a slow scan can't
     // resurrect items from a source removed while it ran.
@@ -154,48 +157,87 @@ public sealed class GalleryLibrary
         Name = s.Name,
         AddedAtUnixMs = s.AddedAtUnixMs,
         Excluded = new List<string>(s.Excluded),
+        OwnerUserId = s.OwnerUserId,
     };
 
-    public GallerySourceMutationResponse AddReference(string path, string kind)
+    public GallerySourceMutationResponse AddReference(string path, string kind, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         if (kind != GallerySourceKinds.File && kind != GallerySourceKinds.Folder && kind != GallerySourceKinds.Auto)
             return Fail("kind must be 'file', 'folder' or 'auto'");
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        if (!GalleryPathGuard.IsSafeRawPath(path))
             return Fail("path must be absolute");
 
         string full;
+        string resolvedKind = kind;
         try
         {
-            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        }
-        catch
-        {
-            return Fail("invalid path");
-        }
+            var probe = GalleryUserAccess.RunAsUser(caller?.UserId, caller?.SessionId, () =>
+            {
+                string normalized;
+                try
+                {
+                    normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+                }
+                catch
+                {
+                    return (Ok: false, StoredPath: "", Kind: resolvedKind, Error: "invalid path");
+                }
 
-        if (kind == GallerySourceKinds.Auto)
-        {
-            // Drag-n-drop sends bare paths; the service decides what they are.
-            kind = Directory.Exists(full) ? GallerySourceKinds.Folder : GallerySourceKinds.File;
-        }
+                var k = resolvedKind;
+                if (k == GallerySourceKinds.Auto)
+                {
+                    // Drag-n-drop sends bare paths; the service decides what they are.
+                    k = Directory.Exists(normalized) ? GallerySourceKinds.Folder : GallerySourceKinds.File;
+                }
 
-        if (kind == GallerySourceKinds.File)
-        {
-            if (!File.Exists(full)) return Fail("file not found");
-            if (!IsMediaFile(full)) return Fail("unsupported media format");
+                var isDir = k == GallerySourceKinds.Folder;
+                if (!GalleryPathGuard.TryCanonicalizeSourceRoot(normalized, isDir, out var canonical, out var canonError))
+                {
+                    return (Ok: false, StoredPath: "", Kind: k, Error: canonError);
+                }
+
+                if (k == GallerySourceKinds.File)
+                {
+                    if (!File.Exists(canonical)) return (Ok: false, StoredPath: "", Kind: k, Error: "file not found");
+                    if (!IsMediaFile(canonical)) return (Ok: false, StoredPath: "", Kind: k, Error: "unsupported media format");
+                    // Prove the requesting user can actually open the file for read (not just stat).
+                    using var _ = new FileStream(canonical, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                }
+                else
+                {
+                    if (!Directory.Exists(canonical)) return (Ok: false, StoredPath: "", Kind: k, Error: "folder not found");
+                    // Prove the requesting user can list the folder.
+                    using var enumerator = Directory.EnumerateFileSystemEntries(canonical).GetEnumerator();
+                    _ = enumerator.MoveNext();
+                }
+
+                // Store the normalized path so existing macOS paths (/tmp vs /private/tmp)
+                // keep stable item ids across upgrades; security confinement always checks
+                // the OS-canonicalized root.
+                return (Ok: true, StoredPath: normalized, Kind: k, Error: "");
+            });
+
+            if (!probe.Ok)
+                return Fail(probe.Error);
+            full = probe.StoredPath;
+            resolvedKind = probe.Kind;
         }
-        else if (!Directory.Exists(full))
+        catch (UnauthorizedAccessException)
         {
-            return Fail("folder not found");
+            return Fail("access denied");
+        }
+        catch (IOException)
+        {
+            return Fail("path is not accessible");
         }
 
         lock (_lock)
         {
             var sources = LoadSources();
-            if (sources.Any(s => s.Kind == kind && string.Equals(s.Path, full, PathComparison)))
+            if (sources.Any(s => s.Kind == resolvedKind && string.Equals(s.Path, full, PathComparison)))
                 return Fail("source already added", GalleryErrorCodes.Duplicate);
 
-            var source = NewSource(sources, kind, full, Path.GetFileName(full));
+            var source = NewSource(sources, resolvedKind, full, Path.GetFileName(full), caller?.UserId);
             sources.Add(source);
             SaveSources(sources);
             InvalidateItemsLocked();
@@ -465,39 +507,54 @@ public sealed class GalleryLibrary
             {
                 // Recursive: users point at e.g. a Pictures root whose images
                 // live in subfolders. A folder whose walk fails contributes
-                // nothing.
+                // nothing. Executed under the owning user's rights (never SYSTEM/root).
                 var excluded = new HashSet<string>(source.Excluded, StringComparer.Ordinal);
                 var found = new List<Candidate>();
                 var foundIds = new HashSet<string>(StringComparer.Ordinal);
                 try
                 {
-                    // Same walk as Directory.EnumerateFiles; the entry carries the
-                    // write time from the directory read (free on Windows).
-                    var walk = new FileSystemEnumerable<(string Path, long Modified)>(
-                        source.Path,
-                        (ref FileSystemEntry e) => (e.ToSpecifiedFullPath(), wantModified ? EntryModifiedTicks(ref e) : 0),
-                        FolderScanOptions)
+                    GalleryUserAccess.RunAsUser(source.OwnerUserId, null, () =>
                     {
-                        ShouldIncludePredicate = (ref FileSystemEntry e) => !e.IsDirectory && IsMediaName(e.FileName),
-                    };
-                    foreach (var (file, fileModified) in walk)
-                    {
-                        var full = Path.GetFullPath(file);
-                        var id = ItemIdForPath(full);
-                        if (excluded.Contains(id) || seen.Contains(id) || foundIds.Contains(id))
-                        {
-                            continue;
-                        }
+                        if (!GalleryPathGuard.TryCanonicalizeSourceRoot(source.Path, isDirectory: true, out var canonicalRoot, out _))
+                            return 0;
 
-                        if (candidates.Count + found.Count >= ScanCeiling)
+                        // Same walk as Directory.EnumerateFiles; the entry carries the
+                        // write time from the directory read (free on Windows).
+                        var walk = new FileSystemEnumerable<(string Path, long Modified)>(
+                            source.Path,
+                            (ref FileSystemEntry e) => (e.ToSpecifiedFullPath(), wantModified ? EntryModifiedTicks(ref e) : 0),
+                            FolderScanOptions)
                         {
-                            ceilingHit = true;
-                            break;
-                        }
+                            ShouldRecursePredicate = (ref FileSystemEntry e) =>
+                                (e.Attributes & FileAttributes.ReparsePoint) == 0,
+                            ShouldIncludePredicate = (ref FileSystemEntry e) =>
+                                !e.IsDirectory
+                                && (e.Attributes & FileAttributes.ReparsePoint) == 0
+                                && IsMediaName(e.FileName),
+                        };
+                        foreach (var (file, fileModified) in walk)
+                        {
+                            if (GalleryPathGuard.EscapesRoot(file, canonicalRoot, isFileSource: false))
+                                continue;
 
-                        foundIds.Add(id);
-                        found.Add(new Candidate(full, id, source.Id, Path.GetFileName(full), fileModified, index));
-                    }
+                            var full = Path.GetFullPath(file);
+                            var id = ItemIdForPath(full);
+                            if (excluded.Contains(id) || seen.Contains(id) || foundIds.Contains(id))
+                            {
+                                continue;
+                            }
+
+                            if (candidates.Count + found.Count >= ScanCeiling)
+                            {
+                                ceilingHit = true;
+                                break;
+                            }
+
+                            foundIds.Add(id);
+                            found.Add(new Candidate(full, canonicalRoot, false, source.OwnerUserId, id, source.Id, Path.GetFileName(full), fileModified, index));
+                        }
+                        return 0;
+                    });
                 }
                 catch
                 {
@@ -507,24 +564,38 @@ public sealed class GalleryLibrary
                 seen.UnionWith(foundIds);
                 candidates.AddRange(found);
             }
-            else if (File.Exists(source.Path) && IsMediaFile(source.Path))
+            else if (IsMediaFile(source.Path))
             {
-                var full = Path.GetFullPath(source.Path);
-                var id = ItemIdForPath(full);
-                if (seen.Contains(id))
+                try
+                {
+                    GalleryUserAccess.RunAsUser(source.OwnerUserId, null, () =>
+                    {
+                        if (!GalleryPathGuard.TryCanonicalizeSourceRoot(source.Path, isDirectory: false, out var canonicalFile, out _))
+                            return 0;
+                        if (!File.Exists(canonicalFile))
+                            return 0;
+
+                        var full = Path.GetFullPath(source.Path);
+                        var id = ItemIdForPath(full);
+                        if (seen.Contains(id))
+                            return 0;
+
+                        if (candidates.Count >= ScanCeiling)
+                        {
+                            ceilingHit = true;
+                            return 0;
+                        }
+
+                        seen.Add(id);
+                        var name = string.IsNullOrEmpty(source.Name) ? Path.GetFileName(full) : source.Name;
+                        candidates.Add(new Candidate(full, canonicalFile, true, source.OwnerUserId, id, source.Id, name, wantModified ? FileModifiedTicks(full) : 0, index));
+                        return 0;
+                    });
+                }
+                catch
                 {
                     continue;
                 }
-
-                if (candidates.Count >= ScanCeiling)
-                {
-                    ceilingHit = true;
-                    break;
-                }
-
-                seen.Add(id);
-                var name = string.IsNullOrEmpty(source.Name) ? Path.GetFileName(full) : source.Name;
-                candidates.Add(new Candidate(full, id, source.Id, name, wantModified ? FileModifiedTicks(full) : 0, index));
             }
         }
 
@@ -533,10 +604,10 @@ public sealed class GalleryLibrary
         var kept = candidates.Count > MaxItems ? candidates.GetRange(0, MaxItems) : candidates;
 
         var items = new List<GalleryItem>(kept.Count);
-        var paths = new Dictionary<string, string>(kept.Count);
+        var entries = new Dictionary<string, GalleryResolvedItem>(kept.Count);
         foreach (var c in kept)
         {
-            paths[c.Id] = c.Full;
+            entries[c.Id] = new GalleryResolvedItem(c.Full, c.CanonicalRoot, c.IsFileSource, c.OwnerUserId);
             items.Add(new GalleryItem
             {
                 Id = c.Id,
@@ -555,7 +626,7 @@ public sealed class GalleryLibrary
             // would false-negative for the throttle window.
             if (generation == _generation)
             {
-                _itemPaths = paths;
+                _itemEntries = entries;
                 _lastEnumerationTicks = Environment.TickCount64;
             }
         }
@@ -565,7 +636,9 @@ public sealed class GalleryLibrary
 
     /// <param name="Modified">Write-time ticks; 0 when unread or unreadable.</param>
     /// <param name="SourceIndex">Position of the owning source in persisted order.</param>
-    private readonly record struct Candidate(string Full, string Id, string SourceId, string Name, long Modified, int SourceIndex);
+    private readonly record struct Candidate(
+        string Full, string CanonicalRoot, bool IsFileSource, string? OwnerUserId,
+        string Id, string SourceId, string Name, long Modified, int SourceIndex);
 
     // A missing file reads as the FILETIME epoch rather than throwing.
     private static readonly long FileTimeEpochTicks = DateTime.FromFileTimeUtc(0).Ticks;
@@ -640,11 +713,18 @@ public sealed class GalleryLibrary
     /// Resolve an item id to its absolute path. Only ids derived from the
     /// registered source set resolve - client-supplied paths never enter.
     /// </summary>
-    public string? ResolveItemPath(string id)
+    public string? ResolveItemPath(string id) => ResolveItemEntry(id)?.FilePath;
+
+    /// <summary>
+    /// Resolve an item id to its full security metadata (file path, canonical
+    /// source root, single-file flag, and owning user identity) for user-context
+    /// open and confinement verification.
+    /// </summary>
+    public GalleryResolvedItem? ResolveItemEntry(string id)
     {
         lock (_lock)
         {
-            if (_itemPaths.TryGetValue(id, out var cached))
+            if (_itemEntries.TryGetValue(id, out var cached))
                 return cached;
 
             // Unknown-id requests are panel-reachable; without this throttle a
@@ -657,11 +737,11 @@ public sealed class GalleryLibrary
         EnumerateItems();
         lock (_lock)
         {
-            return _itemPaths.TryGetValue(id, out var path) ? path : null;
+            return _itemEntries.TryGetValue(id, out var entry) ? entry : null;
         }
     }
 
-    private GallerySource NewSource(List<GallerySource> existing, string kind, string path, string? name)
+    private GallerySource NewSource(List<GallerySource> existing, string kind, string path, string? name, string? ownerUserId)
     {
         var baseName = string.IsNullOrEmpty(name) ? "source" : name;
         var id = MediaImporter.SanitizeId($"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds():x}-{baseName}");
@@ -679,6 +759,7 @@ public sealed class GalleryLibrary
             Path = path,
             Name = baseName,
             AddedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            OwnerUserId = ownerUserId,
         };
     }
 
@@ -688,7 +769,7 @@ public sealed class GalleryLibrary
     private void InvalidateItemsLocked()
     {
         _generation++;
-        _itemPaths = new Dictionary<string, string>();
+        _itemEntries = new Dictionary<string, GalleryResolvedItem>();
         _lastEnumerationTicks = 0;
     }
 
@@ -754,3 +835,6 @@ public sealed class GalleryLibrary
 
 /// <summary>Result of <see cref="GalleryLibrary.Enumerate"/>.</summary>
 public sealed record GalleryEnumeration(List<GalleryItem> Items, bool Truncated, GallerySort Sort);
+
+/// <summary>Resolved item path paired with its canonical source root and owner identity.</summary>
+public sealed record GalleryResolvedItem(string FilePath, string CanonicalRoot, bool IsFileSource, string? OwnerUserId);

@@ -10,14 +10,15 @@ public static class LifecycleRoutes
 {
     public static void MapLifecycleEndpoints(this WebApplication app)
     {
-        app.MapGet("/start", (IStartupProvider s) => new WillStartResponse { Enabled = s.IsEnabled() });
+        app.MapGet("/start", (IStartupProvider s) => new WillStartResponse { Enabled = s.IsEnabled() }).LocalhostOnly();
         app.MapPost("/start", (SetWillStartParams body, IStartupProvider s) =>
         {
-            var path = string.IsNullOrWhiteSpace(body.Path) ? ResolveCurrentExecutablePath() : body.Path;
-            var ok = s.SetEnabled(body.Enabled, path, body.Arguments);
+            // Never accept caller-supplied executable paths or arguments (audit H3):
+            // startup registration always targets this binary with no extra args.
+            var ok = s.SetEnabled(body.Enabled, ResolveCurrentExecutablePath(), string.Empty);
             var enabled = s.IsEnabled();
             return new WillStartResponse { Enabled = enabled, Error = !ok || enabled != body.Enabled };
-        });
+        }).LocalhostOnly().RequireAdmin();
 
         app.MapGet("/pawnio", (PawnIoGate gate) => gate.GetStatus());
 
@@ -52,7 +53,7 @@ public static class LifecycleRoutes
                 }
             }
             return Results.Json(status, Nexus.Service.Serialization.AppJsonContext.Default.PawnIoStatus);
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         app.MapPost("/pawnio/restart-pc", (PawnIoGate gate, Nexus.Service.Devices.Firmware.FirmwareFlasher flasher) =>
         {
@@ -87,7 +88,7 @@ public static class LifecycleRoutes
                     statusCode: 500);
             }
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse, statusCode: 202);
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
     }
 
     private static string ResolveCurrentExecutablePath()

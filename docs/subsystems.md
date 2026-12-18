@@ -41,10 +41,16 @@ runtime data directory).
 
 Fan curves, pump speed, and AIO control. The curve engine, calibration runner,
 and safety limits live in `Cooling/`; each hub or cooler family contributes an
-`ICoolingProvider` (Asiahorse Umbra, Corsair LINK, Galahad II, Kraken, Lian Li, Q-series
-coolers, SL wireless, SmartHub, NP50, MiniHub, plus the OS-level Windows, macOS,
-Linux hwmon, liquidctl and NVIDIA providers). `QSeries/` holds the transport to
+`ICoolingProvider` (Asiahorse Umbra, Corsair LINK, Galahad II, Kraken, Lian Li,
+Lian Li EDGE Hub ADV (Windows, read-only temperatures), Q-series coolers, SL
+wireless, SmartHub, NP50, MiniHub, plus the OS-level Windows, macOS, Linux
+hwmon, liquidctl and NVIDIA providers). `QSeries/` holds the transport to
 Q-series screens.
+
+`Cooling/CoolingChangeLog.cs` writes one log line when the preset or a fan's
+assigned curve changes, with the old value, the new value and the cause. Code
+that changes cooling settings outside a client request opens a
+`CoolingChangeCause` scope, or the line says `unknown`.
 
 ## Lighting
 
@@ -183,7 +189,10 @@ drive health, Windows event-log incidents (WHEA, bugchecks, TDRs, disk errors,
 app and game crashes), GPU throttle telemetry via the driver's NVML, AIO pump
 and fan stall detection, Windows Memory Diagnostic scheduling, and a PnP problem
 sweep. Aggregated into per-component health verdicts with tray alerts and a
-support-bundle ZIP export.
+support-bundle ZIP export. The bundle names the motherboard maker and model and
+the BIOS vendor, version and release date (`Diagnostics/BoardFirmware.cs`), with
+"not available" for a value the OS does not give and no serial numbers, and the
+log notes a BIOS version that differs from the last recorded one.
 
 ## Panels
 

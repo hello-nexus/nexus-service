@@ -15,7 +15,9 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Auth;
 using Nexus.Service.Persistence;
+using Nexus.Service.Security;
 
 namespace Nexus.Service.Mcp;
 
@@ -44,14 +46,16 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     private readonly IConfigStore _store;
     private readonly McpToolRegistry _registry;
+    private readonly LocalHttpsCertificateHolder? _tlsCertificate;
     private readonly bool _testHost;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private WebApplication? _app;
 
-    public McpServerHost(IConfigStore store, McpToolRegistry registry)
+    public McpServerHost(IConfigStore store, McpToolRegistry registry, LocalHttpsCertificateHolder? tlsCertificate = null)
     {
         _store = store;
         _registry = registry;
+        _tlsCertificate = tlsCertificate;
         _testHost = Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1";
     }
 
@@ -60,6 +64,8 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
     public string? LastError { get; private set; }
     /// <summary>True while the running listener is bound to all interfaces rather than loopback.</summary>
     public bool BoundRemote { get; private set; }
+    /// <summary>True while the running listener is serving TLS (pinned local HTTPS certificate).</summary>
+    public bool BoundHttps { get; private set; }
 
     /// <summary>
     /// NEXUS_TEST_HOST hosts skip autostart entirely - the integration suite
@@ -99,6 +105,11 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         WebApplication? app = null;
         try
         {
+            var remoteCert = allowRemote ? _tlsCertificate?.Certificate : null;
+            if (allowRemote && remoteCert is null)
+            {
+                throw new InvalidOperationException("Remote MCP requires the local HTTPS certificate, which is unavailable.");
+            }
             if (allowRemote && port != 0)
             {
                 ProbeLoopbackFree(IPAddress.Loopback, port);
@@ -113,7 +124,9 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             {
                 if (allowRemote)
                 {
-                    k.ListenAnyIP(port);
+                    // Remote MCP carries a bearer token over the LAN, so serve it only
+                    // over TLS using the service's pinned local HTTPS certificate.
+                    k.ListenAnyIP(port, o => o.UseHttps(remoteCert!));
                 }
                 else
                 {
@@ -136,6 +149,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
             _app = app;
             BoundRemote = allowRemote;
+            BoundHttps = allowRemote;
             Running = true;
             LastError = null;
         }
@@ -157,6 +171,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             Running = false;
             BoundPort = null;
             BoundRemote = false;
+            BoundHttps = false;
         }
     }
 
@@ -212,6 +227,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         Running = false;
         BoundPort = null;
         BoundRemote = false;
+        BoundHttps = false;
         try
         {
             await app.StopAsync().ConfigureAwait(false);
@@ -226,6 +242,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     private async Task HandlePostAsync(HttpContext ctx)
     {
+        using var cause = Cooling.CoolingChangeCause.Begin(Cooling.CoolingChangeCause.Assistant);
         var origin = ctx.Request.Headers.Origin.ToString();
         if (!string.IsNullOrEmpty(origin) && !IsLoopbackOrigin(origin))
         {

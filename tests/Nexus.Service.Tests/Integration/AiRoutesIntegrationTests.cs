@@ -107,12 +107,16 @@ public sealed class AiRoutesIntegrationTests : IDisposable
         var on = await (await client.PostAsJsonAsync("/ai/config", new { allowRemote = true })).Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(on.GetProperty("allowRemote").GetBoolean());
         Assert.True(on.GetProperty("running").GetBoolean());
+        Assert.StartsWith("https://", on.GetProperty("endpoint").GetString(), StringComparison.Ordinal);
         Assert.True(host.BoundRemote);
+        Assert.True(host.BoundHttps);
         Assert.True(_factory.Services.GetRequiredService<IConfigStore>().Load().AiIntegration.AllowRemote);
 
         var off = await (await client.PostAsJsonAsync("/ai/config", new { allowRemote = false })).Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(off.GetProperty("allowRemote").GetBoolean());
+        Assert.StartsWith("http://", off.GetProperty("endpoint").GetString(), StringComparison.Ordinal);
         Assert.False(host.BoundRemote);
+        Assert.False(host.BoundHttps);
         Assert.False(_factory.Services.GetRequiredService<IConfigStore>().Load().AiIntegration.AllowRemote);
     }
 

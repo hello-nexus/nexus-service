@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Nexus.Service.Activity;
 using Nexus.Service.Cooling;
@@ -23,7 +24,7 @@ namespace Nexus.Service.Tests.DependencyInjection;
 /// </summary>
 public class NexusServiceCollectionExtensionsTests
 {
-    private static IServiceProvider Build()
+    private static IServiceProvider Build(Nexus.Service.Devices.Detection.IUsbEnumerator? usb = null)
     {
         var services = new ServiceCollection();
         services
@@ -46,6 +47,10 @@ public class NexusServiceCollectionExtensionsTests
             .AddNexusHelper();
         services.AddLogging();
         services.AddHttpClient();
+        if (usb is not null)
+        {
+            services.AddSingleton(usb);
+        }
         return services.BuildServiceProvider();
     }
 
@@ -221,5 +226,26 @@ public class NexusServiceCollectionExtensionsTests
         var response = sp.GetRequiredService<DeviceInventoryService>().Build();
 
         Assert.Empty(response.Devices);
+    }
+
+    [Fact]
+    public void Device_inventory_sends_the_previous_key_hashed_as_the_key_it_replaces()
+    {
+        const string synthetic = "c&336b5ff6&0&0000";
+        const string serial = "EA3DCFA2B70CBA";
+        var entries = new List<UsbDeviceEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_1B1C&PID_2B18&MI_00\" + synthetic, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+        Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_1B1C&PID_2B18\" + serial, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+        var sp = Build(new FixedUsbEnumerator(entries.ToArray()));
+
+        var row = Assert.Single(sp.GetRequiredService<DeviceInventoryService>().Build().Devices, d => d.PreviousKey is not null);
+
+        // The key a service that kept the interface node sent: source, then the first 16 hex of SHA-256 of the raw key.
+        static string Sent(string raw) => "usb:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)))[..16].ToLowerInvariant();
+        Assert.Equal(Sent("usb:1b1c:2b18:" + synthetic), row.PreviousKey);
+        Assert.Equal(Sent("usb:1b1c:2b18:" + serial), row.Key);
+        Assert.DoesNotContain(synthetic, row.PreviousKey);
+        Assert.DoesNotContain("&", row.PreviousKey);
     }
 }

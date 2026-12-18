@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Versioning;
-using System.Security.Principal;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Widgets;
@@ -73,27 +72,98 @@ public static class AppInstallPaths
     /// Lock the user app root (<c>apps/</c>) so a non-admin local user can't
     /// plant a widget the service then discovers and serves. %ProgramData% is
     /// user-writable by default and app bundles execute (in the SDK sandbox), so
-    /// the dir must be writable only by SYSTEM + Administrators.
+    /// the dir must be owned by SYSTEM/Administrators and writable only by them.
     /// No-op unless running as the LocalSystem daemon: a dev running the service
     /// interactively keeps the root writable.
-    /// Best-effort; never blocks startup.
+    /// Best-effort; never blocks startup. Returns true when the root is trusted
+    /// (non-Windows, interactive run, or locked and verified owned by admins).
     /// </summary>
-    public static void SecureUserRoots()
+    public static bool SecureUserRoots()
     {
         if (!OperatingSystem.IsWindows())
-            return;
+            return true;
         try
         {
-            if (!WindowsIdentity.GetCurrent().IsSystem)
-                return;
+            if (!WindowsDirectorySecurity.IsLocalSystem())
+                return true;
             var appData = ResolveAppData();
             if (string.IsNullOrEmpty(appData))
-                return;
-            SecureDir(Path.Combine(appData, "apps"));
+                return false;
+            return TrySecureDir(Path.Combine(appData, "apps"));
         }
-        catch { /* never block startup on an ACL failure */ }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[apps] lock user root failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
     }
 
+    /// <summary>
+    /// Reports whether the user app root may be trusted for widget discovery.
+    /// Always true off Windows or outside the LocalSystem daemon; under
+    /// LocalSystem requires a real directory (not a reparse point) owned by
+    /// SYSTEM or Administrators.
+    /// </summary>
+    public static bool IsUserRootTrusted(string dir)
+    {
+        if (!OperatingSystem.IsWindows())
+            return true;
+        try
+        {
+            if (!WindowsDirectorySecurity.IsLocalSystem())
+                return true;
+            return IsUserRootTrusted(dir, WindowsDirectorySecurity.IsReparsePoint, WindowsDirectorySecurity.IsOwnedByAdmins);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsUserRootTrusted(
+        string dir,
+        Func<string, bool> isReparsePoint,
+        Func<string, bool> isOwnedByAdmins) =>
+        !isReparsePoint(dir) && isOwnedByAdmins(dir);
+
     [SupportedOSPlatform("windows")]
-    private static void SecureDir(string dir) => WindowsDirectorySecurity.Protect(dir);
+    private static bool TrySecureDir(string dir) =>
+        TrySecureDir(
+            dir,
+            WindowsDirectorySecurity.IsReparsePoint,
+            d => WindowsDirectorySecurity.Protect(d, resetOwner: true),
+            WindowsDirectorySecurity.IsOwnedByAdmins);
+
+    internal static bool TrySecureDir(
+        string dir,
+        Func<string, bool> isReparsePoint,
+        Action<string> protect,
+        Func<string, bool> isOwnedByAdmins)
+    {
+        try
+        {
+            if (isReparsePoint(dir))
+            {
+                ServiceLog.Warn($"[apps] {dir} is a reparse point; refusing to trust or lock it");
+                return false;
+            }
+            protect(dir);
+            if (isReparsePoint(dir))
+            {
+                ServiceLog.Warn($"[apps] {dir} became a reparse point after locking; contents not trusted");
+                return false;
+            }
+            // Protect swallows a failed owner reset, and an owner keeps WRITE_DAC
+            // over the DACL just written - so the lock is only real if it took.
+            if (isOwnedByAdmins(dir))
+                return true;
+            ServiceLog.Warn($"[apps] {dir} not owned by SYSTEM/Administrators after locking; contents not trusted");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[apps] lock {dir} failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
 }

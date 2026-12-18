@@ -714,6 +714,7 @@ public static class DeviceInventoryMapper
                 Model = model,
                 Vid = entry.VendorId,
                 Pid = entry.ProductId,
+                PreviousKey = string.IsNullOrEmpty(entry.InterfaceNodeSerial) ? null : "usb:" + unit + ":" + entry.InterfaceNodeSerial,
             });
         }
         return rows;
@@ -802,10 +803,19 @@ public static class DeviceInventoryMapper
     {
         foreach (var row in rows)
         {
-            var colon = row.Key.IndexOf(':', StringComparison.Ordinal);
-            var source = colon > 0 ? row.Key[..colon] : "device";
-            var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(row.Key));
-            row.Key = source + ":" + Convert.ToHexString(hash)[..16].ToLowerInvariant();
+            row.Key = HashKey(row.Key);
+            if (row.PreviousKey is { } previous)
+            {
+                row.PreviousKey = HashKey(previous);
+            }
         }
+    }
+
+    private static string HashKey(string key)
+    {
+        var colon = key.IndexOf(':', StringComparison.Ordinal);
+        var source = colon > 0 ? key[..colon] : "device";
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key));
+        return source + ":" + Convert.ToHexString(hash)[..16].ToLowerInvariant();
     }
 }

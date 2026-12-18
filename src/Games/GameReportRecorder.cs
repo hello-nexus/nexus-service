@@ -190,11 +190,11 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
         try
         {
             _store.Save(run.Samples.Build(head));
-            ServiceLog.Info($"[game-reports] saved {run.Game.Name} ({run.Samples.RowCount} s)");
+            ServiceLog.Info($"[game-reports] saved {ServiceLog.Redactable("game", run.Game.Name)} ({run.Samples.RowCount} s)");
         }
         catch (Exception ex)
         {
-            ServiceLog.Warn($"[game-reports] save failed: {ex.Message}");
+            ServiceLog.Warn($"[game-reports] save failed: {ServiceLog.RedactableException(ex)}");
         }
     }
 

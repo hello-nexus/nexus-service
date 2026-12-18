@@ -216,6 +216,9 @@ public static class LightingDevicesCatalog
         "NollieController",           // Nollie ARGB channel controllers + Prism8
     };
 
+    internal static readonly SupportedDeviceDto EdgeHubAdvRow =
+        Native("Lian Li", "EDGE Hub ADV", "controller", "0x39B0", "0x0101", screen: false, rgb: false, sensors: true);
+
     /// <summary>
     /// Devices Nexus drives natively, curated so they carry the correct model,
     /// category, and VID/PID independent of how the OpenRGB fork happens to register
@@ -287,6 +290,9 @@ public static class LightingDevicesCatalog
         Native("Lian Li", "SL-LCD",                 "light",    "0x1CBE", "0x0005", screen: true),
         Native("Lian Li", "TL-LCD",                 "light",    "0x1CBE", "0x0006", screen: true),
         Native("Lian Li", "Uni Fan TL LCD",         "light",    "0x04FC", "0x7393", screen: true),
+#if WINDOWS
+        EdgeHubAdvRow,
+#endif
 
         // Asiahorse - VID/PIDs from src/Peripherals/AsiahorseUmbra/UmbraProtocol.cs.
         Native("Asiahorse", "Umbra V1",             "fan",      "0x1A86", "0xFE05"),
@@ -414,14 +420,14 @@ public static class LightingDevicesCatalog
     };
 
     private static SupportedDeviceDto Native(
-        string vendor, string model, string category, string vid, string pid, bool screen = false, bool rgb = true, bool hidden = false) => new()
+        string vendor, string model, string category, string vid, string pid, bool screen = false, bool rgb = true, bool hidden = false, bool sensors = false) => new()
     {
         Vendor = vendor,
         Model = model,
         Category = category,
         VendorId = vid,
         ProductId = pid,
-        Capabilities = BuildCapabilities(rgb, screen),
+        Capabilities = BuildCapabilities(rgb, screen, sensors),
         Source = "nexus",
         Hidden = hidden,
     };
@@ -434,9 +440,9 @@ public static class LightingDevicesCatalog
         string.Equals(vid, $"0x{Peripherals.SteelSeries.ApexOledProtocol.VendorId:X4}", System.StringComparison.OrdinalIgnoreCase)
         && System.Array.Exists(Peripherals.SteelSeries.ApexOledProtocol.ProductIds, id => string.Equals(pid, $"0x{id:X4}", System.StringComparison.OrdinalIgnoreCase));
 
-    private static List<string> BuildCapabilities(bool rgb, bool screen)
+    private static List<string> BuildCapabilities(bool rgb, bool screen, bool sensors = false)
     {
-        var caps = new List<string>(2);
+        var caps = new List<string>(3);
         if (rgb)
         {
             caps.Add("rgb");
@@ -444,6 +450,10 @@ public static class LightingDevicesCatalog
         if (screen)
         {
             caps.Add("screen");
+        }
+        if (sensors)
+        {
+            caps.Add("sensors");
         }
         return caps;
     }

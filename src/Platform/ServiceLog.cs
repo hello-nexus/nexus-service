@@ -216,7 +216,11 @@ public static class ServiceLog
         }
 
         WriteToFile($"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level} {message}", newLine: true);
+        LineWritten?.Invoke(message);
     }
+
+    /// <summary>Every message written, for tests that count their own lines; the recent-lines ring is too small for that while other tests log.</summary>
+    internal static event Action<string>? LineWritten;
 
     private static string ResolveLogsDir()
     {
@@ -302,6 +306,77 @@ public static class ServiceLog
             File.Delete(rotated[i]);
             total -= sizes[i];
         }
+    }
+
+    /// <summary>
+    /// Marks an identity-bearing value (game, process, app, url, user, path) at the log source (PLAN Section 11 R1).
+    /// Flattens CR/LF to a single space so every marked span is guaranteed single-line on disk, and normalizes
+    /// <paramref name="kind"/> to [a-z0-9_-]. Local user-saved bundles unwrap the marker; Remote Assist session
+    /// downloads and off-machine crash uploads replace it with &lt;redacted-kind&gt;.
+    /// </summary>
+    public static string Redactable(string kind, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+        var cleanKind = SanitizeMarkerKind(kind);
+        var cleanValue = SanitizeMarkerValue(value);
+        return $"«r1:{cleanKind}|{cleanValue}»";
+    }
+
+    /// <summary>
+    /// Formats an exception on an identity-bearing log line so local bundles retain the full message
+    /// while Remote Assist session downloads and off-machine crash uploads reduce it to exception type
+    /// and HResult only (PLAN Section 11 R1). Flattens CR/LF so the marker never splits across lines.
+    /// </summary>
+    public static string RedactableException(Exception ex)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        var msg = ex.Message;
+        if (string.IsNullOrEmpty(msg))
+            return $"{ex.GetType().Name} (0x{ex.HResult:X8})";
+        var cleanMsg = SanitizeMarkerValue(msg);
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): «r1:detail|{cleanMsg}»";
+    }
+
+    private static string SanitizeMarkerKind(string? kind)
+    {
+        if (string.IsNullOrWhiteSpace(kind))
+            return "value";
+        var sb = new System.Text.StringBuilder(kind.Length);
+        foreach (var ch in kind.Trim())
+        {
+            var lower = char.ToLowerInvariant(ch);
+            if ((lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') || lower is '_' or '-')
+                sb.Append(lower);
+        }
+        return sb.Length > 0 ? sb.ToString() : "value";
+    }
+
+    private static string SanitizeMarkerValue(string value)
+    {
+        var sb = new System.Text.StringBuilder(value.Length);
+        var prevSpace = false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c is '\r' or '\n')
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+            prevSpace = false;
+            sb.Append(c switch
+            {
+                '«' => '<',
+                '»' => '>',
+                _ => c,
+            });
+        }
+        return sb.ToString();
     }
 
     // Resolves the log writer through ServiceLog on each write rather than
