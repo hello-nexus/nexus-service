@@ -1328,8 +1328,9 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         BreakSave(first);
         _api.OnGetProfile = (_, _, _) => CloudApiResult<CloudProfileDto>.NetworkError("offline");
 
-        await _sync.TriggerNowAsync(null);
+        var result = await _sync.TriggerNowAsync(null);
 
+        Assert.False(result.Success);
         Assert.Empty(cloud.Puts);
         Assert.Equal(1, cloud.Rows[first].AppData["com.test.app"]["save"].GetProperty("fish").GetInt32());
     }
@@ -1351,5 +1352,19 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         Assert.True((await _sync.ResolveConflictAsync(first, "local", CancellationToken.None)).Success);
 
         Assert.Equal(1, Assert.Single(cloud.Puts).Body.AppData!["com.test.app"]["save"].GetProperty("fish").GetInt32());
+    }
+
+    [Fact]
+    public async Task Back_up_now_fails_when_the_cloud_copy_of_a_moved_aside_save_comes_back_as_a_server_error()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+        _api.OnGetProfile = (_, _, _) => CloudApiResult<CloudProfileDto>.Fail(500, "internal", "boom");
+
+        var result = await _sync.TriggerNowAsync(null);
+
+        Assert.False(result.Success);
+        Assert.Empty(cloud.Puts);
     }
 }

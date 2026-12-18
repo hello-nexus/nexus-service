@@ -919,10 +919,10 @@ public sealed class CloudProfileSyncService : BackgroundService
         var (bundle, cloudFailure) = await WithMovedAsideFromCloudAsync(accountId, profileId, appData, ct).ConfigureAwait(false);
         if (bundle is null)
         {
-            if (cloudFailure!.StatusCode is >= 400 and < 500 && !string.IsNullOrEmpty(cloudFailure.ErrorCode))
-            {
-                _pushFailure = new PushFailure(cloudFailure.ErrorCode, cloudFailure.StatusCode, cloudFailure.ErrorMessage ?? cloudFailure.ErrorCode);
-            }
+            // Nothing was uploaded, so a manual Back up must not read as done, offline or 5xx included.
+            _pushFailure = cloudFailure!.StatusCode is >= 400 and < 500 && !string.IsNullOrEmpty(cloudFailure.ErrorCode)
+                ? new PushFailure(cloudFailure.ErrorCode, cloudFailure.StatusCode, cloudFailure.ErrorMessage ?? cloudFailure.ErrorCode)
+                : new PushFailure("cloud_unavailable", 503, "The cloud copy of this profile could not be read. Try again.");
             return false;
         }
         appData = bundle;
