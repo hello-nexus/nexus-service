@@ -159,12 +159,20 @@
     <Error Text="Windows builds must run on a Windows host: the LibreHardwareMonitor submodule compiles its Windows sensor backend only there." />
   </Target>
 
+  <!-- LHM's CsWin32 bindings need a concrete CPU (PInvoke005 under AnyCPU), so a RID-less build
+       (plain dotnet build / test on Windows) passes the architecture of the dotnet process, which
+       the test host also runs as (an x64 SDK on an arm64 PC is x64); a RID sets it itself. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('Windows'))">
+    <_LhmHostArch>$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)</_LhmHostArch>
+    <_LhmHostPlatform>;PlatformTarget=$(_LhmHostArch.ToLowerInvariant())</_LhmHostPlatform>
+  </PropertyGroup>
+
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows')) OR $(RuntimeIdentifier.StartsWith('win'))">
     <!-- Built from source: external/LibreHardwareMonitor is the hello-nexus fork (branch nexus),
          pinned by the submodule gitlink.
          The lib defines WINDOWS only when it is itself built on Windows (see LhmNeedsWindowsHost). -->
     <ProjectReference Include="external/LibreHardwareMonitor/LibreHardwareMonitorLib/LibreHardwareMonitorLib.csproj"
-                      AdditionalProperties="GeneratePackageOnBuild=false" />
+                      AdditionalProperties="GeneratePackageOnBuild=false$(_LhmHostPlatform)" />
     <!-- The DiskInfoToolkit pulled in transitively by LHM predates the USB overlapped-I/O and timeout fixes, so it is pinned directly.
          The newer one needs BlackSharp.Core 1.2.5, which LHM's RAMSPDToolkit-NDD only supports from its pinned version on. -->
     <PackageReference Include="DiskInfoToolkit" Version="2.2.2" />
