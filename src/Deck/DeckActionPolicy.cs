@@ -131,7 +131,7 @@ public static class DeckActionPolicy
     {
         if (layout is null)
             yield break;
-        var configs = layout.Pages.SelectMany(page => page.Widgets).Where(w => w.Type == WebViewWidgetType).Select(w => w.Config)
+        var configs = layout.AllWidgets().Where(w => w.Type == WebViewWidgetType).Select(w => w.Config)
             .Concat((layout.SingleWidgetConfigs ?? []).Where(single => single.Key == WebViewWidgetType).Select(single => single.Value));
         foreach (var config in configs)
         {
