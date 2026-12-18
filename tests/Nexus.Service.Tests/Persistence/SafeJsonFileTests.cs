@@ -998,6 +998,31 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.False(edited);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_failed_refresh_of_the_last_good_copy_is_logged_again_after_a_refresh_lands(bool failLinks)
+    {
+        TwoVersions();
+        // A folder in its place refuses the link and the copy alike, on every OS.
+        File.Delete(LastGood);
+        Directory.CreateDirectory(LastGood);
+        using (failLinks ? FailLinks() : null)
+        {
+            SafeJsonFile.Write(FilePath, """{"v":3}""");
+
+            Assert.True(SafeJsonFile.HasLoggedNotKept(FilePath));
+            Assert.Equal(3, V(Read(out _)));
+
+            Directory.Delete(LastGood);
+            SafeJsonFile.Write(FilePath, """{"v":4}""");
+        }
+
+        Assert.False(SafeJsonFile.HasLoggedNotKept(FilePath));
+        Assert.True(SafeJsonFile.IsComplete(File.ReadAllBytes(LastGood), out var kept));
+        Assert.Equal(3, V(Encoding.UTF8.GetString(kept)));
+    }
+
     [WindowsOnlyFact]
     public void A_list_write_lands_while_its_last_good_copy_is_held_open_and_the_older_copy_stays()
     {

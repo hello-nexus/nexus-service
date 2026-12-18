@@ -124,6 +124,7 @@ public static partial class SafeJsonFile
             }
             // rename(2) of a name onto another name of the same file does nothing, as after a stop at "kept".
             RemoveStaging(staging);
+            NotKeptLogged.TryRemove(path, out _);
             StepDone?.Invoke(path, "kept");
             return;
         }
@@ -135,6 +136,7 @@ public static partial class SafeJsonFile
         {
             PrepareStaging(path, staging);
             AtomicJsonFile.Write(lastGood, current, renameOver: true);
+            NotKeptLogged.TryRemove(path, out _);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -155,7 +157,11 @@ public static partial class SafeJsonFile
         }
     }
 
+    // Cleared when a refresh lands, so a later hold is logged again.
     private static readonly ConcurrentDictionary<string, byte> NotKeptLogged = new(StringComparer.Ordinal);
+
+    /// <summary>True while a failed refresh of <paramref name="path"/>'s last good copy is logged and no refresh has landed since; tests only.</summary>
+    internal static bool HasLoggedNotKept(string path) => NotKeptLogged.ContainsKey(path);
 
     private static void NotKept(string path, string why)
     {
