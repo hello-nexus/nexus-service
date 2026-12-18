@@ -430,8 +430,8 @@ internal static class OpenRgbOrphanCleanup
                 var pid = proc.Id;
                 if (pid <= 0 || pid == selfPid)
                     continue;
-                var exePath = TryGetWindowsProcessPath((uint)pid);
-                if (IsNexusOwnedOpenRgbProcess(exePath, candidateArgs: null, expectedExePath, expectedConfigDir, ignoreCase: true))
+                var (exePath, args) = TryGetWindowsProcessPathAndArgs((uint)pid);
+                if (IsNexusOwnedOpenRgbProcess(exePath, args, expectedExePath, expectedConfigDir, ignoreCase: true))
                     matches.Add(pid);
             }
             catch { }
@@ -443,24 +443,78 @@ internal static class OpenRgbOrphanCleanup
         return matches;
     }
 
-    private static string? TryGetWindowsProcessPath(uint pid)
+    private static (string? ExePath, IReadOnlyList<string>? Args) TryGetWindowsProcessPathAndArgs(uint pid)
     {
         var handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
         if (handle == IntPtr.Zero)
-            return null;
+            return (null, null);
         try
         {
             var buf = new char[1024];
             uint len = (uint)buf.Length;
-            return QueryFullProcessImageNameW(handle, 0, buf, ref len) && len > 0
+            var exePath = QueryFullProcessImageNameW(handle, 0, buf, ref len) && len > 0
                 ? new string(buf, 0, (int)len)
                 : null;
+            return (exePath, TryReadWindowsCommandLineArgs(handle));
         }
         finally
         {
             CloseHandle(handle);
         }
     }
+
+    /// <summary>Reads another process's command line (ProcessCommandLineInformation, Windows 8.1+) and splits it the way the C runtime does.</summary>
+    internal static IReadOnlyList<string>? TryReadWindowsCommandLineArgs(IntPtr processHandle)
+    {
+        NtQueryInformationProcess(processHandle, ProcessCommandLineInformation, IntPtr.Zero, 0, out var needed);
+        if (needed <= 0 || needed > 1 << 20)
+            return null;
+        var buffer = Marshal.AllocHGlobal(needed);
+        try
+        {
+            if (NtQueryInformationProcess(processHandle, ProcessCommandLineInformation, buffer, needed, out _) != 0)
+                return null;
+            // UNICODE_STRING: ushort Length (bytes), ushort MaximumLength, pointer-aligned PWSTR Buffer.
+            var byteLength = (ushort)Marshal.ReadInt16(buffer);
+            var text = Marshal.ReadIntPtr(buffer, IntPtr.Size);
+            if (byteLength == 0 || text == IntPtr.Zero)
+                return null;
+            return SplitWindowsCommandLine(Marshal.PtrToStringUni(text, byteLength / 2));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    internal static IReadOnlyList<string>? SplitWindowsCommandLine(string commandLine)
+    {
+        var argv = CommandLineToArgvW(commandLine, out var count);
+        if (argv == IntPtr.Zero)
+            return null;
+        try
+        {
+            var args = new List<string>(count);
+            for (var i = 0; i < count; i++)
+                args.Add(Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size)) ?? string.Empty);
+            return args;
+        }
+        finally
+        {
+            LocalFree(argv);
+        }
+    }
+
+    private const int ProcessCommandLineInformation = 60;
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(IntPtr processHandle, int processInformationClass, IntPtr processInformation, int processInformationLength, out int returnLength);
+
+    [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CommandLineToArgvW(string lpCmdLine, out int pNumArgs);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr hMem);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);

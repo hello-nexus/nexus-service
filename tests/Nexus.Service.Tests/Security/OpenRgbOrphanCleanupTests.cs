@@ -136,6 +136,23 @@ public sealed class OpenRgbOrphanCleanupTests
     }
 
     [Fact]
+    public void ForeignPortHolder_IsReportedWhileAnotherProgramListens()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            Assert.True(OpenRgbProcessManager.LogForeignPortHolder(port));
+        }
+        finally
+        {
+            listener.Stop();
+        }
+        Assert.False(OpenRgbProcessManager.LogForeignPortHolder(port));
+    }
+
+    [Fact]
     public void ParseMacProcArgs2_ExtractsArgvIncludingConfigDir()
     {
         var ms = new MemoryStream();
@@ -246,6 +263,54 @@ public sealed class OpenRgbOrphanCleanupTests
             try { if (userProcess is { HasExited: false }) userProcess.Kill(); } catch { }
             nexusOrphan?.Dispose();
             userProcess?.Dispose();
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+#endif
+
+#if WINDOWS
+    [Fact]
+    public void WindowsCleanupOrphans_KillsAnOrphanUsingNexusConfigFromAnotherFolder_PreservesUserConfig()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var root = Path.Combine(Path.GetTempPath(), $"nexus-openrgb-win-{Guid.NewGuid():N}");
+        var otherFolder = Path.Combine(root, "old-copy");
+        var nexusConfigDir = Path.Combine(root, "nexus-openrgb-config");
+        var userConfigDir = Path.Combine(root, "user-openrgb-config");
+        Directory.CreateDirectory(otherFolder);
+        var stray = Path.Combine(otherFolder, "OpenRGB-headless.exe");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), stray);
+
+        // cmd runs the quoted command and "rem" swallows the trailing --config pair, so each stand-in idles with that config in its command line.
+        Process Start(string configDir) => Process.Start(new ProcessStartInfo(stray, $"/c \"ping -n 30 127.0.0.1 >nul & rem\" --config \"{configDir}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+
+        Process? nexusOrphan = null;
+        Process? userProcess = null;
+        try
+        {
+            nexusOrphan = Start(nexusConfigDir);
+            userProcess = Start(userConfigDir);
+            Assert.False(nexusOrphan.WaitForExit(500), "nexusOrphan exited before cleanup ran.");
+            Assert.False(userProcess.HasExited, "userProcess exited before cleanup ran.");
+
+            OpenRgbProcessManager.CleanupOrphans(Path.Combine(root, "install", "openrgb", "OpenRGB-headless.exe"), nexusConfigDir);
+
+            Assert.True(nexusOrphan.WaitForExit(3000), "CleanupOrphans must stop an OpenRGB-headless that uses Nexus's config folder, wherever it runs from.");
+            Assert.False(userProcess.HasExited, "CleanupOrphans must NEVER stop an OpenRGB-headless that uses another config folder.");
+        }
+        finally
+        {
+            foreach (var p in new[] { nexusOrphan, userProcess })
+            {
+                try { if (p is { HasExited: false }) p.Kill(entireProcessTree: true); } catch { }
+                p?.Dispose();
+            }
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }

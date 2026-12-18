@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -98,6 +99,23 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     internal static void CleanupOrphans(string expectedExePath, string expectedConfigDir)
         => OpenRgbOrphanCleanup.Cleanup(expectedExePath, expectedConfigDir);
+
+    // Runs after the orphan sweep, so a listener left on the port is not Nexus's daemon; it may be the user's own OpenRGB and is never stopped.
+    internal static bool LogForeignPortHolder(int port = DefaultPort)
+    {
+        try
+        {
+            if (!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == port))
+                return false;
+            ServiceLog.Warn($"[openrgb-proc] port conflict: another program listens on port {port}; it is not Nexus's OpenRGB and is left running");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Info($"[openrgb-proc] port check skipped: {ex.GetType().Name}");
+            return false;
+        }
+    }
 
     public bool IsRunning
     {
@@ -672,6 +690,7 @@ public sealed class OpenRgbProcessManager : IDisposable
 
             CleanupProcessLocked();
             CleanupOrphans(_exePath, ResolveConfigDir());
+            _ = LogForeignPortHolder();
             // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
             SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
 
