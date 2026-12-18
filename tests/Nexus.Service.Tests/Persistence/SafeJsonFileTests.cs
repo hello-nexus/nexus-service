@@ -216,4 +216,94 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.DoesNotContain("nexusChecksum", text);
         Assert.Equal(0.75f, TolerantJson.Parse(text, PersistenceJsonContext.Default.NexusSettings)!.Value.Lighting.GlobalBrightness);
     }
+
+    // ── app saves ─────────────────────────────────────────────────────────
+
+    private AppDataStore Store() => new(() => _dir, () => "p1");
+
+    private string SavePath => Path.Combine(_dir, "profiles", "p1", "com.test.app", "save.json");
+
+    private static JsonElement J(string raw) => JsonDocument.Parse(raw).RootElement.Clone();
+
+    [Fact]
+    public void An_app_save_stopped_mid_swap_is_finished_from_its_temp_file_not_started_over()
+    {
+        var store = Store();
+        store.Put("p1", "com.test.app", "save", 0, J("""{"fish":1}"""));
+        store.Put("p1", "com.test.app", "save", 1, J("""{"fish":2}"""));
+        File.Move(SavePath, AtomicJsonFile.TempPathFor(SavePath));
+        File.SetLastWriteTimeUtc(AtomicJsonFile.TempPathFor(SavePath), DateTime.UtcNow.AddMinutes(1));
+
+        var (revision, _, data) = Store().Get("p1", "com.test.app", "save");
+
+        Assert.Equal(2, revision);
+        Assert.Equal(2, data!.Value.GetProperty("fish").GetInt32());
+    }
+
+    [Fact]
+    public void A_damaged_app_save_comes_back_from_its_last_good_copy_without_starting_over()
+    {
+        var store = Store();
+        store.Put("p1", "com.test.app", "save", 0, J("""{"fish":1}"""));
+        store.Put("p1", "com.test.app", "save", 1, J("""{"fish":2}"""));
+        File.WriteAllText(SavePath, "{ cut");
+
+        var (revision, _, data) = Store().Get("p1", "com.test.app", "save");
+
+        Assert.Equal(1, revision);
+        Assert.Equal(1, data!.Value.GetProperty("fish").GetInt32());
+        Assert.Empty(Store().MovedAsideKeys("p1"));
+        Assert.Single(Directory.GetFiles(Path.Combine(_dir, ".kept", "p1", "com.test.app"), "save.json.corrupt-*"));
+    }
+
+    [Fact]
+    public void An_app_save_with_only_its_last_good_copy_left_is_still_backed_up()
+    {
+        var store = Store();
+        store.Put("p1", "com.test.app", "save", 0, J("""{"fish":1}"""));
+        store.Put("p1", "com.test.app", "save", 1, J("""{"fish":2}"""));
+        File.Delete(SavePath);
+
+        var bundle = Store().ReadProfile("p1");
+
+        Assert.Equal(1, bundle["com.test.app"]["save"].GetProperty("fish").GetInt32());
+    }
+
+    [Fact]
+    public void An_app_saves_last_good_copy_is_not_a_key_and_is_not_exported()
+    {
+        var store = Store();
+        store.Put("p1", "com.test.app", "save", 0, J("1"));
+        store.Put("p1", "com.test.app", "save", 1, J("2"));
+
+        Assert.True(File.Exists(SafeJsonFile.LastGoodPathFor(SavePath)));
+        Assert.Equal(["save"], store.ReadProfile("p1")["com.test.app"].Keys);
+    }
+
+    [Fact]
+    public void Deleting_an_app_save_removes_its_last_good_copy_and_temp_file_so_neither_brings_it_back()
+    {
+        var store = Store();
+        store.Put("p1", "com.test.app", "save", 0, J("1"));
+        store.Put("p1", "com.test.app", "save", 1, J("2"));
+        File.WriteAllText(AtomicJsonFile.TempPathFor(SavePath), File.ReadAllText(SavePath));
+
+        store.Delete("p1", "com.test.app", "save");
+
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(SavePath)!));
+        Assert.Equal(0, Store().Get("p1", "com.test.app", "save").Revision);
+    }
+
+    [Fact]
+    public void A_restore_that_drops_an_app_save_removes_its_last_good_copy()
+    {
+        var store = Store();
+        store.Put("p1", "com.test.app", "save", 0, J("1"));
+        store.Put("p1", "com.test.app", "save", 1, J("2"));
+
+        store.ReplaceApps("p1", new Dictionary<string, Dictionary<string, JsonElement>> { ["com.test.app"] = new() { ["other"] = J("3") } });
+
+        Assert.False(File.Exists(SafeJsonFile.LastGoodPathFor(SavePath)));
+        Assert.Equal(0, Store().Get("p1", "com.test.app", "save").Revision);
+    }
 }

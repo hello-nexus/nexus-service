@@ -144,8 +144,8 @@ public sealed class AppDataStore
         {
             var appDir = AppDir(profileId, appId);
             var path = FilePath(profileId, appId, key);
-            var isNewKey = !File.Exists(path);
             var existing = TryReadUnlocked(profileId, appId, key);
+            var isNewKey = !File.Exists(path);
 
             if (isNewKey && CountKeys(appDir) >= MaxKeysPerApp)
             {
@@ -216,7 +216,7 @@ public sealed class AppDataStore
             var path = FilePath(profileId, appId, key);
             var existed = File.Exists(path);
             ClearMoved(profileId, appId, key);
-            try { File.Delete(path); } catch { /* already gone */ }
+            try { SafeJsonFile.Delete(path); } catch { /* already gone */ }
             if (existed)
             {
                 DocumentChanged?.Invoke(profileId, appId, key);
@@ -298,7 +298,7 @@ public sealed class AppDataStore
         foreach (var appDir in Directory.EnumerateDirectories(dir))
         {
             var appId = Path.GetFileName(appDir);
-            if (AppIds.IsValid(appId) && Directory.EnumerateFiles(appDir, "*.json").Any(f => AppDataKeys.IsValid(Path.GetFileNameWithoutExtension(f))))
+            if (AppIds.IsValid(appId) && StoredKeys(appDir).Count > 0)
             {
                 result.Add(appId);
             }
@@ -322,11 +322,7 @@ public sealed class AppDataStore
             // Same per-app lock as Put, so a backup read cannot make File.Replace fail and the key drop out.
             lock (AppLock(profileId, appId))
             {
-                var keys = Directory.EnumerateFiles(AppDir(profileId, appId), "*.json")
-                    .Select(Path.GetFileNameWithoutExtension)
-                    .Where(k => AppDataKeys.IsValid(k))
-                    .OrderBy(k => k, StringComparer.Ordinal);
-                foreach (var key in keys)
+                foreach (var key in StoredKeys(AppDir(profileId, appId)))
                 {
                     var doc = TryReadUnlocked(profileId, appId, key!);
                     if (doc is not null && IsStorable(doc.Data))
@@ -434,23 +430,19 @@ public sealed class AppDataStore
         {
             lock (AppLock(profileId, appId))
             {
-                List<string> files;
+                List<string> keys;
                 try
                 {
-                    files = Directory.EnumerateFiles(AppDir(profileId, appId), "*.json").ToList();
+                    keys = StoredKeys(AppDir(profileId, appId));
                 }
                 catch (DirectoryNotFoundException)
                 {
                     // Removed since AppIdsFor listed it.
                     continue;
                 }
-                foreach (var file in files)
+                foreach (var key in keys)
                 {
-                    var key = Path.GetFileNameWithoutExtension(file);
-                    if (AppDataKeys.IsValid(key))
-                    {
-                        TryReadUnlocked(profileId, appId, key);
-                    }
+                    TryReadUnlocked(profileId, appId, key);
                 }
             }
         }
@@ -477,14 +469,10 @@ public sealed class AppDataStore
             lock (AppLock(profileId, appId))
             {
                 var appDir = AppDir(profileId, appId);
-                foreach (var file in Directory.EnumerateFiles(appDir, "*.json").ToList())
+                foreach (var key in StoredKeys(appDir))
                 {
-                    var key = Path.GetFileNameWithoutExtension(file);
-                    try { File.Delete(file); } catch { /* best effort */ }
-                    if (AppDataKeys.IsValid(key))
-                    {
-                        DocumentChanged?.Invoke(profileId, appId, key);
-                    }
+                    try { SafeJsonFile.Delete(FilePath(profileId, appId, key)); } catch { /* best effort */ }
+                    DocumentChanged?.Invoke(profileId, appId, key);
                 }
                 try { Directory.Delete(appDir, recursive: true); } catch { /* best effort */ }
                 ClearMovedApps(profileId, appId);
@@ -545,14 +533,13 @@ public sealed class AppDataStore
                 var appDir = AppDir(profileId, appId);
                 if (Directory.Exists(appDir))
                 {
-                    foreach (var file in Directory.EnumerateFiles(appDir, "*.json").ToList())
+                    foreach (var key in StoredKeys(appDir))
                     {
-                        var key = Path.GetFileNameWithoutExtension(file);
-                        if (!AppDataKeys.IsValid(key) || accepted.ContainsKey(key))
+                        if (accepted.ContainsKey(key))
                         {
                             continue;
                         }
-                        try { File.Delete(file); } catch { /* best effort */ }
+                        try { SafeJsonFile.Delete(FilePath(profileId, appId, key)); } catch { /* best effort */ }
                         DocumentChanged?.Invoke(profileId, appId, key);
                     }
                 }
@@ -611,6 +598,24 @@ public sealed class AppDataStore
         }
     }
 
+    /// <summary>Keys with a save, a last good copy or a temp file, sorted: a stop mid-write can leave only the latter two, and a read restores the save from them.</summary>
+    private static List<string> StoredKeys(string appDir)
+    {
+        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(appDir))
+        {
+            var name = Path.GetFileName(file);
+            var key = name.EndsWith(".json", StringComparison.Ordinal) ? name[..^5]
+                : name.EndsWith(".json.bak", StringComparison.Ordinal) || name.EndsWith(".json.tmp", StringComparison.Ordinal) ? name[..^9]
+                : null;
+            if (key is not null && AppDataKeys.IsValid(key))
+            {
+                keys.Add(key);
+            }
+        }
+        return keys.ToList();
+    }
+
     private static int CountKeys(string appDir)
     {
         if (!Directory.Exists(appDir))
@@ -627,10 +632,10 @@ public sealed class AppDataStore
     private AppDataFile? TryReadUnlocked(string profileId, string appId, string key)
     {
         var path = FilePath(profileId, appId, key);
-        byte[] raw;
+        byte[]? raw;
         try
         {
-            raw = File.ReadAllBytes(path);
+            raw = SafeJsonFile.ReadBytes(path, KeptPath(profileId, appId, key));
             LoggedUnreadable.TryRemove(path, out _);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -640,6 +645,10 @@ public sealed class AppDataStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw Unreadable(path, $"could not be opened ({ex.GetType().Name}: {ex.Message})", ex);
+        }
+        if (raw is null)
+        {
+            return null;
         }
 
         string json;
@@ -700,19 +709,15 @@ public sealed class AppDataStore
     {
         Directory.CreateDirectory(appDir);
         var json = JsonSerializer.Serialize(file, PersistenceJsonContext.Default.AppDataFile);
-        // Restrict the temp file BEFORE content lands in it, same ordering as
-        // JsonConfigStore.WriteAtomic - a crash-stranded temp file must never
-        // keep whatever the umask gave it.
-        NexusDataPaths.CreateRestricted(AtomicJsonFile.TempPathFor(path));
         try
         {
-            AtomicJsonFile.Write(path, json);
+            SafeJsonFile.Write(path, json);
         }
         catch (IOException)
         {
             // A foreign handle (scanner, backup tool) has no event to wait on, so back off once, bounded.
             Thread.Sleep(ReplaceRetryDelayMs);
-            AtomicJsonFile.Write(path, json);
+            SafeJsonFile.Write(path, json);
         }
     }
 }
