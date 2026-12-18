@@ -95,8 +95,8 @@ public sealed class LyricsResolverTests : IDisposable
         }
     }
 
-    private LyricsResolver NewResolver(Stub stub, TimeSpan? failureTtl = null)
-        => new(new SingleClientFactory(), stub.BaseUrl, _cacheDir, failureTtl ?? TimeSpan.FromMinutes(5), TimeSpan.Zero);
+    private LyricsResolver NewResolver(Stub stub, TimeSpan? failureTtl = null, Func<bool>? allowed = null)
+        => new(new SingleClientFactory(), stub.BaseUrl, _cacheDir, failureTtl ?? TimeSpan.FromMinutes(5), TimeSpan.Zero, allowed);
 
     private static MediaSong Song(string title = "Song", string artist = "Artist", string album = "Album")
         => new() { Title = title, Artist = artist, Album = album };
@@ -200,6 +200,21 @@ public sealed class LyricsResolverTests : IDisposable
 
         Assert.Null(await resolver.GetLyricsAsync(Song(), 200_000));
         Assert.Null(await resolver.GetLyricsAsync(Song(title: "Other"), 200_000));
+        Assert.Single(stub.Requests);
+    }
+
+    [Fact]
+    public async Task Turning_lyrics_off_before_the_request_runs_sends_nothing_and_leaves_no_backoff()
+    {
+        using var stub = new Stub { Respond = _ => Http(200, "OK", Record()) };
+        var allowed = false;
+        var resolver = NewResolver(stub, allowed: () => allowed);
+
+        Assert.Null(await resolver.GetLyricsAsync(Song(), 200_000));
+        Assert.Empty(stub.Requests);
+
+        allowed = true;
+        Assert.NotNull(await resolver.GetLyricsAsync(Song(), 200_000));
         Assert.Single(stub.Requests);
     }
 

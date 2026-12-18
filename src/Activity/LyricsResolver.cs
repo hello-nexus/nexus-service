@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -23,12 +24,12 @@ public interface ILyricsResolver
 
 /// <summary>
 /// Lyrics from LRCLIB (lrclib.net, free, no key). Only artist, title, album
-/// and duration leave the PC, and only when the caller asked (the route gates
-/// on the user's opt-in). Results cache on disk: a hit forever, a verified
-/// miss for a week; an upstream failure is remembered in memory only, briefly,
-/// so an offline PC fails quietly without retrying every track change.
-/// Requests run one at a time, at least <see cref="MinRequestSpacing"/> apart,
-/// and a 429/503 pauses every request for its Retry-After.
+/// and duration leave the PC, and only while the user's opt-in is on: it is
+/// re-read right before each request, so a lookup queued before the user
+/// turned it off sends nothing. Hits cache on disk for good, verified misses
+/// for <see cref="MissTtl"/>; an upstream failure is remembered in memory only.
+/// Requests run one at a time, <see cref="MinRequestSpacing"/> apart, and a
+/// 429/503 pauses every request for its Retry-After.
 /// </summary>
 public sealed class LyricsResolver : ILyricsResolver
 {
@@ -55,15 +56,18 @@ public sealed class LyricsResolver : ILyricsResolver
     private readonly SemaphoreSlim _network = new(1, 1);
     private DateTime _nextRequestUtc = DateTime.MinValue;
     private DateTime _blockedUntilUtc = DateTime.MinValue;
+    private readonly Func<bool> _allowed;
 
-    public LyricsResolver(IHttpClientFactory http)
-        : this(http, DefaultBaseUrl, Path.Combine(Persistence.NexusDataPaths.NexusRoot(), "lyrics-cache"), DefaultFailureTtl, MinRequestSpacing)
+    public LyricsResolver(IHttpClientFactory http, Persistence.IConfigStore config)
+        : this(http, DefaultBaseUrl, Path.Combine(Persistence.NexusDataPaths.NexusRoot(), "lyrics-cache"), DefaultFailureTtl, MinRequestSpacing,
+            () => config.Load().MediaLyrics?.Enabled == true)
     {
     }
 
     // Test-only ctor: loopback base URL, temp cache dir, short timings.
-    internal LyricsResolver(IHttpClientFactory http, string baseUrl, string cacheRoot, TimeSpan failureTtl, TimeSpan minSpacing)
+    internal LyricsResolver(IHttpClientFactory http, string baseUrl, string cacheRoot, TimeSpan failureTtl, TimeSpan minSpacing, Func<bool>? allowed = null)
     {
+        _allowed = allowed ?? (() => true);
         _http = http;
         _baseUrl = baseUrl;
         _cacheRoot = cacheRoot;
@@ -104,14 +108,15 @@ public sealed class LyricsResolver : ILyricsResolver
             }
             if (_inFlight.TryGetValue(key, out var pending)) return pending;
             var task = ResolveAndCacheAsync(key, artist, title, album, durationSec);
-            // An already-completed task (cache hit) must not linger in the map.
-            if (!task.IsCompleted) _inFlight[key] = task;
+            _inFlight[key] = task;
             return task;
         }
     }
 
     private async Task<MediaLyrics?> ResolveAndCacheAsync(string key, string artist, string title, string album, double durationSec)
     {
+        // Off the caller's lock before any disk I/O; the in-flight entry is set before this resumes.
+        await Task.Yield();
         try
         {
             var cached = ReadCache(key);
@@ -127,14 +132,18 @@ public sealed class LyricsResolver : ILyricsResolver
             }
             else
             {
-                lock (_lock) _failures[key] = DateTime.UtcNow + _failureTtl;
+                RecordFailure(key);
             }
             return lyrics;
+        }
+        catch (OptOutException)
+        {
+            return null;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[lyrics] resolve failed: {ex.Message}");
-            lock (_lock) _failures[key] = DateTime.UtcNow + _failureTtl;
+            RecordFailure(key);
             return null;
         }
         finally
@@ -142,6 +151,22 @@ public sealed class LyricsResolver : ILyricsResolver
             lock (_lock) _inFlight.Remove(key);
         }
     }
+
+    private void RecordFailure(string key)
+    {
+        var now = DateTime.UtcNow;
+        lock (_lock)
+        {
+            if (_failures.Count >= 256)
+            {
+                foreach (var stale in _failures.Where(f => f.Value <= now).Select(f => f.Key).ToList()) _failures.Remove(stale);
+            }
+            _failures[key] = now + _failureTtl;
+        }
+    }
+
+    /// <summary>Thrown inside the network gate when the user turned lyrics off while the lookup waited.</summary>
+    private sealed class OptOutException : Exception;
 
     /// <summary>Definitive = LRCLIB answered (found or a verified miss); false on any upstream or network failure.</summary>
     private async Task<(MediaLyrics? Lyrics, bool Definitive)> FetchAsync(string artist, string title, string album, double durationSec)
@@ -207,11 +232,13 @@ public sealed class LyricsResolver : ILyricsResolver
         await _network.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (!_allowed()) throw new OptOutException();
             var now = DateTime.UtcNow;
             if (now < _blockedUntilUtc) return (null, "");
             if (now < _nextRequestUtc)
             {
                 await Task.Delay(_nextRequestUtc - now).ConfigureAwait(false);
+                if (!_allowed()) throw new OptOutException();
             }
             try
             {
