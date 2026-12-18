@@ -111,6 +111,27 @@ public class MediaSession
     }
 }
 
+/// <summary>Lyrics for one song: timed lines when synced, else plain text only.</summary>
+public sealed class MediaLyrics
+{
+    public bool Instrumental { get; set; }
+    /// <summary>Sorted by <see cref="MediaLyricLine.TimeMs"/>; empty when only plain lyrics exist.</summary>
+    public List<MediaLyricLine> Lines { get; set; } = new();
+    public string Plain { get; set; } = "";
+}
+
+public sealed class MediaLyricLine
+{
+    /// <summary>Song position the line starts at, in ms.</summary>
+    public long TimeMs { get; set; }
+    public string Text { get; set; } = "";
+}
+
+public sealed class MediaLyricsStatus
+{
+    public bool Enabled { get; set; }
+}
+
 public class ColorRgba
 {
     public int R { get; set; }

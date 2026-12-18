@@ -56,6 +56,8 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     public UiSettings Ui { get; set; } = new();
     public UnitsSettings Units { get; set; } = new();
     public ScreenTimeSettings ScreenTime { get; set; } = new();
+    /// <summary>Song lyrics on media widgets. NOT profile-scoped: a privacy choice for this PC.</summary>
+    public MediaLyricsSettings MediaLyrics { get; set; } = new();
     public FpsSettings Fps { get; set; } = new();
     public FocusSettings Focus { get; set; } = new();
     public ObsSettings Obs { get; set; } = new();
@@ -424,6 +426,15 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
 
     /// <summary>Round-trip UTC timestamp FleetPendingConsentEvent was armed; an opt_out undelivered past 7 days is abandoned instead of retried forever.</summary>
     public string FleetPendingConsentSince { get; set; } = "";
+}
+
+public sealed class MediaLyricsSettings
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>Opt-in: while false, no song metadata is sent to the lyrics source.</summary>
+    public bool Enabled { get; set; }
 }
 
 public sealed class ScreenTimeSettings

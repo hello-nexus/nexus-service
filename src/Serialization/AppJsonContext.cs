@@ -494,6 +494,11 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(double?[]))]
 // HD album art (iTunes Search API)
 [JsonSerializable(typeof(Nexus.Service.Activity.ItunesSearchResponse))]
+[JsonSerializable(typeof(Nexus.Service.Activity.LrclibRecord))]
+[JsonSerializable(typeof(Nexus.Service.Activity.LrclibRecord[]))]
+[JsonSerializable(typeof(Nexus.Service.Activity.LyricsCacheEntry))]
+[JsonSerializable(typeof(MediaLyrics))]
+[JsonSerializable(typeof(MediaLyricsStatus))]
 [JsonSerializable(typeof(Nexus.Service.Activity.ItunesSearchResult))]
 [JsonSerializable(typeof(Nexus.Service.Activity.ItunesSearchResult[]))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.ListProfilesResponse))]
