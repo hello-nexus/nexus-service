@@ -53,6 +53,8 @@ public sealed class PanelPhonePairingService
     private const int PairArmMaxTtlSeconds = 600;
     private const int PairCodeMaxAttempts = 5;
     private const long PairCodeLockoutMs = 5 * 60 * 1000;
+    internal const int UnarmedWifiMaxRequests = 20;
+    internal const long UnarmedWifiWindowMs = 60_000;
     private static readonly byte[] SasInfoPrefix = Encoding.UTF8.GetBytes("nexus-pair-sas-v1|");
 
     private readonly IConfigStore _store;
@@ -79,6 +81,10 @@ public sealed class PanelPhonePairingService
     // Collection window an approved request keeps past its original expiry.
     private const long ApprovedCollectGraceMs = 15_000;
     private readonly Dictionary<string, PairCodeAttempt> _pairCodeAttempts = new(StringComparer.Ordinal);
+    // Sliding-window flood guard for unarmed /pair-wifi/initiate probes, kept
+    // separate from _pairCodeAttempts so closed-pairing taps never trigger the
+    // 5-attempt failed-code lockout. Guarded by _pairCodeLock.
+    private readonly Dictionary<string, Queue<long>> _unarmedWifiProbes = new(StringComparer.Ordinal);
 
     public int ServicePort { get; set; } = 9400;
     public int HttpsPort { get; set; }
@@ -1963,7 +1969,7 @@ public sealed class PanelPhonePairingService
     {
         if (!GetRemoteControlEnabled())
             return new PanelPhonePairCodeStartResponse { Code = "", TtlSeconds = 0 };
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = ClockMs();
         var expires = now + PairCodeTtlSeconds * 1000L;
         var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
         var nonce = RandomNumberGenerator.GetBytes(16);
@@ -1984,7 +1990,7 @@ public sealed class PanelPhonePairingService
                 Nonce = nonce,
                 ExpiresAt = expires,
             };
-            var armUntil = ClockMs() + PairArmWindowSeconds * 1000L;
+            var armUntil = now + PairArmWindowSeconds * 1000L;
             if (armUntil > _wifiPairArmedUntilMs)
                 _wifiPairArmedUntilMs = armUntil;
         }
@@ -2032,7 +2038,7 @@ public sealed class PanelPhonePairingService
             return new PanelPhonePairCodeSubmitResponse { Error = "https-required" };
 
         var remoteAddress = NormalizeRemoteAddress(RemoteKey(context));
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowMs = ClockMs();
 
         lock (_pairCodeLock)
         {
@@ -2170,14 +2176,26 @@ public sealed class PanelPhonePairingService
                 };
             }
 
-            // Pairing must be explicitly armed on the PC (Pair Remote open or
+            if (TryGetUnarmedWifiThrottleLocked(remoteAddress, nowMs) is { } floodRetrySeconds)
+            {
+                return new PanelPhonePairCodeSubmitResponse
+                {
+                    Error = "rate-limited",
+                    RetryAfterSeconds = floodRetrySeconds,
+                };
+            }
+
+            // Pairing must be explicitly armed on the PC (Pair remote open or
             // timed discovery active). Wired Android phones over USB ADB
             // (PhoneTunnelPorts.IsTunnelRequest) are exempt because physical USB
             // attachment + ADB RSA authorization + on-PC SAS Allow/Deny already
             // prove user presence, and IsTunnelRequest is unforgeable from LAN.
+            // Unarmed requests carry no secret or code to guess, so they count
+            // only toward the separate flood guard and never trip the 5-attempt
+            // failed-code lockout.
             if (!PhoneTunnelPorts.IsTunnelRequest(context) && _wifiPairArmedUntilMs <= nowMs)
             {
-                RegisterFailedAttemptLocked(remoteAddress, nowMs);
+                RecordUnarmedWifiProbeLocked(remoteAddress, nowMs);
                 return new PanelPhonePairCodeSubmitResponse
                 {
                     Error = "pairing-not-armed",
@@ -2201,6 +2219,9 @@ public sealed class PanelPhonePairingService
             {
                 _pairCode = null;
             }
+
+            // Armed Wi-Fi initiation succeeded; drop any earlier unarmed probe count.
+            _unarmedWifiProbes.Remove(remoteAddress);
 
             // Mint a fresh SAS bound to the captured SPKI. The "code" in
             // PairCodeState is empty for wifi-initiated requests; ComputeSas
@@ -2590,23 +2611,79 @@ public sealed class PanelPhonePairingService
             attempt.LockoutUntilMs = nowMs + PairCodeLockoutMs;
     }
 
+    private int? TryGetUnarmedWifiThrottleLocked(string remoteAddress, long nowMs)
+    {
+        if (!_unarmedWifiProbes.TryGetValue(remoteAddress, out var timestamps))
+            return null;
+
+        var cutoff = nowMs - UnarmedWifiWindowMs;
+        while (timestamps.Count > 0 && timestamps.Peek() <= cutoff)
+            timestamps.Dequeue();
+
+        if (timestamps.Count == 0)
+        {
+            _unarmedWifiProbes.Remove(remoteAddress);
+            return null;
+        }
+
+        if (timestamps.Count < UnarmedWifiMaxRequests)
+            return null;
+
+        var remainingMs = timestamps.Peek() + UnarmedWifiWindowMs - nowMs;
+        return (int)Math.Max(1, (remainingMs + 999) / 1000);
+    }
+
+    private void RecordUnarmedWifiProbeLocked(string remoteAddress, long nowMs)
+    {
+        if (!_unarmedWifiProbes.TryGetValue(remoteAddress, out var timestamps))
+        {
+            timestamps = new Queue<long>();
+            _unarmedWifiProbes[remoteAddress] = timestamps;
+        }
+
+        var cutoff = nowMs - UnarmedWifiWindowMs;
+        while (timestamps.Count > 0 && timestamps.Peek() <= cutoff)
+            timestamps.Dequeue();
+
+        timestamps.Enqueue(nowMs);
+    }
+
     private void PruneAttemptsLocked(long nowMs)
     {
-        if (_pairCodeAttempts.Count == 0)
-            return;
-        var stale = _pairCodeAttempts
-            .Where(kvp =>
-                // Expired lockouts.
-                (kvp.Value.LockoutUntilMs > 0 && kvp.Value.LockoutUntilMs <= nowMs)
-                // Accumulating attempts that never crossed the lockout
-                // threshold but have gone quiet for at least one lockout
-                // window. Without this the dictionary grows for the life
-                // of the process under sustained scan-then-give-up probing.
-                || (kvp.Value.LockoutUntilMs <= 0 && nowMs - kvp.Value.LastAttemptMs > PairCodeLockoutMs))
-            .Select(kvp => kvp.Key)
-            .ToList();
-        foreach (var key in stale)
-            _pairCodeAttempts.Remove(key);
+        if (_pairCodeAttempts.Count > 0)
+        {
+            var stale = _pairCodeAttempts
+                .Where(kvp =>
+                    // Expired lockouts.
+                    (kvp.Value.LockoutUntilMs > 0 && kvp.Value.LockoutUntilMs <= nowMs)
+                    // Accumulating attempts that never crossed the lockout
+                    // threshold but have gone quiet for at least one lockout
+                    // window. Without this the dictionary grows for the life
+                    // of the process under sustained scan-then-give-up probing.
+                    || (kvp.Value.LockoutUntilMs <= 0 && nowMs - kvp.Value.LastAttemptMs > PairCodeLockoutMs))
+                .Select(kvp => kvp.Key)
+                .ToList();
+            foreach (var key in stale)
+                _pairCodeAttempts.Remove(key);
+        }
+
+        if (_unarmedWifiProbes.Count > 0)
+        {
+            var cutoff = nowMs - UnarmedWifiWindowMs;
+            List<string>? expiredProbes = null;
+            foreach (var kvp in _unarmedWifiProbes)
+            {
+                while (kvp.Value.Count > 0 && kvp.Value.Peek() <= cutoff)
+                    kvp.Value.Dequeue();
+                if (kvp.Value.Count == 0)
+                    (expiredProbes ??= new List<string>()).Add(kvp.Key);
+            }
+            if (expiredProbes is not null)
+            {
+                foreach (var key in expiredProbes)
+                    _unarmedWifiProbes.Remove(key);
+            }
+        }
     }
 
     private sealed class PairCodeState

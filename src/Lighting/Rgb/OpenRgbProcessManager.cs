@@ -90,38 +90,14 @@ public sealed class OpenRgbProcessManager : IDisposable
         };
 
     /// <summary>
-    /// Kill any OpenRGB-headless processes left behind by a crashed or force-killed
-    /// service. Called on startup before spawning a new instance.
+    /// Kills Nexus-owned OpenRGB-headless processes left behind by a crashed or
+    /// force-killed service. Never stops a user's separate OpenRGB install.
     /// </summary>
     public static void CleanupOrphans()
-    {
-        try
-        {
-            var name = OperatingSystem.IsWindows() ? "OpenRGB-headless" : "openrgb-headless";
-            foreach (var proc in Process.GetProcessesByName(name))
-            {
-                try
-                {
-                    proc.Kill(entireProcessTree: true);
-                    if (proc.WaitForExit(1000))
-                    {
-                        ServiceLog.Info($"[openrgb-proc] killed orphan PID {proc.Id}");
-                        SmbusMutexReclaimer.Reclaim("after orphan kill");
-                    }
-                    else
-                    {
-                        ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} still alive 1s after kill");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} kill failed: {ex.GetType().Name}: {ex.Message}");
-                }
-                finally { proc.Dispose(); }
-            }
-        }
-        catch { }
-    }
+        => OpenRgbOrphanCleanup.Cleanup(ResolveDefaultPath(), ResolveConfigDir());
+
+    internal static void CleanupOrphans(string expectedExePath, string expectedConfigDir)
+        => OpenRgbOrphanCleanup.Cleanup(expectedExePath, expectedConfigDir);
 
     public bool IsRunning
     {
@@ -160,10 +136,9 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     /// <summary>
     /// Resolved path: <c>{AppContext.BaseDirectory}/openrgb/&lt;binary&gt;</c>. The
-    /// bundled binary name differs per platform - Windows ships
-    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux the
-    /// lowercase <c>openrgb-headless</c> (which is also what <see cref="CleanupOrphans"/>
-    /// greps for off-Windows).
+    /// bundled binary name differs per platform: Windows ships
+    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux
+    /// <c>openrgb-headless</c>.
     /// </summary>
     public static string ResolveDefaultPath()
     {
@@ -696,7 +671,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             }
 
             CleanupProcessLocked();
-            CleanupOrphans();
+            CleanupOrphans(_exePath, ResolveConfigDir());
             // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
             SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
 

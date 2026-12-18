@@ -142,6 +142,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// <summary>OTA self-update settings. NOT profile-scoped: workstation-level.</summary>
     public UpdateSettings Update { get; set; } = new();
 
+    /// <summary>BIOS version read at the last start, so a BIOS update shows in the log (<see cref="Nexus.Service.Diagnostics.BoardFirmware"/>). NOT profile-scoped: it describes this PC.</summary>
+    public string? LastBiosVersion { get; set; }
+
     /// <summary>Seconds (0-60, 0 disables) to hold one-shot hardware enumeration - LHM's open and the OpenRGB spawn - after service start, so a boot-time bus burst from third-party vendor tools drains first. See <see cref="Nexus.Service.Lifecycle.StartupDelayGate"/>. NOT profile-scoped: workstation-level.</summary>
     public int StartupDelaySeconds { get; set; }
 
@@ -2705,10 +2708,12 @@ public sealed class DeckInstance
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    /// <summary>"custom" | "recentApps" | "appAware". Unrecognized reads as "custom".</summary>
+    /// <summary>"custom" | "recentApps" | "appAware" | "pageSwitcher". Unrecognized reads as "custom".</summary>
     public string Mode { get; set; } = "custom";
     /// <summary>The preset this instance shows in Custom/App Aware mode. Null only transiently, before the first preset is assigned.</summary>
     public string? ActivePresetId { get; set; }
+    /// <summary>Whether keys in "pageSwitcher" mode display page numbers. Null defaults to true on clients.</summary>
+    public bool? ShowPageNumbers { get; set; }
 }
 
 /// <summary>One entry of the host-wide Recent Apps MRU ring.</summary>

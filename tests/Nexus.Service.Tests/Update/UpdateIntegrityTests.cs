@@ -322,6 +322,15 @@ public sealed class UpdateIntegrityTests
         }
 
         var originalBytes = await File.ReadAllBytesAsync(nexusExe);
+        // A locally built Nexus carries no signature, so it cannot stand in for a release. Read from the file
+        // header, not from the code under test, so a signed binary that fails verification still fails here.
+        using (var pe = new System.Reflection.PortableExecutable.PEReader(new MemoryStream(originalBytes)))
+        {
+            if (pe.PEHeaders.PEHeader!.CertificateTableDirectory.Size == 0)
+            {
+                return;
+            }
+        }
         var originalSha = Convert.ToHexString(SHA256.HashData(originalBytes)).ToLowerInvariant();
         var vi = System.Diagnostics.FileVersionInfo.GetVersionInfo(nexusExe);
         var product = (vi.ProductVersion ?? "").Split('+')[0].Trim();

@@ -30,6 +30,12 @@ public static class SmbiosParser
     private const byte MemoryDeviceType = 17;
     private const byte EndOfTableType = 127;
     private const byte BaseboardType = 2;
+    private const byte BiosType = 0;
+
+    // SMBIOS Type 0 offsets.
+    private const int OffsetBiosVendor = 0x04;
+    private const int OffsetBiosVersion = 0x05;
+    private const int OffsetBiosReleaseDate = 0x08;
 
     // SMBIOS Type 2 offsets. The serial number field after these is deliberately not read.
     private const int OffsetBoardManufacturer = 0x04;
@@ -122,7 +128,14 @@ public static class SmbiosParser
     }
 
     /// <summary>The manufacturer and product name of the first Baseboard (Type 2) structure; null when absent. The serial number is never read.</summary>
-    internal static (string? Manufacturer, string? Product)? ParseBaseboard(byte[]? rawFirmwareTableBuffer)
+    internal static (string? Manufacturer, string? Product)? ParseBaseboard(byte[]? rawFirmwareTableBuffer) =>
+        ReadFirstStrings(rawFirmwareTableBuffer, BaseboardType, OffsetBoardManufacturer, OffsetBoardProduct) is { } s ? (s[0], s[1]) : null;
+
+    /// <summary>The vendor, version and release date (as the firmware writes it, normally mm/dd/yyyy) of the BIOS Information (Type 0) structure; null when absent.</summary>
+    internal static (string? Vendor, string? Version, string? ReleaseDate)? ParseBios(byte[]? rawFirmwareTableBuffer) =>
+        ReadFirstStrings(rawFirmwareTableBuffer, BiosType, OffsetBiosVendor, OffsetBiosVersion, OffsetBiosReleaseDate) is { } s ? (s[0], s[1], s[2]) : null;
+
+    private static string?[]? ReadFirstStrings(byte[]? rawFirmwareTableBuffer, byte wantedType, params int[] stringOffsets)
     {
         if (rawFirmwareTableBuffer is null || rawFirmwareTableBuffer.Length < 8)
         {
@@ -141,11 +154,10 @@ public static class SmbiosParser
             }
 
             var next = SkipStringSet(rawFirmwareTableBuffer, offset + length, end, out var strings);
-            if (type == BaseboardType)
+            if (type == wantedType)
             {
-                return (
-                    NullIfEmpty(ReadString(rawFirmwareTableBuffer, offset, length, OffsetBoardManufacturer, strings)),
-                    NullIfEmpty(ReadString(rawFirmwareTableBuffer, offset, length, OffsetBoardProduct, strings)));
+                var start = offset;
+                return Array.ConvertAll(stringOffsets, field => NullIfEmpty(ReadString(rawFirmwareTableBuffer, start, length, field, strings)));
             }
 
             offset = next;

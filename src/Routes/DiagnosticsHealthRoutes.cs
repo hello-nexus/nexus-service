@@ -140,128 +140,11 @@ public static class DiagnosticsHealthRoutes
             BuildSystemResponse(pnp, events, IsRefresh(refresh)));
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
-        app.MapGet("/diagnostics/support-bundle/download", async (
-            HttpContext ctx,
-            CancellationToken requestAborted,
-            DiagnosticsHealthModel healthModel,
-            EventLogMonitor events,
-            SteamGameLibraryCache steamCache,
-            SmartHealthMonitor smart,
-            MemoryDiagnosticOrchestrator memDiag,
-            GpuHealthMonitor gpu,
-            CoolingStallDetector cooling,
-            Nexus.Service.Cooling.IFanControlProvider fans,
-            PnpProblemScanner pnp,
-            Nexus.Service.Persistence.IConfigStore store,
-            Nexus.Service.Conflicts.IConflictDetector conflicts,
-            IEnumerable<Nexus.Service.Devices.IDeviceHandler> handlers,
-            IServiceProvider sp) =>
+        app.MapGet("/diagnostics/support-bundle/download", async (HttpContext ctx, CancellationToken requestAborted, IServiceProvider sp) =>
         {
-            var bridge = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
-            var daemon = sp.GetService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
-            var info = new SupportInfo
-            {
-                Version = BuildInfo.Version,
-#if DEV_TOOLS
-                DevTools = true,
-#endif
-                Os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
-                MachineName = "<pc>",
-                ExportedAtUtc = DateTime.UtcNow.ToString("O"),
-                ServiceUptimeSeconds = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds,
-                ConflictsRunning = conflicts.GetAllRunning().Select(c => c.IsSetting ? $"{c.Id} (Windows setting)" : $"{c.Id} (pid {c.Pid})").ToList(),
-                ConflictScanReady = conflicts.DetectionReady,
-                DynamicLighting = Nexus.Service.Conflicts.WindowsDynamicLighting.Describe(),
-                LightingBridgeActive = bridge?.IsActive ?? false,
-                LightingRescanning = bridge?.IsRescanning ?? false,
-                LightingDevices = bridge?.Devices.Select(d => $"[{d.Index}] {d.Name} leds={d.LedCount}").ToList() ?? new(),
-                OpenRgbDaemonRunning = daemon?.IsRunning ?? false,
-                OpenRgbDaemonUptimeSeconds = daemon?.Uptime.TotalSeconds ?? 0,
-                NexusEnvironment = SupportBundleExtras.NexusEnvironment(Environment.GetEnvironmentVariables()),
-                OverrideFiles = SupportBundleExtras.OverrideFiles(
-                    new[] { Path.Combine(ServiceLog.LogsDirectory, Nexus.Service.Helper.HelperPollerDiagnostics.DisableFileName) },
-                    Nexus.Service.Persistence.NexusDataPaths.NexusRoot()),
-                VendorSoftware = VendorSoftwareProbe.Collect(
-                    conflicts.GetAllRunning().Select(c => c.Id).ToHashSet(),
-                    id => sp.GetService<Nexus.Service.Conflicts.IConflictAppInstallProbe>()?.IsInstalled(id) ?? false),
-            };
-            var identity = SupportBundleExtras.CollectIdentity(
-                Environment.UserName,
-                OperatingSystem.IsWindows() ? Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles() : Array.Empty<string>(),
-                SupportBundleExtras.ConsoleUser(),
-                SupportBundleExtras.LinuxSessionHome(),
-                OperatingSystem.IsLinux() ? SupportBundleExtras.SubdirectoriesOrEmpty("/home") : OperatingSystem.IsMacOS() ? SupportBundleExtras.SubdirectoriesOrEmpty("/Users") : Array.Empty<string>(),
-                Environment.MachineName,
-                SupportBundleExtras.TryDnsHostName());
-            // A failing fan provider must not cost the user the rest of the bundle.
-            List<Nexus.Service.Models.Cooling.FanChannel>? fanChannels = null;
-            try
-            {
-                fanChannels = new List<Nexus.Service.Models.Cooling.FanChannel>(fans.GetFanChannels());
-            }
-            catch (Exception ex)
-            {
-                ServiceLog.Warn($"[support-bundle] fan channels unavailable: {ex.Message}");
-            }
-            var pcSetup = TryLoadPcSetup(() => sp.GetService<Nexus.Service.Lighting.Scene.LightingSceneStore>()?.Setup.Load());
-            IReadOnlyList<(string Serial, string Text)> qseriesLogcats = Array.Empty<(string, string)>();
-            if (sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>() is { } qWatcher)
-            {
-                try
-                {
-                    qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(requestAborted);
-                }
-                catch (Exception ex)
-                {
-                    ServiceLog.Warn($"[support-bundle] q-series logcat unavailable: {ex.Message}");
-                }
-            }
-            var zipBytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
-            {
-                LogsDirectory = ServiceLog.LogsDirectory,
-                UserLogDirectories = OperatingSystem.IsWindows()
-                    ? SupportBundleBuilder.UserLogDirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles())
-                    : Array.Empty<(string, string)>(),
-                InstallerLogDirectories = OperatingSystem.IsWindows()
-                    ? SupportBundleBuilder.ProfileSubdirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles(), "AppData", "Local", "Temp")
-                    : Array.Empty<(string, string)>(),
-                InstallerSystemDirectories = OperatingSystem.IsWindows()
-                    ? SupportBundleExtras.WindowsSystemTempDirectories(Environment.GetEnvironmentVariable("SystemRoot"))
-                    : Array.Empty<string>(),
-                SplashLogDirectories = OperatingSystem.IsWindows()
-                    ? SupportBundleBuilder.ProfileSubdirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles(), "AppData", "Local", "Nexus", "updater")
-                    : Array.Empty<(string, string)>(),
-                LaunchdLogPaths = OperatingSystem.IsMacOS()
-                    ? SupportBundleExtras.TrustedLaunchdLogs(SupportBundleExtras.MacLaunchdLogPaths, (exe, args) => Nexus.Service.Platform.ShellExecutor.Run(exe, args))
-                    : Array.Empty<string>(),
-                JournalText = OperatingSystem.IsLinux()
-                    ? SupportBundleExtras.ReadJournal(args => Nexus.Service.Platform.ShellExecutor.Run("journalctl", SupportBundleExtras.JournalTimeoutMs, args))
-                    : "",
-                UpdatesDirectory = Nexus.Service.Update.UpdateDownloader.StagingDir,
-                OpenRgbConfigDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.ResolveConfigDir(),
-                Settings = store.Load(),
-                Info = info,
-                StartupSnapshot = SupportBundleBuilder.ReadStartupSnapshot(),
-                Health = healthModel.BuildRealHealth(),
-                Incidents = SupportBundleExtras.FilterCrashes(
-                    BuildIncidentsResponse(events, steamCache, MaxIncidentDays, group: false, includeSimulated: false),
-                    VendorSoftwareProbe.ProcessNames()),
-                Smart = smart.Snapshot(),
-                Memory = BuildMemoryResponse(memDiag),
-                Gpu = BuildGpuResponse(gpu, events),
-                Cooling = cooling.Snapshot(),
-                Fans = fanChannels,
-                System = BuildSystemResponse(pnp, events),
-                UsbTopology = UsbTopology.Collect((vid, pid) => SupportBundleExtras.IsKnownUsbId(handlers, vid, pid)),
-                QSeriesLogcats = qseriesLogcats,
-                PcSetup = pcSetup,
-                UserNames = identity.UserNames,
-                AccountNames = identity.AccountNames,
-                OtherHostNames = identity.HostNames,
-                MachineName = Environment.MachineName,
-                // A download is a page navigation and carries no rep mark, so an open session counts as well.
-                IsSupportSession = RemoteAssistRequest.IsRepMarked(ctx) || RemoteAssistRequest.IsSupportSessionActive(ctx),
-            }, requestAborted);
+            // A download is a page navigation and carries no rep mark, so an open session counts as well.
+            var supportSession = RemoteAssistRequest.IsRepMarked(ctx) || RemoteAssistRequest.IsSupportSessionActive(ctx);
+            var zipBytes = await BuildSupportBundleAsync(sp, requestAborted, supportSession);
             var fileName = $"nexus-support-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
         }).LocalhostOnly();
@@ -354,6 +237,128 @@ public static class DiagnosticsHealthRoutes
                 ApplicationError = appOk ? null : DescribeShellFailure(appResult),
             };
         }).LocalhostOnly();
+    }
+
+    /// <summary>The redacted support bundle, shared by its download and by open-logs on Windows.</summary>
+    internal static async Task<byte[]> BuildSupportBundleAsync(IServiceProvider sp, CancellationToken requestAborted, bool supportSession = false)
+    {
+        var healthModel = sp.GetRequiredService<DiagnosticsHealthModel>();
+        var events = sp.GetRequiredService<EventLogMonitor>();
+        var steamCache = sp.GetRequiredService<SteamGameLibraryCache>();
+        var smart = sp.GetRequiredService<SmartHealthMonitor>();
+        var memDiag = sp.GetRequiredService<MemoryDiagnosticOrchestrator>();
+        var gpu = sp.GetRequiredService<GpuHealthMonitor>();
+        var cooling = sp.GetRequiredService<CoolingStallDetector>();
+        var fans = sp.GetRequiredService<Nexus.Service.Cooling.IFanControlProvider>();
+        var pnp = sp.GetRequiredService<PnpProblemScanner>();
+        var store = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+        var conflicts = sp.GetRequiredService<Nexus.Service.Conflicts.IConflictDetector>();
+        var handlers = sp.GetServices<Nexus.Service.Devices.IDeviceHandler>();
+        var bridge = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+        var daemon = sp.GetService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
+        var info = new SupportInfo
+        {
+            Version = BuildInfo.Version,
+#if DEV_TOOLS
+            DevTools = true,
+#endif
+            Os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+            MachineName = "<pc>",
+            Firmware = BoardFirmware.Read(),
+            ExportedAtUtc = DateTime.UtcNow.ToString("O"),
+            ServiceUptimeSeconds = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds,
+            ConflictsRunning = conflicts.GetAllRunning().Select(c => c.IsSetting ? $"{c.Id} (Windows setting)" : $"{c.Id} (pid {c.Pid})").ToList(),
+            ConflictScanReady = conflicts.DetectionReady,
+            DynamicLighting = Nexus.Service.Conflicts.WindowsDynamicLighting.Describe(),
+            LightingBridgeActive = bridge?.IsActive ?? false,
+            LightingRescanning = bridge?.IsRescanning ?? false,
+            LightingDevices = bridge?.Devices.Select(d => $"[{d.Index}] {d.Name} leds={d.LedCount}").ToList() ?? new(),
+            OpenRgbDaemonRunning = daemon?.IsRunning ?? false,
+            OpenRgbDaemonUptimeSeconds = daemon?.Uptime.TotalSeconds ?? 0,
+            NexusEnvironment = SupportBundleExtras.NexusEnvironment(Environment.GetEnvironmentVariables()),
+            OverrideFiles = SupportBundleExtras.OverrideFiles(
+                new[] { Path.Combine(ServiceLog.LogsDirectory, Nexus.Service.Helper.HelperPollerDiagnostics.DisableFileName) },
+                Nexus.Service.Persistence.NexusDataPaths.NexusRoot()),
+            VendorSoftware = VendorSoftwareProbe.Collect(
+                conflicts.GetAllRunning().Select(c => c.Id).ToHashSet(),
+                id => sp.GetService<Nexus.Service.Conflicts.IConflictAppInstallProbe>()?.IsInstalled(id) ?? false),
+        };
+        var identity = SupportBundleExtras.CollectIdentity(
+            Environment.UserName,
+            OperatingSystem.IsWindows() ? Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles() : Array.Empty<string>(),
+            SupportBundleExtras.ConsoleUser(),
+            SupportBundleExtras.LinuxSessionHome(),
+            OperatingSystem.IsLinux() ? SupportBundleExtras.SubdirectoriesOrEmpty("/home") : OperatingSystem.IsMacOS() ? SupportBundleExtras.SubdirectoriesOrEmpty("/Users") : Array.Empty<string>(),
+            Environment.MachineName,
+            SupportBundleExtras.TryDnsHostName());
+        // A failing fan provider must not cost the user the rest of the bundle.
+        List<Nexus.Service.Models.Cooling.FanChannel>? fanChannels = null;
+        try
+        {
+            fanChannels = new List<Nexus.Service.Models.Cooling.FanChannel>(fans.GetFanChannels());
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[support-bundle] fan channels unavailable: {ex.Message}");
+        }
+        var pcSetup = TryLoadPcSetup(() => sp.GetService<Nexus.Service.Lighting.Scene.LightingSceneStore>()?.Setup.Load());
+        IReadOnlyList<(string Serial, string Text)> qseriesLogcats = Array.Empty<(string, string)>();
+        if (sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>() is { } qWatcher)
+        {
+            try
+            {
+                qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(requestAborted);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[support-bundle] q-series logcat unavailable: {ex.Message}");
+            }
+        }
+        return SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
+        {
+            LogsDirectory = ServiceLog.LogsDirectory,
+            UserLogDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleBuilder.UserLogDirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles())
+                : Array.Empty<(string, string)>(),
+            InstallerLogDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleBuilder.ProfileSubdirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles(), "AppData", "Local", "Temp")
+                : Array.Empty<(string, string)>(),
+            InstallerSystemDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleExtras.WindowsSystemTempDirectories(Environment.GetEnvironmentVariable("SystemRoot"))
+                : Array.Empty<string>(),
+            SplashLogDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleBuilder.ProfileSubdirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles(), "AppData", "Local", "Nexus", "updater")
+                : Array.Empty<(string, string)>(),
+            LaunchdLogPaths = OperatingSystem.IsMacOS()
+                ? SupportBundleExtras.TrustedLaunchdLogs(SupportBundleExtras.MacLaunchdLogPaths, (exe, args) => Nexus.Service.Platform.ShellExecutor.Run(exe, args))
+                : Array.Empty<string>(),
+            JournalText = OperatingSystem.IsLinux()
+                ? SupportBundleExtras.ReadJournal(args => Nexus.Service.Platform.ShellExecutor.Run("journalctl", SupportBundleExtras.JournalTimeoutMs, args))
+                : "",
+            UpdatesDirectory = Nexus.Service.Update.UpdateDownloader.StagingDir,
+            OpenRgbConfigDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.ResolveConfigDir(),
+            Settings = store.Load(),
+            Info = info,
+            StartupSnapshot = SupportBundleBuilder.ReadStartupSnapshot(),
+            Health = healthModel.BuildRealHealth(),
+            Incidents = SupportBundleExtras.FilterCrashes(
+                BuildIncidentsResponse(events, steamCache, MaxIncidentDays, group: false, includeSimulated: false),
+                VendorSoftwareProbe.ProcessNames()),
+            Smart = smart.Snapshot(),
+            Memory = BuildMemoryResponse(memDiag),
+            Gpu = BuildGpuResponse(gpu, events),
+            Cooling = cooling.Snapshot(),
+            Fans = fanChannels,
+            System = BuildSystemResponse(pnp, events),
+            UsbTopology = UsbTopology.Collect((vid, pid) => SupportBundleExtras.IsKnownUsbId(handlers, vid, pid)),
+            QSeriesLogcats = qseriesLogcats,
+            PcSetup = pcSetup,
+            UserNames = identity.UserNames,
+            AccountNames = identity.AccountNames,
+            OtherHostNames = identity.HostNames,
+            MachineName = Environment.MachineName,
+            IsSupportSession = supportSession,
+        }, requestAborted);
     }
 
     // Shared window resolution for the temperatures + app-usage endpoints so

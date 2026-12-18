@@ -226,6 +226,9 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 return DispatchOutcome.Ok;
             case "toggle":
                 return await DispatchToggleAsync(action, serial, latchKey, ct).ConfigureAwait(false);
+            case "panelPage":
+                DispatchPanelPage(action, serial);
+                return DispatchOutcome.Ok;
             case "deckBrightness":
                 DispatchDeckBrightness(action, serial);
                 return DispatchOutcome.Ok;
@@ -307,6 +310,23 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         if (response.Error)
         {
             ServiceLog.Warn($"[streamdeck] launchApp could not open target: {response.Msg}");
+        }
+    }
+
+    private void DispatchPanelPage(DeckAction action, string serial)
+    {
+        var deviceId = action.DeviceId;
+        if (string.IsNullOrEmpty(deviceId) && serial.StartsWith("panel:", StringComparison.Ordinal))
+        {
+            deviceId = serial["panel:".Length..];
+        }
+        if (string.IsNullOrEmpty(deviceId))
+        {
+            return;
+        }
+        if (_panels.SetActivePage(deviceId, action.Op, action.PageId))
+        {
+            PanelTopics.BroadcastPanelDevice(_hub, deviceId);
         }
     }
 
@@ -591,6 +611,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "fanProfile":
                 if (_gates.Cooling && !string.IsNullOrEmpty(na.Profile))
                 {
+                    using var cause = CoolingChangeCause.Begin(CoolingChangeCause.UserKey);
                     FanProfiles.Apply(na.Profile, _fans, _store);
                     PanelTopics.BroadcastCooling(_hub);
                 }
@@ -598,6 +619,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "coolingPreset":
                 if (_gates.Cooling && !string.IsNullOrEmpty(na.PresetId))
                 {
+                    using var cause = CoolingChangeCause.Begin(CoolingChangeCause.UserKey);
                     if (CoolingPresets.Activate(na.PresetId, _store, _fans))
                     {
                         PanelTopics.BroadcastCooling(_hub);
