@@ -271,14 +271,20 @@ public static class SafeJsonFile
             using var _ = File.Create(to);
         }
         var target = new FileInfo(to);
+        var descriptor = new FileInfo(from).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
+        // A FileSecurity read from disk persists nothing; one loaded from a descriptor marks the loaded sections for writing.
+        var copy = new FileSecurity();
         try
         {
-            target.SetAccessControl(new FileInfo(from).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
+            copy.SetSecurityDescriptorBinaryForm(descriptor, AccessControlSections.Owner | AccessControlSections.Access);
+            target.SetAccessControl(copy);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException or PrivilegeNotHeldException)
         {
             // Another owner takes SeRestorePrivilege; the access list alone still carries who may read the file.
-            target.SetAccessControl(new FileInfo(from).GetAccessControl(AccessControlSections.Access));
+            copy = new FileSecurity();
+            copy.SetSecurityDescriptorBinaryForm(descriptor, AccessControlSections.Access);
+            target.SetAccessControl(copy);
             Log(to, $"kept the access list of {Path.GetFileName(from)} but not its owner ({ex.GetType().Name})");
         }
     }

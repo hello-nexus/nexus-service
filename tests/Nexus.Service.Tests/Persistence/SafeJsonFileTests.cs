@@ -163,6 +163,28 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.Null(SafeJsonFile.ReadText(FilePath));
     }
 
+    [WindowsOnlyFact]
+    public void A_write_keeps_the_owner_and_access_list_of_the_file_it_replaces_on_the_file_and_its_last_good_copy()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        SafeJsonFile.Write(FilePath, """{"v":1}""");
+        var sections = System.Security.AccessControl.AccessControlSections.Owner | System.Security.AccessControl.AccessControlSections.Access;
+        var custom = new System.Security.AccessControl.FileSecurity();
+        // Protected, with an extra entry an administrator could have added.
+        custom.SetSecurityDescriptorSddlForm("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x100001;;;NS)", sections);
+        new FileInfo(FilePath).SetAccessControl(custom);
+        string Sddl(string path) => new FileInfo(path).GetAccessControl(sections).GetSecurityDescriptorSddlForm(sections);
+        var before = Sddl(FilePath);
+
+        SafeJsonFile.Write(FilePath, """{"v":2}""");
+
+        Assert.Equal(before, Sddl(FilePath));
+        Assert.Equal(before, Sddl(LastGood));
+    }
+
     // ── older builds read what this one writes ───────────────────────────
 
     [Fact]
