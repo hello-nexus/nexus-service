@@ -2065,6 +2065,7 @@ public sealed partial class ProfileManager : IDisposable
             // its Dashboard category can carry deck widgets with inline
             // config.deck. Idempotent - a no-op on an already-migrated profile.
             Nexus.Service.Deck.DeckModesMigration.Apply(s);
+            Nexus.Service.Deck.DeckPanelPageTargets.ClearDuplicates(s);
         });
         ProfileLoaded?.Invoke();
     }

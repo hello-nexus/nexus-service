@@ -124,6 +124,7 @@ public static class DeckRoutes
                 {
                     deck.Pages.Add(new DeckPage());
                 }
+                DeckPanelPageTargets.ClearDuplicates(deck);
 
                 created = new DeckPreset
                 {
@@ -196,6 +197,7 @@ public static class DeckRoutes
                 if (body.Deck is not null)
                 {
                     p.Deck = DeckConfigNavigation.DeepCopyConfig(body.Deck);
+                    DeckPanelPageTargets.ClearDuplicates(p.Deck);
                 }
                 // A preset must always have at least one page for its editor to add keys to.
                 if (p.Deck.Pages.Count == 0)
@@ -461,6 +463,7 @@ public static class DeckRoutes
                     maxLength: 20);
                 var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
                 DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
+                DeckPanelPageTargets.ClearDuplicates(deck);
                 created = new DeckPreset
                 {
                     Id = DeckModesMigration.NewPresetId(),
@@ -878,6 +881,7 @@ public static class DeckRoutes
 
             var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
             DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
+            DeckPanelPageTargets.ClearDuplicates(deck);
             created = new DeckPreset
             {
                 Id = DeckModesMigration.NewPresetId(),

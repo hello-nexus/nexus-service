@@ -211,6 +211,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 && Nexus.Service.Panel.PanelLayoutSlotsMigration.WouldMove(doc);
             Migrate(doc);
             Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock(doc);
+            Nexus.Service.Deck.DeckPanelPageTargets.ClearDuplicates(doc);
             if (preUsbMonitor && doc.UsbMonitorPanelPairs is not null)
             {
                 // The v29 copy overwrites a USB device's look; keep the file it was read from, once.
@@ -267,6 +268,11 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 recovered = true;
             }
             if (NormalizeDeckInstanceModes(doc))
+            {
+                recovered = true;
+            }
+            // Every load: a build without the one-key-per-page rule can save two keys on the same panel page.
+            if (Nexus.Service.Deck.DeckPanelPageTargets.ClearDuplicates(doc))
             {
                 recovered = true;
             }
