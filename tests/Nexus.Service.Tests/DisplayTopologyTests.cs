@@ -182,6 +182,7 @@ public sealed class DisplayTopologyTests : IDisposable
 
     // -- Linux parsing vectors ----------------------------------------------
 
+#if LINUX_SOURCES
     [Theory]
     [InlineData("2560x1440", 2560, 1440)]
     [InlineData("3840x2160i", 3840, 2160)]
@@ -213,6 +214,7 @@ public sealed class DisplayTopologyTests : IDisposable
         Assert.Equal("", LinuxDisplayTopologyProvider.ParseEdidIdentity(ReadOnlySpan<byte>.Empty).Mfg);
         Assert.Equal("", LinuxDisplayTopologyProvider.ParseEdidIdentity(new byte[128]).Mfg);
     }
+#endif
 
     // The shape WindowsDisplayIdentity reports: Name composed from the PnP
     // DeviceID segment "CRXED00"; the EDID product-name string never surfaces.

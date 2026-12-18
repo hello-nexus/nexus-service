@@ -274,6 +274,7 @@ public class LightingSleepBlackoutTests : IDisposable
         Assert.All(devices, d => Assert.True(AllBlack(d)));
     }
 
+#if LINUX_SOURCES
     [Fact]
     public void LinuxPrepareForShutdown_BlanksBeforeReleasingTheDelay()
     {
@@ -310,6 +311,7 @@ public class LightingSleepBlackoutTests : IDisposable
         Assert.Equal(new[] { "os=False", "acquire" }, events);
         Assert.True(!engine.Blackout || engine.BlackoutReleasing);
     }
+#endif
 
     [Fact]
     public void Coordinator_OnHostShutdown_AfterLockBlackout_StaysDark()

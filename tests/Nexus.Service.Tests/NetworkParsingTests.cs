@@ -10,6 +10,7 @@ namespace Nexus.Service.Tests;
 /// </summary>
 public class NetworkParsingTests
 {
+#if MACOS_SOURCES
     [Fact]
     public void ParseNettop_ExtractsFields()
     {
@@ -90,6 +91,7 @@ public class NetworkParsingTests
         Assert.Empty(MacNetworkProvider.ParseNettop(""));
         Assert.Empty(MacNetworkProvider.ParseNettop("   \n  \n"));
     }
+#endif
 
     // --- TcpPeerFilter (Windows TCP connection table) ---
 

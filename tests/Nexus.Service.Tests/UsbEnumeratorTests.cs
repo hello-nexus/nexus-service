@@ -109,6 +109,7 @@ public class UsbEnumeratorTests
 
     // ---- Mac JSON parser ----
 
+#if MACOS_SOURCES
     [Fact]
     public void Mac_Extracts_Manufacturer_From_Vendor_Parens()
     {
@@ -176,9 +177,11 @@ public class UsbEnumeratorTests
         Assert.Equal(0x024F, e.ProductId);
         Assert.Equal("Keyboard", e.Name);
     }
+#endif
 
     // ---- Linux sysfs reader ----
 
+#if LINUX_SOURCES
     [NonWindowsFact]
     public void Linux_Reads_Full_Device_Tree()
     {
@@ -274,7 +277,9 @@ public class UsbEnumeratorTests
             }
         }
     }
+#endif
 
+#if MACOS_SOURCES
     /// <summary>macOS 26's system_profiler prints an empty USB tree; the IOKit path answers instead.</summary>
     [MacOnlyFact]
     public void Mac_IoKit_EnumeratesWithIds()
@@ -284,4 +289,5 @@ public class UsbEnumeratorTests
         // A Mac with nothing on its USB ports may list no IOUSBHostDevice at all; every listed entry carries ids.
         Assert.All(devices, d => Assert.True(d.VendorId > 0 && d.ProductId > 0, d.HardwareId));
     }
+#endif
 }

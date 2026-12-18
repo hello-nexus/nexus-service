@@ -152,6 +152,7 @@ public class HubResumeTests
         Assert.True(hub.IsConnected);
     }
 
+#if LINUX_SOURCES
     [Fact]
     public void Linux_resume_listener_drops_all_three_serial_hubs()
     {
@@ -173,6 +174,7 @@ public class HubResumeTests
         Assert.False(smart.IsConnected);
         Assert.All(made, t => Assert.True(t.Disposed));
     }
+#endif
 
     [Fact]
     public void MiniHub_resume_drops_the_transport_then_rediscovers()

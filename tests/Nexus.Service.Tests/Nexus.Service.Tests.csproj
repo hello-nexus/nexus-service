@@ -93,7 +93,14 @@
   </ItemGroup>
 
   <!-- Mirror the service csproj's RID-keyed Compile Remove groups: a build for one RID drops the
-       other platforms' sources, so their tests are dropped too. A RID-less build keeps them all. -->
+       other platforms' sources, so their tests are dropped too. A RID-less build keeps them all.
+       A file that mostly tests shared code guards its few platform tests with these defines instead. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' OR $(RuntimeIdentifier.StartsWith('linux'))">
+    <DefineConstants>$(DefineConstants);LINUX_SOURCES</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' OR $(RuntimeIdentifier.StartsWith('osx'))">
+    <DefineConstants>$(DefineConstants);MACOS_SOURCES</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('osx'))">
     <Compile Remove="Activity/MacAppDetectionProviderTests.cs" />
     <Compile Remove="Activity/MacProcessIconProviderTests.cs" />
@@ -104,10 +111,8 @@
     <Compile Remove="MacAppWindowTests.cs" />
     <Compile Remove="MacProcInfoTests.cs" />
     <Compile Remove="MacSensorProviderTests.cs" />
-    <Compile Remove="NetworkParsingTests.cs" />
     <Compile Remove="Peripherals/MacHidEnumeratorTests.cs" />
     <Compile Remove="Platform/MacScreenOffTimeoutTests.cs" />
-    <Compile Remove="UsbEnumeratorTests.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('linux'))">
@@ -116,13 +121,10 @@
     <Compile Remove="DBusConnectionSocketPathTests.cs" />
     <Compile Remove="DBusVariantParsingTests.cs" />
     <Compile Remove="DBusWriteInt64Tests.cs" />
-    <Compile Remove="DisplayTopologyTests.cs" />
-    <Compile Remove="Hyte/HubResumeTests.cs" />
     <Compile Remove="KWinScriptInstallTests.cs" />
     <Compile Remove="Keeb/LinuxHidParseTests.cs" />
     <Compile Remove="Kraken/LinuxKrakenLcdTransportFactoryTests.cs" />
     <Compile Remove="LianLiWireless/LinuxSlv3DiscoveryTests.cs" />
-    <Compile Remove="LightingSleepBlackoutTests.cs" />
     <Compile Remove="LinuxDisplayBrightnessTests.cs" />
     <Compile Remove="LinuxFanControlProviderTests.cs" />
     <Compile Remove="LinuxInputterTests.cs" />
@@ -151,7 +153,6 @@
     <Compile Remove="Platform/LinuxKeyPressWatcherTests.cs" />
     <Compile Remove="Platform/LinuxX11OutputsTests.cs" />
     <Compile Remove="ScreenCastPortalMarshallingTests.cs" />
-    <Compile Remove="UsbEnumeratorTests.cs" />
   </ItemGroup>
 
 </Project>

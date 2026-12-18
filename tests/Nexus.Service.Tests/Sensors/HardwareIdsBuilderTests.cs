@@ -260,7 +260,8 @@ public class HardwareIdsBuilderTests
         Assert.DoesNotContain(edidSerial, json);
     }
 
-    [Fact]
+    // A PCI sysfs directory name (0000:00:02.0) is not a legal Windows path.
+    [NonWindowsFact]
     public void ReadChip_ReadsVendorAndDeviceWithoutSubsystemFiles()
     {
         var root = Path.Combine(Path.GetTempPath(), "pci-" + Guid.NewGuid().ToString("N"));
