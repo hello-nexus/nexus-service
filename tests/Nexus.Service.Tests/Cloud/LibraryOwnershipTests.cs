@@ -979,14 +979,14 @@ public sealed class LibraryOwnershipTests : IDisposable
 
     private static void MakeUnwritable(string file)
     {
-        File.Move(file, file + ".bak");
+        File.Move(file, file + ".hidden");
         Directory.CreateDirectory(file);
     }
 
     private static void MakeWritable(string file)
     {
         Directory.Delete(file);
-        File.Move(file + ".bak", file);
+        File.Move(file + ".hidden", file);
     }
 
     [Fact]

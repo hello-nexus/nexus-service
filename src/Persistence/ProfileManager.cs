@@ -222,18 +222,27 @@ public sealed partial class ProfileManager : IDisposable
         problem = "damaged";
         try
         {
-            if (!File.Exists(manifestPath))
+            // Every boot stores a primary id, so settings without one are a first run or a factory reset. A pending swap brings its own list.
+            if (!File.Exists(manifestPath) && (string.IsNullOrEmpty(_store.Load().PrimaryProfileId) || SwapMarkerSet))
             {
-                // Every boot stores a primary id, so settings without one are a first run or a factory reset. A pending swap brings its own list.
-                if (string.IsNullOrEmpty(_store.Load().PrimaryProfileId) || SwapMarkerSet)
-                {
-                    problem = null;
-                    return new ProfileManifest();
-                }
-                interrupted = ReadInterruptedManifestWrite(manifestPath);
+                problem = null;
+                return new ProfileManifest();
             }
-            json = File.ReadAllText(manifestPath);
+            json = SafeJsonFile.ReadText(manifestPath, null, out var source) ?? throw new FileNotFoundException(null, manifestPath);
             parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.ProfileManifest);
+            if (source != SafeJsonFile.Source.Current)
+            {
+                // A list finished from its temp file or restored from its last good copy can miss a profile made since, so it only seeds the rebuild.
+                interrupted = parsed is { Failures.Count: 0 } ? parsed.Value : null;
+                if (source == SafeJsonFile.Source.LastGood && interrupted is not null)
+                {
+                    // One write old, it can name the profile active before the last switch, whose file the live state must not overwrite.
+                    interrupted.ActiveProfileId = "";
+                }
+                parsed = null;
+                json = null;
+                problem = "restored";
+            }
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -287,19 +296,6 @@ public sealed partial class ProfileManager : IDisposable
             }
         }
         return manifest;
-    }
-
-    /// <summary>Earlier builds wrote the list with File.Replace, where a stop can leave no list and its next version in the temp file. That file may also be a stale one from an earlier failed write, so it only seeds the rebuild. Null when it is absent or does not read in full; throws when it cannot be opened.</summary>
-    private static ProfileManifest? ReadInterruptedManifestWrite(string manifestPath)
-    {
-        var tmp = AtomicJsonFile.TempPathFor(manifestPath);
-        if (File.Exists(tmp)
-            && TolerantJson.Parse(File.ReadAllText(tmp), PersistenceJsonContext.Default.ProfileManifest) is { Failures.Count: 0, Value: var next })
-        {
-            ServiceLog.Warn("[profiles] profiles.json was missing; rebuilding it from its temp file and the profile files found");
-            return next;
-        }
-        return null;
     }
 
     /// <summary>Adds the entries of a profile list that did not deserialize as a whole, each read on its own.</summary>
@@ -630,13 +626,9 @@ public sealed partial class ProfileManager : IDisposable
                 }
             });
 
-            var filePath = ProfileFilePath(profileId);
-            if (File.Exists(filePath))
-            {
-                try
-                { File.Delete(filePath); }
-                catch { }
-            }
+            try
+            { SafeJsonFile.Delete(ProfileFilePath(profileId)); }
+            catch { }
 
             switched = _manifest.ActiveProfileId == profileId;
             if (switched)
@@ -907,9 +899,8 @@ public sealed partial class ProfileManager : IDisposable
         var path = ProfileFilePath(profileId);
         try
         {
-            if (File.Exists(path))
+            if (SafeJsonFile.ReadText(path) is { } text)
             {
-                var text = File.ReadAllText(path);
                 if (TolerantJson.Parse(text, PersistenceJsonContext.Default.NexusSettings) is null)
                 {
                     SetAsideUnreadable(path, text);
@@ -927,7 +918,7 @@ public sealed partial class ProfileManager : IDisposable
         ServiceLog.Error("[profiles] no usable hold snapshot, restoring the owner's profile from its file");
         var path = ProfileFilePath(profileId);
         // A file that cannot be opened throws, so the hold is retried; a file with some bad sections keeps what did read.
-        var text = File.Exists(path) ? File.ReadAllText(path) : null;
+        var text = SafeJsonFile.ReadText(path);
         if (text is null)
         {
             return new NexusSettings();
@@ -1265,7 +1256,7 @@ public sealed partial class ProfileManager : IDisposable
 
             var importedPanels = absorbPanelLooks ? ShareImportedPanels(data) : null;
             var json = JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings);
-            WriteAtomic(ProfileFilePath(id), json);
+            SafeJsonFile.Write(ProfileFilePath(id), json);
             SaveManifest();
 
             reactivate = id == _manifest.ActiveProfileId;
@@ -1467,7 +1458,7 @@ public sealed partial class ProfileManager : IDisposable
 
     private static void WriteStagedText(string path, string text)
     {
-        WriteAtomic(path, text);
+        SafeJsonFile.Write(path, text);
         LoadProblems.NoteWritten(path, text);
     }
 
@@ -1481,9 +1472,17 @@ public sealed partial class ProfileManager : IDisposable
             return null;
         }
         var manifest = JsonSerializer.Deserialize(File.ReadAllText(stagedManifest), PersistenceJsonContext.Default.ProfileManifest) ?? new ProfileManifest();
-        foreach (var old in Directory.GetFiles(_dataDir, "profile-*.json"))
+        // With their last good copies and temp files, so none of the outgoing library comes back as an incoming profile's.
+        foreach (var old in Directory.GetFiles(_dataDir, "profile-*"))
         {
-            File.Delete(old);
+            if (old.EndsWith(".json", StringComparison.Ordinal))
+            {
+                SafeJsonFile.Delete(old);
+            }
+            else if (old.EndsWith(".json.bak", StringComparison.Ordinal) || old.EndsWith(".json.tmp", StringComparison.Ordinal))
+            {
+                SafeJsonFile.Delete(old[..^4]);
+            }
         }
         foreach (var staged in Directory.GetFiles(dir, "profile-*.json"))
         {
@@ -1706,7 +1705,7 @@ public sealed partial class ProfileManager : IDisposable
                 existing.UpdatedAt = now;
                 importedPanels = ShareImportedPanels(data);
                 var replaceJson = JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings);
-                WriteAtomic(ProfileFilePath(existing.Id), replaceJson);
+                SafeJsonFile.Write(ProfileFilePath(existing.Id), replaceJson);
                 SaveManifest();
 
                 // Overwriting the active profile: re-baseline in-memory
@@ -1733,7 +1732,7 @@ public sealed partial class ProfileManager : IDisposable
 
                 importedPanels = ShareImportedPanels(data);
                 var json = JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings);
-                WriteAtomic(ProfileFilePath(id), json);
+                SafeJsonFile.Write(ProfileFilePath(id), json);
 
                 _manifest.Profiles.Add(entry);
                 SaveManifest();
@@ -2175,12 +2174,11 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Null only when the file does not exist; any read or parse failure throws.</summary>
     private NexusSettings? ReadProfileFileOrThrow(string profileId)
     {
-        var path = ProfileFilePath(profileId);
-        if (!File.Exists(path))
+        var json = SafeJsonFile.ReadText(ProfileFilePath(profileId));
+        if (json is null)
         {
             return null;
         }
-        var json = File.ReadAllText(path);
         var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
         // Profile files never pass through JsonConfigStore.Load, so a
         // pre-pin file is folded into pins here (a no-op once migrated).
@@ -2201,18 +2199,18 @@ public sealed partial class ProfileManager : IDisposable
     private static ProfileRead TryReadProfile(string path, out NexusSettings? data)
     {
         data = null;
-        if (!File.Exists(path))
-        {
-            return ProfileRead.Missing;
-        }
-        string json;
+        string? json;
         try
         {
-            json = File.ReadAllText(path);
+            json = SafeJsonFile.ReadText(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return ProfileRead.Unreadable;
+        }
+        if (json is null)
+        {
+            return ProfileRead.Missing;
         }
         return ParseProfileText(path, json, out data);
     }
@@ -2240,7 +2238,7 @@ public sealed partial class ProfileManager : IDisposable
     private static void WriteProfile(string path, NexusSettings data)
     {
         var json = PersistedJson.Serialize(data);
-        WriteAtomic(path, json);
+        SafeJsonFile.Write(path, json);
         LoadProblems.NoteWritten(path, json);
     }
 
@@ -2337,14 +2335,11 @@ public sealed partial class ProfileManager : IDisposable
         WriteManifest(JsonSerializer.Serialize(_manifest, PersistenceJsonContext.Default.ProfileManifest));
     }
 
-    /// <summary>The one writer of the live profiles.json: a single rename, so a stop leaves the old list or the new one. Only the File.Replace fallback can leave none, and boot then rebuilds from the temp file.</summary>
+    /// <summary>The one writer of the live profiles.json.</summary>
     private void WriteManifest(string json)
     {
         var path = ManifestPath();
-        Directory.CreateDirectory(_dataDir);
-        // The rename usually carries the temp file's ACL, so the temp file gets the private one boot repair gives the list.
-        NexusDataPaths.CreateRestricted(AtomicJsonFile.TempPathFor(path));
-        AtomicJsonFile.Write(path, json, renameOver: true);
+        SafeJsonFile.Write(path, json);
         LoadProblems.NoteWritten(path, json);
     }
 

@@ -306,4 +306,108 @@ public sealed class SafeJsonFileTests : IDisposable
         Assert.False(File.Exists(SafeJsonFile.LastGoodPathFor(SavePath)));
         Assert.Equal(0, Store().Get("p1", "com.test.app", "save").Revision);
     }
+
+    // ── profile files and the profile list ───────────────────────────────
+
+    private string SettingsPath => Path.Combine(_dir, "settings.json");
+    private string ProfileFile(string id) => Path.Combine(_dir, $"profile-{id}.json");
+    private string ListPath => Path.Combine(_dir, "profiles.json");
+
+    private (JsonConfigStore Store, ProfileManager Profiles) Boot()
+    {
+        var store = new JsonConfigStore(SettingsPath);
+        var profiles = new ProfileManager(store, autosave: false);
+        profiles.Initialize();
+        return (store, profiles);
+    }
+
+    /// <summary>A second profile saved twice with different brightness, the second save current; the first profile stays active.</summary>
+    private string ProfileWithTwoVersions()
+    {
+        var (store, profiles) = Boot();
+        using var _ = store;
+        using var __ = profiles;
+        var first = profiles.ActiveProfileId;
+        var other = profiles.CreateProfile("Other").Id;
+        profiles.SwitchProfile(other);
+        store.Update(s => s.Lighting.GlobalBrightness = 0.25f);
+        profiles.SwitchProfile(first);
+        profiles.SwitchProfile(other);
+        store.Update(s => s.Lighting.GlobalBrightness = 0.75f);
+        profiles.SwitchProfile(first);
+        return other;
+    }
+
+    private float Brightness(string id)
+    {
+        var (store, profiles) = Boot();
+        using var _ = store;
+        using var __ = profiles;
+        profiles.SwitchProfile(id);
+        return store.Load().Lighting.GlobalBrightness;
+    }
+
+    [Fact]
+    public void A_damaged_profile_file_comes_back_from_its_last_good_copy_not_from_defaults()
+    {
+        var other = ProfileWithTwoVersions();
+        Assert.True(SafeJsonFile.IsComplete(File.ReadAllBytes(SafeJsonFile.LastGoodPathFor(ProfileFile(other))), out var lastGood));
+        var saved = TolerantJson.Parse(Encoding.UTF8.GetString(lastGood), PersistenceJsonContext.Default.NexusSettings)!.Value.Lighting.GlobalBrightness;
+        Assert.NotEqual(new NexusSettings().Lighting.GlobalBrightness, saved);
+        File.WriteAllText(ProfileFile(other), "{ cut");
+
+        Assert.Equal(saved, Brightness(other));
+        Assert.Single(Directory.GetFiles(_dir, $"profile-{other}.json.corrupt-*"));
+    }
+
+    [Fact]
+    public void A_profile_file_stopped_mid_swap_is_finished_from_its_temp_file_not_rebuilt_from_defaults()
+    {
+        var other = ProfileWithTwoVersions();
+        File.Move(ProfileFile(other), AtomicJsonFile.TempPathFor(ProfileFile(other)));
+        File.SetLastWriteTimeUtc(AtomicJsonFile.TempPathFor(ProfileFile(other)), DateTime.UtcNow.AddMinutes(1));
+
+        Assert.Equal(0.75f, Brightness(other));
+    }
+
+    [Fact]
+    public void Deleting_a_profile_removes_its_last_good_copy_and_temp_file()
+    {
+        var other = ProfileWithTwoVersions();
+        File.WriteAllText(AtomicJsonFile.TempPathFor(ProfileFile(other)), File.ReadAllText(ProfileFile(other)));
+        var (store, profiles) = Boot();
+        using (store)
+        using (profiles)
+        {
+            profiles.DeleteProfile(other);
+        }
+
+        Assert.Empty(Directory.GetFiles(_dir, $"profile-{other}.json*"));
+    }
+
+    [Fact]
+    public void A_damaged_profile_list_comes_back_from_its_last_good_copy_with_every_profile()
+    {
+        var other = ProfileWithTwoVersions();
+        var first = "";
+        var (store, profiles) = Boot();
+        using (store)
+        using (profiles)
+        {
+            first = profiles.GetManifest().Profiles.Single(p => p.Id != other).Id;
+            profiles.RenameProfile(other, "Renamed");
+        }
+        File.WriteAllText(ListPath, "{ cut");
+
+        var (store2, profiles2) = Boot();
+        using var _ = store2;
+        using var __ = profiles2;
+
+        var ids = profiles2.GetManifest().Profiles.Select(p => p.Id).ToList();
+        Assert.Contains(first, ids);
+        Assert.Contains(other, ids);
+        // Only the list holds names; a rebuild from the profile files alone would not know this one.
+        Assert.Equal("Renamed", profiles2.GetManifest().Profiles.Single(p => p.Id == other).Name);
+        Assert.Single(Directory.GetFiles(_dir, "profiles.json.corrupt-*"));
+    }
 }
