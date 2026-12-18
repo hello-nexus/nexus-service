@@ -1056,6 +1056,7 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         await env.Coordinator.CancelOfferAsync();
         await env.WaitForEndedAsync();
         const string valid = "{\"appId\":\"com.ibuypower.control\"}";
+        var offeredBrand = env.Api.Brand;
         env.Api.FailBrand = true;
         using (var downResp = await client.PostAsync("/assist/offers", new StringContent(valid, Encoding.UTF8, "application/json")))
         {
@@ -1067,10 +1068,25 @@ public sealed class AssistWiringFixPassTests : IClassFixture<NexusAppFactory>
         env.Api.FailBrand = false;
         env.Api.Brand = null;
         using (var refusedResp = await client.PostAsync("/assist/offers", new StringContent(valid, Encoding.UTF8, "application/json")))
+        {
             Assert.Equal(HttpStatusCode.Forbidden, refusedResp.StatusCode);
+            using var doc = JsonDocument.Parse(await refusedResp.Content.ReadAsStringAsync());
+            Assert.Equal("assist_not_offered", doc.RootElement.GetProperty("error").GetString());
+        }
 
         // Every offer start asked nexus-api again.
         Assert.Equal(3, env.Api.BrandRequests);
+
+        // 3. nexus-api still holds an older code (409) or refuses more codes (429) -> a fixed error for "try again later".
+        env.Api.Brand = offeredBrand;
+        foreach (var status in new[] { 409, 429 })
+        {
+            env.Api.OnCreateOfferAsync = () => throw new AssistApiException(status, $"nexus-api POST /assist/offers failed with HTTP {status}.");
+            using var busyResp = await client.PostAsync("/assist/offers", new StringContent(valid, Encoding.UTF8, "application/json"));
+            using var doc = JsonDocument.Parse(await busyResp.Content.ReadAsStringAsync());
+            Assert.Equal("assist_try_later", doc.RootElement.GetProperty("error").GetString());
+        }
+        env.Api.OnCreateOfferAsync = null;
     }
 
     [Fact]

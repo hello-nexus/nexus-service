@@ -472,6 +472,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         var startCt = startCts.Token;
         byte[]? prsBytes = null;
         ISupportRelayConnection? parkedConn = null;
+        // Set once nexus-api holds the offer and cleared when it opens here; an offer left open blocks new codes until it expires.
+        string? uncommittedApiOfferId = null;
 
         try
         {
@@ -496,7 +498,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 return StartOfferResult.Fail(StartOfferResult.ServiceUnavailable);
             }
             if (brand is null)
-                return StartOfferResult.Fail($"App '{appId}' does not offer Remote Assist.");
+                return StartOfferResult.Fail(StartOfferResult.NotOffered);
 
             // 3. SMBIOS Method 1 PC proof (Spec Section 6.3).
             var proof = _smbiosProofChecker.Check(brand);
@@ -539,6 +541,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                     Challenge: challengeResp.Challenge,
                     OfferSignature: offerSig),
                 startCt).ConfigureAwait(false);
+            uncommittedApiOfferId = offerResp.SessionId;
             var monoReqEnd = _clock.MonotonicNowSeconds;
 
             // 7. Conservative monotonic clock anchor (rtt_sec <= 15).
@@ -648,6 +651,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
                 _offerDeadlineMono = offerDeadlineMono;
                 _restConn = parkedConn;
                 parkedConn = null;
+                uncommittedApiOfferId = null;
                 _sessionLifetimeCts = new CancellationTokenSource();
                 var sessionCt = _sessionLifetimeCts.Token;
 
@@ -673,7 +677,7 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[assist] start offer failed: {ex.GetType().Name}: {ex.Message}");
-            return StartOfferResult.Fail("offer_failed");
+            return StartOfferResult.Fail(ex is AssistApiException { StatusCode: 409 or 429 } ? StartOfferResult.TryLater : "offer_failed");
         }
         finally
         {
@@ -683,6 +687,8 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             {
                 try { await parkedConn.DisposeAsync().ConfigureAwait(false); } catch { }
             }
+            if (uncommittedApiOfferId is not null)
+                await CancelApiOfferBestEffortAsync(uncommittedApiOfferId, CancellationToken.None).ConfigureAwait(false);
             lock (_gate)
             {
                 _startingOffer = false;
@@ -737,18 +743,22 @@ public sealed partial class AssistSessionCoordinator : IHostedService, IAsyncDis
             expectedState: AssistProtocolState.OfferOpen).ConfigureAwait(false);
 
         if (terminated && !string.IsNullOrEmpty(sessionId))
+            await CancelApiOfferBestEffortAsync(sessionId, ct).ConfigureAwait(false);
+    }
+
+    private async Task CancelApiOfferBestEffortAsync(string sessionId, CancellationToken ct)
+    {
+        try
         {
-            try
-            {
-                var deviceKey = _deviceKeyProvider.GetOrCreateKey();
-                var ch = await _apiClient.RequestOfferCancelChallengeAsync(sessionId, ct).ConfigureAwait(false);
-                var sig = DeviceSignatureContracts.SignOfferCancel(deviceKey, sessionId, ch.Challenge);
-                await _apiClient.CancelOfferAsync(sessionId, ch.Challenge, sig, ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Best-effort cancellation to nexus-api; local PRS and socket are already destroyed.
-            }
+            var deviceKey = _deviceKeyProvider.GetOrCreateKey();
+            var ch = await _apiClient.RequestOfferCancelChallengeAsync(sessionId, ct).ConfigureAwait(false);
+            var sig = DeviceSignatureContracts.SignOfferCancel(deviceKey, sessionId, ch.Challenge);
+            await _apiClient.CancelOfferAsync(sessionId, ch.Challenge, sig, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Best-effort cancellation to nexus-api; local PRS and socket are already destroyed.
+            Console.Error.WriteLine($"[assist] offer cancel failed: {ex.GetType().Name}{(ex is AssistApiException api ? $" HTTP {api.StatusCode}" : "")}");
         }
     }
 
