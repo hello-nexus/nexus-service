@@ -14,6 +14,7 @@ using Nexus.Service.Peripherals.Ryujin;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

@@ -32,16 +32,22 @@ public sealed class HelperConnection : IAsyncDisposable
 
     public int SessionId { get; }
     public int Pid { get; }
+    public string UserSid { get; }
+    public bool IsAdmin { get; }
+    public bool IsVerifiedOwnBinary { get; }
     public string Version { get; }
     public string DownloadsDir { get; }
     public DateTimeOffset ConnectedAt { get; } = DateTimeOffset.UtcNow;
 
-    private HelperConnection(NamedPipeServerStream pipe, HelperRegistry registry, HelperHello hello)
+    private HelperConnection(NamedPipeServerStream pipe, HelperRegistry registry, HelperHello hello, string userSid, bool isAdmin, bool isVerifiedOwnBinary)
     {
         _pipe = pipe;
         _registry = registry;
         SessionId = hello.SessionId;
         Pid = hello.Pid;
+        UserSid = userSid;
+        IsAdmin = isAdmin;
+        IsVerifiedOwnBinary = isVerifiedOwnBinary;
         Version = hello.Version;
         DownloadsDir = hello.DownloadsDir;
     }
@@ -51,7 +57,7 @@ public sealed class HelperConnection : IAsyncDisposable
     /// the hello frame, registers the connection, runs the read loop until
     /// the pipe closes, then unregisters and disposes.
     /// </summary>
-    public static async Task RunAsync(NamedPipeServerStream pipe, HelperRegistry registry, CancellationToken outerCt)
+    public static async Task RunAsync(NamedPipeServerStream pipe, HelperRegistry registry, CancellationToken outerCt, Action? onPipeClosed = null)
     {
         HelperConnection? conn = null;
         try
@@ -70,24 +76,36 @@ public sealed class HelperConnection : IAsyncDisposable
                 return;
             }
 
-            // Cross-check the claimed session id against the pipe client's
-            // actual session via WTS. A malicious INTERACTIVE process must
-            // not be able to claim another user's session (would let user A
-            // displace user B's helper on multi-user/RDP boxes).
-            if (!TryGetVerifiedSessionId(pipe, out var verifiedSession))
+            // Cross-check the claimed session id and pid against the pipe client's
+            // actual OS-verified identity (kernel PID -> token SID, session, admin).
+            // A malicious INTERACTIVE process must not be able to claim another
+            // user's session or spoof its identity.
+            if (!TryGetVerifiedClientIdentity(pipe, out var clientIdentity) || clientIdentity is null)
             {
-                Console.Error.WriteLine("[helper-pipe] could not verify client session; closing");
+                Console.Error.WriteLine("[helper-pipe] could not verify client identity; closing");
                 return;
             }
-            if (verifiedSession != hello.SessionId)
+            if (clientIdentity.SessionId != hello.SessionId)
             {
-                Console.Error.WriteLine($"[helper-pipe] session mismatch claim={hello.SessionId} actual={verifiedSession}; closing");
+                Console.Error.WriteLine($"[helper-pipe] session mismatch claim={hello.SessionId} actual={clientIdentity.SessionId}; closing");
+                return;
+            }
+            if (clientIdentity.Pid != hello.Pid)
+            {
+                Console.Error.WriteLine($"[helper-pipe] pid mismatch claim={hello.Pid} actual={clientIdentity.Pid}; closing");
                 return;
             }
 
-            conn = new HelperConnection(pipe, registry, hello);
+            var isOwnBinary = Nexus.Service.Auth.DesktopCallerAuthority.IsInstalledNexusBinary(clientIdentity.ExecutablePath);
+            if (!isOwnBinary)
+            {
+                Console.Error.WriteLine($"[helper-pipe] unverified client binary '{clientIdentity.ExecutablePath}'; closing");
+                return;
+            }
+
+            conn = new HelperConnection(pipe, registry, hello, clientIdentity.UserId, clientIdentity.IsAdmin, isOwnBinary);
             registry.Register(conn);
-            Console.WriteLine($"[helper-pipe] connected session={hello.SessionId} pid={hello.Pid} version={hello.Version}");
+            Console.WriteLine($"[helper-pipe] connected session={hello.SessionId} pid={hello.Pid} sid={clientIdentity.UserId} admin={clientIdentity.IsAdmin} version={hello.Version}");
             await conn.ReadLoopAsync().ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -105,6 +123,7 @@ public sealed class HelperConnection : IAsyncDisposable
             {
                 try { pipe.Dispose(); } catch { }
             }
+            try { onPipeClosed?.Invoke(); } catch { }
         }
     }
 
@@ -234,15 +253,13 @@ public sealed class HelperConnection : IAsyncDisposable
         try { _cts.Dispose(); } catch { }
     }
 
-    private static bool TryGetVerifiedSessionId(NamedPipeServerStream pipe, out int sessionId)
+    private static bool TryGetVerifiedClientIdentity(NamedPipeServerStream pipe, out Nexus.Service.Auth.LoopbackPeerInfo? identity)
     {
-        sessionId = -1;
+        identity = null;
         try
         {
             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid)) return false;
-            if (!ProcessIdToSessionId(pid, out var sid)) return false;
-            sessionId = (int)sid;
-            return true;
+            return Nexus.Service.Auth.OsLoopbackPeerResolver.TryGetProcessIdentity(pid, out identity);
         }
         catch { return false; }
     }
@@ -250,9 +267,5 @@ public sealed class HelperConnection : IAsyncDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint clientProcessId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
 }
 #endif

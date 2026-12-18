@@ -43,8 +43,18 @@ public sealed class PanelPhonePairingService
     // Manual pair-code (BT-SSP-style numeric comparison) tunables. Matches
     // the QR TTL so both pairing paths feel identical from the dashboard.
     public const int PairCodeTtlSeconds = 60;
+    /// <summary>
+    /// Default window during which Wi-Fi pairing (<c>/pair-wifi/initiate</c>) is
+    /// accepted after the user opens pairing on the PC (QR or code dialog).
+    /// Covers the 60s QR refresh interval with margin while closing promptly
+    /// once the pairing UI is dismissed.
+    /// </summary>
+    public const int PairArmWindowSeconds = 120;
+    private const int PairArmMaxTtlSeconds = 600;
     private const int PairCodeMaxAttempts = 5;
     private const long PairCodeLockoutMs = 5 * 60 * 1000;
+    internal const int UnarmedWifiMaxRequests = 20;
+    internal const long UnarmedWifiWindowMs = 60_000;
     private static readonly byte[] SasInfoPrefix = Encoding.UTF8.GetBytes("nexus-pair-sas-v1|");
 
     private readonly IConfigStore _store;
@@ -57,6 +67,9 @@ public sealed class PanelPhonePairingService
     // /start); _pairCodeAttempts tracks per-IP brute-force lockouts.
     private readonly object _pairCodeLock = new();
     private PairCodeState? _pairCode;
+    // Unix ms until which unsolicited Wi-Fi pairing requests are accepted
+    // (armed when the user opens pairing on the PC). Guarded by _pairCodeLock.
+    private long _wifiPairArmedUntilMs;
     // Relay pair tokens parked on a pending request (guarded by _lock). A held
     // token cannot be claimed again, so one photographed QR is one prompt.
     private readonly HashSet<string> _heldRelayTokens = new(StringComparer.Ordinal);
@@ -68,6 +81,10 @@ public sealed class PanelPhonePairingService
     // Collection window an approved request keeps past its original expiry.
     private const long ApprovedCollectGraceMs = 15_000;
     private readonly Dictionary<string, PairCodeAttempt> _pairCodeAttempts = new(StringComparer.Ordinal);
+    // Sliding-window flood guard for unarmed /pair-wifi/initiate probes, kept
+    // separate from _pairCodeAttempts so closed-pairing taps never trigger the
+    // 5-attempt failed-code lockout. Guarded by _pairCodeLock.
+    private readonly Dictionary<string, Queue<long>> _unarmedWifiProbes = new(StringComparer.Ordinal);
 
     public int ServicePort { get; set; } = 9400;
     public int HttpsPort { get; set; }
@@ -145,7 +162,55 @@ public sealed class PanelPhonePairingService
     public event Action? PairRequestCreated;
 
     /// <summary>Minimal payload for <see cref="PairRequestNeedsAttention"/>.</summary>
-    public sealed record PairAttentionNotice(string DeviceLabel);
+    public sealed record PairAttentionNotice(string DeviceLabel, string RemoteAddress = "")
+    {
+        public string FormatDisplayLabel(string fallback = "Phone remote")
+        {
+            var sanitized = SanitizeControlChars(DeviceLabel);
+            var label = string.IsNullOrWhiteSpace(sanitized) ? fallback : sanitized;
+            var ip = SanitizeControlChars(RemoteAddress);
+            return string.IsNullOrWhiteSpace(ip)
+                ? label
+                : $"{label} ({ip})";
+        }
+    }
+
+    /// <summary>
+    /// Strips ASCII/Unicode control characters (including CR/LF/TAB) and
+    /// collapses whitespace so a LAN caller cannot inject spoofed lines into
+    /// tray balloons or pairing prompts.
+    /// </summary>
+    internal static string SanitizeControlChars(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "";
+        var sb = new StringBuilder(value.Length);
+        var lastSpace = false;
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                if (!lastSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    lastSpace = true;
+                }
+                continue;
+            }
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!lastSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    lastSpace = true;
+                }
+                continue;
+            }
+            sb.Append(ch);
+            lastSpace = false;
+        }
+        return sb.ToString().Trim();
+    }
 
     /// <summary>
     /// Fired whenever the set of outstanding (unconsumed, unexpired) QR pair
@@ -219,7 +284,7 @@ public sealed class PanelPhonePairingService
             // shows the modal itself, so a notification would be redundant.
             if (!_hub.TopicHasSubscribers(PanelTopics.PairCodeRequest))
             {
-                try { PairRequestNeedsAttention?.Invoke(new PairAttentionNotice(frame.DeviceLabel)); }
+                try { PairRequestNeedsAttention?.Invoke(new PairAttentionNotice(frame.DeviceLabel, frame.RemoteAddress)); }
                 catch { /* notification is best-effort */ }
             }
         }
@@ -400,6 +465,8 @@ public sealed class PanelPhonePairingService
             PruneExpiredPairsLocked();
             _pairTokens[token] = expires;
         }
+        // Opening the Pair Remote QR dialog signals explicit user intent to pair.
+        ArmWifiPairing(PairArmWindowSeconds);
         // A fresh outstanding token: the relay registers its pair rendezvous.
         RaisePairTokensChanged();
 
@@ -469,6 +536,7 @@ public sealed class PanelPhonePairingService
         var effectiveDeviceId = string.IsNullOrWhiteSpace(deviceId)
             ? context.Request.Query["deviceId"].ToString()
             : deviceId;
+        var presentedSessionId = ResolveValidSessionId(context);
         var result = ClaimCore(
             pairToken,
             // The client-detected class (iPad / Android tablet) wins; the UA guess
@@ -481,7 +549,8 @@ public sealed class PanelPhonePairingService
             overRelay: false,
             claimedOverHttps: context.Request.IsHttps,
             supportsSasApproval: supportsSasApproval,
-            presentedValidSession: PresentsValidSession(context));
+            presentedValidSession: !string.IsNullOrEmpty(presentedSessionId),
+            presentedSessionId: presentedSessionId);
 
         if (!result.Ok)
         {
@@ -553,18 +622,25 @@ public sealed class PanelPhonePairingService
     }
 
     /// <summary>
-    /// True when the request carries a live session token (bearer or cookie),
-    /// the only evidence that lets a re-pair skip host approval. A client
-    /// supplied deviceId or a UA+IP match proves nothing: both are spoofable.
+    /// Returns the authenticated session id when the request carries a live
+    /// session token (bearer or cookie), or null otherwise. Binding re-pair
+    /// SAS-bypass and permission preservation to this exact session id stops
+    /// an unprivileged session from taking over or inheriting another device's
+    /// permissions by supplying its deviceId or sharing an IP+UA fingerprint.
     /// </summary>
-    private bool PresentsValidSession(HttpContext context)
+    private string? ResolveValidSessionId(HttpContext context)
     {
-        var bearer = Nexus.Service.Auth.AuthRequestPolicy.ExtractBearerOrQueryToken(context);
-        if (TryValidateSessionToken(bearer, context, out _))
-            return true;
+        var bearer = Nexus.Service.Auth.AuthRequestPolicy.ExtractBearerToken(context);
+        if (TryValidateSessionToken(bearer, context, out var bearerSessionId) && !string.IsNullOrEmpty(bearerSessionId))
+            return bearerSessionId;
         var cookie = context.Request.Cookies[SessionCookieName];
-        return !string.Equals(bearer, cookie, StringComparison.Ordinal)
-            && TryValidateSessionToken(cookie, context, out _);
+        if (!string.Equals(bearer, cookie, StringComparison.Ordinal)
+            && TryValidateSessionToken(cookie, context, out var cookieSessionId)
+            && !string.IsNullOrEmpty(cookieSessionId))
+        {
+            return cookieSessionId;
+        }
+        return null;
     }
 
     /// <summary>Test seam: runs between the early single-flight check and the locked recheck.</summary>
@@ -639,7 +715,8 @@ public sealed class PanelPhonePairingService
         bool overRelay,
         bool claimedOverHttps,
         bool supportsSasApproval = false,
-        bool presentedValidSession = false)
+        bool presentedValidSession = false,
+        string? presentedSessionId = null)
     {
         if (!GetRemoteControlEnabled())
             return ClaimResult.Fail("remote-disabled");
@@ -711,7 +788,8 @@ public sealed class PanelPhonePairingService
             var nonce = RandomNumberGenerator.GetBytes(16);
             var requestId = CreateToken(16);
             var sas = ComputeSas(string.Empty, nonce, SpkiFingerprint);
-            var deviceLabel = string.IsNullOrWhiteSpace(deviceName) ? DescribeDevice(userAgent) : deviceName.Trim();
+            var sanitizedName = SanitizeControlChars(deviceName);
+            var deviceLabel = string.IsNullOrWhiteSpace(sanitizedName) ? DescribeDevice(userAgent) : sanitizedName;
             if (deviceLabel.Length > 64)
             {
                 deviceLabel = deviceLabel[..64];
@@ -807,15 +885,34 @@ public sealed class PanelPhonePairingService
             // fingerprint), while the fingerprint still covers LAN where IP/UA
             // are available. Either match drops the prior session for this
             // device so re-pairing replaces rather than accumulates.
-            if (!string.IsNullOrEmpty(normalizedDeviceId))
+            bool? preservedAllowPower = null;
+            bool? preservedAllowScreenCapture = null;
+            if (presentedValidSession && !string.IsNullOrEmpty(presentedSessionId))
             {
-                s.Auth.PanelPhoneSessions.RemoveAll(session =>
-                    string.Equals(session.DeviceId, normalizedDeviceId, StringComparison.Ordinal));
+                // Preserve permissions and replace ONLY the exact session that
+                // authenticated this request - never another device's session
+                // matched by attacker-supplied deviceId or shared IP+UA.
+                var prior = s.Auth.PanelPhoneSessions.FirstOrDefault(session =>
+                    string.Equals(session.Id, presentedSessionId, StringComparison.Ordinal));
+                if (prior is not null)
+                {
+                    preservedAllowPower = prior.AllowPower ?? true;
+                    preservedAllowScreenCapture = prior.AllowScreenCapture ?? true;
+                    s.Auth.PanelPhoneSessions.Remove(prior);
+                }
             }
-            if (!string.IsNullOrEmpty(deviceFingerprint))
+            else
             {
-                s.Auth.PanelPhoneSessions.RemoveAll(session =>
-                    string.Equals(GetSessionFingerprint(session), deviceFingerprint, StringComparison.Ordinal));
+                if (!string.IsNullOrEmpty(normalizedDeviceId))
+                {
+                    s.Auth.PanelPhoneSessions.RemoveAll(session =>
+                        string.Equals(session.DeviceId, normalizedDeviceId, StringComparison.Ordinal));
+                }
+                if (!string.IsNullOrEmpty(deviceFingerprint))
+                {
+                    s.Auth.PanelPhoneSessions.RemoveAll(session =>
+                        string.Equals(GetSessionFingerprint(session), deviceFingerprint, StringComparison.Ordinal));
+                }
             }
             s.Auth.PanelPhoneSessions.Insert(0, new PanelPhoneSessionToken
             {
@@ -835,6 +932,8 @@ public sealed class PanelPhonePairingService
                 CreatedAt = now,
                 LastSeenAt = now,
                 ClaimedOverHttps = effectiveHttps,
+                AllowPower = preservedAllowPower ?? true,
+                AllowScreenCapture = preservedAllowScreenCapture ?? true,
             });
             NormalizeSessionList(s.Auth.PanelPhoneSessions, now);
         });
@@ -920,6 +1019,8 @@ public sealed class PanelPhonePairingService
                     // hub client is up, "lan" for a direct /ws client, null if not
                     // currently connected.
                     ConnectedVia = _hub.GetConnectedTransport(s.Id ?? ""),
+                    AllowPower = s.AllowPower ?? true,
+                    AllowScreenCapture = s.AllowScreenCapture ?? true,
                 };
             })
             .ToList();
@@ -1110,6 +1211,90 @@ public sealed class PanelPhonePairingService
     }
 
     /// <summary>
+    /// Whether Nexus is reachable from the local subnet on Windows networks
+    /// marked as Public. Defaults to <c>true</c> so existing installs upgrade
+    /// with it enabled.
+    /// </summary>
+    public bool GetPublicNetworkAllowed()
+    {
+        var auth = _store.Load().Auth;
+        return auth?.AllowPublicNetworkLocalSubnet ?? true;
+    }
+
+    /// <summary>
+    /// Test seam for applying the Windows Firewall rule change when
+    /// <see cref="UpdatePublicNetworkAllowed"/> is invoked.
+    /// </summary>
+    internal Func<bool, bool>? ApplyPublicNetworkFirewall { get; set; }
+
+    private readonly object _publicNetworkLock = new();
+
+    /// <summary>
+    /// Persists the Public-network setting and immediately updates the Windows
+    /// Firewall rules without a reinstall. Serialized so concurrent toggles
+    /// cannot interleave firewall mutations and settings persistence. Fails
+    /// closed on unsupported platforms (macOS/Linux) without mutating settings.
+    /// </summary>
+    public PublicNetworkStateResponse UpdatePublicNetworkAllowed(bool enabled)
+    {
+        lock (_publicNetworkLock)
+        {
+            var supported = OperatingSystem.IsWindows();
+            var previous = GetPublicNetworkAllowed();
+
+            if (!supported && ApplyPublicNetworkFirewall is null)
+            {
+                return new PublicNetworkStateResponse
+                {
+                    Enabled = previous,
+                    Supported = false,
+                    Applied = false,
+                    Error = "unsupported",
+                };
+            }
+
+            var applied = true;
+            if (ApplyPublicNetworkFirewall is not null)
+            {
+                applied = ApplyPublicNetworkFirewall(enabled);
+            }
+#if WINDOWS
+            else if (supported)
+            {
+                applied = Nexus.Service.Lifecycle.WindowsServiceInstaller.ApplyPublicNetworkSetting(
+                    enabled,
+                    Environment.ProcessPath,
+                    msg => Nexus.Service.Platform.ServiceLog.Warn($"[firewall] {msg}"));
+            }
+#endif
+
+            if (!applied)
+            {
+                return new PublicNetworkStateResponse
+                {
+                    Enabled = previous,
+                    Supported = supported,
+                    Applied = false,
+                    Error = "firewall-update-failed",
+                };
+            }
+
+            _store.Update(s =>
+            {
+                s.Auth ??= new AuthSettings();
+                s.Auth.AllowPublicNetworkLocalSubnet = enabled;
+            });
+
+            return new PublicNetworkStateResponse
+            {
+                Enabled = enabled,
+                Supported = supported,
+                Applied = true,
+            };
+        }
+    }
+
+    /// <summary>
     /// Persists the killswitch state. On a true -> false transition every
     /// active phone-session WebSocket is closed immediately so the user's
     /// "OFF means OFF" expectation holds without waiting for cookie expiry
@@ -1126,6 +1311,10 @@ public sealed class PanelPhonePairingService
             s.Auth.RemoteControlEnabled = enabled;
             changed = true;
         });
+        if (!enabled)
+        {
+            DisarmWifiPairing();
+        }
         if (changed && !enabled)
             await _hub.KickAllPhoneAsync();
     }
@@ -1201,6 +1390,108 @@ public sealed class PanelPhonePairingService
             s.Auth.PairBroadcast.Mode = normalized.Item1;
             s.Auth.PairBroadcast.UntilUnixSeconds = normalized.Item2;
         });
+
+        // A timed discovery window ("until") is explicit user intent to pair;
+        // turning broadcast off ("never") disarms Wi-Fi pairing immediately.
+        if (normalized.Item1 == "until" && normalized.Item2 > 0)
+        {
+            var remainingSec = (int)Math.Clamp(
+                normalized.Item2 - DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                0,
+                PairArmMaxTtlSeconds);
+            if (remainingSec > 0)
+                ArmWifiPairing(remainingSec);
+        }
+        else if (normalized.Item1 == "never")
+        {
+            DisarmWifiPairing();
+        }
+    }
+
+    /// <summary>
+    /// Opens the Wi-Fi pairing arm window so <see cref="InitiatePairWifi"/>
+    /// accepts requests while the user is actively pairing on the PC.
+    /// </summary>
+    public PanelPhonePairArmResponse ArmWifiPairing(int? ttlSeconds = null)
+    {
+        if (!GetRemoteControlEnabled())
+        {
+            DisarmWifiPairing();
+            return new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 };
+        }
+        var clamped = Math.Clamp(ttlSeconds ?? PairArmWindowSeconds, 1, PairArmMaxTtlSeconds);
+        var expiresAt = ClockMs() + clamped * 1000L;
+        lock (_pairCodeLock)
+        {
+            if (expiresAt > _wifiPairArmedUntilMs)
+                _wifiPairArmedUntilMs = expiresAt;
+            return new PanelPhonePairArmResponse { Armed = true, ExpiresAt = _wifiPairArmedUntilMs };
+        }
+    }
+
+    /// <summary>Closes the Wi-Fi pairing arm window immediately.</summary>
+    public void DisarmWifiPairing()
+    {
+        lock (_pairCodeLock)
+        {
+            _wifiPairArmedUntilMs = 0;
+        }
+    }
+
+    /// <summary>True while Wi-Fi pairing is actively armed on the PC.</summary>
+    public bool IsWifiPairingArmed()
+    {
+        var nowMs = ClockMs();
+        lock (_pairCodeLock)
+        {
+            return _wifiPairArmedUntilMs > nowMs;
+        }
+    }
+
+    /// <summary>
+    /// Checks whether a paired phone session is permitted to invoke a
+    /// high-impact capability (power or screen capture). Legacy sessions with
+    /// null fields keep them allowed so upgrades require no re-pairing.
+    /// </summary>
+    public bool HasSessionPermission(string? sessionId, Nexus.Service.Auth.PhoneSessionPermission permission)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return false;
+        var session = SnapshotSessionList()?.FirstOrDefault(t => string.Equals(t.Id, sessionId, StringComparison.Ordinal));
+        if (session is null)
+            return false;
+        return permission switch
+        {
+            Nexus.Service.Auth.PhoneSessionPermission.Power => session.AllowPower ?? true,
+            Nexus.Service.Auth.PhoneSessionPermission.ScreenCapture => session.AllowScreenCapture ?? true,
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// Updates per-device permissions for a paired phone session. Desktop-only.
+    /// Returns false when the session id is not found.
+    /// </summary>
+    public bool SetSessionPermissions(string id, bool? allowPower, bool? allowScreenCapture)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+        var updated = false;
+        _store.Update(s =>
+        {
+            var sessions = s.Auth?.PanelPhoneSessions;
+            if (sessions is null)
+                return;
+            var match = sessions.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+            if (match is null)
+                return;
+            if (allowPower.HasValue)
+                match.AllowPower = allowPower.Value;
+            if (allowScreenCapture.HasValue)
+                match.AllowScreenCapture = allowScreenCapture.Value;
+            updated = true;
+        });
+        return updated;
     }
 
     public bool ValidateSessionToken(string? token)
@@ -1241,6 +1532,19 @@ public sealed class PanelPhonePairingService
                 if (lastSeen <= 0 || now - lastSeen > idleLimit)
                 {
                     PruneExpiredSessions(now);
+                    return false;
+                }
+
+                // Sessions claimed over SPKI-pinned HTTPS must never be accepted
+                // over cleartext LAN (:9400), preventing downgrade/sniffing of
+                // native phone tokens. Wired USB ADB tunnels and loopback are
+                // local-only and remain permitted.
+                if (session.ClaimedOverHttps
+                    && context is not null
+                    && !context.Request.IsHttps
+                    && !Nexus.Service.Auth.AuthRequestPolicy.IsLoopbackRemote(context)
+                    && !PhoneTunnelPorts.IsTunnelRequest(context))
+                {
                     return false;
                 }
 
@@ -1457,6 +1761,8 @@ public sealed class PanelPhonePairingService
             CreatedAt = session.CreatedAt,
             LastSeenAt = session.LastSeenAt,
             ClaimedOverHttps = session.ClaimedOverHttps,
+            AllowPower = session.AllowPower,
+            AllowScreenCapture = session.AllowScreenCapture,
             PushTarget = session.PushTarget,
             ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(session.ExtensionData),
         };
@@ -1663,7 +1969,7 @@ public sealed class PanelPhonePairingService
     {
         if (!GetRemoteControlEnabled())
             return new PanelPhonePairCodeStartResponse { Code = "", TtlSeconds = 0 };
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = ClockMs();
         var expires = now + PairCodeTtlSeconds * 1000L;
         var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
         var nonce = RandomNumberGenerator.GetBytes(16);
@@ -1684,6 +1990,9 @@ public sealed class PanelPhonePairingService
                 Nonce = nonce,
                 ExpiresAt = expires,
             };
+            var armUntil = now + PairArmWindowSeconds * 1000L;
+            if (armUntil > _wifiPairArmedUntilMs)
+                _wifiPairArmedUntilMs = armUntil;
         }
 
         DropRelayPairToken(supersededRelayToken);
@@ -1729,7 +2038,7 @@ public sealed class PanelPhonePairingService
             return new PanelPhonePairCodeSubmitResponse { Error = "https-required" };
 
         var remoteAddress = NormalizeRemoteAddress(RemoteKey(context));
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowMs = ClockMs();
 
         lock (_pairCodeLock)
         {
@@ -1851,7 +2160,7 @@ public sealed class PanelPhonePairingService
             return new PanelPhonePairCodeSubmitResponse { Error = "https-required" };
 
         var remoteAddress = NormalizeRemoteAddress(RemoteKey(context));
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowMs = ClockMs();
         var expires = nowMs + PairCodeTtlSeconds * 1000L;
 
         lock (_pairCodeLock)
@@ -1864,6 +2173,32 @@ public sealed class PanelPhonePairingService
                 {
                     Error = "rate-limited",
                     RetryAfterSeconds = lockoutSecondsRemaining,
+                };
+            }
+
+            if (TryGetUnarmedWifiThrottleLocked(remoteAddress, nowMs) is { } floodRetrySeconds)
+            {
+                return new PanelPhonePairCodeSubmitResponse
+                {
+                    Error = "rate-limited",
+                    RetryAfterSeconds = floodRetrySeconds,
+                };
+            }
+
+            // Pairing must be explicitly armed on the PC (Pair remote open or
+            // timed discovery active). Wired Android phones over USB ADB
+            // (PhoneTunnelPorts.IsTunnelRequest) are exempt because physical USB
+            // attachment + ADB RSA authorization + on-PC SAS Allow/Deny already
+            // prove user presence, and IsTunnelRequest is unforgeable from LAN.
+            // Unarmed requests carry no secret or code to guess, so they count
+            // only toward the separate flood guard and never trip the 5-attempt
+            // failed-code lockout.
+            if (!PhoneTunnelPorts.IsTunnelRequest(context) && _wifiPairArmedUntilMs <= nowMs)
+            {
+                RecordUnarmedWifiProbeLocked(remoteAddress, nowMs);
+                return new PanelPhonePairCodeSubmitResponse
+                {
+                    Error = "pairing-not-armed",
                 };
             }
 
@@ -1885,6 +2220,9 @@ public sealed class PanelPhonePairingService
                 _pairCode = null;
             }
 
+            // Armed Wi-Fi initiation succeeded; drop any earlier unarmed probe count.
+            _unarmedWifiProbes.Remove(remoteAddress);
+
             // Mint a fresh SAS bound to the captured SPKI. The "code" in
             // PairCodeState is empty for wifi-initiated requests; ComputeSas
             // still derives a stable 6-digit SAS from (code || nonce || spki),
@@ -1894,7 +2232,8 @@ public sealed class PanelPhonePairingService
             var requestId = CreateToken(16);
             var sas = ComputeSas(string.Empty, nonce, SpkiFingerprint);
             var userAgent = context.Request.Headers["User-Agent"].ToString();
-            var deviceLabel = string.IsNullOrWhiteSpace(deviceName) ? DescribeDevice(userAgent) : deviceName.Trim();
+            var sanitizedName = SanitizeControlChars(deviceName);
+            var deviceLabel = string.IsNullOrWhiteSpace(sanitizedName) ? DescribeDevice(userAgent) : sanitizedName;
             if (deviceLabel.Length > 64) deviceLabel = deviceLabel[..64];
 
             _pairCode = new PairCodeState
@@ -2201,6 +2540,8 @@ public sealed class PanelPhonePairingService
                 CreatedAt = nowMs,
                 LastSeenAt = nowMs,
                 ClaimedOverHttps = claimedOverHttps,
+                AllowPower = true,
+                AllowScreenCapture = true,
             });
             NormalizeSessionList(s.Auth.PanelPhoneSessions, nowMs);
         });
@@ -2270,23 +2611,79 @@ public sealed class PanelPhonePairingService
             attempt.LockoutUntilMs = nowMs + PairCodeLockoutMs;
     }
 
+    private int? TryGetUnarmedWifiThrottleLocked(string remoteAddress, long nowMs)
+    {
+        if (!_unarmedWifiProbes.TryGetValue(remoteAddress, out var timestamps))
+            return null;
+
+        var cutoff = nowMs - UnarmedWifiWindowMs;
+        while (timestamps.Count > 0 && timestamps.Peek() <= cutoff)
+            timestamps.Dequeue();
+
+        if (timestamps.Count == 0)
+        {
+            _unarmedWifiProbes.Remove(remoteAddress);
+            return null;
+        }
+
+        if (timestamps.Count < UnarmedWifiMaxRequests)
+            return null;
+
+        var remainingMs = timestamps.Peek() + UnarmedWifiWindowMs - nowMs;
+        return (int)Math.Max(1, (remainingMs + 999) / 1000);
+    }
+
+    private void RecordUnarmedWifiProbeLocked(string remoteAddress, long nowMs)
+    {
+        if (!_unarmedWifiProbes.TryGetValue(remoteAddress, out var timestamps))
+        {
+            timestamps = new Queue<long>();
+            _unarmedWifiProbes[remoteAddress] = timestamps;
+        }
+
+        var cutoff = nowMs - UnarmedWifiWindowMs;
+        while (timestamps.Count > 0 && timestamps.Peek() <= cutoff)
+            timestamps.Dequeue();
+
+        timestamps.Enqueue(nowMs);
+    }
+
     private void PruneAttemptsLocked(long nowMs)
     {
-        if (_pairCodeAttempts.Count == 0)
-            return;
-        var stale = _pairCodeAttempts
-            .Where(kvp =>
-                // Expired lockouts.
-                (kvp.Value.LockoutUntilMs > 0 && kvp.Value.LockoutUntilMs <= nowMs)
-                // Accumulating attempts that never crossed the lockout
-                // threshold but have gone quiet for at least one lockout
-                // window. Without this the dictionary grows for the life
-                // of the process under sustained scan-then-give-up probing.
-                || (kvp.Value.LockoutUntilMs <= 0 && nowMs - kvp.Value.LastAttemptMs > PairCodeLockoutMs))
-            .Select(kvp => kvp.Key)
-            .ToList();
-        foreach (var key in stale)
-            _pairCodeAttempts.Remove(key);
+        if (_pairCodeAttempts.Count > 0)
+        {
+            var stale = _pairCodeAttempts
+                .Where(kvp =>
+                    // Expired lockouts.
+                    (kvp.Value.LockoutUntilMs > 0 && kvp.Value.LockoutUntilMs <= nowMs)
+                    // Accumulating attempts that never crossed the lockout
+                    // threshold but have gone quiet for at least one lockout
+                    // window. Without this the dictionary grows for the life
+                    // of the process under sustained scan-then-give-up probing.
+                    || (kvp.Value.LockoutUntilMs <= 0 && nowMs - kvp.Value.LastAttemptMs > PairCodeLockoutMs))
+                .Select(kvp => kvp.Key)
+                .ToList();
+            foreach (var key in stale)
+                _pairCodeAttempts.Remove(key);
+        }
+
+        if (_unarmedWifiProbes.Count > 0)
+        {
+            var cutoff = nowMs - UnarmedWifiWindowMs;
+            List<string>? expiredProbes = null;
+            foreach (var kvp in _unarmedWifiProbes)
+            {
+                while (kvp.Value.Count > 0 && kvp.Value.Peek() <= cutoff)
+                    kvp.Value.Dequeue();
+                if (kvp.Value.Count == 0)
+                    (expiredProbes ??= new List<string>()).Add(kvp.Key);
+            }
+            if (expiredProbes is not null)
+            {
+                foreach (var key in expiredProbes)
+                    _unarmedWifiProbes.Remove(key);
+            }
+        }
     }
 
     private sealed class PairCodeState

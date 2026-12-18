@@ -166,6 +166,11 @@ public static class DeckImageRoutes
             {
                 return Results.BadRequest();
             }
+            // An <img> carries no rep mark, so no new address is fetched for anyone while a rep is connected.
+            if (RemoteAssistRequest.IsSupportSessionActive(ctx))
+            {
+                return Results.NotFound();
+            }
 
             var (bytes, contentType) = await resolver.ResolveAsync(url, ctx.RequestAborted);
             if (bytes.Length == 0)

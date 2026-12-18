@@ -2,6 +2,7 @@ using System.Threading;
 using Nexus.Service.Integrations.HomeAssistant;
 using Nexus.Service.Models;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

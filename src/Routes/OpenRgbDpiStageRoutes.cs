@@ -4,6 +4,7 @@ using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

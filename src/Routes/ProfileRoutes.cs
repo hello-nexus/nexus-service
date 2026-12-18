@@ -56,7 +56,8 @@ public static class ProfileRoutes
         app.MapGet("/profiles", (HttpContext ctx, ProfileManager pm, ProfileAssignmentService assignments, IConfigStore store) =>
         {
             var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
-            return BuildList(pm, assignments, isDesktop, store);
+            var list = BuildList(pm, assignments, isDesktop, store);
+            return list;
         });
 
         app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto());
@@ -137,7 +138,7 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/profiles/{id}/switch", (string id, ProfileManager pm, IConfigStore store, MultiplexHub hub, ProfileSwitchGuard guard) =>
+        app.MapPost("/profiles/{id}/switch", (string id, HttpContext ctx, ProfileManager pm, IConfigStore store, MultiplexHub hub, ProfileSwitchGuard guard) =>
         {
             try
             {
@@ -247,11 +248,12 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapGet("/profiles/{id}/export", (string id, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
+        app.MapGet("/profiles/{id}/export", (string id, HttpContext ctx, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
         {
             // The PC setup rides in the app-data bundle; the file names this machine so an import can tell it from another's.
+            // Marketplace apps store their own keys and tokens in app data, so a rep's export leaves it out.
             var json = AppDataStore.IsValidProfileId(id)
-                ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
+                ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx) ? new() : appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
                 : null;
             return json == null
                 ? Results.NotFound(ApiResponse.Fail("Profile not found."))
@@ -270,7 +272,7 @@ public static class ProfileRoutes
                 AppJsonContext.Default.ProfileInspectResponse);
         });
 
-        app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub,
+        app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub, IConfigStore store,
             AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts, bool? replace, string? appData) =>
         {
             var parsed = ProfileBundle.Parse(await ReadBodyAsync(req));
@@ -433,7 +435,7 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPut("/profiles/sharing/categories", (SetCategorySharedBody body, ProfileManager pm, MultiplexHub hub) =>
+        app.MapPut("/profiles/sharing/categories", (SetCategorySharedBody body, HttpContext ctx, ProfileManager pm, MultiplexHub hub) =>
         {
             if (string.IsNullOrWhiteSpace(body.Category))
             {
@@ -520,7 +522,7 @@ public static class ProfileRoutes
         // redirected to the Primary's data and affects every profile. If the
         // category is per-profile, only the named profile's JSON is touched
         // (and in-memory state if the named profile is active).
-        app.MapPost("/profiles/{id}/reset/{category}", (string id, string category, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
+        app.MapPost("/profiles/{id}/reset/{category}", (string id, string category, HttpContext ctx, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
         {
             try
             {
@@ -575,8 +577,25 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge) =>
+        app.MapPost("/preferences", (PreferencesPatch body, HttpContext ctx, IConfigStore prefStore, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge) =>
         {
+            // Update mode and channel decide what code this PC installs; they are not the rep's to change.
+            if (RemoteAssistRequest.IsRepMarked(ctx) && (body.Update?.UpdateMode is not null || body.Update?.UpdateChannel is not null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+            // Ending other programs reaches outside Nexus. A patch that repeats the stored value stays allowed.
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && ((body.Ui?.AutoKillConflictsAtStartup is { } autoKill && autoKill != prefStore.Load().Ui.AutoKillConflictsAtStartup)
+                    || (body.Ui?.EndConflictsOnLaunch is { } endOnLaunch && endOnLaunch != prefStore.Load().Ui.EndConflictsOnLaunch)))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(body.Panel?.DashboardLayout, prefStore.Load().Panel.DashboardLayout))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             var amdGpuLightingChanged = false;
             // Captured inside the patch, emitted after it: the current mode
             // also rides the telemetry person profile, but only a recorded
@@ -794,7 +813,7 @@ public static class ProfileRoutes
             }
             if (dashboardAfter is not null)
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
-            return ApiResponse.Ok();
+            return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
     }
 

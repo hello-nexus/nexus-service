@@ -1,6 +1,7 @@
 using Nexus.Service.Models;
 using Nexus.Service.Models.Peripherals.Keeb;
 using Nexus.Service.Peripherals.Keeb;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

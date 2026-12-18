@@ -116,7 +116,7 @@ public static class AppRoutes
 
         app.MapGet("/apps-api/installed/{id}/asset/{**path}",
             (string id, string? path, HttpContext ctx, AppRegistry registry) =>
-            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel();
+            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel().AllowQueryToken();
 
         app.MapGet("/apps-api/available", (AppInstaller installer) =>
         {
@@ -186,7 +186,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.bytes, media.Value.contentType);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
 #if DEV_TOOLS
         // Serves store/ files of an installed app for the local listing preview.
@@ -208,7 +208,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.Bytes, media.Value.ContentType);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 #endif
 
         // Install one version from the asset CDN. Distinct path from the
@@ -369,6 +369,11 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is not registered" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 404);
             }
+            if (actions.IsOsTouching(body.Action) && Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = "assist_rep_os_action" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
             if (!limiter.TryAcquire(body.AppId))
@@ -402,6 +407,14 @@ public static class AppRoutes
         app.MapPost("/apps-api/proxy",
             async (AppProxyRequest body, AppProxyService proxy, HttpContext ctx) =>
         {
+            // A write to a third-party service is an action outside Nexus; reads stay available to app widgets.
+            if (Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx)
+                && !string.IsNullOrEmpty(body.Method)
+                && !string.Equals(body.Method, "GET", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(body.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
+            {
+                return Nexus.Service.Auth.RemoteAssistRequest.RefuseOsAction();
+            }
             var result = await proxy.ExecuteAsync(body, ctx.RequestAborted);
             return Results.Json(result, AppJsonContext.Default.AppProxyResponse);
         }).AllowPanel();
@@ -544,7 +557,7 @@ public static class AppRoutes
         app.MapGet("/apps-api/code/{sessionId}/{**path}",
             (string sessionId, string? path, HttpContext ctx,
              AppCodeSessionService sessions, AppRegistry registry) =>
-            ServeCodeFile(sessionId, path, ctx, sessions, registry));
+            ServeCodeFile(sessionId, path, ctx, sessions, registry)).AllowPublic();
     }
 
     private static IResult ServeCodeFile(

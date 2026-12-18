@@ -73,6 +73,9 @@ public sealed class UpdateService : BackgroundService
     /// <summary>True while an install or background stage holds the install gate.</summary>
     public bool IsInstalling => Volatile.Read(ref _installing) != 0;
 
+    /// <summary>Raised when an update transitions into the installing state so active Assist sessions terminate immediately.</summary>
+    public event Action? UpdateInstalling;
+
     /// <summary>Takes the install gate for a service restart: false when an install or stage already holds it, and no install can start while it is held.</summary>
     public bool TryHoldInstallGate() => Interlocked.CompareExchange(ref _installing, 1, 0) == 0;
 
@@ -796,8 +799,15 @@ public sealed class UpdateService : BackgroundService
             }
 
             // The marker.Sha256 was sourced from SHA256SUMS (required for the auto-stage
-            // path); re-verify before launching to detect staged-file tampering.
-            UpdateIntegrity.VerifyAsync(marker.InstallerPath, marker.Sha256, ct).GetAwaiter().GetResult();
+            // path); re-verify hash + publisher signature before launching.
+            UpdateIntegrity.VerifyAsync(
+                marker.InstallerPath,
+                marker.Sha256,
+                ct,
+                version: marker.Version,
+                assetName: marker.AssetName,
+                signature: marker.Signature,
+                allowOfflineRevocation: true).GetAwaiter().GetResult();
 
             var priorStatus = _status;
             var reopenDashboard = marker.ReopenDashboard || s.Update.UpdateMode == "always";
@@ -808,6 +818,8 @@ public sealed class UpdateService : BackgroundService
                 Version = marker.Version,
                 InstallerPath = marker.InstallerPath,
                 Sha256 = marker.Sha256,
+                AssetName = marker.AssetName,
+                Signature = marker.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenDashboard,
                 ExactVersion = marker.ExactVersion,
@@ -952,6 +964,11 @@ public sealed class UpdateService : BackgroundService
             return (false, "Cannot install: no SHA-256 hash available for the update.");
         }
 
+        if (!HasRequiredSignature(_latestManifest))
+        {
+            return (false, "Cannot install: release signature is missing.");
+        }
+
         if (Interlocked.CompareExchange(ref _installing, 1, 0) != 0)
         {
             // A background auto-stage holds the lock and nothing is staged yet:
@@ -1029,6 +1046,19 @@ public sealed class UpdateService : BackgroundService
         return VersionCompare.IsNewer(targetVersion, runningVersion) ? "upgrade" : "downgrade";
     }
 
+    private static bool HasRequiredSignature(UpdateManifest? manifest)
+    {
+        if (manifest is null) return false;
+#if LINUX
+        return !string.IsNullOrWhiteSpace(manifest.Signature);
+#else
+        return true;
+#endif
+    }
+
+    private static bool CanStageManifest(UpdateManifest? manifest) =>
+        manifest?.Sha256IsFromSumsFile == true && HasRequiredSignature(manifest);
+
     /// <summary>First reason a channel switch to <paramref name="target"/> is refused, or null.</summary>
     internal static string? CheckSwitchTarget(
         string? channel, string? requestedVersion, UpdateManifest? target, string runningVersion, bool canApply)
@@ -1056,6 +1086,10 @@ public sealed class UpdateService : BackgroundService
         if (string.IsNullOrEmpty(target.Sha256))
         {
             return "Cannot install: no SHA-256 hash available for the release.";
+        }
+        if (!HasRequiredSignature(target))
+        {
+            return "Cannot install: release signature is missing.";
         }
         return null;
     }
@@ -1094,7 +1128,7 @@ public sealed class UpdateService : BackgroundService
 
             response.Version = manifest.Version;
             response.Direction = ComputeDirection(manifest.Version, BuildInfo.Version);
-            response.CanAutoInstall = CanApplyUpdates && !string.IsNullOrEmpty(manifest.Sha256);
+            response.CanAutoInstall = CanApplyUpdates && !string.IsNullOrEmpty(manifest.Sha256) && HasRequiredSignature(manifest);
             response.DownloadUrl = manifest.AssetUrl;
             response.ReleaseNotes = manifest.Notes;
         }
@@ -1278,7 +1312,7 @@ public sealed class UpdateService : BackgroundService
                 PublishedAtUnix = manifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
                 DownloadUrl = manifest?.AssetUrl ?? "",
                 CanAutoInstall = CanApplyUpdates,
-                CanStage = manifest?.Sha256IsFromSumsFile == true,
+                CanStage = CanStageManifest(manifest),
             };
 
             // "download" stages a download+verify but does not install.
@@ -1293,7 +1327,7 @@ public sealed class UpdateService : BackgroundService
             var alreadyStaged = _updateReady
                 && string.Equals(_stagedVersion, manifest?.Version, StringComparison.OrdinalIgnoreCase);
             var autoStage = manifest is not null
-                && ShouldAutoStage(offerUpdate, mode, alreadyStaged, CanApplyUpdates, manifest.Sha256IsFromSumsFile);
+                && ShouldAutoStage(offerUpdate, mode, alreadyStaged, CanApplyUpdates, CanStageManifest(manifest));
             // A newer release supersedes the staged one even when it cannot be
             // staged itself: "Update now" would check the old file against its hash.
             var superseded = _updateReady && !alreadyStaged && offerUpdate;
@@ -1357,7 +1391,7 @@ public sealed class UpdateService : BackgroundService
                 PublishedAtUnix = _latestManifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
                 DownloadUrl = _latestManifest?.AssetUrl ?? "",
                 CanAutoInstall = CanApplyUpdates,
-                CanStage = _latestManifest?.Sha256IsFromSumsFile == true,
+                CanStage = CanStageManifest(_latestManifest),
             };
             if (ex is RateLimitedException limited)
             {
@@ -1389,7 +1423,7 @@ public sealed class UpdateService : BackgroundService
             PublishedAtUnix = _latestManifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
             DownloadUrl = _latestManifest?.AssetUrl ?? "",
             CanAutoInstall = CanApplyUpdates,
-            CanStage = _latestManifest?.Sha256IsFromSumsFile == true,
+            CanStage = CanStageManifest(_latestManifest),
         };
     }
 
@@ -1429,7 +1463,13 @@ public sealed class UpdateService : BackgroundService
                 return;
             }
 
-            await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
+            await UpdateIntegrity.VerifyAsync(
+                installerPath,
+                manifest.Sha256!,
+                ct,
+                version: manifest.Version,
+                assetName: manifest.AssetName,
+                signature: manifest.Signature).ConfigureAwait(false);
 
 #if WINDOWS
             if (DeferForOsShutdown($"install of {manifest.Version}"))
@@ -1442,6 +1482,8 @@ public sealed class UpdateService : BackgroundService
                 Version = manifest.Version,
                 InstallerPath = installerPath,
                 Sha256 = manifest.Sha256 ?? "",
+                AssetName = manifest.AssetName,
+                Signature = manifest.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenAfter,
             });
@@ -1546,7 +1588,21 @@ public sealed class UpdateService : BackgroundService
 
             // Phase: verifying
             SetProgress("verifying", 99, "Verifying installer...", manifest.Version);
-            await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
+            try
+            {
+                await UpdateIntegrity.VerifyAsync(
+                    installerPath,
+                    manifest.Sha256!,
+                    ct,
+                    version: manifest.Version,
+                    assetName: manifest.AssetName,
+                    signature: manifest.Signature).ConfigureAwait(false);
+            }
+            catch
+            {
+                TryDeleteStagedFile(installerPath);
+                throw;
+            }
 
             var adopted = _launchAfterStage;
             if (!launchAfterVerify && !adopted)
@@ -1572,6 +1628,8 @@ public sealed class UpdateService : BackgroundService
                     Version = manifest.Version,
                     InstallerPath = installerPath,
                     Sha256 = manifest.Sha256 ?? "",
+                    AssetName = manifest.AssetName,
+                    Signature = manifest.Signature,
                     State = StagedInstallMarkerStore.StatePending,
                 });
                 UpdateStatusState("ready");
@@ -1612,6 +1670,8 @@ public sealed class UpdateService : BackgroundService
                 Version = manifest.Version,
                 InstallerPath = installerPath,
                 Sha256 = manifest.Sha256 ?? "",
+                AssetName = manifest.AssetName,
+                Signature = manifest.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenAfter,
                 ExactVersion = exactVersion,
@@ -1699,6 +1759,8 @@ public sealed class UpdateService : BackgroundService
             Version = manifest.Version,
             InstallerPath = installerPath,
             Sha256 = manifest.Sha256 ?? "",
+            AssetName = manifest.AssetName,
+            Signature = manifest.Signature,
             State = StagedInstallMarkerStore.StateAttempted,
             ExactVersion = exactVersion,
         });
@@ -1770,6 +1832,11 @@ public sealed class UpdateService : BackgroundService
             CanAutoInstall = _status.CanAutoInstall,
             CanStage = _status.CanStage,
         };
+        if (string.Equals(state, "installing", StringComparison.Ordinal))
+        {
+            try { UpdateInstalling?.Invoke(); }
+            catch { /* best-effort */ }
+        }
     }
 
     /// <summary>

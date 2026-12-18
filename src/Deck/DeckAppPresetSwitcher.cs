@@ -158,9 +158,9 @@ public sealed class DeckAppPresetSwitcher : BackgroundService
         var switchingInstanceIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (instanceId, instance) in SnapshotInstances(settings))
         {
-            // Recent Apps owns the keys; every other mode (custom, legacy
-            // appAware) follows its presets' app bindings.
-            if (instance.Mode == "recentApps")
+            // Recent Apps and Page Switcher own their keys; every other mode
+            // (custom, legacy appAware) follows its presets' app bindings.
+            if (instance.Mode is "recentApps" or "pageSwitcher")
             {
                 continue;
             }

@@ -40,6 +40,17 @@ public sealed class HelperResyncPayload
 public sealed class OverlayPrefsChangedPayload { }
 
 /// <summary>
+/// Payload for <c>dashboard.reopen</c>. Service-to-helper, one-way. Sent when
+/// the service consumes <c>%ProgramData%\Nexus\reopen-dashboard.flag</c> on
+/// helper connect (after an OTA update or factory reset), so the helper opens
+/// the dashboard without reading the protected data root directly.
+/// </summary>
+public sealed class DashboardReopenPayload
+{
+    public string? Route { get; set; }
+}
+
+/// <summary>
 /// Payload for <c>service.requestStop</c>. Helper-to-service. Fired
 /// when the user clicks "Shut down" in the tray. The service handler
 /// calls IHostApplicationLifetime.StopApplication so the daemon runs
@@ -93,6 +104,15 @@ public static class LifecycleCommands
             payloadType: AppJsonContext.Default.OverlayPrefsChangedPayload,
             ct: ct));
     }
+
+    public static Task ReopenDashboardAsync(HelperConnection conn, string? route, CancellationToken ct = default)
+    {
+        return conn.SendAsync(
+            type: "dashboard.reopen",
+            payload: new DashboardReopenPayload { Route = route },
+            payloadType: AppJsonContext.Default.DashboardReopenPayload,
+            ct: ct);
+    }
 }
 
 // ---------- Helper-side handler ----------
@@ -108,12 +128,18 @@ public sealed class LifecycleHandler
     private readonly Action _onShutdown;
     private readonly Action _onOverlayPrefsChanged;
     private readonly Action<bool> _onResync;
+    private readonly Action<string?>? _onReopenDashboard;
 
-    public LifecycleHandler(Action onShutdown, Action onOverlayPrefsChanged, Action<bool> onResync)
+    public LifecycleHandler(
+        Action onShutdown,
+        Action onOverlayPrefsChanged,
+        Action<bool> onResync,
+        Action<string?>? onReopenDashboard = null)
     {
         _onShutdown = onShutdown;
         _onOverlayPrefsChanged = onOverlayPrefsChanged;
         _onResync = onResync;
+        _onReopenDashboard = onReopenDashboard;
     }
 
     public void Register(HelperHandlerRegistry registry)
@@ -137,6 +163,18 @@ public sealed class LifecycleHandler
         registry.Register("overlay.prefsChanged", (env, _) =>
         {
             try { _onOverlayPrefsChanged(); } catch { }
+            return Task.FromResult(env.Ok());
+        });
+        registry.Register("dashboard.reopen", (env, _) =>
+        {
+            try
+            {
+                var route = env.Payload is { } payload
+                    ? JsonSerializer.Deserialize(payload, AppJsonContext.Default.DashboardReopenPayload)?.Route
+                    : null;
+                _onReopenDashboard?.Invoke(route);
+            }
+            catch { }
             return Task.FromResult(env.Ok());
         });
     }

@@ -12,6 +12,7 @@ using Nexus.Service.Peripherals.Tryx.Panorama;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
+using Nexus.Service.Auth;
 namespace Nexus.Service.Routes;
 
 /// <summary>One overlay item: a live sensor identity plus its normalized (0..1)
@@ -312,7 +313,7 @@ public static class TryxRoutes
             {
                 return Results.NotFound();
             }
-        });
+        }).AllowQueryToken();
 
         app.MapPost("/tryx/cloud/install", async (TryxCloudInstallRequest body, TryxPanoramaHub hub, CancellationToken ct) =>
         {
@@ -459,7 +460,7 @@ public static class TryxRoutes
             {
                 return Results.NotFound();
             }
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().AllowQueryToken();
 
         app.MapPost("/tryx/media", async (HttpContext ctx, TryxPanoramaHub hub) =>
         {

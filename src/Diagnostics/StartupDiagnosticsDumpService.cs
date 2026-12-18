@@ -8,6 +8,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 
@@ -37,6 +38,7 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
     private readonly IHidWholeBusEnumerator _hidAll;
     private readonly IConflictDetector _conflicts;
     private readonly IConflictAppInstallProbe _conflictInstalls;
+    private readonly IConfigStore _store;
 
     public StartupDiagnosticsDumpService(
         SystemSpecsCollector specs,
@@ -47,7 +49,8 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
         IHidEnumerator hid,
         IHidWholeBusEnumerator hidAll,
         IConflictDetector conflicts,
-        IConflictAppInstallProbe conflictInstalls)
+        IConflictAppInstallProbe conflictInstalls,
+        IConfigStore store)
     {
         _specs = specs;
         _devices = devices;
@@ -58,6 +61,7 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
         _hidAll = hidAll;
         _conflicts = conflicts;
         _conflictInstalls = conflictInstalls;
+        _store = store;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -96,6 +100,17 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
             Emit($"audio: {specs.SoundCard}");
             Emit($"network: {specs.NetworkCard}");
         }
+
+        try
+        {
+            var firmware = BoardFirmware.Read();
+            Emit($"firmware: {firmware.Describe()}");
+            if (firmware.RecordVersionChange(_store) is { } changed)
+            {
+                Emit(changed);
+            }
+        }
+        catch (Exception ex) { Emit($"firmware read failed: {ex.Message}"); }
 
 #if WINDOWS
         try { Emit($"boot: {BootTypeProbe.Describe()}"); }

@@ -297,6 +297,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelDeviceListResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPresetsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPresetNameBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPageSwitchBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.DashboardPresetsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.DashboardPresetSeedBody))]
 [JsonSerializable(typeof(List<Nexus.Service.Models.Panel.PanelDeviceRecord>))]
@@ -327,6 +328,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Sentry.SentryPushResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Sentry.AlertPushRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPhoneSessionNameBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPhoneSessionPermissionsBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPhonePairArmBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPhonePairArmResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelHostNameBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelHostNameResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelPhoneSessionsResponse))]
@@ -335,6 +339,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelStatusResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RemoteControlStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RemoteControlToggleRequest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PublicNetworkStateResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PublicNetworkToggleRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RelayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RelayToggleRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.RelayHostHello))]
@@ -582,6 +588,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferItemsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferClipboardBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Transfer.TransferReceivedFrame))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardHistoryPayload))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardPausedBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Clipboard.ClipboardHistoryError))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaPlayResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaPlayBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Media.MediaCurrentResponse))]
@@ -1078,6 +1087,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperShutdownPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperResyncPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OverlayPrefsChangedPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.DashboardReopenPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ServiceRequestStopPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.LockInputWatchPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.LockInputSeenPayload))]
@@ -1190,6 +1200,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
 // UI language push to the user-session helper
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.UiLanguagePayload))]
+// Clipboard history RPC to the user-session helper
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardHistoryRequest))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardHistoryRpcResult))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)

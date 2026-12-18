@@ -189,6 +189,12 @@ public sealed class GalleryResizeCache
                     return cachePath;
                 }
 
+                // Refuse symlinks/reparse points right before spawning ffmpeg (defense against TOCTOU swap).
+                if (GalleryPathGuard.IsReparsePoint(sourcePath))
+                {
+                    return null;
+                }
+
                 Directory.CreateDirectory(CacheDir);
                 await MediaImporter.RunFfmpeg(EncodeTimeoutSeconds, CancellationToken.None, new[]
                 {
