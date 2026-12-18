@@ -89,20 +89,21 @@ public sealed class SoundpadHandler
 public static class SoundpadPipe
 {
     private const int ConnectTimeoutMs = 2000;
+    private const int AbsentGraceMs = 250;
     private const int ReplyTimeoutMs = 5000;
     private const int MaxReplyBytes = Framing.MaxFrameBytes;
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public static Task<SoundpadRcReply> SendAsync(string command, CancellationToken ct) =>
-        SendAsync(command, SoundpadProtocol.PipeName, ConnectTimeoutMs, ct);
+        SendAsync(command, SoundpadProtocol.PipeName, ConnectTimeoutMs, AbsentGraceMs, ct);
 
-    internal static async Task<SoundpadRcReply> SendAsync(string command, string pipeName, int connectTimeoutMs, CancellationToken ct)
+    internal static async Task<SoundpadRcReply> SendAsync(string command, string pipeName, int connectTimeoutMs, int absentGraceMs, CancellationToken ct)
     {
         // One exchange at a time, so concurrent key presses never compete for Soundpad's pipe instance.
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await SendLockedAsync(command, pipeName, connectTimeoutMs, ct).ConfigureAwait(false);
+            return await SendLockedAsync(command, pipeName, connectTimeoutMs, absentGraceMs, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -110,22 +111,20 @@ public static class SoundpadPipe
         }
     }
 
-    private static async Task<SoundpadRcReply> SendLockedAsync(string command, string pipeName, int connectTimeoutMs, CancellationToken ct)
+    private static async Task<SoundpadRcReply> SendLockedAsync(string command, string pipeName, int connectTimeoutMs, int absentGraceMs, CancellationToken ct)
     {
-        // ConnectAsync waits out its whole timeout when the pipe does not exist.
-        if (!PipeExists(pipeName))
-        {
-            return new SoundpadRcReply { Status = "notRunning" };
-        }
+        // ConnectAsync waits out its whole timeout on a missing pipe; an unlisted name gets only a grace that covers
+        // the gap between server instances, and an unreadable listing keeps the full timeout.
+        var timeoutMs = PipeListed(pipeName) == false ? Math.Min(absentGraceMs, connectTimeoutMs) : connectTimeoutMs;
         await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         try
         {
-            await pipe.ConnectAsync(connectTimeoutMs, ct).ConfigureAwait(false);
+            await pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             // A connect also times out when the pipe exists but another client holds it.
-            return PipeExists(pipeName)
+            return PipeListed(pipeName) == true
                 ? new SoundpadRcReply { Status = "error", Text = "Soundpad is busy" }
                 : new SoundpadRcReply { Status = "notRunning" };
         }
@@ -186,7 +185,8 @@ public static class SoundpadPipe
         }
     }
 
-    private static bool PipeExists(string pipeName)
+    /// <summary>Null when the pipe listing cannot be read.</summary>
+    private static bool? PipeListed(string pipeName)
     {
         try
         {
@@ -200,7 +200,7 @@ public static class SoundpadPipe
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return false;
+            return null;
         }
         return false;
     }
