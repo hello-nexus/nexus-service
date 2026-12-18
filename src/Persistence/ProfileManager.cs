@@ -272,7 +272,7 @@ public sealed partial class ProfileManager : IDisposable
         }
         // A rebuilt list can be older than the profiles on disk; an entry whose file is gone was deleted since. A list finished
         // from its temp file is the newest, so its active entry stays and gets its file written at boot.
-        var keep = problem == "restored" ? interrupted?.ActiveProfileId : null;
+        var keep = problem == "restored" && !string.IsNullOrEmpty(interrupted?.ActiveProfileId) ? interrupted.ActiveProfileId : null;
         manifest.Profiles.RemoveAll(p => p.Id != keep && !SafeJsonFile.Exists(ProfileFilePath(p.Id)));
         AddProfilesFoundOnDisk(manifest);
         if (manifest.Profiles.Count > 0 && manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
