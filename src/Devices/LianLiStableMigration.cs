@@ -11,7 +11,7 @@ public static class LianLiStableMigration
 {
     public const int SchemaVersion = 34;
 
-    /// <summary>The first stable minor (3.1) that shipped the beta-only lock.</summary>
+    /// <summary>The first stable minor that shipped the beta-only lock.</summary>
     private const int LockMajor = 3, LockMinor = 1;
 
     /// <summary>The major a local dev build stamps; those builds never locked.</summary>

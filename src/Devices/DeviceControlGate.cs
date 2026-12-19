@@ -141,7 +141,6 @@ public sealed class DeviceControlGate
             {
                 devices.NexusControlEnabled = WithId(devices.NexusControlEnabled, handlerId);
                 devices.NexusControlDisabled = WithoutId(devices.NexusControlDisabled, handlerId);
-                // The one-time notice points at this switch; once a Lian Li device is on it has done its job.
                 if (handlerId.StartsWith("lianli", StringComparison.OrdinalIgnoreCase)) devices.LianLiAvailableNotice = false;
             }
             else
