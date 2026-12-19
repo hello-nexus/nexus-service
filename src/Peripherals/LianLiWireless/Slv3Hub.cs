@@ -154,11 +154,16 @@ public sealed partial class Slv3Hub : IDisposable
     private int _suspendGeneration;
     private volatile bool _suspendZeroAioBrightness;
     private long _suspendZeroSinceMs;
-    // A real suspend powers off within seconds of its SaveCfg burst; a minute with the display still on means it never happened.
+    // A real suspend powers off within seconds of its SaveCfg burst; the display still on past this means it never happened.
     internal const long SuspendLatchTimeoutMs = 60_000;
     // HydroShift IIs whose last sent brightness is below the user's level (lock-dark, fade or suspend latch); SaveCfg would persist it.
     private readonly HashSet<string> _aioForcedDark = new(StringComparer.Ordinal);
     private bool _saveHoldLogged;
+    // Set once per pass from _aioForcedDark; stays set one pass past release so the restored brightness is re-sent before a save (RF has no ack).
+    private bool _saveHeld;
+    private bool _forcedDarkLastPass;
+    // A direct save (manual, unbind-prep, restore) that came while held; flushed by the schedule once released.
+    private string? _pendingHeldSave;
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -2412,9 +2417,9 @@ public sealed partial class Slv3Hub : IDisposable
             }
         }
 
-        if (_lastBindMs is { } bound && _nowMs() - bound < PostBindSaveCfgMs && !SaveCfgHeldLocked())
+        if (_lastBindMs is { } bound && _nowMs() - bound < PostBindSaveCfgMs)
         {
-            SendSaveCfgLocked("manual");
+            SaveCfgOrHoldLocked("manual");
         }
     }
 
@@ -2508,6 +2513,7 @@ public sealed partial class Slv3Hub : IDisposable
         if (_aioControl.Count == 0 && (screens is null || screens.Count == 0))
         {
             _aioForcedDark.Clear();
+            UpdateSaveHoldLocked();
             return;
         }
         HashSet<string>? bound = null;
@@ -2535,6 +2541,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 if (!screenSet)
                 {
+                    _aioForcedDark.Remove(key);
                     continue;
                 }
                 control = new Slv3AioControl();
@@ -2546,6 +2553,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _aioControl.Remove(key);
                 _anyAioControlled = _aioControl.Count > 0;
+                _aioForcedDark.Remove(key);
                 continue;
             }
             if (!control.Switched)
@@ -2594,6 +2602,7 @@ public sealed partial class Slv3Hub : IDisposable
             SendRfPayloadLocked(record.Channel, record.RxType, payload);
         }
         _aioForcedDark.RemoveWhere(k => bound is null || !bound.Contains(k));
+        UpdateSaveHoldLocked();
         // A screen that left (unbound, unplugged, expired) forgets its lock state, so the next sight of
         // it counts as a first sight and goes straight to the state, not along a stale ramp.
         if (_aioLockSlept.Count > 0)
@@ -2861,6 +2870,16 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return;
         }
+        if (_pendingHeldSave is { } held)
+        {
+            _pendingHeldSave = null;
+            _saveCfgDueMs = 0;
+            if (!SendSaveCfgLocked(held))
+            {
+                _pendingHeldSave = held;
+            }
+            return;
+        }
         var now = _nowMs();
         if (_periodicBaseMs == 0)
         {
@@ -2889,10 +2908,28 @@ public sealed partial class Slv3Hub : IDisposable
         SendSaveCfgLocked("config-change");
     }
 
-    // A held save stays due (periodic, config-change, bind-save) and goes out once every screen is back at its level.
+    private void UpdateSaveHoldLocked()
+    {
+        var forced = _aioForcedDark.Count > 0;
+        _saveHeld = forced || _forcedDarkLastPass;
+        _forcedDarkLastPass = forced;
+    }
+
+    // Sends now, or leaves the save pending for the schedule while held.
+    private bool SaveCfgOrHoldLocked(string reason)
+    {
+        if (SaveCfgHeldLocked())
+        {
+            _pendingHeldSave ??= reason;
+            return false;
+        }
+        return SendSaveCfgLocked(reason);
+    }
+
+    // A held save stays due (periodic, config-change, bind-save, or a pending direct save) and goes out on the pass after every screen is back at its level.
     private bool SaveCfgHeldLocked()
     {
-        if (_aioForcedDark.Count == 0)
+        if (!_saveHeld)
         {
             _saveHoldLogged = false;
             return false;
@@ -5186,7 +5223,7 @@ public sealed partial class Slv3Hub : IDisposable
         int suspendGen;
         lock (_suspendStateLock)
         {
-            // A latch left by a suspend that never resumed must not ride into this sequence's SaveCfg.
+            // Clears a latch left by a suspend that never resumed, so ticks during this sequence send the user's brightness again.
             _suspendZeroAioBrightness = false;
             suspendGen = ++_suspendGeneration;
         }
@@ -5342,6 +5379,8 @@ public sealed partial class Slv3Hub : IDisposable
                     : Slv3Protocol.HydroShiftDefaultPumpRpm;
                 var shown = (screenSet ? screen : Slv3AioScreen.Default) with { Brightness = 0 };
                 _aioForcedDark.Add(key);
+                _saveHeld = true;
+                _forcedDarkLastPass = true;
                 var block = Slv3Protocol.BuildAioParamBlock(
                     aioSensors, Slv3Protocol.HydroShiftPumpTimer(rpm, record.DevType),
                     shown,

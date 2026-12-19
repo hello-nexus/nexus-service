@@ -4468,6 +4468,8 @@ public partial class Slv3HubTests
         panelLockDark = false;
         UnlockAndSettle(hub, state, clock);
         Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(hub.DriveTick());
         var save = IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg);
         Assert.True(save >= 0);
         var lastFullBrightness = tx.SentFrames.FindLastIndex(save, f => f.Length > 47 && f[0] == Slv3Protocol.UsbSendRf && f[5] == Slv3Protocol.RfAioParams && f[47] == 30);
@@ -4491,6 +4493,8 @@ public partial class Slv3HubTests
 
         UnlockAndSettle(hub, state, clock);
         Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(hub.DriveTick());
         Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
     }
 
@@ -4514,6 +4518,120 @@ public partial class Slv3HubTests
 
         Assert.Equal(0, LastAioBrightness(tx));
         Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+
+    // A rebinding plain fan (config-change and bind-save source) next to a HydroShift II whose USB panel is lock-dark.
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, ManualClock Clock, Func<bool> Dark, Action<bool> SetDark) RebindHubWithDarkAio()
+    {
+        var aioMac = Convert.FromHexString("223344556677");
+        var (hub, net, tx, clock, _) = CreateRebindHub();
+        net.Fans.Add(new SimulatedFan { Mac = aioMac, MasterMac = net.MasterMac, RxType = 2, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(aioMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        var dark = true;
+        hub.UsbAioMac = () => Convert.ToHexString(aioMac);
+        hub.UsbAioLockDark = () => dark;
+        return (hub, net, tx, clock, () => dark, v => dark = v);
+    }
+
+    [Fact]
+    public void Bind_save_and_config_change_saves_are_held_while_an_aio_is_forced_dark_and_flush_once_the_pass_after_release()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, 3);
+        Assert.True(hub.State.Fans.First(f => f.Mac == Convert.ToHexString(FanMac)).BoundToUs);
+        hub.SendRgbFrame(Convert.ToHexString(FanMac), new RgbColor[26], 100, 30, out _);
+        clock.AdvanceMs(15_000);
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        Assert.True(hub.DriveTick());
+        Assert.Single(SaveCfgFrames(tx));
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks);
+        Assert.InRange(SaveCfgFrames(tx).Count, 1, 2);
+    }
+
+    [Fact]
+    public void A_post_bind_manual_save_held_while_forced_dark_stays_due_past_its_window()
+    {
+        var plainMac = Convert.FromHexString("334455667788");
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks * 2);
+        net.Fans.Add(new SimulatedFan { Mac = plainMac, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        hub.SetLockBoundDevices(false);
+        tx.SentFrames.Clear();
+        Assert.True(hub.Bind(Convert.ToHexString(plainMac), out var error), error);
+        Ticks(hub, 2);
+        clock.AdvanceMs(Slv3Hub.PostBindSaveCfgMs + 1000);
+        Assert.True(hub.DriveTick());
+        Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
+
+        setDark(false);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        Ticks(hub, 2);
+        Assert.Contains(tx.SentFrames, f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
+    }
+
+    [Fact]
+    public void A_stuck_forced_dark_key_is_dropped_when_its_aio_loses_screen_and_pump_control()
+    {
+        var otherMac = Convert.FromHexString("223344556677");
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: true);
+        var screens = new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: true, nexusWidgets: true),
+            [Convert.ToHexString(otherMac)] = Slv3Protocol.AioScreenFrom(70, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        hub.AioScreens = () => screens;
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), null));
+        LockAndSettle(hub, state, clock);
+        Assert.Equal(0, LastAioBrightnessFor(tx, FanMac));
+
+        // The sleeping AIO drops out of Nexus control (no screen, no pump); the other stays driven.
+        screens.Remove(Convert.ToHexString(FanMac));
+        Assert.True(hub.DriveTick());
+        tx.SentFrames.Clear();
+        PassPeriodicSaveDue(hub, clock);
+        Assert.True(hub.DriveTick());
+
+        Assert.NotEmpty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+    [Fact]
+    public void The_held_save_flushes_one_pass_after_the_restoring_brightness_frame_not_in_the_same_pass()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: true);
+        LockAndSettle(hub, state, clock);
+        PassPeriodicSaveDue(hub, clock);
+        state.Set(false);
+        clock.AdvanceMs(5000);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        tx.SentFrames.Clear();
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        Assert.True(hub.DriveTick());
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(2, RfFrames(tx, Slv3Protocol.RfAioParams).FindAll(f => f[47] == 30).Count);
     }
 
     private static (Slv3Hub Hub, FakeTxTransport Tx, ManualClock Clock) SuspendAioHub(int suspendLockWaitMs = 300, Action<int>? sleepMs = null)
@@ -4558,9 +4676,12 @@ public partial class Slv3HubTests
         Assert.Equal(0, LastAioBrightness(tx));
         Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
 
-        // Resume lands between ticks: the next tick restores brightness, then sends the held save.
+        // Resume lands between ticks: the next tick restores brightness, the one after re-sends it and then saves.
         hub.OnSystemResumed();
         tx.SentFrames.Clear();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
         Assert.True(hub.DriveTick());
         Assert.Equal(30, LastAioBrightness(tx));
         var save = IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg);
