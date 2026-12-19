@@ -68,8 +68,13 @@ public static class ConflictWhitelistMigration
             if (Contains(doc.Devices.BetaLockWhitelisted, app.Key))
             {
                 if (locked) continue;
-                // A stored choice for a handler still locked on this build drives nothing, so it does not take the app off.
-                if (app.Any(h => !DeviceControlPolicy.RequiresBeta(h) && Contains(doc.Devices.NexusControlEnabled, h))) doc.Ui.ConflictAutoKillExclusions = Without(doc.Ui.ConflictAutoKillExclusions, app.Key);
+                // A stored choice for a still-locked handler drives nothing yet, so the app stays whitelisted under the lock's marker until that handler unlocks.
+                if (app.Any(h => DeviceControlPolicy.RequiresBeta(h) && Contains(doc.Devices.NexusControlEnabled, h))
+                    && !app.Any(h => !DeviceControlPolicy.RequiresBeta(h) && Contains(doc.Devices.NexusControlEnabled, h)))
+                {
+                    continue;
+                }
+                if (chosenOn) doc.Ui.ConflictAutoKillExclusions = Without(doc.Ui.ConflictAutoKillExclusions, app.Key);
                 doc.Devices.BetaLockWhitelisted = Without(doc.Devices.BetaLockWhitelisted, app.Key);
                 changed = true;
             }

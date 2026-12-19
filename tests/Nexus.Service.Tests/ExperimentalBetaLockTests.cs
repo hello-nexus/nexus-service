@@ -186,10 +186,10 @@ public class ExperimentalBetaLockTests : IDisposable
         var doc = Doc(enabled: new[] { "strimer" }, whitelist: new[] { "lian-li-l-connect" });
         doc.Devices.BetaLockWhitelisted = new List<string> { "lian-li-l-connect" };
 
-        Assert.True(ConflictWhitelistMigration.ReconcileBetaLock(doc));
+        Assert.False(ConflictWhitelistMigration.ReconcileBetaLock(doc));
 
         Assert.Equal(new[] { "lian-li-l-connect" }, doc.Ui.ConflictAutoKillExclusions);
-        Assert.Empty(doc.Devices.BetaLockWhitelisted);
+        Assert.Equal(new[] { "lian-li-l-connect" }, doc.Devices.BetaLockWhitelisted);
     }
 
     [Fact]

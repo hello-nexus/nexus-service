@@ -11,6 +11,12 @@ public static class LianLiStableMigration
 {
     public const int SchemaVersion = 34;
 
+    /// <summary>The first stable minor (3.1) that shipped the beta-only lock.</summary>
+    private const int LockMajor = 3, LockMinor = 1;
+
+    /// <summary>The major a local dev build stamps; those builds never locked.</summary>
+    private const int DevBuildMajor = 99;
+
     /// <summary>Every Lian Li Nexus Control handler; the default-on ones need an explicit off. Hub slots past the first follow the first hub.</summary>
     internal static readonly string[] Handlers =
     {
@@ -23,7 +29,8 @@ public static class LianLiStableMigration
     {
         doc.Devices ??= new DevicesSettings();
         doc.Update ??= new UpdateSettings();
-        if (!UpgradesFromStableBuild(doc.Update)) return;
+        // An unreadable update section loads as defaults, which carry no source build.
+        if (doc.Unread?.Names.Contains("update", StringComparer.OrdinalIgnoreCase) == true || !UpgradesFromStableBuild(doc.Update)) return;
         var devices = doc.Devices;
         devices.NexusControlEnabled = devices.NexusControlEnabled.Where(h => !IsLianLi(h)).ToList();
         var disabled = new List<string>(devices.NexusControlDisabled);
@@ -45,12 +52,14 @@ public static class LianLiStableMigration
         devices.LianLiAvailableNotice = true;
     }
 
-    /// <summary>Reads the build the install last ran, else its stored channel. The lock first shipped in stable 3.1.0; 99.x is a local dev build, which never locked.</summary>
+    /// <summary>Reads the build the install last ran, else its stored channel: a stable build from the lock's first minor on.</summary>
     internal static bool UpgradesFromStableBuild(UpdateSettings update)
     {
         if (VersionCompare.TryParseSemver(update.LastRunVersion, out var v))
         {
-            return v.Major != 99 && (v.Major > 3 || (v.Major == 3 && v.Minor >= 1)) && !VersionCompare.IsPrerelease(update.LastRunVersion);
+            return v.Major != DevBuildMajor
+                && (v.Major > LockMajor || (v.Major == LockMajor && v.Minor >= LockMinor))
+                && !VersionCompare.IsPrerelease(update.LastRunVersion);
         }
         return !string.Equals(update.UpdateChannel, "beta", StringComparison.OrdinalIgnoreCase);
     }

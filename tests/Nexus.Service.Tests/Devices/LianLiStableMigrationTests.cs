@@ -96,10 +96,10 @@ public sealed class LianLiStableMigrationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("lianli,lianli-wireless")]
-    [InlineData("strimer,lianli")]
-    [InlineData("strimer")]
-    public void A_stable_install_that_whitelisted_l_connect_under_the_lock_keeps_it_running(string enabled)
+    [InlineData("lianli,lianli-wireless", false)]
+    [InlineData("strimer,lianli", true)]
+    [InlineData("strimer", true)]
+    public void A_stable_install_that_whitelisted_l_connect_under_the_lock_keeps_it_running(string enabled, bool strimerChosen)
     {
         var path = Seed(StableCapture, enabled.Split(','), Array.Empty<string>(), json =>
         {
@@ -111,8 +111,43 @@ public sealed class LianLiStableMigrationTests : IDisposable
         var loaded = Load(path);
 
         Assert.Contains("lian-li-l-connect", loaded.Ui.ConflictAutoKillExclusions);
-        Assert.Empty(loaded.Devices.BetaLockWhitelisted);
         Assert.DoesNotContain(loaded.Devices.NexusControlEnabled, h => h.StartsWith("lianli", StringComparison.Ordinal));
+        // A still-locked Strimer choice keeps the lock's marker, so a later beta build takes L-Connect as it always did.
+        Assert.Equal(strimerChosen, loaded.Devices.BetaLockWhitelisted.Contains("lian-li-l-connect"));
+
+        DeviceControlPolicy.ExperimentalUnlocked = true;
+        var onBeta = Load(path);
+
+        Assert.Equal(!strimerChosen, onBeta.Ui.ConflictAutoKillExclusions.Contains("lian-li-l-connect"));
+        Assert.Empty(onBeta.Devices.BetaLockWhitelisted);
+    }
+
+    [Fact]
+    public void An_unreadable_update_section_leaves_the_source_build_undetermined_and_changes_nothing()
+    {
+        var path = Seed(BetaCapture, new[] { "lianli-wireless" }, Array.Empty<string>(), json => json["update"] = 5);
+
+        var loaded = Load(path);
+
+        Assert.False(loaded.Devices.LianLiAvailableNotice);
+        Assert.Equal(new[] { "lianli-wireless" }, loaded.Devices.NexusControlEnabled);
+        Assert.DoesNotContain(EdgeHub, loaded.Devices.NexusControlDisabled);
+    }
+
+    [Fact]
+    public void Turning_a_lian_li_device_on_retires_the_notice()
+    {
+        var path = Seed(StableCapture, Array.Empty<string>(), Array.Empty<string>());
+        using var store = new JsonConfigStore(path);
+        var gate = new DeviceControlGate(store);
+        Assert.True(store.Load().Devices.LianLiAvailableNotice);
+
+        gate.SetEnabled("nzxt-kraken", true);
+        Assert.True(store.Load().Devices.LianLiAvailableNotice);
+        gate.SetEnabled("lianli-wireless", true);
+        gate.SetEnabled("lianli-wireless", false);
+
+        Assert.False(store.Load().Devices.LianLiAvailableNotice);
     }
 
     [Theory]

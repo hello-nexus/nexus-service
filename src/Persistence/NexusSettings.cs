@@ -2062,7 +2062,7 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     public List<string> NexusControlEnabled { get; set; } = new();
     /// <summary>Conflict apps a stable build put on the whitelist because every device they compete for is locked to beta builds (<see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock"/>); an unlocked build takes them off again.</summary>
     public List<string> BetaLockWhitelisted { get; set; } = new();
-    /// <summary>Set by <see cref="Nexus.Service.Devices.LianLiStableMigration"/> on an install whose Lian Li devices it kept off; the dashboard then offers them once.</summary>
+    /// <summary>Set by <see cref="Nexus.Service.Devices.LianLiStableMigration"/> on an install whose Lian Li devices it kept off; the dashboard then offers them once, until one is turned on.</summary>
     public bool LianLiAvailableNotice { get; set; }
     public Dictionary<string, LightingDevicePreference> LightingDevicePrefs { get; set; } = new();
     /// <summary>
