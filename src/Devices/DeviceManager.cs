@@ -17,10 +17,13 @@ public sealed class DeviceManager
     private readonly PluginProviderRegistry _registry;
     private readonly DeviceControlGate _gate;
     private readonly Nexus.Service.Lighting.LightingWriteHealth? _writeHealth;
+    private readonly Nexus.Service.Platform.Displays.TouchPresenceTracker? _touchPresence;
 
     public DeviceManager(IEnumerable<IDeviceHandler> handlers, IUsbEnumerator enumerator, PluginProviderRegistry registry, DeviceControlGate gate,
-        Nexus.Service.Lighting.LightingWriteHealth? writeHealth = null)
+        Nexus.Service.Lighting.LightingWriteHealth? writeHealth = null,
+        Nexus.Service.Platform.Displays.TouchPresenceTracker? touchPresence = null)
     {
+        _touchPresence = touchPresence;
         _writeHealth = writeHealth;
         _handlers = handlers.ToList();
         _enumerator = enumerator;
@@ -60,6 +63,7 @@ public sealed class DeviceManager
                 NexusControlEnabled = chosenOn,
                 WriteHealth = chosenOn && _writeHealth?.IsHandlerFailing(h.Id) == true ? Nexus.Service.Lighting.LightingWriteHealth.Failing : null,
                 Warning = h.GetWarning(usbDevices),
+                TouchState = _touchPresence?.StateFor(h.Id),
                 ConflictAppId = DeviceControlPolicy.ConflictAppFor(h.Id),
                 HasPage = h.HasPage,
                 Bus = DeviceControlPolicy.BusFor(h.Id),
