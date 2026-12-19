@@ -171,6 +171,8 @@ public sealed partial class Slv3Hub : IDisposable
     // Unbinds whose pre-unbind restore could not be saved while held (key -> mac); each re-runs once released unless a bind removes it first.
     private readonly Dictionary<string, string> _unbindsAwaitingRelease = new(StringComparer.Ordinal);
     private bool _awaitingUnbindsRunning;
+    // _devicePolls at the last disconnect: until it moves, the device list is empty and an absent fan proves nothing.
+    private long _devicePollsAtDisconnect;
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -1026,6 +1028,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     private void DisconnectLocked()
     {
+        _devicePollsAtDisconnect = _devicePolls;
         if (State.IsConnected)
         {
             Diag.Event("disconnected");
@@ -1562,6 +1565,7 @@ public sealed partial class Slv3Hub : IDisposable
         var aioScaled = aio ? ScaleAios(BoundAioKeys(aioScreens), aioScreens) : null;
         var flexLcd = ReadFlexLcd();
         EnsureOwnedLoaded();
+        var pollsBefore = Volatile.Read(ref _devicePolls);
         try
         {
             return DriveLocked(aioSensors, aioScreens, aioScaled, flexLcd);
@@ -1569,18 +1573,18 @@ public sealed partial class Slv3Hub : IDisposable
         finally
         {
             FlushOwned();
-            ResumeUnbindsAwaitingRelease();
+            ResumeUnbindsAwaitingRelease(pollsBefore);
         }
     }
 
     // The pre-unbind restore uploads and saves without the hub lock, so the re-run happens off the tick thread.
-    private void ResumeUnbindsAwaitingRelease()
+    private void ResumeUnbindsAwaitingRelease(long pollsBefore)
     {
         List<string> keys;
         lock (_lock)
         {
             // Waiting unbinds survive a disconnect; they run only on a connected hub whose pass has just refreshed the device list.
-            if (_disposed || !IsConnected || _unbindsAwaitingRelease.Count == 0 || _saveHeld || _awaitingUnbindsRunning)
+            if (_disposed || !IsConnected || _devicePolls == pollsBefore || _unbindsAwaitingRelease.Count == 0 || _saveHeld || _awaitingUnbindsRunning)
             {
                 return;
             }
@@ -1641,9 +1645,13 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return;
             }
-            _unbindsAwaitingRelease.Remove(key);
             Slv3DeviceRecord record = default;
             var found = TryParseMac(macHex, out var mac) && TryFindRecordLocked(mac, out record);
+            if (!found && _devicePolls == _devicePollsAtDisconnect)
+            {
+                return;
+            }
+            _unbindsAwaitingRelease.Remove(key);
             if (_lockBound)
             {
                 ServiceLog.Info($"[lianli-wireless] unbind of {key} deferred by a dark HydroShift II screen cancelled: the lock setting is on");

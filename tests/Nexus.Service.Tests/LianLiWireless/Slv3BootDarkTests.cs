@@ -645,6 +645,39 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
+    public async Task After_a_reconnect_a_waiting_unbind_needs_a_good_poll_and_never_drops_a_present_fan_unreleased()
+    {
+        var rig = await BlackedOutFansWithDarkAio();
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+        var queued = new List<Action>();
+        rig.Hub.RunInBackground = queued.Add;
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        rig.UnlockAndSettle();
+        Assert.Single(queued);
+
+        // The queued run lands after a reconnect, before any poll has refilled the device list.
+        rig.Hub.Disconnect();
+        Assert.True(rig.Hub.EnsureConnected());
+        rig.Hub.RunInBackground = work => work();
+        queued[0]();
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac1));
+        Assert.Contains(Convert.ToHexString(FanMac1), rig.Owned.Keys);
+
+        rig.Net.RxBusy = true;
+        rig.Hub.DriveTick();
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac1));
+        Assert.Contains(Convert.ToHexString(FanMac1), rig.Owned.Keys);
+
+        rig.Net.RxBusy = false;
+        Assert.True(rig.Hub.DriveTick());
+
+        AssertRestoredThenReleased(rig.Tx, FanMac1);
+        Assert.DoesNotContain(IdOf(FanMac1), rig.Store.Load().Devices.OffSavedLightingDevices);
+    }
+
+    [Fact]
     public async Task Turning_the_lock_setting_on_while_an_unbind_waits_cancels_it()
     {
         var rig = await BlackedOutFansWithDarkAio();
