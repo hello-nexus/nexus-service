@@ -23,6 +23,9 @@ public sealed class DeviceListItem
     public bool RequiresBeta { get; set; }
     /// <summary>Short code for a partial-detection issue (e.g. "usb-disconnected"), or null when there is nothing to flag.</summary>
     public string? Warning { get; set; }
+    /// <summary>"ok" or "missing" for a catalog touch panel: "missing" means its display is attached and its touch digitizer, once seen with that display model on this PC, has stayed absent past the debounce window (Windows only). Omitted when the panel is not attached or its digitizer was never seen with it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? TouchState { get; set; }
     /// <summary>ConflictAppCatalog id of the third-party app that competes with this device (e.g. "icue", "lian-li-l-connect"), or null when none maps. Drives the device page's "close the app first" gate.</summary>
     public string? ConflictAppId { get; set; }
     /// <summary>False when the device's controls live on shared pages (Cooling/Lighting), so the sidebar omits its row rather than linking to an empty page.</summary>
