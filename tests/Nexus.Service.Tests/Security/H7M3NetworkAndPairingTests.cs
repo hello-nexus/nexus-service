@@ -333,6 +333,35 @@ public class H7M3NetworkAndPairingTests
         });
     }
 
+    [Theory]
+    [InlineData(null, "192.168.1.212:9400", false, true)]                           // native client, no Origin
+    [InlineData("http://192.168.1.212:9400", "192.168.1.212:9400", false, true)]  // listed service origin
+    [InlineData("http://hytey70.lan:9400", "hytey70.lan:9400", false, true)]      // page's own origin, private suffix
+    [InlineData("https://hytey70.tail1234.ts.net:9443", "hytey70.tail1234.ts.net:9443", true, true)]
+    [InlineData("http://rebind-lan.attacker.net:9400", "rebind-lan.attacker.net:9400", false, false)] // own origin, Host rule fails
+    [InlineData("http://hytey70.lan:9400", "192.168.1.212:9400", false, false)]   // cross-origin, not listed
+    [InlineData("https://hytey70.lan:9400", "hytey70.lan:9400", false, false)]    // scheme differs
+    [InlineData("http://hytey70.lan:9401", "hytey70.lan:9400", false, false)]     // port differs
+    [InlineData("http://evil.example.com", "hytey70.lan:9400", false, false)]
+    public async Task WebSocketOrigin_FollowsTheHostRule(string? origin, string host, bool isHttps, bool allowed)
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+            ["hytey70.tail1234.ts.net"] = [IPAddress.Parse("192.168.1.212")],
+            ["rebind-lan.attacker.net"] = [IPAddress.Parse("192.168.1.212")],
+        };
+        var listed = new HashSet<string>(["http://192.168.1.212:9400"], StringComparer.OrdinalIgnoreCase);
+        await WithHostNameSeams(records, async _ =>
+        {
+            var ctx = MakeCtx("192.168.1.88", host, isHttps);
+            ctx.Connection.LocalIpAddress = IPAddress.Parse("192.168.1.212");
+            if (origin is not null)
+                ctx.Request.Headers.Origin = origin;
+            Assert.Equal(allowed, await AuthRequestPolicy.IsAllowedWebSocketOriginAsync(ctx, listed));
+        });
+    }
+
     private static async Task WithHostNameSeams(Dictionary<string, IPAddress[]> records, Func<List<string>, Task> body)
     {
         var lookups = new List<string>();

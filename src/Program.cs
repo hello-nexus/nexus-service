@@ -705,21 +705,29 @@ var wsOptions = new WebSocketOptions();
 // aborted instead of lingering.
 wsOptions.KeepAliveInterval = TimeSpan.FromSeconds(30);
 wsOptions.KeepAliveTimeout = TimeSpan.FromSeconds(60);
-#if !DEBUG
-// Release/AOT: pin WS to the service's own origins.
-foreach (var origin in allowedOrigins)
-{
-    wsOptions.AllowedOrigins.Add(origin);
-}
-// In Debug we leave AllowedOrigins empty so the WS handshake accepts any
-// loopback origin (matches the loose HTTP CORS above). Token-based auth on
-// the query string still gates authenticated endpoints.
-#endif
+// In Debug the WS handshake accepts any origin (matches the loose HTTP CORS
+// above); Release pins it right after UseWebSockets. Token-based auth on the
+// query string still gates authenticated endpoints.
 if (panelTunnelMonitor.IsActive)
 {
     app.Use((ctx, next) => Nexus.Service.Panel.TunnelRequestMiddleware.InvokeAsync(ctx, next, panelTunnelMonitor));
 }
 app.UseWebSockets(wsOptions);
+#if !DEBUG
+// Release/AOT: a WS handshake must come from one of the service's own origins, or from the page's own origin
+// when its Host passes the Host allowlist (so a panel opened by a router or Tailscale name gets live updates).
+var wsListedOrigins = new HashSet<string>(allowedOrigins, StringComparer.OrdinalIgnoreCase);
+app.Use(async (ctx, next) =>
+{
+    if (ctx.WebSockets.IsWebSocketRequest
+        && !await Nexus.Service.Auth.AuthRequestPolicy.IsAllowedWebSocketOriginAsync(ctx, wsListedOrigins))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    await next(ctx);
+});
+#endif
 
 app.UseNexusSecurityHeaders();
 
