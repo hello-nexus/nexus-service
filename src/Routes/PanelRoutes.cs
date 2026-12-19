@@ -17,6 +17,55 @@ public static class PanelRoutes
     internal const string PairingNotArmedUserMessage =
         "Open Pair remote in Nexus on your PC, then tap to connect again.";
 
+    /// <summary>The not-armed text per web app locale; each names the dashboard's own "Pair remote" label (phonePair.title).</summary>
+    private static readonly Dictionary<string, string> PairingNotArmedMessages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["en"] = PairingNotArmedUserMessage,
+        ["cs"] = "Na PC otevřete v Nexusu „Spárovat ovládání“ a pak znovu klepněte na připojení.",
+        ["de"] = "Öffnen Sie „Fernbedienung koppeln“ in Nexus auf Ihrem PC und tippen Sie dann erneut auf Verbinden.",
+        ["es"] = "Abre «Emparejar remoto» en Nexus en tu PC y vuelve a tocar para conectar.",
+        ["fr"] = "Ouvrez « Associer la télécommande » dans Nexus sur votre PC, puis touchez à nouveau pour vous connecter.",
+        ["fur"] = "Vierç «Associe il telecomant» in Nexus sul to PC, po tocje di gnûf par coneti.",
+        ["it"] = "Apri «Associa remoto» in Nexus sul PC, poi tocca di nuovo per connetterti.",
+        ["ja"] = "PC の Nexus で「リモコンをペアリング」を開いてから、もう一度タップして接続してください。",
+        ["ko"] = "PC의 Nexus에서 '리모컨 페어링'을 연 다음 다시 탭하여 연결하세요.",
+        ["nl"] = "Open 'Afstandsbediening koppelen' in Nexus op je pc en tik daarna opnieuw om te verbinden.",
+        ["pl"] = "Otwórz „Sparuj pilota” w Nexusie na komputerze, a potem dotknij ponownie, aby się połączyć.",
+        ["pt-BR"] = "Abra \"Parear remoto\" no Nexus no seu PC e toque novamente para conectar.",
+        ["pt"] = "Abre \"Emparelhar remoto\" no Nexus no PC e toca novamente para ligar.",
+        ["ru"] = "Откройте «Сопряжение пульта» в Nexus на ПК, затем снова нажмите, чтобы подключиться.",
+        ["tr"] = "PC'nizde Nexus'ta \"Kumandayı eşleştir\" seçeneğini açın, ardından bağlanmak için yeniden dokunun.",
+        ["zh-CN"] = "请在电脑上的 Nexus 中打开“配对遥控器”，然后再次轻点以连接。",
+        ["zh-TW"] = "請在電腦上的 Nexus 中開啟「配對遙控器」，然後再次輕觸以連線。",
+    };
+
+    /// <summary>Picks the not-armed text for the first Accept-Language entry (by q) that matches a shipped locale; English otherwise.</summary>
+    internal static string PairingNotArmedMessageFor(string? acceptLanguage)
+    {
+        if (string.IsNullOrWhiteSpace(acceptLanguage)
+            || !Microsoft.Net.Http.Headers.StringWithQualityHeaderValue.TryParseList(acceptLanguage.Split(','), out var ranges))
+            return PairingNotArmedUserMessage;
+        foreach (var range in ranges.OrderByDescending(r => r.Quality ?? 1))
+        {
+            var tag = range.Value.Value ?? "";
+            if (PairingNotArmedMessages.TryGetValue(tag, out var exact))
+                return exact;
+            var parts = tag.Split('-');
+            var lang = parts[0];
+            if (lang.Equals("zh", StringComparison.OrdinalIgnoreCase))
+            {
+                // zh-Hant and the regions that write it use Traditional; every other zh tag gets Simplified.
+                var traditional = parts.Skip(1).Any(p => p.Equals("Hant", StringComparison.OrdinalIgnoreCase)
+                    || p.Equals("TW", StringComparison.OrdinalIgnoreCase) || p.Equals("HK", StringComparison.OrdinalIgnoreCase)
+                    || p.Equals("MO", StringComparison.OrdinalIgnoreCase));
+                return PairingNotArmedMessages[traditional ? "zh-TW" : "zh-CN"];
+            }
+            if (PairingNotArmedMessages.TryGetValue(lang, out var byLanguage))
+                return byLanguage;
+        }
+        return PairingNotArmedUserMessage;
+    }
+
     /// <summary>
     /// Stamps displayAttached on display-bound records. The virtual monitor a USB device owns reads as
     /// detached, so a leftover panel record on it never gets a sidebar entry next to the device's own.
@@ -296,7 +345,7 @@ public static class PanelRoutes
                 result = new PanelPhonePairCodeSubmitResponse
                 {
                     Accepted = false,
-                    Error = PairingNotArmedUserMessage,
+                    Error = PairingNotArmedMessageFor(ctx.Request.Headers.AcceptLanguage.ToString()),
                     ErrorCode = "pairing-not-armed",
                 };
             }
