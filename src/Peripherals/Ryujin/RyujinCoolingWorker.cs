@@ -615,7 +615,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private void DarkenForSleep()
     {
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (_whiteHid is not { } white || !RyujinDisplayProfile.For(_hub.ProductId).IsStrixLc3 || !wanted.ScreenOffDuringSleep || _hub.DarkSinceResume)
+        if (_whiteHid is not { } white || !RyujinDisplayProfile.For(_hub.ProductId).IsStrixLc3 || !wanted.ScreenOffDuringSleep
+            || _hub.DarkSinceResume || !_hub.HostSuspended)
         {
             return;
         }
@@ -662,28 +663,25 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             return;
         }
-        bool contentOk;
+        bool contentOk = false;
         if (ImageWanted(wanted) && wanted.UploadedSha == wanted.MediaSha)
         {
             int slot = PlaySlot();
-            contentOk = white.PlayStored(slot);
-            if (contentOk)
+            if (white.PlayStored(slot))
             {
                 _appliedMode = ModeImage;
                 _failedPlay = "";
+                contentOk = true;
             }
             else
             {
                 _failedPlay = $"stored:{slot}:{wanted.MediaSha}";
             }
         }
-        else if (ImageWanted(wanted) && wanted.MediaSha != wanted.UploadFailedSha)
+        if (!contentOk)
         {
-            // The pending upload plays the new pick once it lands.
-            contentOk = true;
-        }
-        else
-        {
+            // Nothing picked, a pick not uploaded (failed, or still pending: it replaces this once it lands), or a
+            // stored pick that would not play: the built-in content, so the screen does not stay on the dark mode.
             contentOk = white.PlayStrixStandbyOnContent();
         }
         int level = BrightnessAfterSleep(wanted);

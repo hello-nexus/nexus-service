@@ -1834,6 +1834,106 @@ public class StrixLc3DisplayTests
     }
 
     [Fact]
+    public async Task Restore_with_a_pick_still_uploading_plays_the_built_in_content_first()
+    {
+        var handle = new StrixResponderHidDevice(initialBrightness: 1, initialRotation: 0);
+        var rig = await StartStrixSleepRig(d =>
+        {
+            d.ScreenOffDuringSleep = true;
+            d.ScreenDarkForSleep = true;
+            d.BrightnessBeforeSleep = 40;
+            d.ScreenMode = RyujinCoolingWorker.ModeImage;
+            d.MediaSha = "EEFF";
+            d.UploadedSha = "";
+            d.UploadFailedSha = "";
+            d.MediaPid = RyujinCoolingProtocol.ProductIdStrixLc3;
+            d.StoredSlot = StrixLc3Protocol.SlotImage;
+        }, handle);
+        try
+        {
+            rig.WaitCycles(3);
+            var screen = handle.SnapshotWrites().Where(IsScreenWrite).ToList();
+            Assert.Equal(new byte[] { 0x5D, 0x51, 0x5C, 0x5C, 0x5C }, screen.Take(5).Select(w => w[1]).ToArray());
+            AssertWrites(screen.Take(2).ToList(), "EC 5D 00 01 14 01 00 00 00 01", "EC 51 14 01");
+            Assert.Equal(40, screen[4][5]);
+            Assert.False(rig.Store.Load().Devices.RyujinDisplay.ScreenDarkForSleep);
+        }
+        finally
+        {
+            await StopStrixSleepRig(rig);
+        }
+    }
+
+    [Fact]
+    public async Task Resume_with_a_stored_pick_that_will_not_play_falls_back_to_the_built_in_content()
+    {
+        var asleep = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 0);
+        var awake = new StrixResponderHidDevice(initialBrightness: 1, initialRotation: 0, rejectPlaySlot1: true);
+        var rig = await StartStrixSleepRig(d =>
+        {
+            d.ScreenOffDuringSleep = true;
+            d.ScreenMode = RyujinCoolingWorker.ModeImage;
+            d.MediaSha = "AABB";
+            d.UploadedSha = "AABB";
+            d.MediaPid = RyujinCoolingProtocol.ProductIdStrixLc3;
+            d.StoredSlot = StrixLc3Protocol.SlotImage;
+        }, asleep, awake);
+        try
+        {
+            rig.Hub.OnSystemSuspending();
+            Assert.True(rig.Hub.DarkSinceResume);
+            rig.ResumeOnto(opens: 2);
+
+            var screen = awake.SnapshotWrites().Where(IsScreenWrite).ToList();
+            Assert.Equal(new byte[] { 0x11, 0x5D, 0x51, 0x5D, 0x51, 0x5C, 0x5C, 0x5C }, screen.Take(8).Select(w => w[1]).ToArray());
+            AssertWrites(screen.Skip(1).Take(4).ToList(),
+                "EC 5D 00 01 11 01 00 00 00 05", "EC 51 11 01",
+                "EC 5D 00 01 14 01 00 00 00 01", "EC 51 14 01");
+            Assert.Equal(30, screen[7][5]);
+            Assert.False(rig.Store.Load().Devices.RyujinDisplay.ScreenDarkForSleep);
+        }
+        finally
+        {
+            await StopStrixSleepRig(rig);
+        }
+    }
+
+    [Fact]
+    public void Both_suspend_notifications_wait_on_the_one_dark_request_and_a_reopen_keeps_it()
+    {
+        var hub = new RyujinCoolingHub { ScreenOffDuringSleep = true, SleepDarkTimeoutMs = 100 };
+        hub.Attach(new NoOpHidDevice(), RyujinCoolingProtocol.ProductIdStrixLc3);
+        try
+        {
+            // The SystemEvents leg asks without waiting; the native callback then waits on the same writes.
+            var first = hub.RequestSleepDark();
+            Assert.NotNull(first);
+            Assert.False(first.IsCompleted);
+            Assert.Same(first, hub.RequestSleepDark());
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            hub.OnSystemSuspending();
+            Assert.True(watch.ElapsedMilliseconds >= 50);
+
+            // A reopen during the suspend leaves the request for the new session.
+            hub.Detach();
+            hub.Attach(new NoOpHidDevice(), RyujinCoolingProtocol.ProductIdStrixLc3);
+            Assert.True(hub.HostSuspended);
+            var request = hub.TakeDarkRequest();
+            Assert.NotNull(request);
+            request.TrySetResult();
+            Assert.True(first.IsCompleted);
+
+            hub.OnSystemResumed();
+            Assert.False(hub.HostSuspended);
+            Assert.NotSame(first, hub.RequestSleepDark());
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
     public void Suspend_returns_at_once_for_other_ryujin_models()
     {
         foreach (int pid in new[] { RyujinCoolingProtocol.ProductId, RyujinCoolingProtocol.ProductIdWhite, RyujinCoolingProtocol.ProductIdRyujin2 })

@@ -41,6 +41,8 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private const uint PbtApmResumeAutomatic = 0x0012;
     private bool _subscribed;
     private IntPtr _suspendResumeHandle;
+    // The native callback is static; the SystemEvents leg calls the hub through _ryujin instead.
+    private static Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? s_nativeSuspendRyujin;
 #endif
 
 #if WINDOWS
@@ -49,7 +51,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     /// May fire more than once per suspend transition (on S3 systems where both
     /// <c>SystemEvents.PowerModeChanged</c> and <c>PowerRegisterSuspendResumeNotification</c>
     /// deliver suspend) and may execute on a native power-callback thread.
-    /// Subscribers MUST be idempotent and thread-safe, and may block only for a short bounded wait.
+    /// Subscribers MUST be idempotent, thread-safe, and non-blocking.
     /// </summary>
     public static event Action? SystemSuspending;
 
@@ -100,7 +102,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             RegisterModernStandbyNotification();
             if (_ryujin is not null)
             {
-                SystemSuspending += _ryujin.OnSystemSuspending;
+                Volatile.Write(ref s_nativeSuspendRyujin, _ryujin);
                 SystemStandbyResumed += _ryujin.OnStandbyResumed;
             }
         }
@@ -127,6 +129,10 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         if (e.Mode == PowerModes.Suspend)
         {
             ServiceLog.Info($"[resume] suspend: devices={_bridge.Devices.Count}, smbus mutex={RgbBridge.ProbeSmbusMutex()}, {RgbBridge.LhmWalkSummary()}");
+            // The Ryujin screen darkens on its own worker while the blackout runs; its wait comes last.
+            Task? ryujinDark = null;
+            try { ryujinDark = _ryujin?.RequestSleepDark(); }
+            catch (Exception ex) { ServiceLog.Warn($"[asus-ryujin-cooling] suspend request failed: {ex.Message}"); }
             try { SystemSuspending?.Invoke(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] suspend subscriber failed: {ex.Message}"); }
             _blackout.OnSuspending();
@@ -134,6 +140,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             // attempt, hard-capped by the hub, so a stuck USB write cannot hold it.
             try { _ = _slv3?.OnSystemSuspending(); }
             catch (Exception ex) { ServiceLog.Warn($"[lianli-wireless] suspend SaveCfg failed: {ex.Message}"); }
+            _ryujin?.WaitForSleepDark(ryujinDark);
         }
         else if (e.Mode == PowerModes.Resume)
         {
@@ -170,7 +177,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             }
             if (_ryujin is not null)
             {
-                SystemSuspending -= _ryujin.OnSystemSuspending;
+                Interlocked.CompareExchange(ref s_nativeSuspendRyujin, null, _ryujin);
                 SystemStandbyResumed -= _ryujin.OnStandbyResumed;
             }
             var handle = Interlocked.Exchange(ref _suspendResumeHandle, IntPtr.Zero);
@@ -217,6 +224,8 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         if (type == PbtApmSuspend)
         {
             try { SystemSuspending?.Invoke(); }
+            catch { /* native callback must not throw */ }
+            try { Volatile.Read(ref s_nativeSuspendRyujin)?.OnSystemSuspending(); }
             catch { /* native callback must not throw */ }
         }
         else if (type == PbtApmResumeAutomatic)

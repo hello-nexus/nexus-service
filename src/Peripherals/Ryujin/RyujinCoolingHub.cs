@@ -206,10 +206,11 @@ public sealed class RyujinCoolingHub : IDisposable
     private int _hostSuspended;
     private readonly object _sleepLock = new();
     private TaskCompletionSource? _darkRequest;
+    private Task? _sleepDark;
 
     /// <summary>
-    /// Upper bound on how long the suspend notification waits for the dark writes (about 125 ms in capture 4); it runs
-    /// ahead of the 1500 ms lighting blackout on the same thread, inside the roughly 2 s Windows gives a suspend handler.
+    /// Upper bound on how long a suspend notification waits for the dark writes. On the SystemEvents pump the wait
+    /// follows the lighting blackout, so both stay inside the time Windows gives a suspend handler.
     /// </summary>
     internal int SleepDarkTimeoutMs { get; set; } = 500;
 
@@ -229,23 +230,40 @@ public sealed class RyujinCoolingHub : IDisposable
 
     /// <summary>
     /// Host is suspending: with "Screen off during sleep" on, a STRIX LC III is darkened by the worker before this
-    /// returns, or after <see cref="SleepDarkTimeoutMs"/>. Runs inline on the power notification thread, so the
+    /// returns, or after <see cref="SleepDarkTimeoutMs"/>. Called inline by the native suspend callback, so the
     /// writes go out before USB is suspended. Idempotent: Windows may deliver one suspend twice.
     /// </summary>
-    public void OnSystemSuspending()
+    public void OnSystemSuspending() => WaitForSleepDark(RequestSleepDark());
+
+    /// <summary>
+    /// Asks the worker to darken a STRIX LC III for the suspend without waiting. Returns the task that completes once
+    /// the dark writes are done, the same one for every notification of one suspend, or null when nothing is asked.
+    /// </summary>
+    public Task? RequestSleepDark()
     {
-        if (!_connected || !RyujinDisplayProfile.For(_productId).IsStrixLc3 || !_screenOffDuringSleep
-            || Interlocked.Exchange(ref _hostSuspended, 1) == 1)
+        if (!_connected || !RyujinDisplayProfile.For(_productId).IsStrixLc3 || !_screenOffDuringSleep)
         {
-            return;
+            return null;
         }
-        TaskCompletionSource done;
+        Task darkened;
         lock (_sleepLock)
         {
-            done = _darkRequest ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (Interlocked.Exchange(ref _hostSuspended, 1) == 1)
+            {
+                // The second notification of this suspend waits on the same writes, so neither returns before they are done.
+                return _sleepDark;
+            }
+            _darkRequest ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            darkened = _sleepDark = _darkRequest.Task;
         }
         Wake.Release();
-        if (!done.Task.Wait(SleepDarkTimeoutMs))
+        return darkened;
+    }
+
+    /// <summary>Waits for a <see cref="RequestSleepDark"/> task, at most <see cref="SleepDarkTimeoutMs"/>.</summary>
+    public void WaitForSleepDark(Task? darkened)
+    {
+        if (darkened is not null && !darkened.Wait(SleepDarkTimeoutMs))
         {
             ServiceLog.Warn($"[asus-ryujin-cooling] screen off during sleep: the cooler was not darkened within {SleepDarkTimeoutMs} ms; letting the suspend go on");
         }
@@ -280,9 +298,16 @@ public sealed class RyujinCoolingHub : IDisposable
     public void OnSystemResumed()
     {
         Volatile.Write(ref _darkSinceResume, 0);
-        Volatile.Write(ref _hostSuspended, 0);
-        // A dark request the worker did not reach before the suspend must not darken the screen after the wake.
-        TakeDarkRequest()?.TrySetResult();
+        TaskCompletionSource? unserved;
+        lock (_sleepLock)
+        {
+            Volatile.Write(ref _hostSuspended, 0);
+            _sleepDark = null;
+            // A dark request the worker did not reach before the suspend must not darken the screen after the wake.
+            unserved = _darkRequest;
+            _darkRequest = null;
+        }
+        unserved?.TrySetResult();
         if (!_connected || RyujinDisplayProfile.For(_productId).HasCooling)
         {
             return;
@@ -366,7 +391,7 @@ public sealed class RyujinCoolingHub : IDisposable
             }
             Volatile.Write(ref _resumePending, 0);
             Volatile.Write(ref _darkSinceResume, 0);
-            TakeDarkRequest()?.TrySetResult();
+            // A pending dark request stays: the new session serves it, as a suspend during a reopen still wants the dark.
             _firmware = "";
             _readBackBrightness = -1;
             _readBackRotation = -1;
@@ -392,7 +417,6 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public void Detach()
     {
-        TakeDarkRequest()?.TrySetResult();
         lock (_stateLock)
         {
             _connected = false;
