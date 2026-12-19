@@ -6,7 +6,7 @@ using Nexus.Service.Update;
 
 namespace Nexus.Service.Devices;
 
-/// <summary>Schema v34: Lian Li left the beta-only lock. An install upgrading from a stable build ran every Lian Li device locked off, so they all stay off and it is told once; one upgrading from a prerelease or dev build keeps what it ran.</summary>
+/// <summary>Schema v34: Lian Li left the beta-only lock. An install upgrading from a locking stable build ran every Lian Li device off, so they all stay off (secondary monitor included) and it is told once; any other install keeps what it ran.</summary>
 public static class LianLiStableMigration
 {
     public const int SchemaVersion = 34;
@@ -35,15 +35,22 @@ public static class LianLiStableMigration
             }
         }
         devices.NexusControlDisabled = disabled;
+        foreach (var record in doc.PanelDevices.Values)
+        {
+            if (record.Capabilities?.Family is { } family && IsLianLi(family))
+            {
+                record.SecondaryMonitor = null;
+            }
+        }
         devices.LianLiAvailableNotice = true;
     }
 
-    /// <summary>Reads the build the install last ran, else its stored channel. 99.x is a local dev build, which never locked Lian Li.</summary>
+    /// <summary>Reads the build the install last ran, else its stored channel. The lock first shipped in stable 3.1.0; 99.x is a local dev build, which never locked.</summary>
     internal static bool UpgradesFromStableBuild(UpdateSettings update)
     {
         if (VersionCompare.TryParseSemver(update.LastRunVersion, out var v))
         {
-            return v.Major != 99 && !VersionCompare.IsPrerelease(update.LastRunVersion);
+            return v.Major != 99 && (v.Major > 3 || (v.Major == 3 && v.Minor >= 1)) && !VersionCompare.IsPrerelease(update.LastRunVersion);
         }
         return !string.Equals(update.UpdateChannel, "beta", StringComparison.OrdinalIgnoreCase);
     }

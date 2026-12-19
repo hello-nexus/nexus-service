@@ -117,7 +117,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 _cached = new NexusSettings { SchemaVersion = 0 };
                 _cached.Diagnostics.Notifications.Enabled = false;
                 _cached.Devices.AsiahorseUmbra.V1KeepMbOnConnect = true;
-                Migrate(_cached);
+                Migrate(_cached, storedFile: false);
                 Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(_cached.Diagnostics, newInstall: false);
                 // Sign-ins and paired devices survive a reset of the rest of the file.
                 if (TryReadAuth(json) is { } auth)
@@ -472,7 +472,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     /// v32: the 8.8 inch strip's single layout moves to the slot of its mounted orientation (PanelLayoutSlotsMigration).
     /// v33: the keeb's keys zone level and firmware level fold into the one shared Keeb.FirmwareLighting.Brightness (KeebSharedBrightness). Profile files are covered by ProfileManager.
     /// </summary>
-    private static void Migrate(NexusSettings doc)
+    /// <param name="storedFile">False for the reset that replaces an unreadable file: it carries no source build, so it starts from today's defaults.</param>
+    private static void Migrate(NexusSettings doc, bool storedFile = true)
     {
         if (doc.SchemaVersion < 8)
         {
@@ -601,7 +602,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         {
             KeebSharedBrightness.Apply(doc);
         }
-        if (doc.SchemaVersion < Nexus.Service.Devices.LianLiStableMigration.SchemaVersion)
+        if (storedFile && doc.SchemaVersion < Nexus.Service.Devices.LianLiStableMigration.SchemaVersion)
         {
             Nexus.Service.Devices.LianLiStableMigration.Apply(doc);
         }

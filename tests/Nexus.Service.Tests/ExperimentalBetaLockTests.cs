@@ -180,6 +180,19 @@ public class ExperimentalBetaLockTests : IDisposable
     }
 
     [Fact]
+    public void ReconcileBetaLock_StableBuild_AStoredChoiceForAStillLockedHandlerKeepsTheAppWhitelisted()
+    {
+        // L-Connect now groups unlocked Lian Li handlers with the still-locked Strimer.
+        var doc = Doc(enabled: new[] { "strimer" }, whitelist: new[] { "lian-li-l-connect" });
+        doc.Devices.BetaLockWhitelisted = new List<string> { "lian-li-l-connect" };
+
+        Assert.True(ConflictWhitelistMigration.ReconcileBetaLock(doc));
+
+        Assert.Equal(new[] { "lian-li-l-connect" }, doc.Ui.ConflictAutoKillExclusions);
+        Assert.Empty(doc.Devices.BetaLockWhitelisted);
+    }
+
+    [Fact]
     public void ReconcileBetaLock_UnlockedBuild_TakesBackOnlyWhatTheLockAdded()
     {
         var doc = Doc(enabled: new[] { "lianli" }, whitelist: new[] { "lian-li-l-connect", "icue", "msi-companion" });

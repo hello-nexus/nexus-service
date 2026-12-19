@@ -80,6 +80,8 @@ public sealed class LianLiStableMigrationTests : IDisposable
 
     [Theory]
     [InlineData("v3.1.12", "production", true)]
+    [InlineData("3.1.0", "production", true)]
+    [InlineData("v3.0.24", "production", false)]
     [InlineData("3.1.12", "beta", true)]
     [InlineData("v3.1.13-beta.1", "production", false)]
     [InlineData("3.1.14-alpha.2.zivery", "beta", false)]
@@ -93,20 +95,55 @@ public sealed class LianLiStableMigrationTests : IDisposable
         Assert.Equal(stable, LianLiStableMigration.UpgradesFromStableBuild(new UpdateSettings { LastRunVersion = lastRun, UpdateChannel = channel }));
     }
 
-    [Fact]
-    public void A_stable_install_that_whitelisted_l_connect_under_the_lock_keeps_it_running()
+    [Theory]
+    [InlineData("lianli,lianli-wireless")]
+    [InlineData("strimer,lianli")]
+    [InlineData("strimer")]
+    public void A_stable_install_that_whitelisted_l_connect_under_the_lock_keeps_it_running(string enabled)
     {
-        var path = Seed(StableCapture, new[] { "lianli", "lianli-wireless" }, Array.Empty<string>(), json =>
+        var path = Seed(StableCapture, enabled.Split(','), Array.Empty<string>(), json =>
         {
             json["ui"]!["conflictAutoKillExclusions"] = new JsonArray("lian-li-l-connect");
             json["devices"]!["betaLockWhitelisted"] = new JsonArray("lian-li-l-connect");
         });
+        DeviceControlPolicy.ExperimentalUnlocked = false;
 
         var loaded = Load(path);
 
         Assert.Contains("lian-li-l-connect", loaded.Ui.ConflictAutoKillExclusions);
         Assert.Empty(loaded.Devices.BetaLockWhitelisted);
         Assert.DoesNotContain(loaded.Devices.NexusControlEnabled, h => h.StartsWith("lianli", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(StableCapture, null)]
+    [InlineData(BetaCapture, true)]
+    public void A_lian_li_screen_held_as_a_secondary_monitor_follows_the_source_build(string capture, bool? expected)
+    {
+        var path = Seed(capture, Array.Empty<string>(), Array.Empty<string>(), json => json["panelDevices"] = new JsonObject
+        {
+            ["screen88"] = new JsonObject { ["secondaryMonitor"] = true, ["capabilities"] = new JsonObject { ["family"] = "lianli-screen88" } },
+            ["zmatrices"] = new JsonObject { ["secondaryMonitor"] = true, ["capabilities"] = new JsonObject { ["family"] = "zmatrices-lcd" } },
+        });
+
+        var loaded = Load(path);
+
+        Assert.Equal(expected, loaded.PanelDevices["screen88"].SecondaryMonitor);
+        Assert.True(loaded.PanelDevices["zmatrices"].SecondaryMonitor);
+    }
+
+    [Fact]
+    public void An_unreadable_file_resets_to_the_new_install_defaults_without_the_notice()
+    {
+        var dir = Path.Combine(_dir, "corrupt");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "settings.json");
+        File.WriteAllText(path, "{ not json");
+
+        var loaded = Load(path);
+
+        Assert.False(loaded.Devices.LianLiAvailableNotice);
+        Assert.DoesNotContain(EdgeHub, loaded.Devices.NexusControlDisabled);
     }
 
     [Fact]
