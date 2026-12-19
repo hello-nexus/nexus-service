@@ -35,8 +35,8 @@ STAGE="$(mktemp -d)"
 ditto "$APP" "$STAGE/$(basename "$APP")"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-# ULMO (LZMA) shrinks the DMG vs UDZO; it needs a macOS version older than the
-# minimum in Info.plist (LSMinimumSystemVersion), so every supported Mac reads it.
+# ULMO (LZMA) shrinks the DMG vs UDZO; its minimum macOS is below
+# LSMinimumSystemVersion in Info.plist, so every supported Mac reads it.
 hdiutil create -volname "Nexus" -srcfolder "$STAGE" -ov -format ULMO "$DMG" >/dev/null
 rm -rf "$STAGE"
 codesign --force --timestamp -s "$ID" "$DMG"

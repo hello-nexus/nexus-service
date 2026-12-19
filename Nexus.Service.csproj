@@ -410,6 +410,7 @@
     <ItemGroup Condition="'@(_MinifiedJsonEmbedded)' != ''">
       <EmbeddedResource Remove="@(_JsonEmbedded)" />
       <EmbeddedResource Include="@(_MinifiedJsonEmbedded)" />
+      <FileWrites Include="@(_MinifiedJsonEmbedded)" />
     </ItemGroup>
   </Target>
 
