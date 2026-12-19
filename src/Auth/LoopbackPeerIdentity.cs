@@ -652,9 +652,7 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         out LoopbackPeerInfo? peer)
     {
         peer = null;
-        var isV4 = clientIp.AddressFamily == AddressFamily.InterNetwork;
-        var procFile = isV4 ? "/proc/net/tcp" : "/proc/net/tcp6";
-        if (!TryFindLinuxProcNetTcpEntry(procFile, clientIp, clientPort, serverIp, serverPort, out var uid, out var inode))
+        if (!TryFindLinuxPeerSocket("/proc/net/tcp", "/proc/net/tcp6", clientIp, clientPort, serverIp, serverPort, out var uid, out var inode))
         {
             return false;
         }
@@ -668,6 +666,19 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
 
         peer = new LoopbackPeerInfo(pid, uid.ToString(CultureInfo.InvariantCulture), -1, isAdmin, isServiceUser, exePath);
         return true;
+    }
+
+    internal static bool TryFindLinuxPeerSocket(
+        string procNetTcpPath, string procNetTcp6Path,
+        IPAddress clientIp, int clientPort,
+        IPAddress serverIp, int serverPort,
+        out uint uid, out string inode)
+    {
+        if (clientIp.AddressFamily != AddressFamily.InterNetwork)
+            return TryFindLinuxProcNetTcpEntry(procNetTcp6Path, clientIp, clientPort, serverIp, serverPort, out uid, out inode);
+        // A dual-mode IPv6 client (.NET TcpClient/HttpClient) connected to an IPv4 address is listed only in tcp6, as ::ffff:a.b.c.d.
+        return TryFindLinuxProcNetTcpEntry(procNetTcpPath, clientIp, clientPort, serverIp, serverPort, out uid, out inode)
+            || TryFindLinuxProcNetTcpEntry(procNetTcp6Path, clientIp.MapToIPv6(), clientPort, serverIp.MapToIPv6(), serverPort, out uid, out inode);
     }
 
     internal static bool TryFindLinuxProcNetTcpEntry(
@@ -736,7 +747,7 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
                 {
                     foreach (var fdLink in Directory.EnumerateFileSystemEntries(fdDir))
                     {
-                        var link = File.ResolveLinkTarget(fdLink, returnFinalTarget: false)?.FullName;
+                        var link = new FileInfo(fdLink).LinkTarget; // raw readlink text; ResolveLinkTarget().FullName prefixes the fd directory
                         if (string.Equals(link, target, StringComparison.Ordinal))
                         {
                             string? exe = null;
