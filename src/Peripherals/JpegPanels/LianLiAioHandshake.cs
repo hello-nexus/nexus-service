@@ -47,6 +47,9 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>A silent panel does not fail the attach; the frame path does not need the firmware.</summary>
     private const int FirmwareTimeoutMs = 1000;
 
+    /// <summary>Short wait to drain the second 0x86 build-date packet emitted by HydroShift FW 1.3.</summary>
+    private const int FirmwareDateDrainTimeoutMs = 100;
+
     /// <summary>Matches the reference driver's per-frame ack read; the ack is normally already queued.</summary>
     private const int AckTimeoutMs = 20;
 
@@ -83,7 +86,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     private const int ResetTimeoutMs = 1000;
     private const int ResetMaxReads = 20;
     private const int PostResetDelayMs = 500;
-    private const int MaxStaleReads = 16;
+    /// <summary>Maximum non-0x17 stale reports skipped before the 0x17 reply itself.</summary>
+    private const int MaxStaleSkips = 64;
     private const int InputBufferLength = 512;
 
     /// <summary>An availability check is skipped while frames flow, as the reference driver does for an active stream.</summary>
@@ -92,7 +96,16 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>B-frame header length: the availability reply's data length sits in bytes 9 and 10, its data after them.</summary>
     private const int BHeaderLength = 11;
 
+    private const byte ReportIdA = 0x01;
     private const byte ReportIdB = 0x02;
+
+    private enum LcdAvailability
+    {
+        Available,
+        Unavailable,
+        Timeout,
+        TransportError,
+    }
 
     /// <summary>Far enough back that a timestamp difference never wraps.</summary>
     private const long NeverMs = long.MinValue / 2;
@@ -114,6 +127,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     private long _lastRecoveryMs = NeverMs;
     private long _lastFrameMs = NeverMs;
     private int _unavailableCount;
+    private int _transportErrorCount;
+    private bool _handleDead;
 
     // The panel forgets the backlight across a power cycle; holding it here is what lets
     // the attach packet carry it back.
@@ -209,6 +224,9 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     {
         var report = Buffer(reportLength);
         _tickWriteFailures = 0;
+        _unavailableCount = 0;
+        _transportErrorCount = 0;
+        _handleDead = false;
 
         // The one two-way exchange this panel offers, so the only evidence the handle reaches
         // the panel rather than just the HID stack.
@@ -245,16 +263,24 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         if (!SendLcdControl(device, report, ModeApplication, _brightness))
         {
             ServiceLog.Warn($"[{_handlerId}] application-mode command rejected; dropping the handle");
+            _handleDead = true;
             return false;
         }
         _lastKeepaliveMs = _clock();
         _lastRecoveryMs = _lastKeepaliveMs;
         _unavailableCount = 0;
+        _transportErrorCount = 0;
         return true;
     }
 
     public void OnDetach(IHidDevice device, int reportLength)
     {
+        // On a dead handle, skip the best-effort LocalUi write to avoid stalling teardown
+        // behind a 1-second write timeout or issuing commands to a faulted transport.
+        if (_handleDead)
+        {
+            return;
+        }
         // Best effort: leaving the panel in application mode would strand it on the last
         // frame Nexus pushed, with nothing driving it. Full brightness goes with it - a
         // firmware UI left dimmed cannot be undone once the handle is gone.
@@ -339,6 +365,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             if (_tickWriteFailures >= DeadHandleTicks)
             {
                 ServiceLog.Warn($"[{_handlerId}] status writes keep failing; dropping the handle to re-attach");
+                _handleDead = true;
                 return false;
             }
             if (observed && sent)
@@ -357,19 +384,43 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>False when the handle can no longer reach the panel, so the hub must re-attach from scratch.</summary>
     private bool CheckAndRecover(IHidDevice device, byte[] report, long nowMs)
     {
-        bool? available = IsLcdAvailable(device, report);
-        if (available == true)
+        LcdAvailability availability = IsLcdAvailable(device, report);
+        if (availability == LcdAvailability.Available)
         {
             _unavailableCount = 0;
+            _transportErrorCount = 0;
             return true;
         }
+        if (availability == LcdAvailability.Timeout)
+        {
+            // Drain hit its time/skip budget without an explicit 0x17 reply: neither reset the
+            // MCU nor force a re-attach, and keep any prior explicit Unavailable count intact.
+            _lastRecoveryMs = nowMs;
+            ServiceLog.Warn($"[{_handlerId}] availability probe timed out while draining stale replies; skipping reset");
+            return true;
+        }
+        if (availability == LcdAvailability.TransportError)
+        {
+            // Never blast an MCU reset (0x8E) into a faulted HID handle; drop for re-attach
+            // once transport errors since the last Available probe reach the threshold.
+            if (++_transportErrorCount < UnavailableThreshold)
+            {
+                return true;
+            }
+            _transportErrorCount = 0;
+            _lastRecoveryMs = nowMs;
+            _handleDead = true;
+            ServiceLog.Warn($"[{_handlerId}] availability probe transport failed; dropping handle without MCU reset");
+            return false;
+        }
+
         if (++_unavailableCount < UnavailableThreshold)
         {
             return true;
         }
         _unavailableCount = 0;
         _lastRecoveryMs = nowMs;
-        ServiceLog.Warn($"[{_handlerId}] LCD unavailable ({(available == false ? "reported" : "no reply")}); resetting the panel");
+        ServiceLog.Warn($"[{_handlerId}] LCD unavailable (reported); resetting the panel");
         if (ResetDevice(device, report))
         {
             ServiceLog.Info($"[{_handlerId}] panel reset; reclaiming the glass");
@@ -384,6 +435,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
         if (!SendLcdControl(device, report, ModeApplication, _brightness))
         {
             ServiceLog.Warn($"[{_handlerId}] reclaim after reset was rejected; dropping the handle to re-attach");
+            _handleDead = true;
             return false;
         }
         DrainAck(device);
@@ -391,39 +443,54 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     }
 
     /// <summary>
-    /// True when the panel says the LCD is available (or stays silent, as the reference
-    /// driver reads it), false when it says unavailable, null when the exchange itself failed.
+    /// Probes LCD availability (B-command 0x17), separating explicit available/unavailable replies
+    /// from transport errors and drain timeouts. Bounded by both skip count and total elapsed
+    /// time so draining stale queued reports cannot hold JpegPanelHub._lock for tens of seconds.
     /// </summary>
-    private bool? IsLcdAvailable(IHidDevice device, byte[] report)
+    private LcdAvailability IsLcdAvailable(IHidDevice device, byte[] report)
     {
         report.AsSpan().Clear();
         report[0] = ReportIdB;
         report[1] = CmdLcdAvailable;
         if (!device.Write(report))
         {
-            return null;
+            return LcdAvailability.TransportError;
         }
         Span<byte> reply = stackalloc byte[InputBufferLength];
-        for (int i = 0; i < MaxStaleReads; i++)
+        long startMs = _clock();
+        // Up to MaxStaleSkips stale packets skipped plus the 0x17 reply itself.
+        for (int i = 0; i <= MaxStaleSkips; i++)
         {
+            long remainingMs = AvailabilityTimeoutMs - (_clock() - startMs);
+            if (remainingMs <= 0)
+            {
+                return LcdAvailability.Timeout;
+            }
+            int timeoutMs = (int)Math.Min(remainingMs, AvailabilityTimeoutMs);
             reply.Clear();
-            int read = device.Read(reply, AvailabilityTimeoutMs);
+            int read = device.Read(reply, timeoutMs);
             if (read < 0)
             {
-                return null;
+                return LcdAvailability.TransportError;
             }
             if (read == 0)
             {
-                return true;
+                return LcdAvailability.Available;
             }
-            if (reply[1] != CmdLcdAvailable)
+            if (read < BHeaderLength + 1 || reply[0] != ReportIdB || reply[1] != CmdLcdAvailable)
             {
                 continue;
             }
             int length = (reply[9] << 8) | reply[10];
-            return length == 1 && reply[BHeaderLength] == 0;
+            if (length != 1)
+            {
+                continue;
+            }
+            return reply[BHeaderLength] == 0
+                ? LcdAvailability.Available
+                : LcdAvailability.Unavailable;
         }
-        return null;
+        return LcdAvailability.Timeout;
     }
 
     private bool ResetDevice(IHidDevice device, byte[] report)
@@ -515,6 +582,8 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
     /// <summary>
     /// Writes the firmware A-command and reads until the matching response arrives, since
     /// a stale reply from a previous session can still be queued. Returns null on timeout.
+    /// In reference sessions (HydroShift LCD), drains the second 0x86 build-date packet
+    /// emitted by FW 1.3 so it does not stay queued ahead of the status handshake.
     /// </summary>
     private string? ReadFirmware(IHidDevice device, byte[] report)
     {
@@ -524,7 +593,7 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             return null;
         }
 
-        Span<byte> reply = stackalloc byte[64];
+        Span<byte> reply = stackalloc byte[InputBufferLength];
         for (int attempt = 0; attempt < 4; attempt++)
         {
             reply.Clear();
@@ -533,16 +602,36 @@ public sealed class LianLiAioHandshake : IJpegPanelHandshake, IJpegPanelBrightne
             {
                 return null;
             }
-            if (reply[1] != CmdGetFirmware)
+            if (read < LianLiAioProtocol.AHeaderLength || reply[1] != CmdGetFirmware)
             {
                 continue;
             }
-            int length = Math.Min((int)reply[5], AMaxPayload);
+            int length = Math.Min((int)reply[5], Math.Min(AMaxPayload, read - LianLiAioProtocol.AHeaderLength));
             if (length <= 0)
             {
                 return null;
             }
-            return Encoding.ASCII.GetString(reply.Slice(LianLiAioProtocol.AHeaderLength, length)).TrimEnd('\0').Trim();
+            string version = Encoding.ASCII.GetString(reply.Slice(LianLiAioProtocol.AHeaderLength, length)).TrimEnd('\0').Trim();
+            if (_referenceSession)
+            {
+                // HydroShift FW 1.3 emits two 0x86 replies: version string, then build date/time.
+                // Drain up to two packets within a short timeout so a stale interleaved reply is
+                // skipped without breaking older firmware that emits only one 0x86 packet.
+                for (int drain = 0; drain < 2; drain++)
+                {
+                    reply.Clear();
+                    int dateRead = device.Read(reply, FirmwareDateDrainTimeoutMs);
+                    if (dateRead <= 0)
+                    {
+                        break;
+                    }
+                    if (dateRead >= LianLiAioProtocol.AHeaderLength && reply[0] == ReportIdA && reply[1] == CmdGetFirmware)
+                    {
+                        break;
+                    }
+                }
+            }
+            return version;
         }
         return null;
     }

@@ -498,6 +498,333 @@ public class LianLiAioReferenceSessionTests
         Assert.Equal(0, calls);
     }
 
+    [Fact]
+    public void Firmware_read_in_reference_session_drains_the_second_fw13_date_packet_before_handshake()
+    {
+        var handshake = Session();
+        var consumed = new List<(int TimeoutMs, byte LastWrittenCmd, byte ReplyCmd)>();
+        var queue = new Queue<byte[]>(new[]
+        {
+            AResponse(0x86, "N9,01,HS,SQ,HydroShift,V3.0C.013,1.3"),
+            AResponse(0x86, "2024-06-11 10:00:00"),
+            AResponse(0x81, "status"),
+        });
+        FakeDevice? device = null;
+        device = new FakeDevice
+        {
+            OnRead = (buf, timeoutMs) =>
+            {
+                if (queue.Count == 0) return 0;
+                var pkt = queue.Dequeue();
+                consumed.Add((timeoutMs, device!.Writes[^1][1], pkt[1]));
+                int copy = Math.Min(pkt.Length, buf.Length);
+                pkt.AsSpan(0, copy).CopyTo(buf);
+                return copy;
+            },
+        };
+
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        Assert.Empty(queue);
+        // The second 0x86 date packet must be drained with the 100 ms timeout BEFORE 0x81 is written.
+        Assert.Equal(
+            new[] { (1000, (byte)0x86, (byte)0x86), (100, (byte)0x86, (byte)0x86), (1000, (byte)0x81, (byte)0x81) },
+            consumed);
+    }
+
+    [Fact]
+    public void Firmware_read_tolerates_single_packet_firmware_without_failing_attach()
+    {
+        var handshake = Session();
+        var readTimeouts = new List<int>();
+        var queue = new Queue<byte[]?>(new byte[]?[]
+        {
+            AResponse(0x86, "HydroShift,0.3"),
+            null, // no second 0x86 date packet
+            AResponse(0x81, "status"),
+        });
+        var device = new FakeDevice
+        {
+            OnRead = (buf, timeoutMs) =>
+            {
+                readTimeouts.Add(timeoutMs);
+                if (queue.Count == 0) return 0;
+                var pkt = queue.Dequeue();
+                if (pkt == null) return 0;
+                int copy = Math.Min(pkt.Length, buf.Length);
+                pkt.AsSpan(0, copy).CopyTo(buf);
+                return copy;
+            },
+        };
+
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        Assert.Empty(queue);
+        // Exact read timeouts: 1000 ms for 0x86 version, 100 ms drain check, 1000 ms for 0x81 handshake.
+        Assert.Equal(new[] { 1000, 100, 1000 }, readTimeouts);
+    }
+
+    [Fact]
+    public void Availability_transport_error_drops_handle_without_mcu_reset_and_skips_local_ui_on_detach()
+    {
+        var handshake = Session();
+        var device = new FakeDevice();
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        device.Writes.Clear();
+
+        // Keepalive writes (0x81) still succeed, while 0x17 read fails with transport error (-1).
+        device.OnRead = (_, _) =>
+        {
+            var last = device.Writes[^1];
+            return last[0] == 0x02 && last[1] == 0x17 ? -1 : 0;
+        };
+
+        Assert.True(handshake.Tick(device, ReportLength, 2000));
+        Assert.True(handshake.Tick(device, ReportLength, 4000));
+        Assert.False(handshake.Tick(device, ReportLength, 6000));
+
+        // Never sends 0x8E MCU reset on transport errors.
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+
+        // Detaching the dead handle skips ModeLocalUi (0x0C).
+        device.Writes.Clear();
+        handshake.OnDetach(device, ReportLength);
+        Assert.Empty(device.Writes);
+    }
+
+    [Fact]
+    public void Availability_ignores_wrong_report_id_and_short_0x17_packets_without_resetting()
+    {
+        var handshake = Session();
+        var device = new FakeDevice();
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        device.Writes.Clear();
+
+        var validAvailable = new byte[ReportLength];
+        validAvailable[0] = 0x02;
+        validAvailable[1] = 0x17;
+        validAvailable[10] = 1;
+        validAvailable[11] = 0; // available
+
+        var wrongReportId = new byte[64];
+        wrongReportId[0] = 0x01; // Report A, NOT Report B
+        wrongReportId[1] = 0x17;
+        wrongReportId[10] = 1;
+        wrongReportId[11] = 1; // would look unavailable if report ID were ignored
+
+        var shortPacket = new byte[8]; // < BHeaderLength + 1 (12)
+        shortPacket[0] = 0x02;
+        shortPacket[1] = 0x17;
+
+        var replies = new Queue<byte[]>(new[] { wrongReportId, shortPacket, validAvailable });
+        device.OnRead = (buf, _) =>
+        {
+            if (device.Writes[^1][0] != 0x02 || device.Writes[^1][1] != 0x17 || replies.Count == 0)
+            {
+                return 0;
+            }
+            var pkt = replies.Dequeue();
+            int copy = Math.Min(pkt.Length, buf.Length);
+            pkt.AsSpan(0, copy).CopyTo(buf);
+            return copy;
+        };
+
+        Assert.True(handshake.Tick(device, ReportLength, 2000));
+        Assert.Empty(replies);
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+    }
+
+    [Fact]
+    public void Availability_drain_is_bounded_by_elapsed_time_and_never_triggers_mcu_reset()
+    {
+        long now = 0;
+        var handshake = new LianLiAioHandshake("lianli-hydroshift-lcd", 24, referenceSession: true, (_, _) => { }, () => now);
+        var device = new FakeDevice();
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        device.Writes.Clear();
+
+        int probeReads = 0;
+        var observedTimeouts = new List<int>();
+        var staleAck = new byte[512];
+        staleAck[0] = 0x02;
+        staleAck[1] = 0x0E; // stale JPEG frame ACK
+
+        device.OnRead = (buf, timeoutMs) =>
+        {
+            if (device.Writes[^1][0] != 0x02 || device.Writes[^1][1] != 0x17)
+            {
+                return 0;
+            }
+            probeReads++;
+            observedTimeouts.Add(timeoutMs);
+            now += 300; // each stale read consumes 300 ms
+            staleAck.CopyTo(buf);
+            return staleAck.Length;
+        };
+
+        now = 2000;
+        Assert.True(handshake.Tick(device, ReportLength, now));
+        // Stopped as soon as the 1000 ms elapsed budget expired (4 reads x 300 ms = 1200 ms), NOT 64 reads!
+        Assert.Equal(4, probeReads);
+        Assert.Equal(new[] { 1000, 700, 400, 100 }, observedTimeouts);
+
+        // Repeated drain timeouts neither trigger an 0x8E MCU reset nor force a handle drop.
+        now = 5000;
+        Assert.True(handshake.Tick(device, ReportLength, now));
+        now = 8000;
+        Assert.True(handshake.Tick(device, ReportLength, now));
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+    }
+
+    [Fact]
+    public void Intervening_availability_timeout_does_not_reset_explicit_unavailable_count()
+    {
+        long now = 0;
+        var handshake = new LianLiAioHandshake("lianli-hydroshift-lcd", 24, referenceSession: true, (_, _) => { }, () => now);
+        var device = new FakeDevice();
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        device.Writes.Clear();
+
+        var unavail = new byte[512];
+        unavail[0] = 0x02;
+        unavail[1] = 0x17;
+        unavail[10] = 1;
+        unavail[11] = 1;
+        var staleAck = new byte[512];
+        staleAck[0] = 0x02;
+        staleAck[1] = 0x0E;
+        var resetOk = AResponse(0x8E, "x");
+        resetOk[6] = 1;
+
+        int probeIndex = 0;
+        device.OnRead = (buf, _) =>
+        {
+            var last = device.Writes[^1];
+            if (last[0] == 0x01 && last[1] == 0x8E)
+            {
+                resetOk.CopyTo(buf);
+                return resetOk.Length;
+            }
+            if (last[0] != 0x02 || last[1] != 0x17)
+            {
+                return 0;
+            }
+            // Pattern: Unavailable, Unavailable, Timeout (stale drain), Unavailable -> 3rd explicit U resets.
+            if (probeIndex == 2)
+            {
+                now += 400;
+                staleAck.CopyTo(buf);
+                return staleAck.Length;
+            }
+            unavail.CopyTo(buf);
+            return unavail.Length;
+        };
+
+        // 1st explicit Unavailable
+        now = 2000;
+        probeIndex = 0;
+        Assert.True(handshake.Tick(device, ReportLength, now));
+        // 2nd explicit Unavailable
+        now = 4000;
+        probeIndex = 1;
+        Assert.True(handshake.Tick(device, ReportLength, now));
+        // Intervening drain Timeout (must NOT clear the 2 prior Unavailable counts)
+        now = 6000;
+        probeIndex = 2;
+        Assert.True(handshake.Tick(device, ReportLength, now));
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+
+        // 3rd explicit Unavailable after cooldown -> must trigger 0x8E reset.
+        now = 9000;
+        probeIndex = 3;
+        Assert.True(handshake.Tick(device, ReportLength, now));
+        Assert.Contains(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+    }
+
+    [Fact]
+    public void Transient_before_frame_read_error_does_not_suppress_local_ui_on_healthy_detach()
+    {
+        var handshake = Session();
+        var device = new FakeDevice();
+        Assert.True(handshake.OnAttach(device, ReportLength));
+
+        // Single transient -1 in BeforeFrame does not drop the handle.
+        device.ReadResult = -1;
+        Assert.False(handshake.BeforeFrame(device, ReportLength, 500));
+
+        // Healthy keepalive ticks continue afterward.
+        device.ReadResult = 64;
+        Assert.True(handshake.Tick(device, ReportLength, 1000));
+
+        // Detach must still send ModeLocalUi so the panel does not stay stranded on the last frame.
+        device.Writes.Clear();
+        handshake.OnDetach(device, ReportLength);
+        var detachCmd = Assert.Single(device.Writes);
+        Assert.Equal(0x02, detachCmd[0]);
+        Assert.Equal(0x0C, detachCmd[1]);
+        Assert.Equal(0x00, detachCmd[11]);
+    }
+
+    [Fact]
+    public void Availability_drains_64_fast_stale_acks_before_reading_valid_0x17_reply()
+    {
+        var handshake = Session();
+        var device = new FakeDevice();
+        Assert.True(handshake.OnAttach(device, ReportLength));
+        device.Writes.Clear();
+
+        int staleRemaining = 64;
+        var staleAck = new byte[512];
+        staleAck[0] = 0x02;
+        staleAck[1] = 0x0E;
+        var validAvailable = new byte[512];
+        validAvailable[0] = 0x02;
+        validAvailable[1] = 0x17;
+        validAvailable[10] = 1;
+        validAvailable[11] = 0;
+
+        device.OnRead = (buf, _) =>
+        {
+            if (device.Writes[^1][0] != 0x02 || device.Writes[^1][1] != 0x17)
+            {
+                return 0;
+            }
+            var pkt = staleRemaining-- > 0 ? staleAck : validAvailable;
+            pkt.CopyTo(buf);
+            return pkt.Length;
+        };
+
+        Assert.True(handshake.Tick(device, ReportLength, 2000));
+        Assert.Equal(-1, staleRemaining);
+        Assert.DoesNotContain(device.Writes, w => w[0] == 0x01 && w[1] == 0x8E);
+    }
+
+    [Fact]
+    public void Detach_skips_local_ui_on_dead_handle_and_restores_it_after_fresh_attach()
+    {
+        var handshake = Session();
+        var device = new FakeDevice();
+        Assert.True(handshake.OnAttach(device, ReportLength));
+
+        // Kill the handle via three failed keepalive ticks.
+        device.FailWrites = true;
+        Assert.True(handshake.Tick(device, ReportLength, 1000));
+        Assert.True(handshake.Tick(device, ReportLength, 2000));
+        Assert.False(handshake.Tick(device, ReportLength, 3000));
+
+        device.Writes.Clear();
+        handshake.OnDetach(device, ReportLength);
+        Assert.Empty(device.Writes);
+
+        // A fresh healthy attach clears the dead latch so normal detach sends ModeLocalUi again.
+        var fresh = new FakeDevice();
+        Assert.True(handshake.OnAttach(fresh, ReportLength));
+        fresh.Writes.Clear();
+        handshake.OnDetach(fresh, ReportLength);
+        var detachCmd = Assert.Single(fresh.Writes);
+        Assert.Equal(0x02, detachCmd[0]);
+        Assert.Equal(0x0C, detachCmd[1]);
+        Assert.Equal(0x00, detachCmd[11]);
+    }
+
     private static byte[] AResponse(byte cmd, string text)
     {
         var frame = new byte[64];
@@ -514,6 +841,7 @@ public class LianLiAioReferenceSessionTests
     {
         public List<byte[]> Writes { get; } = new();
         public Action<byte[]>? OnWrite { get; set; }
+        public Func<byte[], int, int>? OnRead { get; set; }
         public int ReadResult { get; set; } = 64;
         public bool LcdUnavailable { get; set; }
         public bool ResetFails { get; set; }
@@ -536,6 +864,16 @@ public class LianLiAioReferenceSessionTests
 
         public int Read(Span<byte> buffer, int timeoutMs)
         {
+            if (OnRead != null)
+            {
+                var tmp = new byte[buffer.Length];
+                int n = OnRead(tmp, timeoutMs);
+                if (n > 0)
+                {
+                    tmp.AsSpan(0, Math.Min(n, buffer.Length)).CopyTo(buffer);
+                }
+                return n;
+            }
             if (ReadResult <= 0)
             {
                 return ReadResult;
