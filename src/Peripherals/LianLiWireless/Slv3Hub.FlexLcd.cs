@@ -350,6 +350,7 @@ public sealed partial class Slv3Hub
                 {
                     deferred.ClearedAtMs = -1;
                     deferred.SavedAgain = false;
+                    deferred.HeldByScreen = true;
                     continue;
                 }
                 // The cleared switch lives in RAM until a SaveCfg writes it to the fan's flash; an unbound fan boots from flash, so the save goes out before the release.
@@ -370,6 +371,10 @@ public sealed partial class Slv3Hub
                 }
             }
             _deferredUnbinds.Remove(key);
+            if (deferred.HeldByScreen)
+            {
+                ServiceLog.Info($"[lianli-wireless] unbind of {key} deferred by a dark HydroShift II screen, proceeding");
+            }
             PerformUnbindLocked(key, deferred.MacHex, present ? record : null);
         }
     }

@@ -5168,6 +5168,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         public long DeadlineMs { get; set; } = deadlineMs;
         public bool Extended { get; set; }
+        public bool HeldByScreen { get; set; }
         public string MacHex { get; } = macHex;
         public long ClearedAtMs { get; set; } = -1;
         public bool SavedAgain { get; set; }
