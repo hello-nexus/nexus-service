@@ -153,6 +153,12 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly object _suspendStateLock = new();
     private int _suspendGeneration;
     private volatile bool _suspendZeroAioBrightness;
+    private long _suspendZeroSinceMs;
+    // A real suspend powers off within seconds of its SaveCfg burst; a minute with the display still on means it never happened.
+    internal const long SuspendLatchTimeoutMs = 60_000;
+    // HydroShift IIs whose last sent brightness is below the user's level (lock-dark, fade or suspend latch); SaveCfg would persist it.
+    private readonly HashSet<string> _aioForcedDark = new(StringComparer.Ordinal);
+    private bool _saveHoldLogged;
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -1348,18 +1354,43 @@ public sealed partial class Slv3Hub : IDisposable
         {
             Volatile.Write(ref _displayQuietUntilMs, _nowMs() + PortCycleResumeQuietMs);
         }
+        if (state == DisplayOn && previous != DisplayOn)
+        {
+            ClearSuspendLatch();
+        }
     }
 
     /// <summary>The system resumed: no TX port cycle until it has had time to re-enumerate on its own.</summary>
     public void OnSystemResumed()
     {
         Diag.Event("resume");
+        ClearSuspendLatch();
+        Volatile.Write(ref _powerQuietUntilMs, _nowMs() + PortCycleResumeQuietMs);
+    }
+
+    // Ends an in-flight suspend sequence and releases the brightness latch.
+    private void ClearSuspendLatch()
+    {
         lock (_suspendStateLock)
         {
             _suspendGeneration++;
             _suspendZeroAioBrightness = false;
         }
-        Volatile.Write(ref _powerQuietUntilMs, _nowMs() + PortCycleResumeQuietMs);
+    }
+
+    private void ExpireSuspendLatch()
+    {
+        if (!_suspendZeroAioBrightness)
+        {
+            return;
+        }
+        var display = Volatile.Read(ref _displayState);
+        if (display is DisplayOff or DisplayDimmed || _nowMs() - Volatile.Read(ref _suspendZeroSinceMs) < SuspendLatchTimeoutMs)
+        {
+            return;
+        }
+        ServiceLog.Warn("[lianli-wireless] suspend brightness latch expired without a resume, restoring HydroShift II brightness");
+        ClearSuspendLatch();
     }
 
     private bool MasterInitLocked(out bool anyWritten)
@@ -1500,7 +1531,8 @@ public sealed partial class Slv3Hub : IDisposable
         var usbAioMac = ReadUsbAioMac();
         _usbAioMac = usbAioMac;
         _usbAioPresent = ReadUsbAioPresent();
-        var usbAioLockDark = ReadUsbAioLockDark();
+        ExpireSuspendLatch();
+        var usbAioLockDark = (_anyAioControlled || _anyAioBound) && ReadUsbAioLockDark();
         _usbAioLockDark = usbAioLockDark;
         if (usbAioMac is not null)
         {
@@ -2380,7 +2412,7 @@ public sealed partial class Slv3Hub : IDisposable
             }
         }
 
-        if (_lastBindMs is { } bound && _nowMs() - bound < PostBindSaveCfgMs)
+        if (_lastBindMs is { } bound && _nowMs() - bound < PostBindSaveCfgMs && !SaveCfgHeldLocked())
         {
             SendSaveCfgLocked("manual");
         }
@@ -2475,6 +2507,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         if (_aioControl.Count == 0 && (screens is null || screens.Count == 0))
         {
+            _aioForcedDark.Clear();
             return;
         }
         HashSet<string>? bound = null;
@@ -2545,6 +2578,14 @@ public sealed partial class Slv3Hub : IDisposable
                 ? (byte)0
                 : AioLockBrightness(key, level, sleeping, instantDrop: panelOwnsGlass);
             shown = shown with { Brightness = brightness };
+            if (brightness < level)
+            {
+                _aioForcedDark.Add(key);
+            }
+            else
+            {
+                _aioForcedDark.Remove(key);
+            }
             var block = Slv3Protocol.BuildAioParamBlock(
                 sensors, Slv3Protocol.HydroShiftPumpTimer(rpm, record.DevType),
                 shown,
@@ -2552,6 +2593,7 @@ public sealed partial class Slv3Hub : IDisposable
             var payload = Slv3Protocol.BuildAioParams(record.Mac, _masterMac, record.RxType, record.Channel, BindOrdinalLocked(record.Mac), block);
             SendRfPayloadLocked(record.Channel, record.RxType, payload);
         }
+        _aioForcedDark.RemoveWhere(k => bound is null || !bound.Contains(k));
         // A screen that left (unbound, unplugged, expired) forgets its lock state, so the next sight of
         // it counts as a first sight and goes straight to the state, not along a stale ramp.
         if (_aioLockSlept.Count > 0)
@@ -2815,7 +2857,7 @@ public sealed partial class Slv3Hub : IDisposable
     // L-Connect CheckSaveConfig plus the debounced save. A closed TX defers a due save until it reopens.
     private void RunSaveCfgScheduleLocked()
     {
-        if (_tx is null)
+        if (_tx is null || SaveCfgHeldLocked())
         {
             return;
         }
@@ -2845,6 +2887,22 @@ public sealed partial class Slv3Hub : IDisposable
         }
         _saveCfgDueMs = 0;
         SendSaveCfgLocked("config-change");
+    }
+
+    // A held save stays due (periodic, config-change, bind-save) and goes out once every screen is back at its level.
+    private bool SaveCfgHeldLocked()
+    {
+        if (_aioForcedDark.Count == 0)
+        {
+            _saveHoldLogged = false;
+            return false;
+        }
+        if (!_saveHoldLogged)
+        {
+            _saveHoldLogged = true;
+            ServiceLog.Info("[lianli-wireless] SaveCfg held while a HydroShift II screen is forced dark");
+        }
+        return true;
     }
 
     private void RunBindSaveLocked(long now)
@@ -5125,16 +5183,18 @@ public sealed partial class Slv3Hub : IDisposable
     {
         Diag.Event("suspend");
         Volatile.Write(ref _powerQuietUntilMs, long.MaxValue);
+        int suspendGen;
+        lock (_suspendStateLock)
+        {
+            // A latch left by a suspend that never resumed must not ride into this sequence's SaveCfg.
+            _suspendZeroAioBrightness = false;
+            suspendGen = ++_suspendGeneration;
+        }
         if (_disposed || !IsConnected)
         {
             return Task.CompletedTask;
         }
         var inlineDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(SuspendFirstSendCapMs);
-        int suspendGen;
-        lock (_suspendStateLock)
-        {
-            suspendGen = ++_suspendGeneration;
-        }
         var firstAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sequence = Task.Run(() =>
         {
@@ -5261,6 +5321,7 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     return;
                 }
+                Volatile.Write(ref _suspendZeroSinceMs, _nowMs());
                 _suspendZeroAioBrightness = true;
             }
             foreach (var record in _lastFanRecords)
@@ -5280,6 +5341,7 @@ public sealed partial class Slv3Hub : IDisposable
                     ? Slv3Protocol.HydroShiftPumpRpm(percent, record.DevType)
                     : Slv3Protocol.HydroShiftDefaultPumpRpm;
                 var shown = (screenSet ? screen : Slv3AioScreen.Default) with { Brightness = 0 };
+                _aioForcedDark.Add(key);
                 var block = Slv3Protocol.BuildAioParamBlock(
                     aioSensors, Slv3Protocol.HydroShiftPumpTimer(rpm, record.DevType),
                     shown,

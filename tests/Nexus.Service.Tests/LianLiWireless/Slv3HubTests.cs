@@ -4200,7 +4200,7 @@ public partial class Slv3HubTests
         Assert.True(hub.DriveTick());
         Assert.Equal(30, LastAioBrightness(tx));
 
-        // Lock starts: USB panel enters IsLockSleeping immediately, so RF brightness drops to 0 on the first tick (no second 1.5 s fade).
+        // Lock starts: USB panel enters IsLockSleeping immediately, so RF brightness drops to 0 on the first tick (no second fade).
         state.Set(true);
         panelLockSleeping = true;
         var beforeLockCount = RfFrames(tx, Slv3Protocol.RfAioParams).Count;
@@ -4439,6 +4439,253 @@ public partial class Slv3HubTests
 
         Assert.Equal(30, LastAioBrightnessFor(tx, FanMac));
         Assert.Equal(70, LastAioBrightnessFor(tx, otherAioMac));
+    }
+
+    private static int IndexOfLastRf(FakeTxTransport tx, byte rfCmd) =>
+        tx.SentFrames.FindLastIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == rfCmd);
+
+    private static void PassPeriodicSaveDue(Slv3Hub hub, ManualClock clock)
+    {
+        clock.AdvanceMs(Slv3Hub.PeriodicFirstSaveMs + Slv3Hub.PeriodicEffectQuietMs + 1000);
+        Assert.True(hub.DriveTick());
+    }
+
+    [Fact]
+    public void A_periodic_savecfg_is_held_while_the_usb_panel_is_lock_dark_and_sent_after_unlock_restores_brightness()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var panelLockDark = true;
+        hub.UsbAioLockDark = () => panelLockDark;
+        LockAndSettle(hub, state, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        tx.SentFrames.Clear();
+        PassPeriodicSaveDue(hub, clock);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        panelLockDark = false;
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+        var save = IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg);
+        Assert.True(save >= 0);
+        var lastFullBrightness = tx.SentFrames.FindLastIndex(save, f => f.Length > 47 && f[0] == Slv3Protocol.UsbSendRf && f[5] == Slv3Protocol.RfAioParams && f[47] == 30);
+        Assert.True(lastFullBrightness >= 0 && lastFullBrightness < save);
+    }
+
+    [Fact]
+    public void A_periodic_savecfg_is_held_while_a_wireless_aio_sleeps_on_lock_including_its_fade()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: true);
+        state.Set(true);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(450);
+        tx.SentFrames.Clear();
+        Assert.True(hub.DriveTick());
+        Assert.InRange(LastAioBrightness(tx), 0, 29);
+
+        PassPeriodicSaveDue(hub, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+    [Fact]
+    public void A_user_brightness_of_zero_does_not_hold_savecfg()
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs, state);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(0, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: false),
+        };
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.DriveTick());
+        tx.SentFrames.Clear();
+
+        PassPeriodicSaveDue(hub, clock);
+
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+    private static (Slv3Hub Hub, FakeTxTransport Tx, ManualClock Clock) SuspendAioHub(int suspendLockWaitMs = 300, Action<int>? sleepMs = null)
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var net = new FakeSlv3Network();
+        var tx = new FakeTxTransport(net);
+        var rx = new FakeRxTransport(net);
+        var hub = new Slv3Hub(new FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx, clock.NowMs, state)
+        {
+            ConfirmNewChains = false,
+            SleepMs = sleepMs ?? (_ => { }),
+            SuspendLockWaitMs = suspendLockWaitMs,
+        };
+        Assert.True(hub.EnsureConnected());
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        hub.UsbAioMac = () => Convert.ToHexString(FanMac);
+        hub.SleepBlackoutEnabled = () => true;
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), 50));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        return (hub, tx, clock);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_suspend_latch_holds_periodic_savecfg_and_resume_sends_brightness_before_the_held_save()
+    {
+        var (hub, tx, clock) = SuspendAioHub();
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        await hub.OnSystemSuspending();
+        hub.OnDisplayState(Slv3Hub.DisplayOff);
+        tx.SentFrames.Clear();
+
+        PassPeriodicSaveDue(hub, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        // Resume lands between ticks: the next tick restores brightness, then sends the held save.
+        hub.OnSystemResumed();
+        tx.SentFrames.Clear();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        var save = IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg);
+        Assert.True(save > IndexOfLastRf(tx, Slv3Protocol.RfAioParams));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_suspend_latch_expires_after_its_timeout_while_the_display_is_not_off()
+    {
+        var (hub, tx, clock) = SuspendAioHub();
+        await hub.OnSystemSuspending();
+
+        clock.AdvanceMs(Slv3Hub.SuspendLatchTimeoutMs - 1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        clock.AdvanceMs(1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_suspend_latch_does_not_expire_while_the_display_is_off()
+    {
+        var (hub, tx, clock) = SuspendAioHub();
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        await hub.OnSystemSuspending();
+        hub.OnDisplayState(Slv3Hub.DisplayOff);
+
+        clock.AdvanceMs(Slv3Hub.SuspendLatchTimeoutMs * 10);
+        Assert.True(hub.DriveTick());
+
+        Assert.Equal(0, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_display_turning_on_clears_the_suspend_latch()
+    {
+        var (hub, tx, _) = SuspendAioHub();
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        await hub.OnSystemSuspending();
+        hub.OnDisplayState(Slv3Hub.DisplayOff);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        Assert.True(hub.DriveTick());
+
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_second_suspend_without_resume_clears_the_latch_before_its_savecfg_and_zeroes_after_it()
+    {
+        var (hub, tx, _) = SuspendAioHub();
+        await hub.OnSystemSuspending();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        tx.SentFrames.Clear();
+        await hub.OnSystemSuspending();
+
+        Assert.Equal(3, RfFrames(tx, Slv3Protocol.RfSaveCfg).Count);
+        Assert.Equal(0, RfFrames(tx, Slv3Protocol.RfAioParams)[^1][47]);
+        Assert.True(IndexOfLastRf(tx, Slv3Protocol.RfAioParams) > IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_tick_between_suspend_savecfgs_after_a_stale_latch_sends_the_user_brightness()
+    {
+        var gapTicks = new List<int>();
+        Slv3Hub? target = null;
+        FakeTxTransport? sent = null;
+        var armed = false;
+        var (hub, tx, _) = SuspendAioHub(sleepMs: _ =>
+        {
+            if (armed)
+            {
+                armed = false;
+                Assert.True(target!.DriveTick());
+                gapTicks.Add(LastAioBrightness(sent!));
+            }
+        });
+        target = hub;
+        sent = tx;
+        await hub.OnSystemSuspending();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        armed = true;
+        await hub.OnSystemSuspending();
+
+        Assert.Equal(new[] { 30 }, gapTicks);
+        Assert.Equal(0, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_busy_hub_at_the_suspend_brightness_zero_logs_one_warning_and_sends_nothing()
+    {
+        const string busy = "[lianli-wireless] suspend AIO brightness zero skipped, hub busy";
+        var (hub, tx, _) = SuspendAioHub(suspendLockWaitMs: 20);
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var armed = true;
+        tx.OnSend = _ =>
+        {
+            if (armed)
+            {
+                armed = false;
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        var holder = System.Threading.Tasks.Task.Run(() => hub.DriveTick());
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        var sentBefore = tx.SentFrames.Count;
+
+        await hub.OnSystemSuspending();
+        var sentDuring = tx.SentFrames.Count;
+        var log = Nexus.Service.Platform.ServiceLog.RecentLines();
+        release.Set();
+        Assert.True(await holder);
+
+        Assert.Equal(sentBefore, sentDuring);
+        Assert.Contains(busy, log, StringComparison.Ordinal);
     }
 
     [Fact]
