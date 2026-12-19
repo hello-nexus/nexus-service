@@ -10,6 +10,7 @@
     <!-- Mirror the service csproj's MACOS/LINUX constants (RID wins over host
          OS) so tests of platform-gated sources compile exactly where those
          sources exist in the referenced assembly. -->
+    <DefineConstants Condition="$(RuntimeIdentifier.StartsWith('win')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('Windows')))">$(DefineConstants);WINDOWS</DefineConstants>
     <DefineConstants Condition="$(RuntimeIdentifier.StartsWith('osx')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('OSX')))">$(DefineConstants);MACOS</DefineConstants>
     <DefineConstants Condition="$(RuntimeIdentifier.StartsWith('linux')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('Linux')))">$(DefineConstants);LINUX</DefineConstants>
     <!-- Mirror the service's DEV_TOOLS define (-p:DevTools=true) so dev-only

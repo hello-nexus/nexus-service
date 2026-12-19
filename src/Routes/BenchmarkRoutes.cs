@@ -2,6 +2,7 @@ using Nexus.Service.Benchmarks;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Benchmarks;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

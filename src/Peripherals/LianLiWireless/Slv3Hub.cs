@@ -720,6 +720,8 @@ public sealed partial class Slv3Hub : IDisposable
             for (var k = 0; k < seconds && k < Buckets; k++)
             {
                 var s = now - k;
+                // Clock is uptime: seconds before boot are negative and would index out of range.
+                if (s < 0) break;
                 var i = (int)(s % Buckets);
                 if (_second[i] == s) total += _count[i];
             }
@@ -764,11 +766,13 @@ public sealed partial class Slv3Hub : IDisposable
         ISlv3Discovery discovery,
         Func<Slv3PortInfo, ISlv3Transport> transportFactory,
         Func<long>? nowMs = null,
-        Nexus.Service.Lighting.LcdLockState? lockState = null)
+        Nexus.Service.Lighting.LcdLockState? lockState = null,
+        Func<string, string?>? holderLookup = null)
     {
         _discovery = discovery;
         _transportFactory = transportFactory;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
+        _holderLookup = holderLookup;
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
@@ -778,6 +782,10 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     internal Slv3LinkDiag Diag { get; } = new();
+    private readonly Func<string, string?>? _holderLookup;
+    private string? _loggedHolder;
+    private long _holderCheckedMs;
+    private const long HolderRecheckMs = 30_000;
     private Slv3ReceptionHealth Reception { get; } = new();
 
     /// <summary>Reception counters since the previous call, on the hub clock the polls were stamped with.</summary>
@@ -924,13 +932,29 @@ public sealed partial class Slv3Hub : IDisposable
             }
             catch (Exception ex)
             {
-                State.LinkStatus = ex is Slv3OpenException { IsInUseByAnotherApp: true }
-                    ? Slv3LinkStatus.Busy
-                    : Slv3LinkStatus.OpenFailed;
+                var busy = ex is Slv3OpenException { IsInUseByAnotherApp: true };
+                var now = _nowMs();
+                // The lookup lists every process under the hub lock, so a busy spell re-checks it only on an interval.
+                if (busy && (State.LinkStatus != Slv3LinkStatus.Busy || now - _holderCheckedMs >= HolderRecheckMs))
+                {
+                    _holderCheckedMs = now;
+                    var holderId = _holderLookup?.Invoke("lianli-wireless");
+                    State.BusyHolder = holderId is null ? null : Nexus.Service.Conflicts.ConflictWatcher.FindById(holderId)?.DisplayName ?? holderId;
+                }
+                State.LinkStatus = busy ? Slv3LinkStatus.Busy : Slv3LinkStatus.OpenFailed;
                 ServiceLog.Error($"[lianli-wireless] open failed: {ex.GetType().Name}: {ex.Message}");
+                if (!string.Equals(_loggedHolder, State.BusyHolder, StringComparison.Ordinal))
+                {
+                    _loggedHolder = State.BusyHolder;
+                    if (_loggedHolder is not null)
+                    {
+                        ServiceLog.Info($"[lianli-wireless] open denied while {_loggedHolder} is running; it is the likely holder");
+                    }
+                }
                 DisconnectLocked();
                 return false;
             }
+            _loggedHolder = null;
 
             if (!MasterInitLocked(out var anyWritten))
             {

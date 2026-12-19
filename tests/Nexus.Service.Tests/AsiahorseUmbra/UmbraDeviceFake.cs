@@ -11,9 +11,10 @@ internal sealed class UmbraDeviceFake : IHidDevice
     private readonly Queue<byte[]> _replies = new();
     private readonly bool _leadingReportId;
 
-    public UmbraDeviceFake(bool leadingReportId = false)
+    public UmbraDeviceFake(bool leadingReportId = false, int productId = UmbraProtocol.ProductIdV2)
     {
         _leadingReportId = leadingReportId;
+        ProductId = productId;
         for (var p = 0; p < UmbraProtocol.PortCount; p++)
         {
             Ports[p] = new[] { 0, 0, 1, p, 0 };
@@ -38,7 +39,7 @@ internal sealed class UmbraDeviceFake : IHidDevice
     public bool FailWrites { get; set; }
 
     public int VendorId => UmbraProtocol.VendorId;
-    public int ProductId => UmbraProtocol.ProductId;
+    public int ProductId { get; }
     public string Path => "fake";
     public string? Serial => null;
     public int UsagePage => 0xFF00;

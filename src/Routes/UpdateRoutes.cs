@@ -49,7 +49,7 @@ public static class UpdateRoutes
                 new UpdateStartResponse { Error = true, Started = false, Msg = reason },
                 AppJsonContext.Default.UpdateStartResponse,
                 statusCode: StatusCodes.Status409Conflict);
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         // Preview the latest release on a channel without changing any state.
         app.MapGet("/update/channel-target", async (string? channel, UpdateService svc, CancellationToken ct) =>
@@ -82,7 +82,7 @@ public static class UpdateRoutes
                 new UpdateStartResponse { Error = true, Started = false, Msg = reason },
                 AppJsonContext.Default.UpdateStartResponse,
                 statusCode: StatusCodes.Status409Conflict);
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         // Progress polling during an active install.
         app.MapGet("/update/progress", (UpdateService svc) =>

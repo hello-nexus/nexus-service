@@ -5,6 +5,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Focus;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sockets;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

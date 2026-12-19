@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -213,6 +214,202 @@ public class CurveEngineModeTests
         engine.Tick();
 
         Assert.Contains(("out", 85), fans.Driven);
+    }
+
+    [Fact]
+    public void Trigger_RetypedInPlace_ReinitializesFromCurrentTemperature()
+    {
+        var (engine, fans, store) = Build();
+        long now = 1000;
+        engine.Clock = () => now;
+        var triggerData = new TriggerCurveData { IdleTemp = 40, LoadTemp = 60, IdleSpeed = 25, LoadSpeed = 85, ResponseTime = 5 };
+        store.Update(s => s.Cooling.Curves.Add(new CurveDocument
+        {
+            Id = "trig",
+            Name = "trig",
+            Type = "Trigger",
+            Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+            Outputs = { new CurveOutputDocument { Id = "out", Type = "Fan" } },
+            Trigger = triggerData,
+        }));
+        fans.Present.Add("out");
+        fans.Temperature = 70f;
+
+        engine.Tick();
+        Assert.Equal(("out", 85), fans.Driven[^1]);
+
+        now += 1000;
+        store.Update(s =>
+        {
+            s.Cooling.Curves.Clear();
+            s.Cooling.Curves.Add(Flat("trig", "out", 50));
+        });
+        engine.Tick();
+        Assert.Equal(("out", 50), fans.Driven[^1]);
+
+        // Back to Trigger with temp in the deadband: the old load latch was
+        // pruned on the Flat tick, so it seeds idle (25) instead of 85.
+        now += 1000;
+        fans.Temperature = 50f;
+        store.Update(s =>
+        {
+            s.Cooling.Curves.Clear();
+            s.Cooling.Curves.Add(new CurveDocument
+            {
+                Id = "trig",
+                Name = "trig",
+                Type = "Trigger",
+                Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+                Outputs = { new CurveOutputDocument { Id = "out", Type = "Fan" } },
+                Trigger = triggerData,
+            });
+        });
+        engine.Tick();
+        Assert.Equal(("out", 25), fans.Driven[^1]);
+    }
+
+    [Fact]
+    public void Trigger_UnchangedCurve_KeepsLatchAcrossManyTicksInDeadband()
+    {
+        var (engine, fans, store) = Build();
+        long now = 1000;
+        engine.Clock = () => now;
+        store.Update(s => s.Cooling.Curves.Add(new CurveDocument
+        {
+            Id = "trig",
+            Name = "trig",
+            Type = "Trigger",
+            Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+            Outputs = { new CurveOutputDocument { Id = "out", Type = "Fan" } },
+            Trigger = new TriggerCurveData { IdleTemp = 40, LoadTemp = 60, IdleSpeed = 25, LoadSpeed = 85, ResponseTime = 5 },
+        }));
+        fans.Present.Add("out");
+        fans.Temperature = 70f;
+
+        engine.Tick();
+        Assert.Equal(85, fans.Duty["out"]);
+
+        // Move into the deadband for many ticks: ForgetStateNotIn runs every
+        // tick and must keep the Trigger latch alive while id and Type match.
+        fans.Temperature = 50f;
+        for (int i = 0; i < 10; i++)
+        {
+            now += 1000;
+            engine.Tick();
+            Assert.Equal(85, fans.Duty["out"]);
+        }
+    }
+
+    [Fact]
+    public void Trigger_ConfigPersistsAndFreshEngineEvaluatesFromCurrentTemp()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nexus-trigger-persist-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            using (var store = new JsonConfigStore(path))
+            {
+                store.Update(s => s.Cooling.Curves.Add(new CurveDocument
+                {
+                    Id = "trig",
+                    Name = "trig",
+                    Type = "Trigger",
+                    Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+                    Outputs = { new CurveOutputDocument { Id = "out", Type = "Fan" } },
+                    Trigger = new TriggerCurveData
+                    {
+                        IdleTemp = 32,
+                        LoadTemp = 58,
+                        IdleSpeed = 22,
+                        LoadSpeed = 84,
+                        ResponseTime = 4.5,
+                    },
+                }));
+            }
+
+            using var reopened = new JsonConfigStore(path);
+            var saved = Assert.Single(reopened.Load().Cooling.Curves);
+            Assert.Equal("Trigger", saved.Type);
+            Assert.NotNull(saved.Trigger);
+            Assert.Equal(32, saved.Trigger!.IdleTemp);
+            Assert.Equal(58, saved.Trigger.LoadTemp);
+            Assert.Equal(22, saved.Trigger.IdleSpeed);
+            Assert.Equal(84, saved.Trigger.LoadSpeed);
+            Assert.Equal(4.5, saved.Trigger.ResponseTime);
+
+            // Simulated restart: a fresh engine seeds from current temperature
+            // (temp > LoadTemp => LoadSpeed, else IdleSpeed).
+            var hotFans = new FakeFanProvider { Temperature = 65f };
+            hotFans.Present.Add("out");
+            var hotEngine = new CurveEngine(hotFans, reopened, new MultiplexHub());
+            hotEngine.Tick();
+            Assert.Equal(84, hotFans.Duty["out"]);
+
+            var coolFans = new FakeFanProvider { Temperature = 50f };
+            coolFans.Present.Add("out");
+            var coolEngine = new CurveEngine(coolFans, reopened, new MultiplexHub());
+            coolEngine.Tick();
+            Assert.Equal(22, coolFans.Duty["out"]);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void FlatAndAuto_NextToTrigger_KeepStateAcrossTicks()
+    {
+        var (engine, fans, store) = Build();
+        long now = 1000;
+        engine.Clock = () => now;
+        var triggerData = new TriggerCurveData { IdleTemp = 40, LoadTemp = 60, IdleSpeed = 25, LoadSpeed = 85, ResponseTime = 5 };
+        store.Update(s =>
+        {
+            s.Cooling.Curves.Add(Flat("flat", "fan-flat", 40));
+            s.Cooling.Curves.Add(new CurveDocument
+            {
+                Id = "auto",
+                Name = "auto",
+                Type = "Auto",
+                Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+                Outputs = { new CurveOutputDocument { Id = "fan-auto", Type = "Fan" } },
+                Auto = new AutoCurveData { IdleTemp = 40, LoadTemp = 70, MinSpeed = 20, MaxSpeed = 100, Step = 10, Deadband = 2, ResponseTime = 1 },
+            });
+            s.Cooling.Curves.Add(new CurveDocument
+            {
+                Id = "trig",
+                Name = "trig",
+                Type = "Trigger",
+                Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+                Outputs = { new CurveOutputDocument { Id = "fan-trig", Type = "Fan" } },
+                Trigger = triggerData,
+            });
+        });
+        fans.Present.UnionWith(new[] { "fan-flat", "fan-auto", "fan-trig" });
+        fans.Temperature = 75f;
+
+        // Tick 1 seeds Auto at MaxSpeed (100); Tick 2 latches Auto._underLoad = true.
+        engine.Tick();
+        now += 1000;
+        engine.Tick();
+        Assert.Equal(40, fans.Duty["fan-flat"]);
+        Assert.Equal(100, fans.Duty["fan-auto"]);
+        Assert.Equal(85, fans.Duty["fan-trig"]);
+
+        // Edit Trigger LoadSpeed and drop temp to 50 C (Trigger deadband, below
+        // Auto's under-load threshold). Flat holds 40, Trigger applies 90
+        // immediately, and Auto keeps its under-load latch (100) rather than
+        // dropping to the linear ramp (47) as a pruned AutoCurveState would.
+        triggerData.LoadSpeed = 90;
+        fans.Temperature = 50f;
+        now += 1000;
+        engine.Tick();
+
+        Assert.Equal(40, fans.Duty["fan-flat"]);
+        Assert.Equal(100, fans.Duty["fan-auto"]);
+        Assert.Equal(90, fans.Duty["fan-trig"]);
     }
 
     [Fact]

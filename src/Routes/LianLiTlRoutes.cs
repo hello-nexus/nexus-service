@@ -5,6 +5,7 @@ using Nexus.Service.Peripherals.LianLiTl;
 using Nexus.Service.Models;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

@@ -77,6 +77,14 @@ public sealed class DeviceManager
     /// <summary>True when the handler exists, Nexus Control is on for it, and one of its devices is present.</summary>
     public bool IsHandlerInUse(string handlerId) => InUse(handlerId, displayOnly: false);
 
+    /// <summary>True when the handler exists and one of its devices is present, whatever Nexus Control says.</summary>
+    public bool IsHandlerPresent(string handlerId)
+    {
+        var handler = AllHandlers.FirstOrDefault(h => string.Equals(h.Id, handlerId, System.StringComparison.OrdinalIgnoreCase));
+        if (handler is null) return false;
+        return handler.IsConnected(_enumerator.Enumerate());
+    }
+
     private bool InUse(string handlerId, bool displayOnly)
     {
         if (!_gate.IsEnabled(handlerId)) return false;

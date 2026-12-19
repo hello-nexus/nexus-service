@@ -228,16 +228,13 @@ internal sealed class SystemProfileService : BackgroundService
                 var layout = Nexus.Service.Panel.PanelLayoutSlots.Active(panel);
                 if (layout is null) continue;
                 if (IsSafeToken(layout.Surface)) surfaces.Add(layout.Surface);
-                foreach (var page in layout.Pages)
+                pageCount += layout.Pages.Count;
+                foreach (var w in layout.AllWidgets())
                 {
-                    pageCount++;
-                    foreach (var w in page.Widgets)
-                    {
-                        if (string.IsNullOrWhiteSpace(w.Type)) continue;
-                        widgetCount++;
-                        if (widgetTypes.Count < MaxWidgetTypes && IsReportableWidgetType(w.Type))
-                            widgetTypes.Add(w.Type);
-                    }
+                    if (string.IsNullOrWhiteSpace(w.Type)) continue;
+                    widgetCount++;
+                    if (widgetTypes.Count < MaxWidgetTypes && IsReportableWidgetType(w.Type))
+                        widgetTypes.Add(w.Type);
                 }
             }
         }

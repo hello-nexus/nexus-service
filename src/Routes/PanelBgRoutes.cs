@@ -107,7 +107,7 @@ public static class PanelBgRoutes
 
                 ctx.Response.Headers.CacheControl = "no-store";
                 return Results.File(previewPath, MediaKinds.ContentTypeFor(previewPath));
-            }).AllowPanel();
+            }).AllowPanel().AllowQueryToken();
 
         // --- Commit phase: bake from staged raw using crop/dimensions ---
 
@@ -127,7 +127,7 @@ public static class PanelBgRoutes
 
                 ctx.Response.Headers.CacheControl = "no-store";
                 return Results.File(rawPath, MediaKinds.ContentTypeFor(rawPath), enableRangeProcessing: true);
-            }).AllowPanel();
+            }).AllowPanel().AllowQueryToken();
 
         app.MapPost("/panel/devices/{deviceId}/background-media/commit",
             async (string deviceId, HttpContext ctx, PanelBgLibrary lib) =>
@@ -289,7 +289,7 @@ public static class PanelBgRoutes
 
                 var path = lib.GetThumbPath(deviceId, id, lib.GetItem(deviceId, id)?.Alpha ?? false);
                 return File.Exists(path) ? Results.File(path, MediaKinds.ContentTypeFor(path)) : Results.NotFound();
-            }).AllowPanel();
+            }).AllowPanel().AllowQueryToken();
 
         app.MapGet("/panel/devices/{deviceId}/background-media/{id}/file",
             (string deviceId, string id, HttpContext ctx, PanelBgLibrary lib) =>
@@ -320,7 +320,7 @@ public static class PanelBgRoutes
                 // Without ranges the Chromium <video> on the panel has to land a
                 // multi-MB body in one uninterrupted response and cannot resume.
                 return Results.File(mediaPath, MediaKinds.ContentTypeFor(mediaPath), enableRangeProcessing: true);
-            }).AllowPanel();
+            }).AllowPanel().AllowQueryToken();
 
         app.MapPost("/panel/devices/{deviceId}/background-media/library/open",
             async (string deviceId, PanelBgLibrary lib, IServiceProvider sp) =>

@@ -576,6 +576,88 @@ public static class CoolingRoutes
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
 
+        app.MapGet("/cooling/presets/{id}/export", (string id, IConfigStore store) =>
+        {
+            var cooling = store.Load().Cooling;
+            var preset = cooling.Presets.Find(p => p.Id == id);
+            if (preset is null)
+            {
+                return Results.NotFound(ApiResponse.Fail("Preset not found"));
+            }
+            var snapshot = preset;
+            if (cooling.ActivePresetId == id)
+            {
+                snapshot = new Nexus.Service.Persistence.CoolingPreset { Id = preset.Id, Name = preset.Name };
+                CoolingPresets.CaptureInto(snapshot, cooling);
+            }
+            var bytes = Nexus.Service.Profiles.PresetPackage.WriteCooling(snapshot, cooling.Curves);
+            var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(snapshot.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/cooling/presets/import", async (HttpContext ctx, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
+        {
+            if (store.Load().Cooling.Presets.Count >= CoolingPresets.Cap)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.InvalidFile));
+            }
+            var read = Nexus.Service.Profiles.PresetPackage.Read(body, Nexus.Service.Profiles.PresetPackageKind.Cooling);
+            if (!read.Ok)
+            {
+                return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+            }
+
+            var capped = false;
+            Nexus.Service.Persistence.CoolingPreset? created = null;
+            store.Update(s =>
+            {
+                if (s.Cooling.Presets.Count >= CoolingPresets.Cap)
+                {
+                    capped = true;
+                    return;
+                }
+                if (s.Cooling.Presets.Find(p => p.Id == s.Cooling.ActivePresetId) is { } outgoing)
+                {
+                    CoolingPresets.CaptureInto(outgoing, s.Cooling);
+                }
+                if (read.Manifest!.CoolingCurves is not null)
+                {
+                    var existingIds = new HashSet<string>(s.Cooling.Curves.Select(c => c.Id), StringComparer.Ordinal);
+                    foreach (var curve in read.Manifest.CoolingCurves)
+                    {
+                        if (!string.IsNullOrWhiteSpace(curve.Id) && existingIds.Add(curve.Id))
+                        {
+                            s.Cooling.Curves.Add(curve);
+                        }
+                    }
+                }
+                var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                    read.Manifest.Name,
+                    s.Cooling.Presets.Select(p => p.Name),
+                    maxLength: 20);
+                var incoming = read.Manifest.Cooling!;
+                incoming.Id = Guid.NewGuid().ToString("n");
+                incoming.Name = uniqueName;
+                created = incoming;
+                s.Cooling.Presets.Add(created);
+            });
+            if (capped || created is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            if (gates.Cooling)
+            {
+                CoolingPresets.Activate(created.Id, store, f);
+                PanelTopics.BroadcastCooling(hub);
+            }
+            return Results.Ok(new CreateCoolingPresetResponse { Preset = ToPresetDto(created), ActiveId = store.Load().Cooling.ActivePresetId ?? created.Id });
+        }).LocalhostOnly();
+
         // Calibration - fire-and-forget, poll status
         app.MapPost("/cooling/calibrate", (StartCalibrationBody body, IFanControlProvider f, CalibrationRunner runner, FeatureGates gates) =>
         {

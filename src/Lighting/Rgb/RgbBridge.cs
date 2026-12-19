@@ -325,6 +325,21 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Raised when the engine's frame set changes (a device or zone appears, goes away, or gains its LEDs), under the refresh lock, and after a contributor change even when the frame set did not change, outside the lock; handlers must not block.</summary>
     public event Action? DeviceSetChanged;
 
+    /// <summary>Raised when the daemon's controllers may have been recreated without the device set changing: a new daemon connection, or a finished detection pass. Handlers must not block.</summary>
+    public event Action? DaemonStateReset;
+
+    private void RaiseDaemonStateReset()
+    {
+        try
+        {
+            DaemonStateReset?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[rgb-bridge] daemon state reset handler failed: {ex.Message}");
+        }
+    }
+
     /// <summary>Raised once per refresh pass after a resize it sent shows its new count in the re-read, so views recount even though the device set did not change.</summary>
     public event Action? ZoneResizeApplied;
 
@@ -338,16 +353,19 @@ public sealed class RgbBridge : IDisposable
     private readonly FeatureGates _gates;
     private readonly Nexus.Service.Devices.DeviceControlGate? _controlGate;
     private readonly Nexus.Service.Peripherals.Hid.IHidEnumerator? _hid;
+    private readonly Nexus.Service.Lighting.Scene.LightingSceneStore? _sceneStore;
 
     public RgbBridge(OpenRgbProcessManager proc, IRgbController controller, LightingEngine engine, IConfigStore store, IUsbEnumerator usb,
         IEnumerable<ILightingFrameContributor>? frameContributors = null,
         Nexus.Service.Lighting.Mappings.ContributorFrameLayouts? contributorLayouts = null,
         FeatureGates? gates = null,
         Nexus.Service.Devices.DeviceControlGate? controlGate = null,
-        Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null)
+        Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null,
+        Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null)
     {
         _proc = proc;
         _hid = hid;
+        _sceneStore = sceneStore;
         _controller = controller;
         _engine = engine;
         _store = store;
@@ -624,6 +642,26 @@ public sealed class RgbBridge : IDisposable
                 return budget > DaemonDrainFloor ? budget : DaemonDrainFloor;
             }, ct, release).ConfigureAwait(false);
         }, limit, release);
+    }
+
+    /// <summary>
+    /// Fast-teardown daemon stop for Windows service stop, tray quit in service mode, and OS shutdown.
+    /// Uses what remains of the teardown cap; falls back to an immediate kill only when too little
+    /// budget remains for a graceful exit plus its kill tail. Full release runs only when an uninstall
+    /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
+    /// without releasing other controllers.
+    /// </summary>
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
+        bool osShutdown,
+        TimeSpan elapsed,
+        Func<bool>? consumeReleaseMarker = null)
+    {
+        var cap = osShutdown
+            ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
+            : Lifecycle.HostShutdown.FastTeardownBudget;
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline);
+        var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
+        return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
     }
 
     /// <summary>
@@ -1465,6 +1503,7 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         Volatile.Write(ref _detectionStartedSeen, 0);
+        RaiseDaemonStateReset();
         OpenRgbDetectorMap.EndHold();
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
@@ -2214,6 +2253,7 @@ public sealed class RgbBridge : IDisposable
                 _fetchedList = Array.Empty<RgbDevice>();
                 _committedAddresses = Array.Empty<int>();
             }
+            RaiseDaemonStateReset();
             bool connected;
             try
             { connected = await _controller.TryConnectAsync().ConfigureAwait(false); }
@@ -2324,6 +2364,23 @@ public sealed class RgbBridge : IDisposable
             }
             Interlocked.Exchange(ref _daemonFailures, 0);
 
+            // Run the older split-motherboard migration before the MS-7E56 JAF
+            // remap, and run both before ApplyZoneResizesAsync reads
+            // ZoneLedCounts or uncontrolled checks and frame building run.
+            var preResizeSettings = _store.Load();
+            if (SplitMotherboardDeviceMigration.NeedsApply(preResizeSettings, devices))
+            {
+                _store.Update(s => SplitMotherboardDeviceMigration.Apply(s, devices));
+                preResizeSettings = _store.Load();
+            }
+            if (Msi761JafRemovedMigration.NeedsApply(preResizeSettings, devices))
+            {
+                _store.Update(s => Msi761JafRemovedMigration.Apply(s, devices));
+            }
+            // Scene remap runs outside _store.Update so LightingSceneStore.Save's Changed
+            // event never nests LightingSceneService's lock inside the config store lock.
+            Msi761JafRemovedMigration.ApplyScene(_sceneStore, devices, _store.Load().Devices.Msi761JafRemovedRemapped);
+
             // Apply any queued or persisted motherboard zone resizes BEFORE the
             // device list becomes the engine's source of truth. Re-fetch the
             // list afterwards so zone LED counts reflect the new sizes.
@@ -2392,18 +2449,6 @@ public sealed class RgbBridge : IDisposable
 
             IReadOnlyList<RgbDevice> finalList = devices;
             var inDetection = DetectionInProgress();
-
-            // Move any legacy per-device state on a split motherboard onto its
-            // ARGB header ids before this refresh resolves partitions and
-            // builds frames below. OpenRgbLightingDeviceProvider.GetStructures
-            // runs the same migration, but only when some other caller asks
-            // for structures first - too late once BuildOrReuseFrame has
-            // already cached a frame for the unmigrated shape.
-            if (SplitMotherboardDeviceMigration.NeedsApply(settingsSnapshot, finalList))
-            {
-                _store.Update(s => SplitMotherboardDeviceMigration.Apply(s, finalList));
-                settingsSnapshot = _store.Load();
-            }
 
             // Settled commits reconcile detector exclusions: a device the user
             // fully un-controlled gets snapshotted + denylisted (and re-detected

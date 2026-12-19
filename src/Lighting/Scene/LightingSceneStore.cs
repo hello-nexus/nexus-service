@@ -163,6 +163,28 @@ public sealed class LightingSceneStore
         Changed?.Invoke();
     }
 
+    /// <summary>Checks the cached scene doc's migrated-board marker without cloning JSON.</summary>
+    internal bool IsMsi761JafRemovedMigrated(string baseId)
+    {
+        lock (_lock)
+        {
+            var doc = _cached ??= ReadUnlocked();
+            var list = doc.Msi761JafRemovedMigrated;
+            if (list is null)
+            {
+                return false;
+            }
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i], baseId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     /// <summary>The imported model's bytes, or null when none was imported.</summary>
     public byte[]? LoadModel()
     {
@@ -234,6 +256,7 @@ public sealed class LightingSceneStore
         {
             b.Targets = (b.Targets ?? new()).FindAll(t => t is not null);
         }
+        doc.Msi761JafRemovedMigrated ??= new();
         return doc;
     }
 

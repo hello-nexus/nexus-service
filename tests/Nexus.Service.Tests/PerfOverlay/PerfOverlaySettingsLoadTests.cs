@@ -35,11 +35,57 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         var s = store.Load().PerfOverlay;
 
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt*"));
-        Assert.True(s.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways, s.Mode);
         Assert.Equal("bottom-right", s.Corner);
         var normalized = Nexus.Service.PerfOverlay.PerfOverlayRules.Normalized(s);
         Assert.Equal("standard", normalized.Preset);
         Assert.Empty(normalized.PresetOverrides);
+    }
+
+    [Fact]
+    public void Legacy_enabled_true_migrates_to_always_and_drops_retired_key()
+    {
+        var path = Path.Combine(_dir, "legacy-true.json");
+        File.WriteAllText(path, $$"""
+            {
+              "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+              "perfOverlay": { "enabled": true }
+            }
+            """);
+
+        using (var store = new JsonConfigStore(path))
+        {
+            var s = store.Load().PerfOverlay;
+            Assert.Equal("always", s.Mode);
+            Assert.False(s.ExtensionData?.ContainsKey("enabled") == true);
+            store.Update(x => x.PerfOverlay.Corner = "top-right");
+            store.FlushNow();
+        }
+        var written = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!["perfOverlay"]!.AsObject();
+        Assert.False(written.ContainsKey("enabled"));
+        Assert.Equal("always", written["mode"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("""{ "enabled": false }""", "off")]
+    [InlineData("""{}""", "off")]
+    [InlineData("""{ "enabled": true, "mode": "off" }""", "off")]
+    [InlineData("""{ "enabled": true, "mode": "games" }""", "games")]
+    [InlineData("""{ "enabled": false, "mode": "games" }""", "games")]
+    public void Legacy_enabled_migration_respects_false_missing_and_explicit_mode(string perfOverlayJson, string expectedMode)
+    {
+        var path = Path.Combine(_dir, Guid.NewGuid().ToString("N")[..6] + ".json");
+        File.WriteAllText(path, $$"""
+            {
+              "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+              "perfOverlay": {{perfOverlayJson}}
+            }
+            """);
+
+        using var store = new JsonConfigStore(path);
+        var s = store.Load().PerfOverlay;
+        Assert.Equal(expectedMode, s.Mode);
+        Assert.False(s.ExtensionData?.ContainsKey("enabled") == true);
     }
 
     [Fact]

@@ -44,7 +44,7 @@ public class OverlaySupervisorTests
     public void An_enabled_performance_overlay_starts_the_host_on_windows()
     {
         var (sup, host, store) = Build();
-        store.Update(s => s.PerfOverlay.Enabled = true);
+        store.Update(s => s.PerfOverlay.Mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways);
         sup.Reconcile(T0);
         Assert.Equal(OperatingSystem.IsWindows() ? 1 : 0, host.StartCalls);
     }

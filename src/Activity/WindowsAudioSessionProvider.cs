@@ -24,7 +24,7 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
 {
     private readonly HelperRegistry _helper;
     private readonly object _lock = new();
-    private List<AudioSessionDto> _snapshot = new();
+    private AudioSessionSnapshot _snapshot = AudioSessionSnapshot.Empty;
     private int _streaming;
 
     public WindowsAudioSessionProvider(HelperRegistry helper)
@@ -44,7 +44,9 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
 
     public event Action? SessionsChanged;
 
-    public IReadOnlyList<AudioSessionDto> GetSessions()
+    public IReadOnlyList<AudioSessionDto> GetSessions() => GetSnapshot().Sessions;
+
+    public AudioSessionSnapshot GetSnapshot()
     {
         lock (_lock) { return _snapshot; }
     }
@@ -100,7 +102,7 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
     // mixer shows levels for apps that may have closed with it.
     private void OnDisconnected(HelperConnection conn)
     {
-        lock (_lock) { _snapshot = new List<AudioSessionDto>(); }
+        lock (_lock) { _snapshot = AudioSessionSnapshot.Empty; }
         SessionsChanged?.Invoke();
     }
 
@@ -114,7 +116,7 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
         {
             var p = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.AudioMixerSnapshotPayload);
             if (p is null) return;
-            lock (_lock) { _snapshot = p.Sessions; }
+            lock (_lock) { _snapshot = new AudioSessionSnapshot(p.Sessions, p.DefaultEndpointId); }
             SessionsChanged?.Invoke();
         }
         catch (Exception ex)

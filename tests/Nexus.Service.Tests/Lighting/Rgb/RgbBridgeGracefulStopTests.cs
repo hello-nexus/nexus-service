@@ -307,4 +307,80 @@ public class RgbBridgeGracefulStopTests : IDisposable
         Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.NotRunning, outcome);
         Assert.Empty(_controller.Calls);
     }
+
+    [NonWindowsFact]
+    public async Task Service_stop_takes_graceful_exit_without_releasing_non_mouse_devices()
+    {
+        AdoptChild(honorsFlag: true);
+
+        var outcome = await _bridge.StopDaemonForShutdownAsync(
+            osShutdown: false,
+            elapsed: TimeSpan.FromMilliseconds(900),
+            consumeReleaseMarker: () => false);
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.Exited, outcome);
+        Assert.Equal(new[] { "request" }, _controller.Calls);
+        Assert.False(_controller.LastRelease);
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task Os_shutdown_takes_graceful_exit_without_releasing_non_mouse_devices()
+    {
+        AdoptChild(honorsFlag: true);
+
+        var outcome = await _bridge.StopDaemonForShutdownAsync(
+            osShutdown: true,
+            elapsed: TimeSpan.FromMilliseconds(500),
+            consumeReleaseMarker: () => false);
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.Exited, outcome);
+        Assert.Equal(new[] { "request" }, _controller.Calls);
+        Assert.False(_controller.LastRelease);
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task Uninstall_marker_upgrades_shutdown_exit_to_full_release()
+    {
+        AdoptChild(honorsFlag: true);
+
+        var outcome = await _bridge.StopDaemonForShutdownAsync(
+            osShutdown: false,
+            elapsed: TimeSpan.FromMilliseconds(200),
+            consumeReleaseMarker: () => true);
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.Exited, outcome);
+        Assert.Equal(new[] { "request" }, _controller.Calls);
+        Assert.True(_controller.LastRelease);
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public async Task Exhausted_shutdown_budget_falls_back_to_immediate_kill()
+    {
+        AdoptChild(honorsFlag: false);
+
+        var outcome = await _bridge.StopDaemonForShutdownAsync(
+            osShutdown: true,
+            elapsed: TimeSpan.FromMilliseconds(5500),
+            consumeReleaseMarker: () => true);
+
+        Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.KilledWithoutRequest, outcome);
+        Assert.Empty(_controller.Calls);
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
+
+    [NonWindowsFact]
+    public void Tray_exit_disposal_takes_graceful_exit_without_releasing_non_mouse_devices()
+    {
+        AdoptChild(honorsFlag: true);
+        _bridge.Activate();
+
+        _bridge.Dispose();
+
+        Assert.Equal(new[] { "request" }, _controller.Calls);
+        Assert.False(_controller.LastRelease);
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+    }
 }

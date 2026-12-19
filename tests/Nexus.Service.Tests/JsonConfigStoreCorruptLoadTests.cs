@@ -54,6 +54,16 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
     }
 
     [Fact]
+    public void Corrupt_file_keeps_umbra_v1_fans_on_the_motherboard()
+    {
+        File.WriteAllText(_path, "{ this is not valid json ");
+
+        using var store = new JsonConfigStore(_path);
+
+        Assert.True(store.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+    }
+
+    [Fact]
     public void Corrupt_file_keeps_telemetry_off()
     {
         // The file existed, so the corrupt-fallback path routes through

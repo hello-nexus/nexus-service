@@ -187,7 +187,10 @@ public sealed class CloudProfileSyncService : BackgroundService
             }
             if (string.Equals(choice, "cloud", StringComparison.OrdinalIgnoreCase))
             {
-                await PullAsync(accountId, profileId, ct).ConfigureAwait(false);
+                if (!await PullAsync(accountId, profileId, ct).ConfigureAwait(false))
+                {
+                    return CloudActionResult.Fail("app_data_unreadable", "Some app data could not be read. Try again.", 503);
+                }
                 _conflicts.TryRemove(profileId, out _);
                 _dirtySince.TryRemove(profileId, out _);
                 return CloudActionResult.Ok();
@@ -221,8 +224,21 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             return CloudActionResult.Fail("not_found", "Local profile not found.", 404);
         }
-        var appData = _appData.ReadProfile(profileId);
-        if (AppDataTooLarge(appData))
+        Dictionary<string, Dictionary<string, JsonElement>> appData;
+        try
+        {
+            appData = _appData.ReadProfile(profileId);
+        }
+        catch (AppDataUnreadableException)
+        {
+            return CloudActionResult.Fail("app_data_unreadable", "Some app data could not be read. Try again.", 503);
+        }
+        var (bundle, cloudFailure) = await WithMovedAsideFromCloudAsync(accountId, profileId, appData, ct).ConfigureAwait(false);
+        if (bundle is null)
+        {
+            return CloudActionResult.FromError(cloudFailure!);
+        }
+        if (AppDataTooLarge(bundle))
         {
             return CloudActionResult.Fail("app_data_too_large", "This profile's app data is too large to back up.", 413);
         }
@@ -232,7 +248,7 @@ public sealed class CloudProfileSyncService : BackgroundService
             Name = conflict.Name,
             BaseRevision = conflict.CloudRevision,
             Payload = localExport,
-            AppData = AttachSetup(appData, accountId, profileId, manual: true, out var pushedSetup, out var pushedCooling),
+            AppData = AttachSetup(bundle, accountId, profileId, manual: true, out var pushedSetup, out var pushedCooling),
         };
         var result = await _accounts.WithAuthAsync(accountId, token => _api.PutProfileAsync(token, OwnInstallId(), profileId, request, ct), ct).ConfigureAwait(false);
 
@@ -353,7 +369,15 @@ public sealed class CloudProfileSyncService : BackgroundService
         Action? reapply = null;
         if (_profiles.HeldFor is { } held && !string.Equals(held, now, StringComparison.Ordinal))
         {
-            reapply = _profiles.DiscardHeldEdits();
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
+            if (_profiles.DiscardHeldEdits() is { } notify)
+            {
+                reapply = () =>
+                {
+                    using var reapplyCause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
+                    notify();
+                };
+            }
         }
         if (now is not null)
         {
@@ -734,7 +758,17 @@ public sealed class CloudProfileSyncService : BackgroundService
                     anyPending = true;
                     continue;
                 }
-                localAppData = _appData.ReadProfile(id);
+                try
+                {
+                    localAppData = _appData.ReadProfile(id);
+                }
+                catch (AppDataUnreadableException)
+                {
+                    // Pushed without it, the backup would drop that save from the cloud copy; the profile waits.
+                    _pushFailure = new PushFailure("app_data_unreadable", 503, "Some app data could not be read. Try again.");
+                    anyPending = true;
+                    continue;
+                }
                 localHash = HashPayload(localExport, localAppData);
             }
 
@@ -787,7 +821,12 @@ public sealed class CloudProfileSyncService : BackgroundService
                     break;
 
                 case CloudSyncAction.Pull:
-                    await PullAsync(accountId, id, ct).ConfigureAwait(false);
+                    if (!await PullAsync(accountId, id, ct).ConfigureAwait(false))
+                    {
+                        _pushFailure = new PushFailure("app_data_unreadable", 503, "Some app data could not be read. Try again.");
+                        anyPending = true;
+                        break;
+                    }
                     _conflicts.TryRemove(id, out _);
                     _dirtySince.TryRemove(id, out _);
                     break;
@@ -885,6 +924,16 @@ public sealed class CloudProfileSyncService : BackgroundService
     /// <returns>True only when the push actually landed a new revision. False on a conflict or an offline/server error - callers must not clear their own dirty-tracking state in that case, or a failed push stops being retried until the profile changes again.</returns>
     private async Task<bool> PushAsync(string accountId, string profileId, string name, ProfileExport payload, Dictionary<string, Dictionary<string, JsonElement>> appData, string localHash, int baseRevision, bool manual, CancellationToken ct)
     {
+        var (bundle, cloudFailure) = await WithMovedAsideFromCloudAsync(accountId, profileId, appData, ct).ConfigureAwait(false);
+        if (bundle is null)
+        {
+            // Nothing was uploaded, so a manual Back up must not read as done, offline or 5xx included.
+            _pushFailure = cloudFailure!.StatusCode is >= 400 and < 500 && !string.IsNullOrEmpty(cloudFailure.ErrorCode)
+                ? new PushFailure(cloudFailure.ErrorCode, cloudFailure.StatusCode, cloudFailure.ErrorMessage ?? cloudFailure.ErrorCode)
+                : new PushFailure("cloud_unavailable", 503, "The cloud copy of this profile could not be read. Try again.");
+            return false;
+        }
+        appData = bundle;
         if (AppDataTooLarge(appData))
         {
             _pushFailure = new PushFailure("app_data_too_large", 413, "This profile's app data is too large to back up.");
@@ -922,12 +971,59 @@ public sealed class CloudProfileSyncService : BackgroundService
         return true;
     }
 
-    private async Task PullAsync(string accountId, string profileId, CancellationToken ct)
+    /// <summary>
+    /// <paramref name="appData"/> plus the cloud's copy of each save this PC moved aside and has not written since: the api replaces a
+    /// profile's app data wholesale, so leaving the key out would delete the last good copy. Null bundle when the cloud copy could not be read.
+    /// </summary>
+    private async Task<(Dictionary<string, Dictionary<string, JsonElement>>? Bundle, CloudApiResult<CloudProfileDto>? Failure)> WithMovedAsideFromCloudAsync(
+        string accountId, string profileId, Dictionary<string, Dictionary<string, JsonElement>> appData, CancellationToken ct)
+    {
+        var moved = _appData.MovedAsideKeys(profileId);
+        if (moved.Count == 0)
+        {
+            return (appData, null);
+        }
+        var result = await _accounts.WithAuthAsync(accountId, token => _api.GetProfileAsync(token, OwnInstallId(), profileId, ct), ct).ConfigureAwait(false);
+        if (result.StatusCode == 404)
+        {
+            return (appData, null);
+        }
+        if (!result.Success || result.Value is null)
+        {
+            return (null, result);
+        }
+        var cloud = ProfileBundle.Sanitize(result.Value.AppData);
+        var bundle = appData.ToDictionary(a => a.Key, a => new Dictionary<string, JsonElement>(a.Value, StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (var (appId, keys) in moved)
+        {
+            if (!cloud.TryGetValue(appId, out var cloudDocs))
+            {
+                continue;
+            }
+            foreach (var key in keys)
+            {
+                if (!cloudDocs.TryGetValue(key, out var doc))
+                {
+                    continue;
+                }
+                if (!bundle.TryGetValue(appId, out var docs))
+                {
+                    docs = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                    bundle[appId] = docs;
+                }
+                docs.TryAdd(key, doc);
+            }
+        }
+        return (bundle, null);
+    }
+
+    /// <summary>False when a local save could not be read; the pull then changed nothing, unless a save became unreadable while it ran.</summary>
+    private async Task<bool> PullAsync(string accountId, string profileId, CancellationToken ct)
     {
         var result = await _accounts.WithAuthAsync(accountId, token => _api.GetProfileAsync(token, OwnInstallId(), profileId, ct), ct).ConfigureAwait(false);
         if (!result.Success || result.Value?.Payload?.Settings is null)
         {
-            return;
+            return true;
         }
 
         var dto = result.Value;
@@ -937,21 +1033,32 @@ public sealed class CloudProfileSyncService : BackgroundService
         var name = string.IsNullOrEmpty(dto.Name) ? (dto.Payload!.Name ?? "Imported") : dto.Name;
         try
         {
-            _profiles.ImportProfileWithId(profileId, name, dto.Payload!.Settings!);
+            // Checked before the settings are written, so a save the replace below could not read leaves the profile as it was.
+            _appData.ThrowIfUnreadable(profileId);
+            using (CoolingChangeCause.Begin(CoolingChangeCause.CloudSync))
+            {
+                _profiles.ImportProfileWithId(profileId, name, dto.Payload!.Settings!);
+            }
             // The pull awaited the network: if another account became active meanwhile, this app data must not reach its session.
             if (_accounts.ActiveAccountId != accountId || CloudLibraryOwnership.IsForeign(_store, accountId))
             {
-                return;
+                return true;
             }
             _appData.ReplaceProfile(profileId, cloudAppData);
+        }
+        catch (AppDataUnreadableException ex)
+        {
+            Console.Error.WriteLine($"[cloud-sync] pull {profileId} not applied: {ex.Message}");
+            return false;
         }
         catch (InvalidOperationException ex)
         {
             Console.Error.WriteLine($"[cloud-sync] pull {profileId} skipped: {ex.Message}");
-            return;
+            return true;
         }
 
         SetSyncRecord(accountId, profileId, dto.Revision, hash);
+        return true;
     }
 
     /// <summary>The profile was deleted locally after having synced - tell the cloud. Leaves the sync record in place on failure so the next tick retries the delete instead of forgetting it.</summary>
@@ -974,6 +1081,7 @@ public sealed class CloudProfileSyncService : BackgroundService
     {
         try
         {
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.CloudSync);
             _profiles.DeleteProfile(profileId);
         }
         catch (LibraryDecisionPendingException)

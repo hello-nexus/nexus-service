@@ -97,6 +97,7 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     public List<string> UserRemovedApps { get; set; } = new();
 
     /// <summary>User-overridden display name for this host PC. Empty means "fall back to Environment.MachineName". Surfaced in the panel tray header and in the QR/claim payload paired phones see. NOT profile-scoped: a host has one name regardless of which profile is active.</summary>
+    [SupportBundleSecret]
     public string HostDisplayName { get; set; } = "";
 
     /// <summary>Whether this machine reports its specs to the signed-in account, which then lists it among the account's Systems. NOT profile-scoped.</summary>
@@ -104,6 +105,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
 
     /// <summary>Folder where phone→PC transfers land. Empty means auto-resolve (interactive user's Downloads/Nexus, falling back to CommonApplicationData/Nexus/inbox - see <see cref="Nexus.Service.Transfer.TransferInbox"/>). NOT profile-scoped.</summary>
     public string TransferInboxPath { get; set; } = "";
+
+    /// <summary>Clipboard history capture is paused. Only this flag persists; the history itself is memory-only. Whole-PC, not profile-scoped.</summary>
+    public bool ClipboardHistoryPaused { get; set; }
 
     /// <summary>Profile id designated as the source for any category currently in <c>SharedCategories</c>. When a category is shared, switching profiles still loads its values from this profile, and edits to that category save back here. NOT profile-scoped: this routing decision is workstation-level and survives profile switches. Null means no Primary; shared categories then fall back to the active profile.</summary>
     public string? PrimaryProfileId { get; set; }
@@ -138,6 +142,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// <summary>OTA self-update settings. NOT profile-scoped: workstation-level.</summary>
     public UpdateSettings Update { get; set; } = new();
 
+    /// <summary>BIOS version read at the last start, so a BIOS update shows in the log (<see cref="Nexus.Service.Diagnostics.BoardFirmware"/>). NOT profile-scoped: it describes this PC.</summary>
+    public string? LastBiosVersion { get; set; }
+
     /// <summary>Seconds (0-60, 0 disables) to hold one-shot hardware enumeration - LHM's open and the OpenRGB spawn - after service start, so a boot-time bus burst from third-party vendor tools drains first. See <see cref="Nexus.Service.Lifecycle.StartupDelayGate"/>. NOT profile-scoped: workstation-level.</summary>
     public int StartupDelaySeconds { get; set; }
 
@@ -150,8 +157,8 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// NOT profile-scoped: workstation-level.</summary>
     public bool DisableGpuMonitoring { get; set; }
 
-    /// <summary>False stops LHM from reading DIMM SPD temperatures, independent of the memory device's Nexus Control toggle. Applies live. NOT profile-scoped: workstation-level.</summary>
-    public bool ReadRamTemperatures { get; set; } = true;
+    /// <summary>False stops LHM from reading DIMM SPD temperatures, independent of the memory device's Nexus Control toggle. Defaults off on new installs (migrated to true for pre-existing settings files that lack the key). Applies live. NOT profile-scoped: workstation-level.</summary>
+    public bool ReadRamTemperatures { get; set; }
 
     /// <summary>False stops LHM from opening matching STM32 serial ports to probe for a WireView Pro II. Applies live. NOT profile-scoped: workstation-level.</summary>
     public bool PowerMonitorsEnabled { get; set; } = true;
@@ -260,6 +267,7 @@ public sealed class AiIntegrationSettings
 
     public bool Enabled { get; set; }
     /// <summary>Bearer token the MCP client presents on every request. Minted on first enable; empty until then.</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     /// <summary>Port the MCP listener binds. 0 means an ephemeral port (test use only).</summary>
     public const int DefaultPort = 9420;
@@ -339,10 +347,12 @@ public sealed class SmartLightConfig
     public string Host { get; set; } = "";
     /// <summary>Hardware-stable key (bridge id / device serial / MAC) used to
     /// re-resolve the host when DHCP moves it.</summary>
+    [SupportBundleSecret]
     public string StableKey { get; set; } = "";
     /// <summary>Auth credential (Hue app-key, Nanoleaf/Twinkly token). Wrapped at
     /// rest via <see cref="Nexus.Service.Security.SecretProtector"/> on Windows;
     /// plaintext on macOS/Linux (same as Steam/Discord secrets).</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     /// <summary>Brand-specific opaque payload (Hue v2 resource id, LIFX zone
     /// count, Nanoleaf panel layout, …). Driver-defined contents.</summary>
@@ -361,6 +371,7 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     public bool CollectAnonymousData { get; set; }
 
     /// <summary>Anonymous per-install id; survives opt-out so a later opt-in resumes it instead of double-counting installs.</summary>
+    [SupportBundleSecret]
     public string InstallId { get; set; } = "";
 
     /// <summary>True once the one-time "install" fleet event reached nexus-api; an existing opted-in install backfills it once after upgrading.</summary>
@@ -368,6 +379,12 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
 
     /// <summary>Hash of the specs summary last delivered to nexus-api; a changed hash triggers a re-send.</summary>
     public string FleetSpecsHash { get; set; } = "";
+
+    /// <summary>Hash of (version, detected OpenRGB controllers) last delivered to nexus-api; a changed hash triggers a re-send once the daily rate limit allows.</summary>
+    public string FleetOpenRgbHash { get; set; } = "";
+
+    /// <summary>Round-trip UTC timestamp of the last specs send that included OpenRGB controllers; bounds OpenRGB controller updates to at most once per 24 hours per install.</summary>
+    public string FleetOpenRgbSentAt { get; set; } = "";
 
     /// <summary>Hash of the profile signature last sent as the nexus-api profile event; persisted so a restart does not resend an unchanged profile.</summary>
     public string ProfileSignature { get; set; } = "";
@@ -522,6 +539,7 @@ public sealed class ObsSettings
 
     public string Host { get; set; } = InstallDefaults.Obs.Host;
     public int Port { get; set; } = InstallDefaults.Obs.Port;
+    [SupportBundleSecret]
     public string Password { get; set; } = "";
 }
 
@@ -530,7 +548,11 @@ public sealed class AudioMixerSettings : System.Text.Json.Serialization.IJsonOnD
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+        Levels?.Remove(Nexus.Service.Models.Activity.AudioMixerIds.SystemSounds);
+    }
 
     /// <summary>Re-apply a remembered level when that app next opens a session.
     /// On by default: Windows resets app levels on relaunch and reboot, which is
@@ -555,7 +577,9 @@ public sealed class SteamSettings
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string ApiKey { get; set; } = "";
+    [SupportBundleSecret]
     public string SteamId { get; set; } = "";
 }
 
@@ -565,6 +589,7 @@ public sealed class DiscordSettings
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     public string ClientId { get; set; } = "";
+    [SupportBundleSecret]
     public string ClientSecret { get; set; } = "";
     /// <summary>Rich Presence needs no OAuth, so it is independent of ClientId/ClientSecret above.</summary>
     public bool RichPresenceEnabled { get; set; }
@@ -581,6 +606,7 @@ public sealed class HomeAssistantSettings : System.Text.Json.Serialization.IJson
 
     public string Url { get; set; } = "";
     /// <summary>Wrapped via SecretProtector on Windows; plaintext on macOS/Linux.</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     public bool Enabled { get; set; } = true;
 }
@@ -601,8 +627,11 @@ public sealed class WeatherSavedLocation
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public double Lat { get; set; }
+    [SupportBundleSecret]
     public double Lon { get; set; }
+    [SupportBundleSecret(Conditional = true)]
     public string Label { get; set; } = "";
     public string Cc { get; set; } = "";
 }
@@ -1034,6 +1063,9 @@ public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDes
     /// login screen comes up lit.
     /// </summary>
     public bool LockBlackout { get; set; } = InstallDefaults.Lighting.LockBlackout;
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards whose saved lighting zone keys were remapped once after the phantom JAF zone was removed. Travels with profiles so an older profile remaps once on load.</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
 }
 
 /// <summary>
@@ -1800,6 +1832,9 @@ public sealed class TryxSettings
     /// <summary>Last-selected preset id or custom filename, re-applied on connect.</summary>
     public string CurrentMedia { get; set; } = "";
     public bool CurrentMediaIsCustom { get; set; }
+    /// <summary>The built-in preset and the custom clip most recently on screen, whichever path put them there; the Deck source key returns to them.</summary>
+    public string LastPresetMedia { get; set; } = "";
+    public string LastCustomMedia { get; set; } = "";
     public int Brightness { get; set; } = 100;
     /// <summary>Clockwise degrees (0, 90, 180, 270) the overlay layout and new uploads are turned for a screen mounted rotated.</summary>
     public int ScreenRotation { get; set; }
@@ -1952,7 +1987,20 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+        OpenRgbMouseDpiStages ??= new();
+        foreach (var key in new List<string>(OpenRgbMouseDpiStages.Keys))
+        {
+            var list = OpenRgbMouseDpiStages[key];
+            list?.RemoveAll(e => e is null || !Nexus.Service.Lighting.Rgb.DpiStage.TryParseColor(e.Color, out _, out _, out _));
+            if (list is null || list.Count == 0)
+            {
+                OpenRgbMouseDpiStages.Remove(key);
+            }
+        }
+    }
 
     /// <summary>
     /// Hidden, no UI. Pacing of the Glacial LCD picture upload as a percent of the gaps copied
@@ -2133,6 +2181,28 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>Devices OpenRGB cannot auto-detect and only finds through a user registration in its own config; written into the daemon's OpenRGB.json at launch.</summary>
     public OpenRgbManualDevices OpenRgbManualDevices { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards already settled for the JAF-removal migration (stops per-refresh scanning on new-layout installs too).</summary>
+    public List<string> Msi761JafRemovedMigrated { get; set; } = new();
+
+    /// <summary>OpenRGB stable ids of MS-7E56 boards that actually upgraded from the old layout, used so older saved profiles without a trailing zone key still remap once on load.</summary>
+    public List<string> Msi761JafRemovedRemapped { get; set; } = new();
+
+    /// <summary>
+    /// User DPI stages per OpenRGB device stable id, for mice that refuse the stage properties so the stages live here.
+    /// Absence of a key means the daemon-reported default stages apply.
+    /// </summary>
+    public Dictionary<string, List<MouseDpiStageEntry>> OpenRgbMouseDpiStages { get; set; } = new();
+}
+
+/// <summary>One stored DPI stage: the DPI and the <c>#rrggbb</c> color of the DPI indicator dots.</summary>
+public sealed class MouseDpiStageEntry
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int Dpi { get; set; }
+    public string Color { get; set; } = "#00ffff";
 }
 
 /// <summary>
@@ -2638,10 +2708,12 @@ public sealed class DeckInstance
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    /// <summary>"custom" | "recentApps" | "appAware". Unrecognized reads as "custom".</summary>
+    /// <summary>"custom" | "recentApps" | "appAware" | "pageSwitcher". Unrecognized reads as "custom".</summary>
     public string Mode { get; set; } = "custom";
     /// <summary>The preset this instance shows in Custom/App Aware mode. Null only transiently, before the first preset is assigned.</summary>
     public string? ActivePresetId { get; set; }
+    /// <summary>Whether keys in "pageSwitcher" mode display page numbers. Null defaults to true on clients.</summary>
+    public bool? ShowPageNumbers { get; set; }
 }
 
 /// <summary>One entry of the host-wide Recent Apps MRU ring.</summary>
@@ -2981,7 +3053,7 @@ public sealed class RyujinDisplaySettings
     /// <summary>Armoury Crate's default, and the value assumed until the user changes it.</summary>
     public int Brightness { get; set; } = Nexus.Service.Peripherals.Ryujin.RyujinMonitorProtocol.DefaultBrightness;
 
-    /// <summary>0 or 90, the two values Armoury Crate sends.</summary>
+    /// <summary>0 or 90 on Extreme; 0, 90, 180, or 270 on STRIX LC III.</summary>
     public int Rotation { get; set; }
 
     /// <summary>How many readings the screen shows, from MinCount to MaxCount.</summary>
@@ -3246,6 +3318,8 @@ public sealed class AsiahorseUmbraSettings
     public Dictionary<string, UmbraEffectGroupSettings> Async { get; set; } = new();
     /// <summary>True lets the fans follow the motherboard PWM header, which withholds the cooling channel.</summary>
     public bool FanSyncMb { get; set; }
+    /// <summary>True on an install upgraded from a build without V1 fan control: the first V1 connect turns FanSyncMb on so its fans stay on the motherboard header.</summary>
+    public bool V1KeepMbOnConnect { get; set; }
 }
 
 public sealed class UmbraEffectGroupSettings
@@ -3335,7 +3409,16 @@ public sealed class AuthSettings
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
+    /// <summary>
+    /// Whether Nexus is reachable from the local subnet on Windows networks
+    /// marked as Public. True by default (existing installs upgrade with it on).
+    /// When true, Windows Firewall keeps Private+Domain unrestricted and adds a
+    /// LocalSubnet-scoped rule for Public; when false, the Public rule is removed.
+    /// </summary>
+    public bool AllowPublicNetworkLocalSubnet { get; set; } = true;
+
     public List<PanelPhoneSessionToken> PanelPhoneSessions { get; set; } = new();
     /// <summary>
     /// Master killswitch for the Pair Remote feature. When false, any
@@ -3371,12 +3454,15 @@ public sealed class AuthSettings
     public List<CloudAccountRecord> CloudAccounts { get; set; } = new();
 
     /// <summary>Id of the currently active cloud account, or null when logged out of all. Must match the <see cref="CloudAccountRecord.AccountId"/> of an entry in <see cref="CloudAccounts"/>.</summary>
+    [SupportBundleSecret]
     public string? ActiveCloudAccountId { get; set; }
 
     /// <summary>The cloud account the local profile library belongs to; survives logout, null until the first account adopts it. Install-scoped, never profile-synced.</summary>
+    [SupportBundleSecret]
     public string? LibraryOwnerAccountId { get; set; }
 
     /// <summary>The account whose edits are held out of the owner's profile; lives in settings.json so it travels with the held edits.</summary>
+    [SupportBundleSecret]
     public string? LibraryHeldFor { get; set; }
 
     /// <summary>Names the staging directory of a library swap whose owner change is already stored; boot finishes the swap, then clears it.</summary>
@@ -3396,13 +3482,19 @@ public sealed class CloudAccountRecord
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string AccountId { get; set; } = "";
+    [SupportBundleSecret]
     public string Email { get; set; } = "";
+    [SupportBundleSecret]
     public string Username { get; set; } = "";
+    [SupportBundleSecret]
     public string AvatarLarge { get; set; } = "";
+    [SupportBundleSecret]
     public string AvatarSmall { get; set; } = "";
     public bool IsPrivate { get; set; }
     public bool EmailVerified { get; set; }
+    [SupportBundleSecret]
     public string RefreshToken { get; set; } = "";
     public string CreatedAt { get; set; } = "";
     public string LastSyncAt { get; set; } = "";
@@ -3493,6 +3585,7 @@ public sealed class PanelPhonePushTarget
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     public string Platform { get; set; } = "";
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     public string Environment { get; set; } = "";
     public string Title { get; set; } = "";
@@ -3505,10 +3598,13 @@ public sealed class PanelPhoneSessionToken
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     /// <summary>Push target for Sentry alerts. Lives and dies with the session: unpair and revoke remove the record, and this with it.</summary>
+    [SupportBundleSecret]
     public PanelPhonePushTarget? PushTarget { get; set; }
 
     public string Id { get; set; } = "";
+    [SupportBundleSecret]
     public string Hash { get; set; } = "";
+    [SupportBundleSecret]
     public string Name { get; set; } = "";
 
     /// <summary>
@@ -3544,6 +3640,22 @@ public sealed class PanelPhoneSessionToken
     public bool ClaimedOverHttps { get; set; } = true;
 
     /// <summary>
+    /// Per-device permission for power actions (lock/sleep/shutdown/restart/logout).
+    /// Defaults to <c>true</c> for newly paired sessions; <c>null</c> means a legacy
+    /// session persisted before this field existed and is also treated as allowed.
+    /// Can be revoked per device via <c>POST /panel/phone/sessions/{id}/permissions</c>.
+    /// </summary>
+    public bool? AllowPower { get; set; }
+
+    /// <summary>
+    /// Per-device permission for OS screen capture / screen record triggers.
+    /// Defaults to <c>true</c> for newly paired sessions; <c>null</c> means a legacy
+    /// session persisted before this field existed and is also treated as allowed.
+    /// Can be revoked per device via <c>POST /panel/phone/sessions/{id}/permissions</c>.
+    /// </summary>
+    public bool? AllowScreenCapture { get; set; }
+
+    /// <summary>
     /// Base64 (standard, padded) of the relay root key for this session,
     /// derived at claim time from the transient plaintext session token via
     /// HKDF (<c>nexus-relay-root-v1</c>). The token itself is never stored
@@ -3554,6 +3666,7 @@ public sealed class PanelPhoneSessionToken
     /// claimed before the relay feature shipped - those simply can't relay
     /// until they re-pair, which is the correct fail-closed behavior.
     /// </summary>
+    [SupportBundleSecret]
     public string RelayKey { get; set; } = "";
 }
 
