@@ -136,7 +136,8 @@ public sealed class H3CallerIdentityTests
             const string header = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
             var tcp = Path.Combine(dir.FullName, "tcp");
             var tcp6 = Path.Combine(dir.FullName, "tcp6");
-            File.WriteAllText(tcp, header + "\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 111 1 0000000000000000 100 0 0 10 0\n");
+            File.WriteAllText(tcp, header + "\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 111 1 0000000000000000 100 0 0 10 0\n"
+                + "   1: 0100007F:A636 0100007F:1F90 06 00000000:00000000 03:00000F9A 00000000     0        0 0 3 0000000000000000\n"); // stale TIME_WAIT row for the same endpoints
             File.WriteAllText(tcp6, header + "\n   0: 0000000000000000FFFF00000100007F:A636 0000000000000000FFFF00000100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 123456 1 0000000000000000 20 4 30 10 -1\n");
 
             Assert.True(OsLoopbackPeerResolver.TryFindLinuxPeerSocket(tcp, tcp6, IPAddress.Loopback, 0xA636, IPAddress.Loopback, 0x1F90, out var uid, out var inode));

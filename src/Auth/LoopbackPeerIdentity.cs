@@ -657,7 +657,7 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
             return false;
         }
 
-        var (pid, exePath) = TryFindPidForSocketInode(inode);
+        var (pid, exePath) = TryFindPidForSocketInode(inode, uid);
         var myUid = geteuid();
         var isServiceUser = uid == myUid;
         var isAdmin = Nexus.Service.Platform.Linux.LinuxSession.IsRootDaemon
@@ -700,6 +700,7 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
                 // parts[1] = local_address, parts[2] = rem_address, parts[3] = st, parts[7] = uid, parts[9] = inode
                 if (string.Equals(parts[1], wantLocal, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(parts[2], wantRemote, StringComparison.OrdinalIgnoreCase) &&
+                    parts[9] != "0" && // TIME_WAIT rows carry uid 0 and inode 0
                     uint.TryParse(parts[7], NumberStyles.Integer, CultureInfo.InvariantCulture, out uid))
                 {
                     inode = parts[9];
@@ -731,7 +732,7 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         return $"{w0:X8}{w1:X8}{w2:X8}{w3:X8}:{port:X4}";
     }
 
-    private static (int Pid, string? ExePath) TryFindPidForSocketInode(string inode)
+    private static (int Pid, string? ExePath) TryFindPidForSocketInode(string inode, uint socketUid)
     {
         if (string.IsNullOrEmpty(inode) || inode == "0") return (0, null);
         var target = $"socket:[{inode}]";
@@ -750,6 +751,9 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
                         var link = new FileInfo(fdLink).LinkTarget; // raw readlink text; ResolveLinkTarget().FullName prefixes the fd directory
                         if (string.Equals(link, target, StringComparison.Ordinal))
                         {
+                            // An inherited fd can sit in another user's process; only a holder owned by the socket's uid names the caller.
+                            if (LinuxProcessEffectiveUid(procDir) != socketUid)
+                                break;
                             string? exe = null;
                             try { exe = File.ResolveLinkTarget(Path.Combine(procDir, "exe"), returnFinalTarget: true)?.FullName; }
                             catch { }
@@ -762,6 +766,17 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         }
         catch { }
         return (0, null);
+    }
+
+    private static uint? LinuxProcessEffectiveUid(string procDir)
+    {
+        foreach (var line in File.ReadLines(Path.Combine(procDir, "status")))
+        {
+            if (!line.StartsWith("Uid:", StringComparison.Ordinal)) continue;
+            var f = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return f.Length > 2 && uint.TryParse(f[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var euid) ? euid : null;
+        }
+        return null;
     }
 
     internal static bool IsLinuxAdminUid(uint uid)
