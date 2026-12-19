@@ -345,6 +345,13 @@ public sealed partial class Slv3Hub
             }
             if (present && IsBoundToUsLocked(record) && (record.WirelessThemeSwitch & FlexLcdMask(record)) == 0)
             {
+                // A forced-dark HydroShift II holds every save; the clear-and-save sequence restarts once released.
+                if (SaveCfgHeldLocked())
+                {
+                    deferred.ClearedAtMs = -1;
+                    deferred.SavedAgain = false;
+                    continue;
+                }
                 // The cleared switch lives in RAM until a SaveCfg writes it to the fan's flash; an unbound fan boots from flash, so the save goes out before the release.
                 if (deferred.ClearedAtMs < 0)
                 {
