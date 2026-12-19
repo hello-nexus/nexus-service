@@ -678,12 +678,13 @@ app.Use(async (ctx, next) =>
 
 // Host header allowlist (DNS-rebinding defense). Skips in-process relay
 // dispatches (no socket Host header); allows localhost, IP literals (including
-// LAN IPs and Android PanelLoopbackProxy's 127.0.0.1:9400), MachineName, and
-// single-label mDNS *.local hostnames.
+// LAN IPs and Android PanelLoopbackProxy's 127.0.0.1:9400), MachineName,
+// single-label mDNS *.local hostnames, and DNS names that resolve only to this
+// machine's own addresses.
 app.Use(async (ctx, next) =>
 {
     if (!Nexus.Service.Auth.PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _)
-        && !Nexus.Service.Auth.AuthRequestPolicy.IsAllowedHostHeader(ctx))
+        && !await Nexus.Service.Auth.AuthRequestPolicy.IsAllowedHostHeaderAsync(ctx))
     {
         ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
         return;

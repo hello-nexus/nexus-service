@@ -143,6 +143,20 @@ public static class AuthRequestPolicy
         return true;
     }
 
+    /// <summary>
+    /// <see cref="IsAllowedHostHeader"/>, plus DNS names (router domains, Tailscale MagicDNS, FQDNs)
+    /// that <see cref="HostNameOwnership"/> confirms name this machine on the address the request arrived on.
+    /// </summary>
+    public static async ValueTask<bool> IsAllowedHostHeaderAsync(HttpContext ctx)
+    {
+        if (IsAllowedHostHeader(ctx))
+            return true;
+        var name = ctx.Request.Host.HasValue ? ctx.Request.Host.Host : "";
+        if (name.Length == 0 || name.Length > 253 || name.StartsWith('['))
+            return false;
+        return await HostNameOwnership.NamesThisMachineAsync(name.TrimEnd('.'), ctx.Connection.LocalIpAddress);
+    }
+
     public static bool IsSpaShellFallbackAllowed(HttpContext ctx)
     {
         if (!IsGet(ctx.Request.Method))
