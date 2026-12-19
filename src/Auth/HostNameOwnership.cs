@@ -20,6 +20,7 @@ internal static class HostNameOwnership
     private const int MaxConcurrentLookups = 4;
     private static readonly TimeSpan StaleGrace = TimeSpan.FromMinutes(10);
     private static int _lookupsInFlight;
+    internal static int LookupsInFlight => Volatile.Read(ref _lookupsInFlight);
 
     private static readonly string[] PrivateSuffixes =
         ["lan", "home", "home.arpa", "internal", "localdomain", "intranet", "ts.net", "fritz.box"];
@@ -79,7 +80,6 @@ internal static class HostNameOwnership
     {
         Names.Clear();
         ReverseNames.Clear();
-        Interlocked.Exchange(ref _lookupsInFlight, 0);
         _own = new OwnSnapshot(DateTime.MinValue, new HashSet<IPAddress>());
     }
 
@@ -120,7 +120,7 @@ internal static class HostNameOwnership
         return lookup;
     }
 
-    // Expired entries go first, then answered failures; live successful answers are never evicted for a new key.
+    // Entries past their grace period go first, then answered failures; successful answers are never evicted for a new key.
     private static bool MakeRoom<T>(ConcurrentDictionary<string, (DateTime Expires, Task<T> Lookup)> cache, DateTime now, T failed)
     {
         foreach (var entry in cache)
@@ -147,7 +147,11 @@ internal static class HostNameOwnership
             return failed;
         }
         // The slot frees when the OS lookup returns, not at the timeout: a blocking getaddrinfo ignores cancellation.
-        _ = pending.ContinueWith(static _ => Interlocked.Decrement(ref _lookupsInFlight), TaskScheduler.Default);
+        _ = pending.ContinueWith(static t =>
+        {
+            _ = t.Exception; // observed, so an abandoned failed lookup never reaches the unobserved-task error report
+            Interlocked.Decrement(ref _lookupsInFlight);
+        }, TaskScheduler.Default);
         try
         {
             var done = await Task.WhenAny(pending, Task.Delay(LookupTimeout)).ConfigureAwait(false);

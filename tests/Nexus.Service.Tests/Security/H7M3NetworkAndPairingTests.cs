@@ -310,7 +310,6 @@ public class H7M3NetworkAndPairingTests
             ["pc2.lan"] = [IPAddress.Parse("192.168.1.212")],
         };
         var now = DateTime.UtcNow;
-        var clock = HostNameOwnership.UtcNow;
         await WithHostNameSeams(records, async _ =>
         {
             HostNameOwnership.UtcNow = () => now;
@@ -329,16 +328,15 @@ public class H7M3NetworkAndPairingTests
             Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
 
             hung.SetResult([]);
-            await Task.Delay(50);
+            Assert.True(SpinWait.SpinUntil(() => HostNameOwnership.LookupsInFlight == 0, TimeSpan.FromSeconds(5)));
             Assert.True(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
         });
-        HostNameOwnership.UtcNow = clock;
     }
 
     private static async Task WithHostNameSeams(Dictionary<string, IPAddress[]> records, Func<List<string>, Task> body)
     {
         var lookups = new List<string>();
-        var (resolve, reverse, own) = (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses);
+        var (resolve, reverse, own, clock) = (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses, HostNameOwnership.UtcNow);
         HostNameOwnership.ResetForTests();
         HostNameOwnership.Resolve = (n, _) =>
         {
@@ -357,7 +355,7 @@ public class H7M3NetworkAndPairingTests
         }
         finally
         {
-            (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses) = (resolve, reverse, own);
+            (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses, HostNameOwnership.UtcNow) = (resolve, reverse, own, clock);
             HostNameOwnership.ResetForTests();
         }
     }
