@@ -161,8 +161,8 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     // Per-device last successfully committed custom RGB payload for SL-Infinity so static or
     // unchanged frames skip redundant USB control transfers (SetFeature + SetOutputReport).
     private readonly Dictionary<string, byte[]> _lastCustomPortFrames = new(StringComparer.Ordinal);
+    private readonly List<string> _staleCustomPortKeys = new(LianLiProtocol.PortCount);
     private byte[] _portSigScratch = Array.Empty<byte>();
-    internal bool DeduplicateCustomFrames { get; set; } = true;
 
     // True while timeBeginPeriod(1) is active; matches the custom-streaming lifetime.
     private bool _highResTimer;
@@ -321,7 +321,11 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         }
 
         var devices = _engine.Devices;
-        if (devices.Length == 0) return;
+        if (devices.Length == 0)
+        {
+            _lastCustomPortFrames.Clear();
+            return;
+        }
 
         var globalBrightness = MasterBrightness.Resolve(settings);
 
@@ -658,19 +662,24 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             if (!ZoneResolution.IsFullyUncontrolled(zones, uncontrolled)) ports++;
         }
         var paced = profile.Family == LianLiFanFamily.SlInfinity;
+        if (paced && _lastCustomPortFrames.Count > 0)
+        {
+            PruneStaleCustomPortFrames(composed);
+        }
+
+        long nowMs = 0;
         if (paced)
         {
-            var nowMs = NowMs();
+            nowMs = NowMs();
             if (nowMs - _lastCustomFrameMs < SlInfinityFrameIntervalMs(ports) - PacingSlackMs)
             {
                 // No frame goes out on a paced tick, so the last one stays on show.
                 HoldLive(_engine.Live, _customZones, uncontrolled);
                 return;
             }
-            _lastCustomFrameMs = nowMs;
         }
 
-        var deduplicate = paced && DeduplicateCustomFrames;
+        var wroteAny = false;
         for (var d = 0; d < composed.Count; d++)
         {
             var device = composed[d];
@@ -689,7 +698,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
 
             int sigLen = 0;
             byte[]? cachedPort = null;
-            if (deduplicate)
+            if (paced)
             {
                 sigLen = PackPortSignature(device, profile.MaxFans);
                 if (_lastCustomPortFrames.TryGetValue(structure.DeviceId, out cachedPort)
@@ -702,6 +711,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 }
             }
 
+            wroteAny = true;
             bool allOk = true;
             for (var seg = 0; seg < structure.Segments.Count; seg++)
             {
@@ -738,7 +748,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             allOk &= _hub.SendFrameSync();
             if (!paced) Settle();
 
-            if (deduplicate)
+            if (paced)
             {
                 if (allOk)
                 {
@@ -754,6 +764,36 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                     _lastCustomPortFrames.Remove(structure.DeviceId);
                 }
             }
+        }
+
+        if (paced && wroteAny)
+        {
+            _lastCustomFrameMs = nowMs;
+        }
+    }
+
+    private void PruneStaleCustomPortFrames(List<ComposedDevice> composed)
+    {
+        _staleCustomPortKeys.Clear();
+        foreach (var key in _lastCustomPortFrames.Keys)
+        {
+            bool active = false;
+            for (var i = 0; i < composed.Count; i++)
+            {
+                if (string.Equals(composed[i].Structure.DeviceId, key, StringComparison.Ordinal))
+                {
+                    active = true;
+                    break;
+                }
+            }
+            if (!active)
+            {
+                _staleCustomPortKeys.Add(key);
+            }
+        }
+        for (var i = 0; i < _staleCustomPortKeys.Count; i++)
+        {
+            _lastCustomPortFrames.Remove(_staleCustomPortKeys[i]);
         }
     }
 
