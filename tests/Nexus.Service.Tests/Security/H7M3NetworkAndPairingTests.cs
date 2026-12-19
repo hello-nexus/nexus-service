@@ -236,9 +236,10 @@ public class H7M3NetworkAndPairingTests
     [Theory]
     [InlineData("hytey70.lan", "192.168.1.212", true)]           // router domain
     [InlineData("hytey70.tail1234.ts.net", "100.101.1.2", true)] // Tailscale MagicDNS, v4 + v6 records
-    [InlineData("pc.example.com.", "192.168.1.212", true)]       // FQDN with trailing dot
+    [InlineData("pc.example.com.", "192.168.1.212", true)]       // public FQDN matching the PTR of the arrival address
     [InlineData("rebind-loopback.attacker.net", "127.0.0.1", false)]
-    [InlineData("mixed.attacker.net", "192.168.1.212", false)]   // one foreign record
+    [InlineData("rebind-lan.attacker.net", "192.168.1.212", false)] // attacker domain rebound to the LAN IP: public, no PTR match
+    [InlineData("mixed.lan", "192.168.1.212", false)]            // one foreign record
     [InlineData("hytey70.lan", "100.101.1.2", false)]            // arrived on an address the name does not resolve to
     [InlineData("unknown.lan", "192.168.1.212", false)]          // resolution fails
     public async Task HostAllowlist_DnsNameMustResolveOnlyToThisMachine(string name, string local, bool allowed)
@@ -249,7 +250,8 @@ public class H7M3NetworkAndPairingTests
             ["hytey70.tail1234.ts.net"] = [IPAddress.Parse("100.101.1.2"), IPAddress.Parse("fd7a:115c:a1e0::1")],
             ["pc.example.com"] = [IPAddress.Parse("192.168.1.212")],
             ["rebind-loopback.attacker.net"] = [IPAddress.Loopback],
-            ["mixed.attacker.net"] = [IPAddress.Parse("192.168.1.212"), IPAddress.Parse("203.0.113.5")],
+            ["rebind-lan.attacker.net"] = [IPAddress.Parse("192.168.1.212")],
+            ["mixed.lan"] = [IPAddress.Parse("192.168.1.212"), IPAddress.Parse("203.0.113.5")],
         };
         await WithHostNameSeams(records, async _ =>
         {
@@ -273,20 +275,27 @@ public class H7M3NetworkAndPairingTests
             {
                 Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
                 Assert.False(await HostNameOwnership.NamesThisMachineAsync("missing.lan", local));
+                Assert.False(await HostNameOwnership.NamesThisMachineAsync($"random{i}.attacker.net", local));
             }
-            Assert.Equal(2, lookups.Count);
+            // One forward lookup per private name and one PTR for the arrival address; public names never resolve forward.
+            Assert.Equal(["hytey70.lan", "missing.lan", "ptr:192.168.1.212"], lookups.Order().ToArray());
         });
     }
 
     private static async Task WithHostNameSeams(Dictionary<string, IPAddress[]> records, Func<List<string>, Task> body)
     {
         var lookups = new List<string>();
-        var (resolve, own) = (HostNameOwnership.Resolve, HostNameOwnership.OwnAddresses);
+        var (resolve, reverse, own) = (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses);
         HostNameOwnership.ResetForTests();
         HostNameOwnership.Resolve = (n, _) =>
         {
             lock (lookups) lookups.Add(n);
             return records.TryGetValue(n, out var a) ? Task.FromResult(a) : Task.FromException<IPAddress[]>(new System.Net.Sockets.SocketException(11001));
+        };
+        HostNameOwnership.ResolveReverse = (a, _) =>
+        {
+            lock (lookups) lookups.Add($"ptr:{a}");
+            return a.Equals(IPAddress.Parse("192.168.1.212")) ? Task.FromResult("pc.example.com") : Task.FromResult(a.ToString());
         };
         HostNameOwnership.OwnAddresses = () => [IPAddress.Parse("192.168.1.212"), IPAddress.Parse("100.101.1.2"), IPAddress.Parse("fd7a:115c:a1e0::1")];
         try
@@ -295,7 +304,7 @@ public class H7M3NetworkAndPairingTests
         }
         finally
         {
-            (HostNameOwnership.Resolve, HostNameOwnership.OwnAddresses) = (resolve, own);
+            (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses) = (resolve, reverse, own);
             HostNameOwnership.ResetForTests();
         }
     }

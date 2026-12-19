@@ -151,10 +151,10 @@ public static class AuthRequestPolicy
     {
         if (IsAllowedHostHeader(ctx))
             return true;
-        var name = ctx.Request.Host.HasValue ? ctx.Request.Host.Host : "";
+        var name = (ctx.Request.Host.HasValue ? ctx.Request.Host.Host : "").TrimEnd('.');
         if (name.Length == 0 || name.Length > 253 || name.StartsWith('['))
             return false;
-        return await HostNameOwnership.NamesThisMachineAsync(name.TrimEnd('.'), ctx.Connection.LocalIpAddress);
+        return await HostNameOwnership.NamesThisMachineAsync(name, ctx.Connection.LocalIpAddress);
     }
 
     public static bool IsSpaShellFallbackAllowed(HttpContext ctx)

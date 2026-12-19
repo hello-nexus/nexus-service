@@ -6,21 +6,33 @@ using System.Net.Sockets;
 namespace Nexus.Service.Auth;
 
 /// <summary>
-/// Decides whether a DNS Host name (router domain, Tailscale MagicDNS, FQDN) names this machine:
-/// every address it resolves to must be one of this machine's own non-loopback addresses, and the
-/// request must have arrived on one of them. A name rebound to 127.0.0.1 or to a foreign host fails.
+/// Decides whether a DNS Host name (router domain, Tailscale MagicDNS, FQDN) names this machine.
+/// The name must be one the public internet cannot publish (a private or special-use suffix, or the
+/// reverse-DNS name of the address the request arrived on, served by the router or MagicDNS), so a
+/// rebinding attacker's own domain fails. It must also resolve only to this machine's own non-loopback
+/// addresses, including the one the request arrived on.
 /// </summary>
 internal static class HostNameOwnership
 {
     internal static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(2);
     private const int MaxCachedNames = 64;
+    private const int MaxConcurrentLookups = 4;
+    private static int _lookupsInFlight;
+
+    private static readonly string[] PrivateSuffixes =
+        ["lan", "home", "home.arpa", "internal", "localdomain", "intranet", "ts.net", "fritz.box"];
 
     private static readonly ConcurrentDictionary<string, (DateTime Expires, Task<IPAddress[]> Lookup)> Names =
         new(StringComparer.OrdinalIgnoreCase);
-    private static (DateTime Expires, HashSet<IPAddress> Addresses) _own = (DateTime.MinValue, new HashSet<IPAddress>());
+    private static readonly ConcurrentDictionary<string, (DateTime Expires, Task<string> Lookup)> ReverseNames =
+        new(StringComparer.Ordinal);
+    private sealed record OwnSnapshot(DateTime Expires, HashSet<IPAddress> Addresses);
+    private static volatile OwnSnapshot _own = new(DateTime.MinValue, new HashSet<IPAddress>());
 
     internal static Func<string, CancellationToken, Task<IPAddress[]>> Resolve { get; set; } = Dns.GetHostAddressesAsync;
+    internal static Func<IPAddress, CancellationToken, Task<string>> ResolveReverse { get; set; } =
+        async (address, ct) => (await Dns.GetHostEntryAsync(address.ToString(), ct).ConfigureAwait(false)).HostName;
     internal static Func<IEnumerable<IPAddress>> OwnAddresses { get; set; } = ReadOwnAddresses;
     internal static Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -36,15 +48,17 @@ internal static class HostNameOwnership
         if (!own.Contains(localAddress))
             return false;
 
-        IPAddress[] resolved;
-        try
+        if (!HasPrivateSuffix(hostName))
         {
-            resolved = await LookupAsync(hostName).ConfigureAwait(false);
+            var reverse = Lookup(ReverseNames, localAddress.ToString(), ct => ResolveReverse(localAddress, ct), "");
+            if (reverse is null || !string.Equals((await reverse.ConfigureAwait(false)).TrimEnd('.'), hostName, StringComparison.OrdinalIgnoreCase))
+                return false;
         }
-        catch
-        {
+
+        var lookup = Lookup(Names, hostName, ct => Resolve(hostName, ct), Array.Empty<IPAddress>());
+        if (lookup is null)
             return false;
-        }
+        var resolved = await lookup.ConfigureAwait(false);
         if (resolved.Length == 0)
             return false;
 
@@ -63,39 +77,63 @@ internal static class HostNameOwnership
     internal static void ResetForTests()
     {
         Names.Clear();
-        _own = (DateTime.MinValue, new HashSet<IPAddress>());
+        ReverseNames.Clear();
+        _own = new OwnSnapshot(DateTime.MinValue, new HashSet<IPAddress>());
     }
 
-    private static Task<IPAddress[]> LookupAsync(string hostName)
+    private static bool HasPrivateSuffix(string hostName)
+    {
+        foreach (var suffix in PrivateSuffixes)
+        {
+            if (hostName.Length > suffix.Length + 1
+                && hostName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                && hostName[hostName.Length - suffix.Length - 1] == '.')
+                return true;
+        }
+        return false;
+    }
+
+    // Null when the key is uncached and the cache or the lookup slots are full: new keys fail closed, cached ones keep working.
+    private static Task<T>? Lookup<T>(ConcurrentDictionary<string, (DateTime Expires, Task<T> Lookup)> cache, string key,
+        Func<CancellationToken, Task<T>> resolve, T failed)
     {
         var now = UtcNow();
-        if (Names.TryGetValue(hostName, out var cached) && cached.Expires > now)
+        if (cache.TryGetValue(key, out var cached) && cached.Expires > now)
             return cached.Lookup;
 
-        if (Names.Count >= MaxCachedNames)
+        if (cache.Count >= MaxCachedNames)
         {
-            foreach (var stale in Names.Where(n => n.Value.Expires <= now).Select(n => n.Key).ToList())
-                Names.TryRemove(stale, out _);
-            if (Names.Count >= MaxCachedNames)
-                Names.Clear();
+            foreach (var stale in cache.Where(n => n.Value.Expires <= now).Select(n => n.Key).ToList())
+                cache.TryRemove(stale, out _);
+            if (cache.Count >= MaxCachedNames)
+                return null;
+        }
+        if (Interlocked.Increment(ref _lookupsInFlight) > MaxConcurrentLookups)
+        {
+            Interlocked.Decrement(ref _lookupsInFlight);
+            return null;
         }
 
-        // Failures are cached for the same TTL, so a burst of unknown names costs one lookup each per minute.
-        var lookup = ResolveWithTimeoutAsync(hostName);
-        Names[hostName] = (now + Ttl, lookup);
+        // Failures are cached too, so each unknown key costs one lookup per TTL.
+        var lookup = ResolveWithTimeoutAsync(resolve, failed);
+        cache[key] = (now + Ttl, lookup);
         return lookup;
     }
 
-    private static async Task<IPAddress[]> ResolveWithTimeoutAsync(string hostName)
+    private static async Task<T> ResolveWithTimeoutAsync<T>(Func<CancellationToken, Task<T>> resolve, T failed)
     {
         using var cts = new CancellationTokenSource(LookupTimeout);
         try
         {
-            return await Resolve(hostName, cts.Token).ConfigureAwait(false);
+            return await resolve(cts.Token).ConfigureAwait(false);
         }
         catch
         {
-            return Array.Empty<IPAddress>();
+            return failed;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _lookupsInFlight);
         }
     }
 
@@ -111,10 +149,11 @@ internal static class HostNameOwnership
             foreach (var address in OwnAddresses())
                 fresh.Add(Normalize(address));
         }
-        catch (NetworkInformationException)
+        catch
         {
+            // Interface enumeration failed: no DNS name is accepted until the next refresh.
         }
-        _own = (now + Ttl, fresh);
+        _own = new OwnSnapshot(now + Ttl, fresh);
         return fresh;
     }
 
