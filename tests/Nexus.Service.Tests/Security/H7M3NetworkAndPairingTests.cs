@@ -282,6 +282,59 @@ public class H7M3NetworkAndPairingTests
         });
     }
 
+    [Fact]
+    public async Task HostAllowlist_FloodOfUnknownNamesNeverLocksOutAKnownName()
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+            ["pc2.lan"] = [IPAddress.Parse("192.168.1.212")],
+        };
+        await WithHostNameSeams(records, async _ =>
+        {
+            var local = IPAddress.Parse("192.168.1.212");
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+            for (var i = 0; i < 200; i++)
+                Assert.False(await HostNameOwnership.NamesThisMachineAsync($"flood{i}.lan", local));
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
+        });
+    }
+
+    [Fact]
+    public async Task HostAllowlist_HungLookupsHoldTheirSlotsAndKnownNamesKeepTheirLastAnswer()
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+            ["pc2.lan"] = [IPAddress.Parse("192.168.1.212")],
+        };
+        var now = DateTime.UtcNow;
+        var clock = HostNameOwnership.UtcNow;
+        await WithHostNameSeams(records, async _ =>
+        {
+            HostNameOwnership.UtcNow = () => now;
+            var local = IPAddress.Parse("192.168.1.212");
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+
+            var hung = new TaskCompletionSource<IPAddress[]>();
+            var resolve = HostNameOwnership.Resolve;
+            HostNameOwnership.Resolve = (n, ct) => n.StartsWith("hang", StringComparison.Ordinal) ? hung.Task : resolve(n, ct);
+            var hangs = Enumerable.Range(0, 4).Select(i => HostNameOwnership.NamesThisMachineAsync($"hang{i}.lan", local).AsTask()).ToArray();
+            Assert.All(await Task.WhenAll(hangs), Assert.False);
+
+            // All four slots stay held by the unfinished lookups: a new name fails closed, a known one keeps its answer past its TTL.
+            Assert.False(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
+            now += HostNameOwnership.Ttl + TimeSpan.FromSeconds(1);
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+
+            hung.SetResult([]);
+            await Task.Delay(50);
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
+        });
+        HostNameOwnership.UtcNow = clock;
+    }
+
     private static async Task WithHostNameSeams(Dictionary<string, IPAddress[]> records, Func<List<string>, Task> body)
     {
         var lookups = new List<string>();

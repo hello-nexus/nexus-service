@@ -18,6 +18,7 @@ internal static class HostNameOwnership
     private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(2);
     private const int MaxCachedNames = 64;
     private const int MaxConcurrentLookups = 4;
+    private static readonly TimeSpan StaleGrace = TimeSpan.FromMinutes(10);
     private static int _lookupsInFlight;
 
     private static readonly string[] PrivateSuffixes =
@@ -78,6 +79,7 @@ internal static class HostNameOwnership
     {
         Names.Clear();
         ReverseNames.Clear();
+        Interlocked.Exchange(ref _lookupsInFlight, 0);
         _own = new OwnSnapshot(DateTime.MinValue, new HashSet<IPAddress>());
     }
 
@@ -93,25 +95,23 @@ internal static class HostNameOwnership
         return false;
     }
 
-    // Null when the key is uncached and the cache or the lookup slots are full: new keys fail closed, cached ones keep working.
+    // Null when the key cannot be looked up now (cache full of live answers, or every lookup slot busy) and has no
+    // recent answer to fall back on: new keys fail closed, a known key keeps its last answer for a while.
     private static Task<T>? Lookup<T>(ConcurrentDictionary<string, (DateTime Expires, Task<T> Lookup)> cache, string key,
         Func<CancellationToken, Task<T>> resolve, T failed)
     {
         var now = UtcNow();
-        if (cache.TryGetValue(key, out var cached) && cached.Expires > now)
+        var hasPrior = cache.TryGetValue(key, out var cached);
+        if (hasPrior && cached.Expires > now)
             return cached.Lookup;
+        var stale = hasPrior && cached.Expires + StaleGrace > now ? cached.Lookup : null;
 
-        if (cache.Count >= MaxCachedNames)
-        {
-            foreach (var stale in cache.Where(n => n.Value.Expires <= now).Select(n => n.Key).ToList())
-                cache.TryRemove(stale, out _);
-            if (cache.Count >= MaxCachedNames)
-                return null;
-        }
+        if (!hasPrior && cache.Count >= MaxCachedNames && !MakeRoom(cache, now, failed))
+            return null;
         if (Interlocked.Increment(ref _lookupsInFlight) > MaxConcurrentLookups)
         {
             Interlocked.Decrement(ref _lookupsInFlight);
-            return null;
+            return stale;
         }
 
         // Failures are cached too, so each unknown key costs one lookup per TTL.
@@ -120,20 +120,42 @@ internal static class HostNameOwnership
         return lookup;
     }
 
+    // Expired entries go first, then answered failures; live successful answers are never evicted for a new key.
+    private static bool MakeRoom<T>(ConcurrentDictionary<string, (DateTime Expires, Task<T> Lookup)> cache, DateTime now, T failed)
+    {
+        foreach (var entry in cache)
+        {
+            var answeredFailure = entry.Value.Lookup.IsCompletedSuccessfully
+                && (EqualityComparer<T>.Default.Equals(entry.Value.Lookup.Result, failed) || entry.Value.Lookup.Result is Array { Length: 0 });
+            if (entry.Value.Expires + StaleGrace <= now || answeredFailure)
+                cache.TryRemove(entry.Key, out _);
+        }
+        return cache.Count < MaxCachedNames;
+    }
+
     private static async Task<T> ResolveWithTimeoutAsync<T>(Func<CancellationToken, Task<T>> resolve, T failed)
     {
         using var cts = new CancellationTokenSource(LookupTimeout);
+        Task<T> pending;
         try
         {
-            return await resolve(cts.Token).ConfigureAwait(false);
+            pending = resolve(cts.Token);
+        }
+        catch
+        {
+            Interlocked.Decrement(ref _lookupsInFlight);
+            return failed;
+        }
+        // The slot frees when the OS lookup returns, not at the timeout: a blocking getaddrinfo ignores cancellation.
+        _ = pending.ContinueWith(static _ => Interlocked.Decrement(ref _lookupsInFlight), TaskScheduler.Default);
+        try
+        {
+            var done = await Task.WhenAny(pending, Task.Delay(LookupTimeout)).ConfigureAwait(false);
+            return done == pending ? await pending.ConfigureAwait(false) : failed;
         }
         catch
         {
             return failed;
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _lookupsInFlight);
         }
     }
 
