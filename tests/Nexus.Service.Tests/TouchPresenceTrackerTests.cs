@@ -17,6 +17,12 @@ public sealed class TouchPresenceTrackerTests : IDisposable
     private const string Y70OtherModelPath =
         @"\\?\DISPLAY#RTK2234#5&1264575b&0&UID4354#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
     private const string Y70Identity = "y70:RTK0004";
+    private const string Y70DigitizerPath =
+        @"\\?\HID#VID_27C0&PID_0859&MI_00&Col01#a&2d89150c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    private const string DroppedDevicePath =
+        @"\\?\HID#VID_0000&PID_0002&MI_00#a&2d89150c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+
+    private static readonly TimeSpan T0 = TimeSpan.FromHours(1);
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "touch-presence-" + Guid.NewGuid().ToString("N"));
     private string SettingsPath => Path.Combine(_dir, "settings.json");
@@ -25,12 +31,6 @@ public sealed class TouchPresenceTrackerTests : IDisposable
     {
         try { Directory.Delete(_dir, recursive: true); } catch (DirectoryNotFoundException) { }
     }
-    private const string Y70DigitizerPath =
-        @"\\?\HID#VID_27C0&PID_0859&MI_00&Col01#a&2d89150c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
-    private const string DroppedDevicePath =
-        @"\\?\HID#VID_0000&PID_0002&MI_00#a&2d89150c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
-
-    private static readonly TimeSpan T0 = TimeSpan.FromHours(1);
 
     private static TouchMapSnapshot Snapshot(bool panelAttached, string? digitizerPath, string monitorPath = Y70MonitorPath)
     {
@@ -416,6 +416,36 @@ public sealed class TouchPresenceTrackerTests : IDisposable
         Assert.Null(recheck);
         Assert.Null(tracker.StateFor("y70"));
         Assert.True(tracker.HasAttachedPanel());
+    }
+
+    [Fact]
+    public void A_digitizer_associated_with_another_display_does_not_latch_the_only_panel()
+    {
+        var tracker = new TouchPresenceTracker();
+        var snapshot = Snapshot(true, Y70DigitizerPath, Y70OtherModelPath);
+        snapshot.Digitizers[0].AssociatedDisplayId = "third-party-monitor";
+
+        var (changed, recheck) = tracker.Observe(snapshot, T0, helperConnected: true);
+        Assert.Empty(changed);
+        Assert.Null(recheck);
+        Assert.Null(tracker.StateFor("y70"));
+
+        tracker.Observe(Snapshot(true, null, Y70OtherModelPath), T0.AddSeconds(40), helperConnected: true);
+        Assert.Null(tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void An_unassociated_digitizer_latches_the_only_panel()
+    {
+        var tracker = new TouchPresenceTracker();
+        var snapshot = Snapshot(true, Y70DigitizerPath);
+        snapshot.Digitizers[0].AssociatedDisplayId = "";
+
+        tracker.Observe(snapshot, T0, helperConnected: true);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(1), helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(32), helperConnected: true);
+        Assert.Equal("missing", tracker.StateFor("y70"));
     }
 
     [Fact]
