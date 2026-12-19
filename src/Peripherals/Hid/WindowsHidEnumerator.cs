@@ -430,6 +430,10 @@ public sealed class WindowsHidEnumerator : IHidEnumerator, IHidWholeBusEnumerato
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool CancelIoEx(IntPtr handle, IntPtr overlapped);
 
+        [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "CancelIoEx")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern unsafe bool CancelIoExOverlapped(IntPtr handle, NativeOverlapped* overlapped);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern unsafe bool GetOverlappedResult(IntPtr handle, NativeOverlapped* overlapped, out uint transferred, [MarshalAs(UnmanagedType.Bool)] bool wait);
