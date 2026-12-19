@@ -1,16 +1,30 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Models.Displays;
+using Nexus.Service.Persistence;
 using Nexus.Service.Platform.Displays;
 using Xunit;
 
 namespace Nexus.Service.Tests;
 
-public sealed class TouchPresenceTrackerTests
+public sealed class TouchPresenceTrackerTests : IDisposable
 {
     private const string Y70MonitorPath =
         @"\\?\DISPLAY#RTK0004#5&1264575b&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+    // Another Y70 display model, one this PC never saw a digitizer with.
+    private const string Y70OtherModelPath =
+        @"\\?\DISPLAY#RTK2234#5&1264575b&0&UID4354#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+    private const string Y70Identity = "y70:RTK0004";
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "touch-presence-" + Guid.NewGuid().ToString("N"));
+    private string SettingsPath => Path.Combine(_dir, "settings.json");
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (DirectoryNotFoundException) { }
+    }
     private const string Y70DigitizerPath =
         @"\\?\HID#VID_27C0&PID_0859&MI_00&Col01#a&2d89150c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
     private const string DroppedDevicePath =
@@ -18,11 +32,11 @@ public sealed class TouchPresenceTrackerTests
 
     private static readonly TimeSpan T0 = TimeSpan.FromHours(1);
 
-    private static TouchMapSnapshot Snapshot(bool panelAttached, string? digitizerPath)
+    private static TouchMapSnapshot Snapshot(bool panelAttached, string? digitizerPath, string monitorPath = Y70MonitorPath)
     {
         var snapshot = new TouchMapSnapshot { PointerQueryOk = true, TouchInputEnabled = true };
         if (panelAttached)
-            snapshot.Displays.Add(new TouchMapDisplayInfo { Id = "d1", MonitorInterfacePath = Y70MonitorPath });
+            snapshot.Displays.Add(new TouchMapDisplayInfo { Id = "d1", MonitorInterfacePath = monitorPath });
         if (digitizerPath is not null)
             snapshot.Digitizers.Add(new TouchMapDigitizerInfo { InterfacePath = digitizerPath, AssociatedDisplayId = "d1" });
         return snapshot;
@@ -311,12 +325,113 @@ public sealed class TouchPresenceTrackerTests
     }
 
     [Fact]
-    public void Display_detach_resets_the_seen_latch()
+    public void Seen_latch_survives_a_display_detach_and_reattach()
     {
         var tracker = TrackerWithOk();
         tracker.Observe(Snapshot(false, null), T0.AddSeconds(1), helperConnected: true);
+        Assert.Null(tracker.StateFor("y70"));
+
         tracker.Observe(Snapshot(true, null), T0.AddSeconds(2), helperConnected: true);
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(40), helperConnected: true);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(33), helperConnected: true);
+        Assert.Equal("missing", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Seen_latch_survives_an_unjudgeable_snapshot()
+    {
+        var tracker = TrackerWithOk();
+        var blind = Snapshot(true, null);
+        blind.TouchInputEnabled = false;
+        tracker.Observe(blind, T0.AddSeconds(1), helperConnected: true);
+        tracker.Observe(blind, T0.AddSeconds(20), helperConnected: true);
+
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(30), helperConnected: true);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(61), helperConnected: true);
+        Assert.Equal("missing", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Seen_latch_survives_a_failed_query_with_a_helper_connected()
+    {
+        var tracker = TrackerWithOk();
+        tracker.Observe(null, T0.AddSeconds(1), helperConnected: true);
+
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2), helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(33), helperConnected: true);
+        Assert.Equal("missing", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Seen_latch_persists_into_a_new_tracker_and_reports_missing_after_the_window()
+    {
+        using (var store = new JsonConfigStore(SettingsPath))
+        {
+            new TouchPresenceTracker(store).Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
+            store.FlushNow();
+        }
+
+        // Service restart: the digitizer failed to enumerate at boot.
+        using var restarted = new JsonConfigStore(SettingsPath);
+        Assert.Equal(new[] { Y70Identity }, restarted.Load().Devices.TouchDigitizerSeenDisplays);
+        var tracker = new TouchPresenceTracker(restarted);
+        var (changed, recheck) = tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
+        Assert.Equal(new[] { "y70" }, changed);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        Assert.Equal(TimeSpan.FromSeconds(30), recheck);
+
+        (changed, _) = tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
+        Assert.Equal(new[] { "y70" }, changed);
+        Assert.Equal("missing", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Seen_latch_is_written_only_on_the_first_sighting()
+    {
+        using var store = new JsonConfigStore(SettingsPath);
+        var writes = 0;
+        store.OnChanged += () => writes++;
+        var tracker = new TouchPresenceTracker(store);
+
+        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
+        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0.AddSeconds(5), helperConnected: true);
+        tracker.Observe(Snapshot(false, null), T0.AddSeconds(6), helperConnected: true);
+        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0.AddSeconds(7), helperConnected: true);
+
+        Assert.Equal(1, writes);
+        Assert.Equal(new[] { Y70Identity }, store.Load().Devices.TouchDigitizerSeenDisplays);
+    }
+
+    [Fact]
+    public void Another_display_model_with_no_sighting_stays_without_state()
+    {
+        using var store = new JsonConfigStore(SettingsPath);
+        store.Update(s => s.Devices.TouchDigitizerSeenDisplays = new List<string> { Y70Identity });
+        var tracker = new TouchPresenceTracker(store);
+
+        tracker.Observe(Snapshot(true, null, Y70OtherModelPath), T0, helperConnected: true);
+        var (changed, recheck) = tracker.Observe(Snapshot(true, null, Y70OtherModelPath), T0.AddSeconds(40), helperConnected: true);
+        Assert.Empty(changed);
+        Assert.Null(recheck);
+        Assert.Null(tracker.StateFor("y70"));
+        Assert.True(tracker.HasAttachedPanel());
+    }
+
+    [Fact]
+    public void A_digitizer_marks_only_the_display_it_belongs_to_when_two_models_are_attached()
+    {
+        var tracker = new TouchPresenceTracker();
+        var both = Snapshot(true, Y70DigitizerPath);
+        both.Displays.Add(new TouchMapDisplayInfo { Id = "d2", MonitorInterfacePath = Y70OtherModelPath });
+        tracker.Observe(both, T0, helperConnected: true);
+
+        // The touch panel leaves; the other model stays attached with no digitizer.
+        var otherOnly = Snapshot(true, null, Y70OtherModelPath);
+        var (changed, _) = tracker.Observe(otherOnly, T0.AddSeconds(1), helperConnected: true);
+        Assert.Equal(new[] { "y70" }, changed);
+        Assert.Null(tracker.StateFor("y70"));
+        tracker.Observe(otherOnly, T0.AddSeconds(40), helperConnected: true);
         Assert.Null(tracker.StateFor("y70"));
     }
 
@@ -344,5 +459,18 @@ public sealed class TouchPresenceTrackerTests
         var (changed, _) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
         Assert.Equal(new[] { "y70" }, changed);
         Assert.Equal("ok", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Resolved_from_DI_with_a_config_store_persists_the_latch()
+    {
+        using var store = new JsonConfigStore(SettingsPath);
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfigStore>(store);
+        services.AddSingleton<TouchPresenceTracker>();
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<TouchPresenceTracker>().Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
+        Assert.Equal(new[] { Y70Identity }, store.Load().Devices.TouchDigitizerSeenDisplays);
     }
 }

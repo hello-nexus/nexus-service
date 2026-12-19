@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nexus.Service.Models.Displays;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Platform.Displays;
 
@@ -42,17 +44,19 @@ public sealed class TouchPresenceTracker
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _byFamily = new(StringComparer.Ordinal);
     private readonly HashSet<string> _reportable;
-    // Families whose digitizer was seen since their panel display last attached.
-    // A catalog family spans variants with no digitizer, so only these can turn
-    // "missing". Kept across Clear: a helper restart is not a detach.
+    private readonly IConfigStore? _store;
+    // Display identities whose digitizer was ever seen; a family spans models with no digitizer, so only these can turn "missing".
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
-    public TouchPresenceTracker()
+    /// <summary>The seen latch persists through <paramref name="store"/>; without one it lives in memory.</summary>
+    public TouchPresenceTracker(IConfigStore? store = null)
     {
         _reportable = new HashSet<string>(new[] { "y70" }, StringComparer.Ordinal);
+        _store = store;
+        if (store is not null) store.Read(s => _seen.UnionWith(s.Devices.TouchDigitizerSeenDisplays));
     }
 
-    /// <summary>"ok" or "missing" for a catalog family, null when its panel display is not attached or not yet judged.</summary>
+    /// <summary>"ok" or "missing" for a catalog family, null when its panel display is not attached, its digitizer was never seen with it, or it is not yet judged.</summary>
     public string? StateFor(string family)
     {
         lock (_gate) return _byFamily.TryGetValue(family, out var entry) ? entry.State : null;
@@ -73,7 +77,7 @@ public sealed class TouchPresenceTracker
         }
     }
 
-    /// <summary>Forgets every state and pending absence (helper gone, so nothing can be judged). Returns the families that had a reported state.</summary>
+    /// <summary>Forgets every state and pending absence (helper gone, so nothing can be judged); the seen latch stays. Returns the families that had a reported state.</summary>
     public IReadOnlyList<string> Clear()
     {
         lock (_gate)
@@ -100,37 +104,45 @@ public sealed class TouchPresenceTracker
         if (snapshot is null) return (helperConnected ? Array.Empty<string>() : Clear(), null);
         var presence = TouchMappingDecision.PanelDigitizerPresence(snapshot);
         var changed = new List<string>();
+        var newlySeen = new List<string>();
         TimeSpan? recheck = null;
         lock (_gate)
         {
-            _seen.RemoveWhere(family => !presence.ContainsKey(family));
             foreach (var family in new List<string>(_byFamily.Keys))
             {
                 if (presence.ContainsKey(family)) continue;
                 if (_byFamily[family].State is not null) changed.Add(family);
                 _byFamily.Remove(family);
             }
-            foreach (var (family, present) in presence)
+            foreach (var (family, panel) in presence)
             {
+                var present = panel.Present;
                 if (!_reportable.Contains(family)) continue;
                 if (!_byFamily.TryGetValue(family, out var entry)) entry = _byFamily[family] = new Entry();
                 var before = entry.State;
                 var gapped = now - entry.LastObserved > MaxObserveGap;
                 entry.LastObserved = now;
-                if (present is null)
+                if (present == true)
+                {
+                    foreach (var identity in panel.DigitizerDisplays)
+                    {
+                        if (_seen.Add(identity)) newlySeen.Add(identity);
+                    }
+                }
+                if (!panel.Displays.Any(_seen.Contains))
+                {
+                    entry.AbsentSince = null;
+                    entry.State = null;
+                }
+                else if (present is null)
                 {
                     // Cannot judge: keep the reported state, never accrue absence.
                     entry.AbsentSince = null;
                 }
                 else if (present == true)
                 {
-                    _seen.Add(family);
                     entry.AbsentSince = null;
                     entry.State = Ok;
-                }
-                else if (!_seen.Contains(family))
-                {
-                    entry.AbsentSince = null;
                 }
                 else
                 {
@@ -149,7 +161,21 @@ public sealed class TouchPresenceTracker
                 if (before != entry.State) changed.Add(family);
             }
         }
+        if (newlySeen.Count > 0) Persist(newlySeen);
         return (changed, recheck);
+    }
+
+    private void Persist(List<string> identities)
+    {
+        _store?.TryUpdate(s =>
+        {
+            var seen = s.Devices.TouchDigitizerSeenDisplays;
+            var missing = identities.FindAll(id => !seen.Contains(id));
+            if (missing.Count == 0) return false;
+            s.Devices.TouchDigitizerSeenDisplays = new List<string>(seen);
+            s.Devices.TouchDigitizerSeenDisplays.AddRange(missing);
+            return true;
+        });
     }
 }
 

@@ -70,6 +70,10 @@ public static class TouchPanelCatalog
 
     /// <summary>The entry for a monitor path. An entry whose EDID id is shared with other products only matches at its own pixel size.</summary>
     public static TouchPanelCatalogEntry? MatchDisplay(string monitorInterfacePath, int? width = null, int? height = null)
+        => MatchDisplayFragment(monitorInterfacePath, width, height)?.Entry;
+
+    /// <summary>Like <see cref="MatchDisplay"/>, plus the EDID hardware-id fragment that matched, which tells a family's display models apart.</summary>
+    public static (TouchPanelCatalogEntry Entry, string Fragment)? MatchDisplayFragment(string monitorInterfacePath, int? width = null, int? height = null)
     {
         if (string.IsNullOrEmpty(monitorInterfacePath)) return null;
         foreach (var entry in Entries)
@@ -78,7 +82,7 @@ public static class TouchPanelCatalog
             foreach (var fragment in entry.DisplayHardwareIdFragments)
             {
                 if (monitorInterfacePath.IndexOf(fragment, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return entry;
+                    return (entry, fragment);
             }
         }
         return null;

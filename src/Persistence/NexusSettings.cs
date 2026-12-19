@@ -2043,6 +2043,8 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     public List<string> UncontrolledLightingDevices { get; set; } = new();
     /// <summary>Stable ids of Logitech G560 speakers whose stored mode Nexus set to Off at OS shutdown. The Off stays in the speaker's flash, so it is undone (<see cref="Nexus.Service.Lighting.Rgb.RgbBridge"/>) when Nexus stops driving the device, and a listed device is not written again at the next shutdown. Hardware state, so not profile-scoped.</summary>
     public List<string> OffSavedLightingDevices { get; set; } = new();
+    /// <summary>Touch panel display identities ("family:EDID fragment") whose touch digitizer has been seen on this PC; only these can report touch "missing". Never cleared on detach, sleep or restart. Hardware state, so not profile-scoped.</summary>
+    public List<string> TouchDigitizerSeenDisplays { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted out of (Nexus Control off). Overrides the brand default; a Hyte/iBUYPOWER handler absent here stays on.</summary>
     public List<string> NexusControlDisabled { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted into (Nexus Control on). Overrides the brand default; a handler that defaults off stays off while absent here.</summary>
