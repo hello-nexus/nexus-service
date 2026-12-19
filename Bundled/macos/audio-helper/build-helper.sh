@@ -39,7 +39,7 @@ swiftc -O -target arm64-apple-macos13.0 \
     -Xlinker "$SCRIPT_DIR/Info.plist" \
     "$SRC" -o "$OUT/nexus-audio-helper"
 
-# Strip local symbol and string tables before signing.
+# Strip all symbols before signing.
 strip "$OUT/nexus-audio-helper"
 
 # Re-sign ad-hoc so the embedded Info.plist is hashed into the code-signing

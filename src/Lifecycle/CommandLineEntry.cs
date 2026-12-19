@@ -70,6 +70,10 @@ internal static class CommandLineEntry
                 upgrade: args.Contains("--upgrade"),
                 repair: args.Contains("--repair"));
         }
+#else
+        // The installer is Windows-only code; other OSes still must not fall through to a full service start.
+        if (args.Length > 0 && args[0] == "--install-pawnio")
+            return 1;
 #endif
 
         // Detached finalizer spawned by POST /service/factory-reset: waits for
@@ -107,6 +111,10 @@ internal static class CommandLineEntry
         // Detached OTA finalizer (macOS): swaps the staged Nexus.app in and relaunches.
         if (args.Length > 0 && args[0] == Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag)
             return Nexus.Service.Update.UnixUpdateApplier.FinalizeMacSwap(args);
+#else
+        // The swap is macOS-only code; other OSes still must not fall through to a full service start.
+        if (args.Length > 0 && args[0] == Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag)
+            return 1;
 #endif
 
 #if WINDOWS

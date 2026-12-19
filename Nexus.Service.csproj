@@ -335,7 +335,7 @@
 
   <!-- Strip formatting whitespace from embedded JSON resources at build time so
        committed data/*.json files stay readable while the AOT binary drops
-       ~218 KB of indentation and parses them faster at startup. -->
+       indentation and parses them faster at startup. -->
   <UsingTask TaskName="MinifyEmbeddedJsonTask" TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
@@ -387,13 +387,10 @@
             var rel = (string.IsNullOrEmpty(logical) ? Path.GetFileName(src) : logical).Replace('\\', '/');
             var dest = Path.Combine(OutputDir, rel.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-            if (!File.Exists(dest) || File.GetLastWriteTimeUtc(src) > File.GetLastWriteTimeUtc(dest))
+            var minified = MinifyJsonBytes(File.ReadAllBytes(src));
+            if (!File.Exists(dest) || !File.ReadAllBytes(dest).SequenceEqual(minified))
             {
-                var minified = MinifyJsonBytes(File.ReadAllBytes(src));
-                if (!File.Exists(dest) || !File.ReadAllBytes(dest).SequenceEqual(minified))
-                {
-                    File.WriteAllBytes(dest, minified);
-                }
+                File.WriteAllBytes(dest, minified);
             }
             var outItem = new Microsoft.Build.Utilities.TaskItem(dest);
             item.CopyMetadataTo(outItem);
