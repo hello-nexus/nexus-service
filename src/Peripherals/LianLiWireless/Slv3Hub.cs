@@ -87,8 +87,11 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Optional hook invoked after at least one suspend SaveCfg succeeds to record skipped already-black chains.</summary>
     internal Action<IReadOnlyList<string>>? OnSuspendBlackSaved { get; set; }
 
-    /// <summary>Optional hook run before Nexus unbinds a bound chain so a saved-black chain is restored while still reachable.</summary>
-    internal Action<string>? BeforeUnbind { get; set; }
+    /// <summary>Optional hook run before Nexus unbinds a bound chain so a saved-black chain is restored while still reachable; false = still saved black.</summary>
+    internal Func<string, bool>? BeforeUnbind { get; set; }
+
+    /// <summary>Runs the re-queued unbinds off the tick thread; tests run it inline.</summary>
+    internal Action<Action> RunInBackground { get; set; } = work => Task.Run(work);
     // Last cmd_seq issued per chain MAC hex, so back-to-back commands stay
     // monotonic even before the chain's record echoes the previous one
     // (L-Connect's per-device targe_cmd_seq).
@@ -164,9 +167,9 @@ public sealed partial class Slv3Hub : IDisposable
     private bool _forcedDarkLastPass;
     // A direct save (manual, unbind-prep, restore) that came while held; flushed by the schedule once released.
     private string? _pendingHeldSave;
-    // Set when a restore save was refused by the hold; an unbind that saw it waits in _unbindsAwaitingRelease (key -> mac) and re-runs once released.
-    private bool _restoreRefusedByHold;
+    // Unbinds whose pre-unbind restore could not be saved while held (key -> mac); each re-runs once released unless a bind removes it first.
     private readonly Dictionary<string, string> _unbindsAwaitingRelease = new(StringComparer.Ordinal);
+    private bool _awaitingUnbindsRunning;
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -1057,6 +1060,7 @@ public sealed partial class Slv3Hub : IDisposable
         _ownedSlotSightings.Clear();
         _pendingCommands.Clear();
         _deferredUnbinds.Clear();
+        _unbindsAwaitingRelease.Clear();
         _userOps.Clear();
         _userBoundWired.Clear();
         _boundSeen.Clear();
@@ -1569,28 +1573,89 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    // Runs off the tick thread: the pre-unbind restore uploads and saves without the hub lock.
+    // The pre-unbind restore uploads and saves without the hub lock, so the re-run happens off the tick thread.
     private void ResumeUnbindsAwaitingRelease()
     {
-        List<string>? macs = null;
+        List<string> keys;
         lock (_lock)
         {
-            if (_unbindsAwaitingRelease.Count == 0 || _saveHeld)
+            if (_disposed || _unbindsAwaitingRelease.Count == 0 || _saveHeld || _awaitingUnbindsRunning)
             {
                 return;
             }
-            macs = _unbindsAwaitingRelease.Values.ToList();
-            _unbindsAwaitingRelease.Clear();
+            _awaitingUnbindsRunning = true;
+            keys = _unbindsAwaitingRelease.Keys.ToList();
         }
-        _ = Task.Run(() =>
+        RunInBackground(() =>
         {
-            foreach (var mac in macs)
+            try
             {
-                ServiceLog.Info($"[lianli-wireless] unbind of {mac} deferred by a dark HydroShift II screen, proceeding");
-                Unbind(mac, out _);
+                foreach (var key in keys)
+                {
+                    ResumeAwaitingUnbind(key);
+                }
+                FlushOwned();
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[lianli-wireless] deferred unbind failed: {ex.Message}");
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _awaitingUnbindsRunning = false;
+                }
             }
         });
     }
+
+    // Each step re-checks under the lock that the unbind is still wanted: a bind, disconnect or dispose removes it.
+    private void ResumeAwaitingUnbind(string key)
+    {
+        lock (_lock)
+        {
+            if (_disposed || !_unbindsAwaitingRelease.ContainsKey(key))
+            {
+                return;
+            }
+        }
+        var restored = RunBeforeUnbind(key);
+        lock (_lock)
+        {
+            if (_disposed || !_unbindsAwaitingRelease.TryGetValue(key, out var macHex) || MustWaitForRestoreLocked(restored))
+            {
+                return;
+            }
+            _unbindsAwaitingRelease.Remove(key);
+            ServiceLog.Info($"[lianli-wireless] unbind of {key} deferred by a dark HydroShift II screen, proceeding");
+            if (TryParseMac(macHex, out var mac) && TryFindRecordLocked(mac, out var record))
+            {
+                FinishUnbindLocked(key, macHex, record);
+            }
+            else
+            {
+                PerformUnbindLocked(key, macHex, null);
+            }
+        }
+    }
+
+    private bool RunBeforeUnbind(string key)
+    {
+        try
+        {
+            return BeforeUnbind?.Invoke(key) ?? true;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] pre-unbind restore of {key} failed: {ex.Message}");
+            return true;
+        }
+    }
+
+    // Still saved black and the hold refused (or has not yet flushed) its restore save: a release now would leave black in flash.
+    private bool MustWaitForRestoreLocked(bool restored) =>
+        !restored && (_saveHeld || _pendingHeldSave == "restore");
 
     // BoundAioKeys, but gives up after wait when the hub lock is busy (null).
     private List<string>? BoundAioKeysWithin(IReadOnlyDictionary<string, Slv3AioScreen>? screens, TimeSpan wait)
@@ -3969,7 +4034,6 @@ public sealed partial class Slv3Hub : IDisposable
                 return true;
             }
             restoreBeforeUnbind = IsBoundToUsLocked(existing) && BeforeUnbind is not null;
-            _restoreRefusedByHold = false;
             if (!restoreBeforeUnbind && FinishUnbindLocked(key, macHex, existing))
             {
                 return true;
@@ -3977,20 +4041,18 @@ public sealed partial class Slv3Hub : IDisposable
         }
         if (restoreBeforeUnbind)
         {
-            try { BeforeUnbind?.Invoke(key); }
-            catch (Exception ex) { ServiceLog.Warn($"[lianli-wireless] pre-unbind restore of {key} failed: {ex.Message}"); }
+            var restored = RunBeforeUnbind(key);
             lock (_lock)
             {
                 if (!TryValidateUnbindLocked(mac, macHex, key, out var existing, out var alreadyDeferred, out error))
                 {
                     return false;
                 }
-                if (alreadyDeferred)
+                if (alreadyDeferred || _unbindsAwaitingRelease.ContainsKey(key))
                 {
                     return true;
                 }
-                // A release now would leave the sleep-time black in the fan's flash; wait for the hold to end and restore first.
-                if (_restoreRefusedByHold)
+                if (MustWaitForRestoreLocked(restored))
                 {
                     _unbindsAwaitingRelease[key] = macHex;
                     ServiceLog.Info($"[lianli-wireless] unbind of {key} waits for a dark HydroShift II screen before its restore save");
@@ -4446,7 +4508,6 @@ public sealed partial class Slv3Hub : IDisposable
             if (respectHold && SaveCfgHeldLocked())
             {
                 _pendingHeldSave ??= reason;
-                _restoreRefusedByHold = true;
                 return false;
             }
             return SendSaveCfgLocked(reason);

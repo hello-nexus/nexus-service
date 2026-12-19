@@ -31,23 +31,26 @@ public class Slv3BootDarkTests
             InMemoryConfigStore? existingStore = null,
             int? suspendFirstSendCapMs = null,
             TimeSpan? slv3ShutdownBudget = null,
-            Action<Slv3TestHub.FakeSlv3Network>? addExtraFans = null)
+            Action<Slv3TestHub.FakeSlv3Network>? addExtraFans = null,
+            Func<long>? nowMs = null,
+            Action<IReadOnlyDictionary<string, int>>? ownedSave = null)
     {
         var net = new Slv3TestHub.FakeSlv3Network();
         var tx = new Slv3TestHub.FakeTxTransport(net);
         var rx = new Slv3TestHub.FakeRxTransport(net);
         var hub = suspendFirstSendCapMs is { } cap
-            ? new Slv3Hub(new Slv3TestHub.FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx)
+            ? new Slv3Hub(new Slv3TestHub.FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx, nowMs)
             {
                 ConfirmNewChains = false,
                 SleepMs = _ => { },
                 SuspendFirstSendCapMs = cap,
             }
-            : new Slv3Hub(new Slv3TestHub.FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx)
+            : new Slv3Hub(new Slv3TestHub.FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx, nowMs)
             {
                 ConfirmNewChains = false,
                 SleepMs = _ => { },
             };
+        hub.OwnedDevicesSave = ownedSave;
         Assert.True(hub.EnsureConnected());
         net.Fans.Add(new Slv3TestHub.SimulatedFan
         {
@@ -479,62 +482,169 @@ public class Slv3BootDarkTests
         Assert.Empty(store.Load().Devices.OffSavedLightingDevices);
     }
 
-    [Fact]
-    public async Task Unbinding_a_blacked_out_fan_while_an_hs2_screen_is_forced_dark_waits_and_restores_before_the_release()
+    private sealed class DarkAioRig
+    {
+        public required Slv3Hub Hub;
+        public required Slv3TestHub.FakeSlv3Network Net;
+        public required Slv3TestHub.FakeTxTransport Tx;
+        public required InMemoryConfigStore Store;
+        public required LightingEngine Engine;
+        public required Slv3LightingFrameWriter Writer;
+        public long Clock = 1_000_000;
+        public bool Dark = true;
+        public Dictionary<string, int> Owned = new();
+
+        // Unlock ends the USB panel's lock-dark; the RF brightness fades back up, and the hold ends one pass after it is level.
+        public void UnlockAndSettle()
+        {
+            Dark = false;
+            Assert.True(Hub.DriveTick());
+            Clock += 5000;
+            for (var i = 0; i < 4; i++)
+            {
+                Assert.True(Hub.DriveTick());
+            }
+        }
+    }
+
+    // Fans blacked out at shutdown, next to a HydroShift II whose USB panel is lock-dark (the hold is on).
+    private static async Task<DarkAioRig> BlackedOutFansWithDarkAio(bool secondChain = false)
     {
         var aioMac = Convert.FromHexString("AA0000000009");
-        var (hub, _, tx, store, _, engine, writer, coordinator, frames) = CreateSetup(addExtraFans: net =>
-        {
-            net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = aioMac, MasterMac = net.MasterMac, RxType = 3, DevType = 10, FanCount = 0 });
-        });
-        using var _1 = hub;
-        using var _2 = engine;
-        using var _3 = writer;
-
+        DarkAioRig? rig = null;
+        var owned = new Dictionary<string, int>();
+        var (hub, net, tx, store, _, engine, writer, coordinator, frames) = CreateSetup(
+            secondChain: secondChain,
+            addExtraFans: n => n.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = aioMac, MasterMac = n.MasterMac, RxType = 3, DevType = 10, FanCount = 0 }),
+            nowMs: () => rig?.Clock ?? 1_000_000,
+            ownedSave: o => owned = new Dictionary<string, int>(o));
+        rig = new DarkAioRig { Hub = hub, Net = net, Tx = tx, Store = store, Engine = engine, Writer = writer };
+        hub.RunInBackground = work => work();
+        rig.Owned = owned;
+        hub.OwnedDevicesSave = o => rig.Owned = new Dictionary<string, int>(o);
         FillAll(frames, 100, 150, 200);
+        writer.Tick();
         writer.Tick();
         coordinator.OnHostShutdown();
         await coordinator.LastSlv3ShutdownTask;
         coordinator.OnHostShutdownCancelled();
-        var fanId = Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac1));
-        Assert.Contains(fanId, store.Load().Devices.OffSavedLightingDevices);
-
-        var screens = new Dictionary<string, Slv3AioScreen>
+        Assert.Contains(IdOf(FanMac1), store.Load().Devices.OffSavedLightingDevices);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
         {
             [Convert.ToHexString(aioMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
         };
-        hub.AioScreens = () => screens;
         hub.UsbAioMac = () => Convert.ToHexString(aioMac);
-        hub.UsbAioLockDark = () => true;
+        hub.UsbAioLockDark = () => rig.Dark;
         Assert.True(hub.DriveTick());
         Assert.True(hub.DriveTick());
-        tx.SentFrames.Clear();
-
         hub.SetLockBoundDevices(false);
-        Assert.True(hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
-        Assert.True(hub.DriveTick());
-        Assert.Empty(SaveCfgFrames(tx));
-        Assert.Equal(-1, FirstReleaseIndex(tx));
-        Assert.Contains(fanId, store.Load().Devices.OffSavedLightingDevices);
-
-        // The AIO leaves Nexus control, which ends the hold; the deferred unbind then restores, saves and releases.
-        screens.Clear();
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (FirstReleaseIndex(tx) < 0 && DateTime.UtcNow < deadline)
-        {
-            Assert.True(hub.DriveTick());
-            await Task.Delay(20);
-        }
-        var release = FirstReleaseIndex(tx);
-        Assert.True(release >= 0, "the deferred unbind never released the fan");
-        var save = FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg);
-        Assert.True(save >= 0 && save < release, "the restore was not saved before the release");
-        Assert.DoesNotContain(fanId, store.Load().Devices.OffSavedLightingDevices);
+        tx.SentFrames.Clear();
+        return rig;
     }
 
-    private static int FirstReleaseIndex(Slv3TestHub.FakeTxTransport tx) =>
+    private static string IdOf(byte[] mac) => Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(mac));
+
+    private static int ReleaseIndexFor(Slv3TestHub.FakeTxTransport tx, byte[] mac) =>
         tx.SentFrames.FindIndex(f => f.Length > 17 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType
-            && f[5] == Slv3Protocol.RfBind && f.AsSpan(6, 6).SequenceEqual(FanMac1) && f.AsSpan(12, 6).ToArray().All(b => b == 0));
+            && f[5] == Slv3Protocol.RfBind && f.AsSpan(6, 6).SequenceEqual(mac) && f.AsSpan(12, 6).ToArray().All(b => b == 0));
+
+    // The re-run's own restore: an upload to this fan, then a SaveCfg, both before its release.
+    private static void AssertRestoredThenReleased(Slv3TestHub.FakeTxTransport tx, byte[] mac)
+    {
+        var release = ReleaseIndexFor(tx, mac);
+        Assert.True(release >= 0, $"{Convert.ToHexString(mac)} was never released");
+        var upload = tx.SentFrames.FindLastIndex(release, f => f.Length >= 12 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0
+            && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync && f.AsSpan(6, 6).SequenceEqual(mac));
+        var save = tx.SentFrames.FindLastIndex(release, f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0
+            && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSaveCfg);
+        Assert.True(upload >= 0 && save > upload, "the release did not follow its own restore upload and save");
+    }
+
+    [Fact]
+    public async Task Unbinding_a_blacked_out_fan_while_an_hs2_screen_is_forced_dark_waits_and_restores_before_the_release()
+    {
+        var rig = await BlackedOutFansWithDarkAio();
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        Assert.True(rig.Hub.DriveTick());
+        Assert.Empty(SaveCfgFrames(rig.Tx));
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac1));
+        Assert.Contains(IdOf(FanMac1), rig.Store.Load().Devices.OffSavedLightingDevices);
+
+        var mark = rig.Tx.SentFrames.Count;
+        rig.UnlockAndSettle();
+
+        AssertRestoredThenReleased(rig.Tx, FanMac1);
+        Assert.True(ReleaseIndexFor(rig.Tx, FanMac1) > mark);
+        Assert.DoesNotContain(IdOf(FanMac1), rig.Store.Load().Devices.OffSavedLightingDevices);
+    }
+
+    [Fact]
+    public async Task A_bind_after_the_waiting_unbind_is_queued_cancels_it()
+    {
+        var rig = await BlackedOutFansWithDarkAio();
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+        var queued = new List<Action>();
+        rig.Hub.RunInBackground = queued.Add;
+
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        rig.UnlockAndSettle();
+        Assert.Single(queued);
+
+        Assert.True(rig.Hub.Bind(Convert.ToHexString(FanMac1), out error), error);
+        queued[0]();
+        Assert.True(rig.Hub.DriveTick());
+
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac1));
+        Assert.Contains(rig.Hub.State.Fans, f => f.Mac == Convert.ToHexString(FanMac1) && f.BoundToUs);
+    }
+
+    [Fact]
+    public async Task A_fan_that_leaves_the_list_while_its_unbind_waits_is_still_dropped_from_the_owned_list()
+    {
+        var rig = await BlackedOutFansWithDarkAio();
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+        Assert.Contains(Convert.ToHexString(FanMac1), rig.Owned.Keys);
+
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        rig.Net.Fans.RemoveAll(f => f.Mac.AsSpan().SequenceEqual(FanMac1));
+        Assert.True(rig.Hub.DriveTick());
+        rig.Clock += 31_000;
+        Assert.True(rig.Hub.DriveTick());
+        Assert.DoesNotContain(rig.Hub.State.Fans, f => f.Mac == Convert.ToHexString(FanMac1));
+        rig.UnlockAndSettle();
+
+        Assert.DoesNotContain(Convert.ToHexString(FanMac1), rig.Owned.Keys);
+    }
+
+    [Fact]
+    public async Task Two_unbinds_while_held_each_restore_and_save_before_their_own_release()
+    {
+        var rig = await BlackedOutFansWithDarkAio(secondChain: true);
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+        Assert.Contains(IdOf(FanMac2), rig.Store.Load().Devices.OffSavedLightingDevices);
+
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac2), out error), error);
+        Assert.True(rig.Hub.DriveTick());
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac1));
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac2));
+
+        rig.UnlockAndSettle();
+
+        AssertRestoredThenReleased(rig.Tx, FanMac1);
+        AssertRestoredThenReleased(rig.Tx, FanMac2);
+        Assert.Empty(rig.Store.Load().Devices.OffSavedLightingDevices.Where(id => id == IdOf(FanMac1) || id == IdOf(FanMac2)));
+    }
 
     [Fact]
     public async Task Lancool217_and_Flex_chains_are_untouched_by_blackout_and_restore()

@@ -2391,12 +2391,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
-    private void RestoreChainBeforeUnbind(string macHex)
+    // False while the chain is still saved black after the attempt.
+    private bool RestoreChainBeforeUnbind(string macHex)
     {
         var id = Slv3LightingDeviceProvider.DeviceIdFor(macHex);
         if (!_store.Load().Devices.OffSavedLightingDevices.Contains(id) || !_hub.IsConnected)
         {
-            return;
+            return true;
         }
         try
         {
@@ -2407,6 +2408,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             ServiceLog.Warn($"[lianli-wireless] restoring saved black before unbind of {macHex} failed: {ex.Message}");
         }
+        return !_store.Load().Devices.OffSavedLightingDevices.Contains(id);
     }
 
     internal async Task<int> RestoreSavedBlackAsync(bool lightingOff, CancellationToken ct, TimeSpan? budget = null, string? forceMacHex = null)
