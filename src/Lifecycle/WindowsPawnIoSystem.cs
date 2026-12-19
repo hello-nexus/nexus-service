@@ -19,7 +19,7 @@ public sealed class WindowsPawnIoSystem : IPawnIoSystem
 
     public bool IsSupported => PawnIoPlatform.IsApplicableHere();
 
-    public bool DeviceOpen() => PawnIoInstaller.IsDeviceAvailable();
+    public bool DeviceOpen() => OperatingSystem.IsWindows() && PawnIoInstaller.IsDeviceAvailable();
 
     public bool ServiceRegistered()
     {
@@ -80,7 +80,10 @@ public sealed class WindowsPawnIoSystem : IPawnIoSystem
         catch { return null; }
     }
 
-    public Task<PawnIoInstallResult> EnsureInstalledAsync(CancellationToken ct) => PawnIoInstaller.EnsureInstalledAsync(ct);
+    public Task<PawnIoInstallResult> EnsureInstalledAsync(CancellationToken ct) =>
+        OperatingSystem.IsWindows()
+            ? PawnIoInstaller.EnsureInstalledAsync(ct)
+            : Task.FromResult(PawnIoInstallResult.NotApplicable);
 
     public Task DelayAsync(TimeSpan delay, CancellationToken ct) => Task.Delay(delay, ct);
 
