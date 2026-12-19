@@ -4378,11 +4378,12 @@ public sealed partial class Slv3Hub : IDisposable
             macHex, Slv3RgbFrame.BuildFrameBuffer(frames, 100), ledCount, frameCount, intervalTicks,
             dataPasses: WindowDataPasses, out effectIndexHex, Slv3UploadKind.Animation, safeEffectIndex: true, bypassSaveHold: true, deadline: deadline);
 
-    internal bool SendShutdownSaveCfg(DateTime? deadline = null) => SendDirectSaveCfg("shutdown", deadline);
+    internal bool SendShutdownSaveCfg(DateTime? deadline = null) => SendDirectSaveCfg("shutdown", deadline, respectHold: false);
 
-    internal bool SendRestoreSaveCfg(DateTime? deadline = null) => SendDirectSaveCfg("restore", deadline);
+    // While a HydroShift II is forced dark this returns false (the caller retries) and leaves the save pending for the schedule.
+    internal bool SendRestoreSaveCfg(DateTime? deadline = null) => SendDirectSaveCfg("restore", deadline, respectHold: true);
 
-    private bool SendDirectSaveCfg(string reason, DateTime? deadline)
+    private bool SendDirectSaveCfg(string reason, DateTime? deadline, bool respectHold)
     {
         if (deadline is { } dl)
         {
@@ -4402,7 +4403,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return false;
             }
-            return SendSaveCfgLocked(reason);
+            return respectHold ? SaveCfgOrHoldLocked(reason) : SendSaveCfgLocked(reason);
         }
         finally
         {

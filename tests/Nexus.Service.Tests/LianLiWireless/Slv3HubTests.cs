@@ -4634,6 +4634,42 @@ public partial class Slv3HubTests
         Assert.Equal(2, RfFrames(tx, Slv3Protocol.RfAioParams).FindAll(f => f[47] == 30).Count);
     }
 
+    [Fact]
+    public void A_restore_save_while_an_aio_is_forced_dark_is_refused_kept_pending_and_flushed_a_pass_after_release()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var panelLockDark = true;
+        hub.UsbAioLockDark = () => panelLockDark;
+        LockAndSettle(hub, state, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+        tx.SentFrames.Clear();
+
+        Assert.False(hub.SendRestoreSaveCfg());
+        Assert.True(hub.DriveTick());
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        panelLockDark = false;
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        Assert.True(hub.DriveTick());
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(hub.SendRestoreSaveCfg());
+    }
+
+    [Fact]
+    public void The_shutdown_save_is_not_held_by_a_forced_dark_aio()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        hub.UsbAioLockDark = () => true;
+        LockAndSettle(hub, state, clock);
+        tx.SentFrames.Clear();
+
+        Assert.True(hub.SendShutdownSaveCfg());
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+    }
+
     private static (Slv3Hub Hub, FakeTxTransport Tx, ManualClock Clock) SuspendAioHub(int suspendLockWaitMs = 300, Action<int>? sleepMs = null)
     {
         var state = new Nexus.Service.Lighting.LcdLockState();
