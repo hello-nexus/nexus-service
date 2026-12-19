@@ -219,6 +219,21 @@ public class NexusServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public void Every_lian_li_handler_is_known_to_the_v34_migration()
+    {
+        var sp = Build(new FixedUsbEnumerator());
+
+        var lianLi = sp.GetServices<IDeviceHandler>()
+            .Select(h => h.Id)
+            .Where(id => id.StartsWith("lianli", StringComparison.OrdinalIgnoreCase)
+                && Nexus.Service.Peripherals.LianLi.LianLiHubSet.SlotOf(id) <= 0)
+            .ToList();
+
+        Assert.NotEmpty(lianLi);
+        Assert.All(lianLi, id => Assert.Contains(id, LianLiStableMigration.Handlers));
+    }
+
+    [Fact]
     public void Device_inventory_resolves_and_builds_from_idle_hubs()
     {
         var sp = Build();

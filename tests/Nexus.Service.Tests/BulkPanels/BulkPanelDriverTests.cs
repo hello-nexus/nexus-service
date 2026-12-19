@@ -416,7 +416,7 @@ public class BulkPanelDriverTests
     // ── policy ──
 
     [Fact]
-    public void Every_bulk_driver_defaults_to_nexus_control_off_and_only_lianli_reads_as_experimental()
+    public void Every_bulk_driver_defaults_to_nexus_control_off_and_none_reads_as_experimental()
     {
         IBulkPanelDriver[] drivers =
         {
@@ -426,9 +426,8 @@ public class BulkPanelDriverTests
 
         Assert.All(drivers, d =>
         {
-            var isLianLi = d is UniversalScreen88Driver or HydroShift2LcdDriver or HydroShift2CurveLcdDriver;
             Assert.False(DeviceControlPolicy.DefaultOn(d.HandlerId));
-            Assert.Equal(isLianLi, DeviceControlPolicy.IsExperimental(d.HandlerId));
+            Assert.False(DeviceControlPolicy.IsExperimental(d.HandlerId));
             Assert.NotEmpty(d.ProductIds);
             Assert.NotEqual(0, d.WritePipeId);
         });

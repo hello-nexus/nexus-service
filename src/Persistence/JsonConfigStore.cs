@@ -601,6 +601,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         {
             KeebSharedBrightness.Apply(doc);
         }
+        if (doc.SchemaVersion < Nexus.Service.Devices.LianLiStableMigration.SchemaVersion)
+        {
+            Nexus.Service.Devices.LianLiStableMigration.Apply(doc);
+        }
         doc.SchemaVersion = NexusSettings.CurrentSchemaVersion;
     }
 

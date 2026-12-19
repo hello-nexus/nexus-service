@@ -42,15 +42,9 @@ public static class DeviceControlPolicy
         ["steelseries-apex-oled"] = "steelseries-gg",
     };
 
-    // Lian Li (incl. Strimer) and Corsair handlers drive the hardware whose
-    // support is experimental (surfaced with a badge in the UI); no other is.
-    private static readonly string[] ExperimentalHandlerPrefixes = { "lianli", "strimer", "corsair" };
-
-    // Read-only sensor hubs under those prefixes: Nexus only reads them, so they ship on stable builds.
-    private static readonly HashSet<string> StableHandlers = new(StringComparer.OrdinalIgnoreCase)
-    {
-        Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvProtocol.DeviceId,
-    };
+    // Strimer and Corsair handlers drive the hardware whose support is
+    // experimental (surfaced with a badge in the UI); no other is.
+    private static readonly string[] ExperimentalHandlerPrefixes = { "strimer", "corsair" };
 
     /// <summary>
     /// Handlers that default off for a reason other than a competing app: hardware whose
@@ -151,10 +145,9 @@ public static class DeviceControlPolicy
         => BusByHandler.TryGetValue(handlerId, out var bus) ? bus : "usb";
 
     /// <summary>
-    /// True for Lian Li and Corsair handlers, whose support is experimental, except the read-only ones in StableHandlers.
+    /// True for Strimer and Corsair handlers, whose support is experimental.
     /// Drives the "Experimental" badge in the UI.
     /// </summary>
     public static bool IsExperimental(string handlerId) =>
-        !StableHandlers.Contains(handlerId)
-        && ExperimentalHandlerPrefixes.Any(p => handlerId.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+        ExperimentalHandlerPrefixes.Any(p => handlerId.StartsWith(p, StringComparison.OrdinalIgnoreCase));
 }
