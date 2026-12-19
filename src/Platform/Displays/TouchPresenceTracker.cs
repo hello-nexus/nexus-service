@@ -53,7 +53,7 @@ public sealed class TouchPresenceTracker
     {
         _reportable = new HashSet<string>(new[] { "y70" }, StringComparer.Ordinal);
         _store = store;
-        if (store is not null) store.Read(s => _seen.UnionWith(s.Devices.TouchDigitizerSeenDisplays));
+        store?.Read(s => _seen.UnionWith(s.Devices.TouchDigitizerSeenDisplays));
     }
 
     /// <summary>"ok" or "missing" for a catalog family, null when its panel display is not attached, its digitizer was never seen with it, or it is not yet judged.</summary>
