@@ -88,4 +88,35 @@ internal static class IcsFixtures
         "BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n" +
         "BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n" +
         "END:VTIMEZONE";
+
+    /// <summary>Google Calendar style feed for British Columbia after it moved to permanent daylight time.</summary>
+    public const string GoogleVancouver =
+        "BEGIN:VCALENDAR\r\n" +
+        "PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n" +
+        "VERSION:2.0\r\n" +
+        "CALSCALE:GREGORIAN\r\n" +
+        "METHOD:PUBLISH\r\n" +
+        "X-WR-CALNAME:BC Calendar\r\n" +
+        "X-WR-TIMEZONE:America/Vancouver\r\n" +
+        "BEGIN:VTIMEZONE\r\n" +
+        "TZID:America/Vancouver\r\n" +
+        "X-LIC-LOCATION:America/Vancouver\r\n" +
+        "BEGIN:DAYLIGHT\r\nTZOFFSETFROM:-0800\r\nTZOFFSETTO:-0700\r\nTZNAME:PDT\r\nDTSTART:20070311T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU;UNTIL=20260308T100000Z\r\nEND:DAYLIGHT\r\n" +
+        "BEGIN:STANDARD\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0800\r\nTZNAME:PST\r\nDTSTART:20071104T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU;UNTIL=20251102T090000Z\r\nEND:STANDARD\r\n" +
+        "BEGIN:STANDARD\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0700\r\nTZNAME:PCT\r\nDTSTART:20261101T020000\r\nEND:STANDARD\r\n" +
+        "END:VTIMEZONE\r\n" +
+        "BEGIN:VEVENT\r\n" +
+        "DTSTART;TZID=America/Vancouver:20261214T100000\r\n" +
+        "DTEND;TZID=America/Vancouver:20261214T110000\r\n" +
+        "RRULE:FREQ=WEEKLY;BYDAY=MO\r\n" +
+        "UID:bc-standup@google.com\r\n" +
+        "SUMMARY:BC Standup\r\n" +
+        "END:VEVENT\r\n" +
+        "BEGIN:VEVENT\r\n" +
+        "DTSTART:20261214T170000Z\r\n" +
+        "DTEND:20261214T180000Z\r\n" +
+        "UID:bc-single@google.com\r\n" +
+        "SUMMARY:BC Single\r\n" +
+        "END:VEVENT\r\n" +
+        "END:VCALENDAR\r\n";
 }

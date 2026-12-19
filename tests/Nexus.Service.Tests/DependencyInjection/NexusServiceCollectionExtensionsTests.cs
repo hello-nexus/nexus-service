@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Nexus.Service.Activity;
 using Nexus.Service.Cooling;
@@ -23,7 +24,7 @@ namespace Nexus.Service.Tests.DependencyInjection;
 /// </summary>
 public class NexusServiceCollectionExtensionsTests
 {
-    private static IServiceProvider Build()
+    private static IServiceProvider Build(Nexus.Service.Devices.Detection.IUsbEnumerator? usb = null)
     {
         var services = new ServiceCollection();
         services
@@ -46,7 +47,31 @@ public class NexusServiceCollectionExtensionsTests
             .AddNexusHelper();
         services.AddLogging();
         services.AddHttpClient();
+        if (usb is not null)
+        {
+            services.AddSingleton(usb);
+        }
         return services.BuildServiceProvider();
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Deck_executor_and_device_settings_resolve_with_the_real_adapter_graph()
+    {
+        // The executor's device setting key takes its adapters from the registrations AddNexusMcp makes,
+        // which Build() leaves out, so a rename or a missing dependency there would only show in the full host.
+        var services = new ServiceCollection();
+        services
+            .AddNexusCore().AddNexusSensors().AddNexusCooling().AddNexusBenchmarks().AddNexusLighting()
+            .AddNexusDevices().AddNexusPeripherals().AddNexusActivity().AddNexusNetwork().AddNexusLifecycle()
+            .AddNexusWeather().AddNexusPanel(servicePort: 9400).AddNexusLinuxDBus().AddNexusHelper().AddNexusMcp();
+        services.AddLogging();
+        services.AddHttpClient();
+        await using var sp = services.BuildServiceProvider();
+
+        var adapters = sp.GetServices<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>().Select(x => x.Family).OrderBy(x => x).ToList();
+        Assert.Equal(new[] { "cnvs", "display", "keeb", "lighting-device", "logitech-speaker", "qseries", "tryx" }, adapters);
+        Assert.NotNull(sp.GetRequiredService<Nexus.Service.Deck.IDeckActionExecutor>());
+        Assert.NotNull(sp.GetRequiredService<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>());
     }
 
     [Fact]
@@ -201,5 +226,26 @@ public class NexusServiceCollectionExtensionsTests
         var response = sp.GetRequiredService<DeviceInventoryService>().Build();
 
         Assert.Empty(response.Devices);
+    }
+
+    [Fact]
+    public void Device_inventory_sends_the_previous_key_hashed_as_the_key_it_replaces()
+    {
+        const string synthetic = "c&336b5ff6&0&0000";
+        const string serial = "EA3DCFA2B70CBA";
+        var entries = new List<UsbDeviceEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_1B1C&PID_2B18&MI_00\" + synthetic, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+        Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_1B1C&PID_2B18\" + serial, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+        var sp = Build(new FixedUsbEnumerator(entries.ToArray()));
+
+        var row = Assert.Single(sp.GetRequiredService<DeviceInventoryService>().Build().Devices, d => d.PreviousKey is not null);
+
+        // The key a service that kept the interface node sent: source, then the first 16 hex of SHA-256 of the raw key.
+        static string Sent(string raw) => "usb:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)))[..16].ToLowerInvariant();
+        Assert.Equal(Sent("usb:1b1c:2b18:" + synthetic), row.PreviousKey);
+        Assert.Equal(Sent("usb:1b1c:2b18:" + serial), row.Key);
+        Assert.DoesNotContain(synthetic, row.PreviousKey);
+        Assert.DoesNotContain("&", row.PreviousKey);
     }
 }

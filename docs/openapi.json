@@ -1088,6 +1088,73 @@
         }
       }
     },
+    "/system/soundpad/sounds": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundpadListResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/soundpad/play": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SoundpadPlayBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/soundpad/stop": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/audio/mixer": {
       "get": {
         "tags": [
@@ -4942,6 +5009,58 @@
         }
       }
     },
+    "/devices/settings": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/devices/settings/{deviceId}/{field}": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceSettingWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/devices/lighting-devices/all": {
       "get": {
         "tags": [
@@ -4949,14 +5068,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetLightingDevicesResponse"
-                }
-              }
-            }
+            "description": "OK"
           }
         }
       }
@@ -9800,6 +9912,28 @@
         }
       }
     },
+    "/deck/nexus-action": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeckNexusAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/hotkeys": {
       "get": {
         "tags": [
@@ -12015,6 +12149,18 @@
         }
       }
     },
+    "/monitoring/history/storage": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/monitoring/privacy": {
       "get": {
         "tags": [
@@ -12326,6 +12472,106 @@
           {
             "name": "to",
             "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/fps/reports/enabled": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackingStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTrackingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackingStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/fps/reports": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/fps/reports/{id}": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
               "type": "string"
@@ -14037,14 +14283,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SharingResponse"
-                }
-              }
-            }
+            "description": "OK"
           }
         }
       }
@@ -14131,6 +14370,40 @@
           },
           {
             "name": "category",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/system/load-problems": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/system/load-problems/{id}": {
+      "delete": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
@@ -14825,6 +15098,38 @@
         }
       }
     },
+    "/panel/devices/{id}/page": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelPageSwitchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/panel/devices/{id}/presets": {
       "get": {
         "tags": [
@@ -15479,6 +15784,32 @@
       "get": {
         "tags": [
           "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/overlay/perf/frames": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int64"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -18311,6 +18642,28 @@
         }
       }
     },
+    "/cloud/sync/library-decision": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudLibraryDecisionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/cloud/sync/resolve": {
       "post": {
         "tags": [
@@ -19930,6 +20283,33 @@
             ],
             "format": "int32"
           },
+          "viewportW": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "viewportH": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "dpr": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
           "totalWsMB": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
@@ -19993,6 +20373,17 @@
           },
           "includeAppData": {
             "type": "boolean"
+          }
+        }
+      },
+      "CloudLibraryDecisionBody": {
+        "type": "object",
+        "properties": {
+          "keep": {
+            "type": "boolean"
+          },
+          "accountId": {
+            "type": "string"
           }
         }
       },
@@ -20746,6 +21137,77 @@
       },
       "DeckAction": { },
       "DeckConfig": { },
+      "DeckNexusAction": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string"
+          },
+          "mode": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "effect": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "presetId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "profile": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "value": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "deviceId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "item": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "settingId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "on": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "orientation": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "DeepCoolMystiqueSensorDto": {
         "type": "object",
         "properties": {
@@ -21169,6 +21631,14 @@
               "string"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "DeviceSettingWriteRequest": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/components/schemas/JsonElement"
           }
         }
       },
@@ -22926,6 +23396,9 @@
         "properties": {
           "trackingEnabled": {
             "type": "boolean"
+          },
+          "sessionReportsEnabled": {
+            "type": "boolean"
           }
         }
       },
@@ -23586,32 +24059,6 @@
           },
           "msg": {
             "type": "string"
-          }
-        }
-      },
-      "GetLightingDevicesResponse": {
-        "type": "object",
-        "properties": {
-          "isInit": {
-            "type": "boolean"
-          },
-          "devices": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LightingDevice"
-            }
-          },
-          "groups": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DeviceGroup"
-            }
-          },
-          "stacks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DeviceGroup"
-            }
           }
         }
       },
@@ -25207,22 +25654,6 @@
           }
         }
       },
-      "LedColorEntry": {
-        "type": "object",
-        "properties": {
-          "index": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "color": {
-            "type": "string"
-          }
-        }
-      },
       "LedHighlightBody": {
         "type": "object",
         "properties": {
@@ -25744,6 +26175,12 @@
               "null",
               "boolean"
             ]
+          },
+          "argbSyncSource": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -25859,267 +26296,6 @@
           },
           "devicePreference": {
             "$ref": "#/components/schemas/LightingDevicePreferenceDefaults"
-          }
-        }
-      },
-      "LightingDevice": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "frameIndex": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "null",
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "name": {
-            "type": "string"
-          },
-          "originalName": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "parentName": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "deviceName": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "type": {
-            "type": "string"
-          },
-          "iconType": {
-            "type": "string"
-          },
-          "ledsOn": {
-            "type": "boolean"
-          },
-          "controlled": {
-            "type": "boolean"
-          },
-          "saveToDeviceSupported": {
-            "type": "boolean"
-          },
-          "savedToDevice": {
-            "type": "boolean"
-          },
-          "savedToDeviceReason": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "brightness": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "hue": {
-            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
-            "type": [
-              "number",
-              "string"
-            ],
-            "format": "float"
-          },
-          "saturation": {
-            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
-            "type": [
-              "number",
-              "string"
-            ],
-            "format": "float"
-          },
-          "rateCapSupported": {
-            "type": "boolean"
-          },
-          "maxRateHz": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "null",
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "defaultMaxRateHz": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "null",
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "sampling": {
-            "type": "string"
-          },
-          "colorSampling": {
-            "type": "string"
-          },
-          "areaCells": {
-            "type": [
-              "null",
-              "array"
-            ],
-            "items": {
-              "type": "array",
-              "items": {
-                "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
-                "type": [
-                  "number",
-                  "string"
-                ],
-                "format": "float"
-              }
-            }
-          },
-          "ledCount": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "enabledLedCount": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "ledColors": {
-            "type": [
-              "null",
-              "array"
-            ],
-            "items": {
-              "$ref": "#/components/schemas/LedColorEntry"
-            }
-          },
-          "ledColorStrip": {
-            "type": [
-              "null",
-              "array"
-            ],
-            "items": {
-              "type": "string"
-            }
-          },
-          "canvasX": {
-            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
-            "type": [
-              "number",
-              "string"
-            ],
-            "format": "float"
-          },
-          "canvasY": {
-            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
-            "type": [
-              "number",
-              "string"
-            ],
-            "format": "float"
-          },
-          "canvasW": {
-            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
-            "type": [
-              "number",
-              "string"
-            ],
-            "format": "float"
-          },
-          "canvasH": {
-            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
-            "type": [
-              "number",
-              "string"
-            ],
-            "format": "float"
-          },
-          "canvasRotation": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "parentDeviceId": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "zoneIndex": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "null",
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          },
-          "zoneType": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "zoneResizable": {
-            "type": "boolean"
-          },
-          "deviceKey": {
-            "type": "string"
-          },
-          "deviceId": {
-            "type": "string"
-          },
-          "zoneCustomizable": {
-            "type": "boolean"
-          },
-          "conflictAppIds": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "controlHandlerId": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "devicePageReason": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "writeHealth": {
-            "type": [
-              "null",
-              "string"
-            ]
           }
         }
       },
@@ -26365,6 +26541,21 @@
           },
           "activeId": {
             "type": "string"
+          },
+          "libraryDecisionAccountId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "libraryRestorePending": {
+            "type": "boolean"
+          },
+          "forAccountId": {
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "assignments": {
             "type": [
@@ -27275,6 +27466,14 @@
           },
           "liveDriveActivity": {
             "type": "boolean"
+          },
+          "historyRetentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -27357,6 +27556,15 @@
               "null",
               "boolean"
             ]
+          },
+          "historyRetentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -28167,6 +28375,12 @@
             ],
             "format": "double"
           },
+          "fitToSpace": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
           "textColorMode": {
             "type": [
               "null",
@@ -28529,6 +28743,20 @@
             "items": {
               "$ref": "#/components/schemas/PanelWidgetDto"
             }
+          }
+        }
+      },
+      "PanelPageSwitchBody": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string"
+          },
+          "pageId": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -29960,6 +30188,9 @@
             "format": "int32"
           },
           "hostRebootPending": {
+            "type": "boolean"
+          },
+          "adbUnauthorized": {
             "type": "boolean"
           },
           "sleepingForSessionLock": {
@@ -32064,46 +32295,6 @@
           }
         }
       },
-      "SharingResponse": {
-        "type": "object",
-        "properties": {
-          "primaryProfileId": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "sharedCategories": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "allCategories": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "counts": {
-            "type": "object",
-            "additionalProperties": {
-              "pattern": "^-?(?:0|[1-9]\\d*)$",
-              "type": [
-                "integer",
-                "string"
-              ],
-              "format": "int32"
-            }
-          },
-          "error": {
-            "type": "boolean"
-          },
-          "msg": {
-            "type": "string"
-          }
-        }
-      },
       "SleepBlackoutBody": {
         "type": "object",
         "properties": {
@@ -32646,6 +32837,12 @@
                 "$ref": "#/components/schemas/SmartNvmeWire"
               }
             ]
+          },
+          "memberOf": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -32832,6 +33029,64 @@
             "items": {
               "$ref": "#/components/schemas/SmartDriveInfo"
             }
+          }
+        }
+      },
+      "SoundpadListResult": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "sounds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundpadSound"
+            }
+          }
+        }
+      },
+      "SoundpadPlayBody": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "path": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "SoundpadSound": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "duration": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

@@ -22,7 +22,7 @@ public static class TwitchRoutes
             }
             // Emote bytes are immutable for a given id.
             return Results.File(bytes, "image/png", entityTag: new EntityTagHeaderValue($"\"{emoteId}\""));
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         app.MapPost("/api/twitch/chat/{channel}/clear", (string channel, TwitchChatHub hub) =>
         {

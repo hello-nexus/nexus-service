@@ -62,7 +62,10 @@ public static class UpdateInstaller
             var prefix = staging.EndsWith(Path.DirectorySeparatorChar)
                 ? staging
                 : staging + Path.DirectorySeparatorChar;
-            return Path.GetFullPath(installerPath).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            return Path.GetFullPath(installerPath).StartsWith(prefix, comparison);
         }
         catch
         {

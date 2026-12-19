@@ -10,13 +10,18 @@ namespace Nexus.Service.Peripherals.LianLiWireless;
 /// caches one <see cref="ISlv3LcdTransport"/> per serial, and re-opens it if
 /// the cached transport has gone stale. Unlike <see cref="Slv3Hub"/> there is
 /// no bind/keepalive state machine here; each screen is addressed directly.
-/// All shared state is guarded by one lock.
+/// Hub state is guarded by one lock; bus discovery and transport open/dispose
+/// run outside it under a per-serial lock so one reconnecting screen does not
+/// stall others.
 /// </summary>
 public sealed class Slv3LcdHub : IDisposable
 {
     private readonly ISlv3LcdDiscovery _discovery;
     private readonly Func<Slv3LcdPortInfo, ISlv3LcdTransport> _transportFactory;
     private readonly object _lock = new();
+    private readonly Dictionary<string, object> _serialLocks = new(StringComparer.OrdinalIgnoreCase);
+    // Incremented by Forget so an in-flight open started before Forget discards its handle.
+    private readonly Dictionary<string, long> _generations = new(StringComparer.OrdinalIgnoreCase);
     // Matches FindPort's OrdinalIgnoreCase lookup so the same physical serial
     // in a different casing cannot cache-miss into a second open transport.
     private readonly Dictionary<string, ISlv3LcdTransport> _open = new(StringComparer.OrdinalIgnoreCase);
@@ -155,6 +160,7 @@ public sealed class Slv3LcdHub : IDisposable
         ISlv3LcdTransport? transport;
         lock (_lock)
         {
+            _generations[serial] = _generations.GetValueOrDefault(serial) + 1;
             _open.Remove(serial, out transport);
             _reopenAfter.Remove(serial);
             _failing.Remove(serial);
@@ -229,34 +235,82 @@ public sealed class Slv3LcdHub : IDisposable
 
     private ISlv3LcdTransport? Resolve(string serial)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(serial))
+        if (string.IsNullOrWhiteSpace(serial))
         {
             return null;
         }
-        ISlv3LcdTransport transport;
-        byte? replayBrightness = null;
-        byte? replayRotation = null;
+
+        object serialLock;
         lock (_lock)
         {
-            if (_open.TryGetValue(serial, out var existing))
-            {
-                if (existing.IsOpen)
-                {
-                    return existing;
-                }
-                existing.Dispose();
-                _open.Remove(serial);
-            }
-
-            if (_reopenAfter.TryGetValue(serial, out var reopenAt) && _nowMs() < reopenAt)
+            if (_disposed)
             {
                 return null;
             }
+            if (_open.TryGetValue(serial, out var existing) && existing.IsOpen)
+            {
+                return existing;
+            }
+            if (!_serialLocks.TryGetValue(serial, out serialLock!))
+            {
+                serialLock = new object();
+                _serialLocks[serial] = serialLock;
+            }
+        }
+
+        ISlv3LcdTransport transport;
+        byte? replayBrightness = null;
+        byte? replayRotation = null;
+
+        lock (serialLock)
+        {
+            ISlv3LcdTransport? stale = null;
+            var inBackoff = false;
+            long generation = 0;
+
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return null;
+                }
+                if (_open.TryGetValue(serial, out var existing))
+                {
+                    if (existing.IsOpen)
+                    {
+                        return existing;
+                    }
+                    _open.Remove(serial);
+                    stale = existing;
+                }
+
+                if (_reopenAfter.TryGetValue(serial, out var reopenAt) && _nowMs() < reopenAt)
+                {
+                    inBackoff = true;
+                }
+                else
+                {
+                    generation = _generations.GetValueOrDefault(serial);
+                }
+            }
+
+            stale?.Dispose();
+            if (inBackoff)
+            {
+                return null;
+            }
+
             var port = FindPort(serial);
             if (port is null)
             {
-                // Discovery enumerates the bus, so a gone screen is not looked up again at frame rate.
-                _reopenAfter[serial] = _nowMs() + ReopenBackoffMs;
+                lock (_lock)
+                {
+                    if (!_disposed && _generations.GetValueOrDefault(serial) == generation)
+                    {
+                        // Discovery enumerates the bus, so a gone screen is not looked up again at frame rate.
+                        _reopenAfter[serial] = _nowMs() + ReopenBackoffMs;
+                    }
+                }
                 return null;
             }
 
@@ -266,20 +320,46 @@ public sealed class Slv3LcdHub : IDisposable
             }
             catch (Exception ex)
             {
-                // A screen still re-enumerating can be listed before it opens; retry on the backoff, not per frame.
-                _reopenAfter[serial] = _nowMs() + ReopenBackoffMs;
+                lock (_lock)
+                {
+                    if (!_disposed && _generations.GetValueOrDefault(serial) == generation)
+                    {
+                        // A screen still re-enumerating can be listed before it opens; retry on the backoff, not per frame.
+                        _reopenAfter[serial] = _nowMs() + ReopenBackoffMs;
+                    }
+                }
                 ServiceLog.Error($"[lianli-wireless-lcd] open failed for {serial}: {ex.GetType().Name}: {ex.Message}");
                 return null;
             }
-            _open[serial] = transport;
-            _reopenAfter.Remove(serial);
-            ServiceLog.Info($"[lianli-wireless-lcd] opened {serial}");
-            if (_dropped.Remove(serial))
+
+            bool discard;
+            lock (_lock)
             {
-                replayBrightness = _brightness.TryGetValue(serial, out var brightness) ? brightness : null;
-                replayRotation = _rotation.TryGetValue(serial, out var rotation) ? rotation : null;
+                if (_disposed || _generations.GetValueOrDefault(serial) != generation)
+                {
+                    discard = true;
+                }
+                else
+                {
+                    discard = false;
+                    _open[serial] = transport;
+                    _reopenAfter.Remove(serial);
+                    if (_dropped.Remove(serial))
+                    {
+                        replayBrightness = _brightness.TryGetValue(serial, out var brightness) ? brightness : null;
+                        replayRotation = _rotation.TryGetValue(serial, out var rotation) ? rotation : null;
+                    }
+                }
             }
+
+            if (discard)
+            {
+                transport.Dispose();
+                return null;
+            }
+            ServiceLog.Info($"[lianli-wireless-lcd] opened {serial}");
         }
+
         // Outside the hub lock: a write can wait out its timeout, and other screens must not stall behind it.
         if (replayBrightness is { } level)
         {
@@ -306,6 +386,7 @@ public sealed class Slv3LcdHub : IDisposable
 
     public void Dispose()
     {
+        List<ISlv3LcdTransport> toDispose;
         lock (_lock)
         {
             if (_disposed)
@@ -313,17 +394,18 @@ public sealed class Slv3LcdHub : IDisposable
                 return;
             }
             _disposed = true;
-            foreach (var transport in _open.Values)
-            {
-                try
-                {
-                    transport.Dispose();
-                }
-                catch
-                {
-                }
-            }
+            toDispose = new List<ISlv3LcdTransport>(_open.Values);
             _open.Clear();
+        }
+        foreach (var transport in toDispose)
+        {
+            try
+            {
+                transport.Dispose();
+            }
+            catch
+            {
+            }
         }
     }
 }

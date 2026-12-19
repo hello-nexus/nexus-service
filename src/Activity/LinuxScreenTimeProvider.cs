@@ -388,19 +388,22 @@ public sealed class LinuxScreenTimeProvider : IScreenTimeProvider, IFocusDetails
         Days = ts.Days,
     };
 
-    private const string MetadataJson = """
+    // Plasma 6 reads the package type from KPackageStructure and rejects the Plasma 5
+    // KPlugin.ServiceTypes form; the script is plain JavaScript, not QML.
+    internal const string MetadataJson = """
 {
+  "KPackageStructure": "KWin/Script",
   "KPlugin": {
     "Authors": [{"Name": "Nexus"}],
     "Category": "Window Management",
     "Description": "Reports focused window changes to the Nexus service via D-Bus",
     "Id": "nexus-focus",
     "Name": "Nexus Focus Tracker",
-    "ServiceTypes": ["KWin/Script"],
     "Version": "1.0",
     "EnabledByDefault": true
   },
-  "X-Plasma-API": "declarativescript"
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
 }
 """;
 

@@ -57,4 +57,7 @@ public interface IConfigStore
 
     /// <summary>Fired after any Update() persists. Subscribers can react to setting changes.</summary>
     event System.Action? OnChanged;
+
+    /// <summary>Raised under the store's lock on the thread that made the change, so a handler sees that change alone; it must be quick and must not write settings. A store without a lock never raises it.</summary>
+    event System.Action<NexusSettings>? OnMutated { add { } remove { } }
 }

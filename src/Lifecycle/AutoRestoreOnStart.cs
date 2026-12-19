@@ -95,6 +95,7 @@ internal sealed class AutoRestoreOnStart : BackgroundService
 
     private bool RestoreCooling()
     {
+        using var cause = CoolingChangeCause.Begin(CoolingChangeCause.StartupRestore);
         // Blank install: create Silent/Balanced/Turbo/Max so all four are present
         // the first time the cooling page loads. No-op once any curve exists.
         var seeded = FanProfiles.SeedDefaultPresetCurves(_fans, _store);

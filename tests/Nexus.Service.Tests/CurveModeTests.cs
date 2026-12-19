@@ -140,12 +140,15 @@ public class CurveModeTests
     [Fact]
     public void Trigger_HoldsBetweenThresholds()
     {
-        var state = new TriggerCurveState();
         var cfg = Trigger();
-        state.Evaluate(cfg, 50, null, 1);
-        // 50 C sits in the dead zone: the previous command must survive it.
-        Assert.Equal(30, state.Evaluate(cfg, 50, 30, 1));
-        Assert.Equal(80, state.Evaluate(cfg, 50, 80, 1));
+
+        var idleState = new TriggerCurveState();
+        Assert.Equal(30, idleState.Evaluate(cfg, 50, null, 1));
+        Assert.Equal(30, idleState.Evaluate(cfg, 50, 30, 1));
+
+        var loadState = new TriggerCurveState();
+        Assert.Equal(80, loadState.Evaluate(cfg, 65, null, 1));
+        Assert.Equal(80, loadState.Evaluate(cfg, 50, 80, 1));
     }
 
     [Fact]
@@ -172,14 +175,14 @@ public class CurveModeTests
     }
 
     [Fact]
-    public void Trigger_DebounceCounterIsSharedAcrossDirections()
+    public void Trigger_StartedHot_CrossingDownStillWaitsFullResponseTicks()
     {
         var state = new TriggerCurveState();
         var cfg = Trigger();
-        state.Evaluate(cfg, 65, null, 2);
-        // One tick of up-crossing debounce, then straight to a down-crossing:
-        // FanControl carries the same counter across, so the second tick fires.
+        Assert.Equal(80, state.Evaluate(cfg, 65, null, 2));
+        // Staying hot does not accumulate debounce toward a down-crossing.
         Assert.Equal(80, state.Evaluate(cfg, 65, 80, 2));
+        Assert.Equal(80, state.Evaluate(cfg, 35, 80, 2));
         Assert.Equal(30, state.Evaluate(cfg, 35, 80, 2));
     }
 
@@ -206,6 +209,66 @@ public class CurveModeTests
         state.Evaluate(cfg, 65, null, 1);
         Assert.Equal(80, state.Evaluate(cfg, 65, 80, 1));
         Assert.Equal(80, state.Evaluate(cfg, 90, 80, 1));
+    }
+
+    [Fact]
+    public void Trigger_EditingIdleSpeedWhileLatchedIdle_AppliesOnNextEvaluate()
+    {
+        var state = new TriggerCurveState();
+        var cfg = Trigger();
+        Assert.Equal(30, state.Evaluate(cfg, 35, null, 5));
+        Assert.Equal(30, state.Evaluate(cfg, 35, 30, 5));
+
+        cfg.IdleSpeed = 10;
+        Assert.Equal(10, state.Evaluate(cfg, 35, 30, 5));
+
+        cfg.IdleSpeed = 0;
+        Assert.Equal(0, state.Evaluate(cfg, 35, 10, 5));
+    }
+
+    [Fact]
+    public void Trigger_EditingLoadSpeedWhileLatchedLoad_AppliesOnNextEvaluate()
+    {
+        var state = new TriggerCurveState();
+        var cfg = Trigger();
+        Assert.Equal(80, state.Evaluate(cfg, 65, null, 5));
+        Assert.Equal(80, state.Evaluate(cfg, 65, 80, 5));
+
+        cfg.LoadSpeed = 95;
+        Assert.Equal(95, state.Evaluate(cfg, 65, 80, 5));
+    }
+
+    [Fact]
+    public void Trigger_EditingSpeedInDeadband_AppliesToLatchedSide()
+    {
+        var idleCfg = Trigger();
+        var idleState = new TriggerCurveState();
+        Assert.Equal(30, idleState.Evaluate(idleCfg, 50, null, 3));
+        idleCfg.IdleSpeed = 20;
+        idleCfg.LoadSpeed = 90;
+        Assert.Equal(20, idleState.Evaluate(idleCfg, 50, 30, 3));
+
+        var loadCfg = Trigger();
+        var loadState = new TriggerCurveState();
+        Assert.Equal(80, loadState.Evaluate(loadCfg, 65, null, 3));
+        Assert.Equal(80, loadState.Evaluate(loadCfg, 50, 80, 3));
+        loadCfg.IdleSpeed = 20;
+        loadCfg.LoadSpeed = 90;
+        Assert.Equal(90, loadState.Evaluate(loadCfg, 50, 80, 3));
+    }
+
+    [Fact]
+    public void Trigger_EditingSpeedWhileDebouncing_PreservesResponseTiming()
+    {
+        var state = new TriggerCurveState();
+        var cfg = Trigger();
+        Assert.Equal(30, state.Evaluate(cfg, 50, null, 3));
+        Assert.Equal(30, state.Evaluate(cfg, 65, 30, 3));
+
+        cfg.IdleSpeed = 15;
+        cfg.LoadSpeed = 95;
+        Assert.Equal(15, state.Evaluate(cfg, 65, 30, 3));
+        Assert.Equal(95, state.Evaluate(cfg, 65, 15, 3));
     }
 
     // ── Auto ──────────────────────────────────────────────────────────────

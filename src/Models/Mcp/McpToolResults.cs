@@ -23,6 +23,8 @@ public sealed class McpSensorsResult
     /// <summary>Echoes the requested device: cpu, gpu, memory, motherboard, or storage.</summary>
     public string Device { get; set; } = "";
     public List<HardwareSensor> Sensors { get; set; } = new();
+    /// <summary>Optional guidance when expected sensors are absent because a setting is turned off.</summary>
+    public string? Note { get; set; }
 }
 
 /// <summary>Payload for the get_cooling_state MCP tool.</summary>

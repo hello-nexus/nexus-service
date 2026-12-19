@@ -77,9 +77,9 @@ final class StreamHostController {
         c.host = "localhost"
         c.port = opts.port
         c.path = "/panel/streams/assignments"
-        c.queryItems = [URLQueryItem(name: "token", value: opts.token)]
         guard let url = c.url else { completion(nil); return }
-        URLSession.shared.dataTask(with: url) { data, response, _ in
+        let request = makeServiceRequest(url: url, token: opts.token)
+        URLSession.shared.dataTask(with: request) { data, response, _ in
             guard let data = data,
                   let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -619,6 +619,7 @@ final class TouchConnection: NSObject, URLSessionDataDelegate {
     var onDrop: (() -> Void)?
 
     private let url: URL?
+    private let token: String
     private var session: URLSession?
     private var pending = Data()
     private var cancelled = false
@@ -633,8 +634,8 @@ final class TouchConnection: NSObject, URLSessionDataDelegate {
         c.host = "localhost"
         c.port = port
         c.path = "/panel/streams/\(sessionId)/touch"
-        c.queryItems = [URLQueryItem(name: "token", value: token)]
         url = c.url
+        self.token = token
         super.init()
     }
 
@@ -646,7 +647,7 @@ final class TouchConnection: NSObject, URLSessionDataDelegate {
         let session = URLSession(configuration: config, delegate: self, delegateQueue: .main)
         self.session = session
         pending.removeAll()
-        session.dataTask(with: url).resume()
+        session.dataTask(with: makeServiceRequest(url: url, token: token)).resume()
     }
 
     func cancel() {

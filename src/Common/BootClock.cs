@@ -28,6 +28,9 @@ internal static partial class BootClock
     [LibraryImport("libSystem.dylib", EntryPoint = "mach_continuous_time")]
     private static partial ulong MachContinuousTime();
 
+    [LibraryImport("libSystem.dylib", EntryPoint = "mach_absolute_time")]
+    private static partial ulong MachAbsoluteTime();
+
     [LibraryImport("libSystem.dylib", EntryPoint = "mach_timebase_info")]
     private static partial int MachTimebaseInfo(out MachTimebase info);
 
@@ -56,6 +59,22 @@ internal static partial class BootClock
         }
         // Windows tick count includes sleep; it is also the source when the first native read fails.
         return Environment.TickCount64 * 1_000_000L;
+    }
+
+    /// <summary>
+    /// Total time this Mac has spent asleep since boot: the continuous clock counts sleep, the absolute clock does not,
+    /// so their difference only ever grows when the machine sleeps and ignores wall-clock changes. Zero off macOS.
+    /// </summary>
+    internal static long MacSleepNanoseconds()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return 0;
+        }
+        var (numerator, denominator) = MacTimebase.Value;
+        var continuous = MachContinuousTime();
+        var absolute = MachAbsoluteTime();
+        return continuous > absolute ? MachToNanoseconds(continuous - absolute, numerator, denominator) : 0;
     }
 
     /// <summary>Mach ticks to nanoseconds through the timebase ratio, widened so the product cannot overflow.</summary>

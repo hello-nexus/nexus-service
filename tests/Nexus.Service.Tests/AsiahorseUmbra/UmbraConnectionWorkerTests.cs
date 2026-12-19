@@ -217,27 +217,172 @@ public class UmbraConnectionWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2)]
+    [InlineData(UmbraProtocol.ProductIdV1)]
+    public async Task Worker_discovers_and_connects_to_both_v2_and_v1_pids(int productId)
+    {
+        var store = new InMemoryConfigStore();
+        var hub = new UmbraHub();
+        var fake = new UmbraDeviceFake(productId: productId);
+        var gate = new DeviceControlGate(store);
+        var worker = new UmbraConnectionWorker(
+            new FakeEnumerator(fake),
+            hub,
+            new AsiahorseUmbraLightingDeviceProvider(hub, store),
+            new AsiahorseUmbraCoolingProvider(hub, store),
+            gate,
+            new HardwarePresence(new FakeUsb(productId)),
+            store);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!hub.IsConnected && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.True(hub.IsConnected);
+            Assert.Equal(productId, hub.ProductId);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Fe05_connect_publishes_fan_channel_and_handback_returns_fans_to_mb_pwm()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.AsiahorseUmbra.FanSyncMb = false);
+        var hub = new UmbraHub();
+        var fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1);
+        fake.Ports[0][0] = 8;
+        var gate = new DeviceControlGate(store);
+        var lighting = new AsiahorseUmbraLightingDeviceProvider(hub, store);
+        var cooling = new AsiahorseUmbraCoolingProvider(hub, store);
+        var worker = new UmbraConnectionWorker(
+            new FakeEnumerator(fake),
+            hub,
+            lighting,
+            cooling,
+            gate,
+            new HardwarePresence(new FakeUsb(UmbraProtocol.ProductIdV1)),
+            store);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!hub.IsConnected && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.True(hub.IsConnected);
+            Assert.True(hub.SupportsCooling);
+            Assert.Single(lighting.GetAll().Devices);
+            var channel = Assert.Single(cooling.GetFanChannels());
+            Assert.Equal("Asiahorse Umbra V1", channel.DeviceName);
+            Assert.Single(cooling.GetAll());
+
+            cooling.SetFanSpeed(AsiahorseUmbraCoolingProvider.FanChannelId, 60);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Dispose();
+        }
+
+        Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x01);
+        Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanDuty && w[5] == 0x3C);
+        Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x00);
+    }
+
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV1, true)]
+    [InlineData(UmbraProtocol.ProductIdV2, false)]
+    public async Task An_upgraded_install_keeps_v1_fans_on_the_motherboard_and_sends_no_duty(int productId, bool v1)
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.AsiahorseUmbra.V1KeepMbOnConnect = true);
+        var hub = new UmbraHub();
+        var fake = new UmbraDeviceFake(productId: productId);
+        var cooling = new AsiahorseUmbraCoolingProvider(hub, store);
+        var worker = new UmbraConnectionWorker(
+            new FakeEnumerator(fake),
+            hub,
+            new AsiahorseUmbraLightingDeviceProvider(hub, store),
+            cooling,
+            new DeviceControlGate(store),
+            new HardwarePresence(new FakeUsb(productId)),
+            store);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!hub.IsConnected && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+            Assert.True(hub.IsConnected);
+            Assert.Equal(v1 ? 0 : 1, cooling.GetFanChannels().Count);
+            cooling.SetFanSpeed(AsiahorseUmbraCoolingProvider.FanChannelId, 60);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            hub.Dispose();
+        }
+
+        var umbra = store.Load().Devices.AsiahorseUmbra;
+        Assert.Equal(v1, umbra.FanSyncMb);
+        Assert.Equal(!v1, umbra.V1KeepMbOnConnect);
+        if (v1)
+        {
+            Assert.DoesNotContain(fake.Writes, w => w[4] == UmbraProtocol.CmdFanDuty);
+            Assert.DoesNotContain(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x01);
+            Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x00);
+        }
+        else
+        {
+            Assert.Contains(fake.Writes, w => w[4] == UmbraProtocol.CmdFanSync && w[5] == 0x01);
+        }
+    }
+
     private sealed class FakeEnumerator : IHidEnumerator
     {
         private readonly UmbraDeviceFake _device;
 
         public FakeEnumerator(UmbraDeviceFake device) { _device = device; }
 
-        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => new[]
-        {
-            new HidDeviceInfo { VendorId = vendorId, ProductId = productId, Path = "fake", InputReportByteLength = 65, OutputReportByteLength = 65 },
-        };
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) =>
+            vendorId == _device.VendorId && productId == _device.ProductId
+                ? new[]
+                {
+                    new HidDeviceInfo { VendorId = vendorId, ProductId = productId, Path = "fake", InputReportByteLength = 65, OutputReportByteLength = 65 },
+                }
+                : Array.Empty<HidDeviceInfo>();
 
-        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(UmbraProtocol.VendorId, UmbraProtocol.ProductId);
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(_device.VendorId, _device.ProductId);
 
         public IHidDevice? Open(string path, bool forInput = false) => _device;
     }
 
     private sealed class FakeUsb : IUsbEnumerator
     {
+        private readonly int _productId;
+
+        public FakeUsb(int productId = UmbraProtocol.ProductIdV2) { _productId = productId; }
+
         public List<UsbDeviceEntry> Enumerate() => new()
         {
-            new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = UmbraProtocol.ProductId },
+            new UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = _productId },
         };
     }
 }

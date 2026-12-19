@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Nexus.Service.Auth;
 using Nexus.Service.Cloud;
 using Nexus.Service.Models;
 using Nexus.Service.Serialization;

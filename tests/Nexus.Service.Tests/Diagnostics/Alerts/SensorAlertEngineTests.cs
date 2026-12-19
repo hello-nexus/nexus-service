@@ -34,6 +34,7 @@ public partial class SensorAlertEngineTests
     {
         public IReadOnlyList<HardwareSensor> Cpu { get; set; } = Array.Empty<HardwareSensor>();
         public List<HardwareComponent> Psus { get; } = new();
+        public List<HardwareComponent> Coolers { get; } = new();
         public int CpuReads { get; private set; }
         public int ExtrasReads { get; private set; }
         public int SmartReads { get; private set; }
@@ -80,7 +81,7 @@ public partial class SensorAlertEngineTests
         public SensorExtras GetSensorExtras()
         {
             ExtrasReads++;
-            return new SensorExtras { Psus = Psus };
+            return new SensorExtras { Psus = Psus, Coolers = Coolers.ToList() };
         }
         public string GetOsVersion() => "TestOS";
         public void SetPollingRate(int pollingRate) { }
@@ -97,13 +98,14 @@ public partial class SensorAlertEngineTests
     private sealed class StubFans : Nexus.Service.Cooling.IFanControlProvider
     {
         public List<Nexus.Service.Models.Cooling.FanChannel> Channels { get; } = new();
+        public List<Nexus.Service.Models.Cooling.TemperatureSource> TemperatureSources { get; } = new();
         public int Reads { get; private set; }
         public IReadOnlyList<Nexus.Service.Models.Cooling.FanChannel> GetFanChannels()
         {
             Reads++;
             return Channels.ToList();
         }
-        public IReadOnlyList<Nexus.Service.Models.Cooling.TemperatureSource> GetTemperatureSources() => Array.Empty<Nexus.Service.Models.Cooling.TemperatureSource>();
+        public IReadOnlyList<Nexus.Service.Models.Cooling.TemperatureSource> GetTemperatureSources() => TemperatureSources.ToList();
         public float? ReadTemperature(string sensorId) => null;
         public int SetFanSpeed(string channelId, int dutyPercent) => dutyPercent;
         public void DriveFanSpeed(string channelId, int dutyPercent) { }
@@ -1375,5 +1377,243 @@ public partial class SensorAlertEngineTests
     public void Format_ThroughputIsMegabytesPerSecondAndDataIsGb(double value, string type, string units, string expected)
     {
         Assert.Equal(expected, SensorAlertText.Format(value, type, units, fahrenheit: false));
+    }
+
+    [Fact]
+    public void HubCoolerAndFanProbes_ResolveRecordHistoryAndFireAlerts()
+    {
+        var rig = new Rig();
+        var edgeTemp1 = new Nexus.Service.Models.Cooling.TemperatureSource
+        {
+            Id = "lianli-edge-hub-adv:temp1",
+            Name = "Connector Temperature",
+            Value = 25.9f,
+            DeviceId = "lianli-edge-hub-adv",
+            DeviceName = "Lian Li EDGE Hub ADV",
+        };
+        var np50Cable = new Nexus.Service.Models.Cooling.TemperatureSource
+        {
+            Id = "np50:cable",
+            Name = "Cable Temp",
+            Value = 31.2f,
+            DeviceId = "np50",
+            DeviceName = "HYTE Nexus Portal NP50",
+        };
+        var qxFanProbe = new Nexus.Service.Models.Cooling.TemperatureSource
+        {
+            Id = "corsair:ch1:temp",
+            Name = "QX fan (Port 1)",
+            Value = 29.4f,
+            DeviceId = "corsair",
+            DeviceName = "Corsair iCUE LINK",
+            FanProbe = true,
+        };
+        rig.Fans.TemperatureSources.AddRange(new[] { edgeTemp1, np50Cable, qxFanProbe });
+
+        var edgeRule = new SensorAlertRule
+        {
+            Id = "edge-1",
+            Enabled = true,
+            Sensor = new SensorRef
+            {
+                Category = "cooler",
+                Id = "lianli-edge-hub-adv:temp1",
+                Name = "Connector Temperature",
+                Type = "Temperature",
+                ParentName = "Lian Li EDGE Hub ADV",
+            },
+            Low = 24,
+            High = 75,
+            RaiseAfterSeconds = 5,
+            ClearAfterSeconds = 5,
+            Severity = SensorAlertRules.Watch,
+            NotifyDesktop = true,
+        };
+        var np50Rule = new SensorAlertRule
+        {
+            Id = "np50-1",
+            Enabled = true,
+            Sensor = new SensorRef
+            {
+                Category = "cooler",
+                Id = "np50:cable",
+                Name = "Cable Temp",
+                Type = "Temperature",
+                ParentName = "HYTE Nexus Portal NP50",
+            },
+            High = 50,
+            RaiseAfterSeconds = 3,
+            ClearAfterSeconds = 5,
+            Severity = SensorAlertRules.Watch,
+            NotifyDesktop = true,
+        };
+        var qxRule = new SensorAlertRule
+        {
+            Id = "qx-1",
+            Enabled = true,
+            Sensor = new SensorRef
+            {
+                Category = "fanSensors",
+                Id = "corsair:ch1:temp",
+                Name = "QX fan (Port 1)",
+                Type = "Temperature",
+                ParentName = "Corsair iCUE LINK",
+            },
+            High = 60,
+            RaiseAfterSeconds = 5,
+            ClearAfterSeconds = 5,
+            Severity = SensorAlertRules.Watch,
+            NotifyDesktop = true,
+        };
+        rig.AddRule(edgeRule);
+        rig.AddRule(np50Rule);
+        rig.AddRule(qxRule);
+
+        Assert.True(rig.Engine.IdResolves(edgeRule.Sensor));
+        Assert.True(rig.Engine.IdResolves(np50Rule.Sensor));
+        Assert.True(rig.Engine.IdResolves(qxRule.Sensor));
+
+        rig.Seconds(12);
+        var states = rig.Engine.States().ToDictionary(s => s.RuleId);
+        Assert.Equal(SensorAlertStates.Ok, states["edge-1"].State);
+        Assert.Equal(25.9, states["edge-1"].Value!.Value, precision: 1);
+        Assert.Equal(SensorAlertStates.Ok, states["np50-1"].State);
+        Assert.Equal(31.2, states["np50-1"].Value!.Value, precision: 1);
+        Assert.Equal(SensorAlertStates.Ok, states["qx-1"].State);
+        Assert.Equal(29.4, states["qx-1"].Value!.Value, precision: 1);
+
+        var series = rig.Engine.CurrentReadings(1000).ToDictionary(r => r.Id, r => r.Value);
+        Assert.Equal(25.9, series["edge-1"], precision: 1);
+        Assert.Equal(31.2, series["np50-1"], precision: 1);
+        Assert.Equal(29.4, series["qx-1"], precision: 1);
+
+        edgeTemp1.Value = 80.5f;
+        np50Cable.Value = 55.0f;
+        rig.Seconds(6);
+
+        states = rig.Engine.States().ToDictionary(s => s.RuleId);
+        Assert.Equal(SensorAlertStates.Active, states["edge-1"].State);
+        Assert.Equal(SensorAlertStates.Active, states["np50-1"].State);
+        Assert.Equal(SensorAlertStates.Ok, states["qx-1"].State);
+        Assert.Contains(rig.Notices, n => n.Key == "alert:edge-1");
+        Assert.Contains(rig.Notices, n => n.Key == "alert:np50-1");
+
+        edgeTemp1.Value = 40.0f;
+        np50Cable.Value = 35.0f;
+        rig.Seconds(6);
+        states = rig.Engine.States().ToDictionary(s => s.RuleId);
+        Assert.Equal(SensorAlertStates.Ok, states["edge-1"].State);
+        Assert.Equal(SensorAlertStates.Ok, states["np50-1"].State);
+    }
+
+    [Fact]
+    public void HubAbsent_WithSameNamedSensorOnAnotherDevice_DoesNotRepointAndRecoversWhenHubReturns()
+    {
+        var rig = new Rig();
+        var otherTemp = Temp("/lhm/commander/temp/1", "Connector Temperature", 42.0f);
+        otherTemp.Parent = new SensorParent { Id = "/lhm/commander", Name = "Commander Pro" };
+        rig.Sensors.Coolers.Add(new HardwareComponent
+        {
+            Id = "/lhm/commander",
+            Name = "Commander Pro",
+            Sensors = new List<HardwareSensor> { otherTemp },
+        });
+
+        rig.AddRule(new SensorAlertRule
+        {
+            Id = "edge-1",
+            Enabled = true,
+            Sensor = new SensorRef
+            {
+                Category = "cooler",
+                Id = "lianli-edge-hub-adv:temp1",
+                Name = "Connector Temperature",
+                Type = "Temperature",
+                ParentName = "Lian Li EDGE Hub ADV",
+            },
+            High = 75,
+            RaiseAfterSeconds = 5,
+            ClearAfterSeconds = 5,
+            Severity = SensorAlertRules.Watch,
+        });
+
+        rig.Seconds(12);
+        var state = Assert.Single(rig.Engine.States());
+        Assert.Equal(SensorAlertStates.Unavailable, state.State);
+        Assert.Null(state.Value);
+        Assert.Equal("lianli-edge-hub-adv:temp1", rig.Store.Load().Diagnostics.SensorAlerts.Single().Sensor.Id);
+        Assert.Empty(rig.Engine.CurrentReadings(1000));
+
+        rig.Fans.TemperatureSources.Add(new Nexus.Service.Models.Cooling.TemperatureSource
+        {
+            Id = "lianli-edge-hub-adv:temp1",
+            Name = "Connector Temperature",
+            Value = 26.4f,
+            DeviceId = "lianli-edge-hub-adv",
+            DeviceName = "Lian Li EDGE Hub ADV",
+        });
+
+        rig.Seconds(1);
+        state = Assert.Single(rig.Engine.States());
+        Assert.Equal(SensorAlertStates.Ok, state.State);
+        Assert.Equal(26.4, state.Value!.Value, precision: 1);
+        Assert.Equal("lianli-edge-hub-adv:temp1", rig.Store.Load().Diagnostics.SensorAlerts.Single().Sensor.Id);
+    }
+
+    [Fact]
+    public void LegacyRuleWithoutParentName_StillHealsByName()
+    {
+        var rig = new Rig();
+        var coolerTemp = Temp("/lhm/commander/temp/1", "Temperature 1", 42.0f);
+        coolerTemp.Parent = new SensorParent { Id = "/lhm/commander", Name = "Commander Pro" };
+        rig.Sensors.Coolers.Add(new HardwareComponent
+        {
+            Id = "/lhm/commander",
+            Name = "Commander Pro",
+            Sensors = new List<HardwareSensor> { coolerTemp },
+        });
+
+        rig.AddRule(new SensorAlertRule
+        {
+            Id = "legacy-1",
+            Enabled = true,
+            Sensor = new SensorRef
+            {
+                Category = "cooler",
+                Id = "/lhm/commander/temp/old",
+                Name = "Temperature 1",
+                Type = "Temperature",
+                ParentName = "",
+            },
+            High = 75,
+            RaiseAfterSeconds = 5,
+            ClearAfterSeconds = 5,
+            Severity = SensorAlertRules.Watch,
+        });
+
+        rig.Seconds(1);
+        var state = Assert.Single(rig.Engine.States());
+        Assert.Equal(SensorAlertStates.Ok, state.State);
+        Assert.Equal(42.0, state.Value!.Value, precision: 1);
+        Assert.Equal("/lhm/commander/temp/1", rig.Store.Load().Diagnostics.SensorAlerts.Single().Sensor.Id);
+    }
+
+    [Fact]
+    public void NonHubRule_WithParentName_HealsOnSameParent_AndRejectsDifferentParent()
+    {
+        var other = Temp("cpu/other", "CPU Package", 10);
+        other.Parent = new SensorParent { Id = "x", Name = "Other" };
+        var rule = TempRule();
+        rule.Sensor.Id = "gone";
+
+        var miss = SensorAlertEngine.Resolve(new[] { other }, rule.Sensor, out var missedHeal);
+        Assert.False(miss.Valid);
+        Assert.Null(missedHeal);
+
+        var same = Temp("cpu/new", "CPU Package", 63);
+        var hit = SensorAlertEngine.Resolve(new[] { other, same }, rule.Sensor, out var healed);
+        Assert.True(hit.Valid);
+        Assert.Equal(63, hit.Value);
+        Assert.Equal("cpu/new", healed);
     }
 }

@@ -4,7 +4,7 @@ namespace Nexus.Service.Deck;
 public enum DeckCategory
 {
     Launch, Open, Volume, Media, Brightness, Keyboard, Text, Power, Audio, Nexus,
-    Monitoring, Weather, Sequence, Toggle, Folder, Navigation, StreamDeck, Empty,
+    Monitoring, Weather, Sequence, Toggle, Folder, Navigation, PanelPage, StreamDeck, Empty,
 }
 
 /// <summary>
@@ -47,6 +47,7 @@ public static class DeckIconDefaults
             case "toggle": return DeckCategory.Toggle;
             case "page":
             case "pageIndicator": return DeckCategory.Navigation;
+            case "panelPage": return DeckCategory.PanelPage;
             case "deckBrightness":
             case "deckSleep": return DeckCategory.StreamDeck;
             default: return DeckCategory.Empty;
@@ -71,6 +72,7 @@ public static class DeckIconDefaults
         DeckCategory.Toggle => "#14b8a6",
         DeckCategory.Folder => "#94a3b8",
         DeckCategory.Navigation => "#6366f1",
+        DeckCategory.PanelPage => "#8b5cf6",
         DeckCategory.StreamDeck => "#f43f5e",
         _ => "#475569",
     };
@@ -139,6 +141,13 @@ public static class DeckIconDefaults
                     "y70Brightness" => "Monitor",
                     "y70Rotation" => "Monitor",
                     "perfOverlayNextPreset" => "Layers",
+                    "deviceSetting" => "Sliders",
+                    "tryxSource" => action.NexusAction?.Mode switch
+                    {
+                        "presets" => "LayoutGrid",
+                        "toggle" => "ArrowLeftRight",
+                        _ => "Images",
+                    },
                     _ => "Zap",
                 };
             case "monitoring": return "Activity";
@@ -156,6 +165,13 @@ public static class DeckIconDefaults
                     _ => "Layers",
                 };
             case "pageIndicator": return "Layers";
+            case "panelPage":
+                return action.Op switch
+                {
+                    "prev" => "ChevronLeft",
+                    "next" => "ChevronRight",
+                    _ => "Layers",
+                };
             case "deckBrightness": return action.Op == "down" ? "SunDim" : "Sun";
             case "deckSleep": return "Moon";
             default: return "Plus";

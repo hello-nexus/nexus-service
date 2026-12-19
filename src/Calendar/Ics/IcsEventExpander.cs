@@ -20,10 +20,12 @@ public static class IcsEventExpander
     private const int MaxInstancesPerEvent = 5_000;
 
     /// <returns>How many events were skipped because their dates could not be expanded.</returns>
-    public static int Expand(IcsFeed feed, string calendarId, long fromMs, long toMs, List<CalendarEventDto> into, int limit = int.MaxValue)
+    public static int Expand(IcsFeed feed, string calendarId, long fromMs, long toMs, List<CalendarEventDto> into, int limit = int.MaxValue) =>
+        Expand(feed, calendarId, fromMs, toMs, into, new IcsZoneResolver(feed), limit);
+
+    internal static int Expand(IcsFeed feed, string calendarId, long fromMs, long toMs, List<CalendarEventDto> into, IcsZoneResolver zones, int limit = int.MaxValue)
     {
         var skipped = 0;
-        var zones = new IcsZoneResolver(feed);
 
         var overrides = new Dictionary<string, List<IcsEvent>>(StringComparer.Ordinal);
         foreach (var e in feed.Events)
