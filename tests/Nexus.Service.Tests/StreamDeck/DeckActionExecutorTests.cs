@@ -438,8 +438,15 @@ public sealed class DeckActionExecutorTests : IDisposable
     {
         await Run(new DeckAction { Type = "openUrl", Url = "https://example.com/a" });
         var psi = Assert.Single(_launcher.Started);
+#if LINUX
+        // Linux spawns xdg-open itself (wrapped in setpriv for a root daemon) with the URL as its last argument.
+        Assert.Contains("xdg-open", psi.ArgumentList.Prepend(psi.FileName));
+        Assert.Equal("https://example.com/a", psi.ArgumentList[^1]);
+        Assert.False(psi.UseShellExecute);
+#else
         Assert.Equal("https://example.com/a", psi.FileName);
         Assert.True(psi.UseShellExecute);
+#endif
     }
 
     [Fact]
