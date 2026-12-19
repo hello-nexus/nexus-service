@@ -13,17 +13,24 @@ public class DeviceControlPolicyTests
     }
 
     [Theory]
-    [InlineData("lianli")]
-    [InlineData("lianli-tl")]
-    [InlineData("lianli-wireless")]
-    [InlineData("lianli-aio")]
-    [InlineData("lianli-hydroshift-lcd")]
     [InlineData("strimer")]
     [InlineData("corsair")]
     public void DefaultOn_CompetingAppHub_IsFalseAndExperimental(string handlerId)
     {
         Assert.False(DeviceControlPolicy.DefaultOn(handlerId));
         Assert.True(DeviceControlPolicy.IsExperimental(handlerId));
+    }
+
+    [Theory]
+    [InlineData("lianli")]
+    [InlineData("lianli-tl")]
+    [InlineData("lianli-wireless")]
+    [InlineData("lianli-aio")]
+    [InlineData("lianli-hydroshift-lcd")]
+    public void DefaultOn_LianLiHub_IsFalseAndNotExperimental(string handlerId)
+    {
+        Assert.False(DeviceControlPolicy.DefaultOn(handlerId));
+        Assert.False(DeviceControlPolicy.IsExperimental(handlerId));
     }
 
     [Theory]

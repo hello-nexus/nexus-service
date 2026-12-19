@@ -180,7 +180,7 @@ public class KeebSharedBrightnessTests
 
         Assert.True(KeebSharedBrightness.ApplyProfile(file, 50));
         Assert.Equal(40, file.Keeb.FirmwareLighting.Brightness);
-        Assert.Equal(NexusSettings.CurrentSchemaVersion, file.SchemaVersion);
+        Assert.Equal(KeebSharedBrightness.SchemaVersion, file.SchemaVersion);
 
         Assert.False(KeebSharedBrightness.ApplyProfile(file, 50));
         Assert.Equal(40, file.Keeb.FirmwareLighting.Brightness);
