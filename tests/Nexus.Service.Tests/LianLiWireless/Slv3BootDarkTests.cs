@@ -480,6 +480,63 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
+    public async Task Unbinding_a_blacked_out_fan_while_an_hs2_screen_is_forced_dark_waits_and_restores_before_the_release()
+    {
+        var aioMac = Convert.FromHexString("AA0000000009");
+        var (hub, _, tx, store, _, engine, writer, coordinator, frames) = CreateSetup(addExtraFans: net =>
+        {
+            net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = aioMac, MasterMac = net.MasterMac, RxType = 3, DevType = 10, FanCount = 0 });
+        });
+        using var _1 = hub;
+        using var _2 = engine;
+        using var _3 = writer;
+
+        FillAll(frames, 100, 150, 200);
+        writer.Tick();
+        coordinator.OnHostShutdown();
+        await coordinator.LastSlv3ShutdownTask;
+        coordinator.OnHostShutdownCancelled();
+        var fanId = Slv3LightingDeviceProvider.DeviceIdFor(Convert.ToHexString(FanMac1));
+        Assert.Contains(fanId, store.Load().Devices.OffSavedLightingDevices);
+
+        var screens = new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(aioMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        hub.AioScreens = () => screens;
+        hub.UsbAioMac = () => Convert.ToHexString(aioMac);
+        hub.UsbAioLockDark = () => true;
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.DriveTick());
+        tx.SentFrames.Clear();
+
+        hub.SetLockBoundDevices(false);
+        Assert.True(hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        Assert.True(hub.DriveTick());
+        Assert.Empty(SaveCfgFrames(tx));
+        Assert.Equal(-1, FirstReleaseIndex(tx));
+        Assert.Contains(fanId, store.Load().Devices.OffSavedLightingDevices);
+
+        // The AIO leaves Nexus control, which ends the hold; the deferred unbind then restores, saves and releases.
+        screens.Clear();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (FirstReleaseIndex(tx) < 0 && DateTime.UtcNow < deadline)
+        {
+            Assert.True(hub.DriveTick());
+            await Task.Delay(20);
+        }
+        var release = FirstReleaseIndex(tx);
+        Assert.True(release >= 0, "the deferred unbind never released the fan");
+        var save = FirstIndexOfCmd(tx, Slv3Protocol.RfSaveCfg);
+        Assert.True(save >= 0 && save < release, "the restore was not saved before the release");
+        Assert.DoesNotContain(fanId, store.Load().Devices.OffSavedLightingDevices);
+    }
+
+    private static int FirstReleaseIndex(Slv3TestHub.FakeTxTransport tx) =>
+        tx.SentFrames.FindIndex(f => f.Length > 17 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType
+            && f[5] == Slv3Protocol.RfBind && f.AsSpan(6, 6).SequenceEqual(FanMac1) && f.AsSpan(12, 6).ToArray().All(b => b == 0));
+
+    [Fact]
     public async Task Lancool217_and_Flex_chains_are_untouched_by_blackout_and_restore()
     {
         var lc217Mac = Convert.FromHexString("AA0000000002");

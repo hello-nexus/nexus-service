@@ -164,6 +164,9 @@ public sealed partial class Slv3Hub : IDisposable
     private bool _forcedDarkLastPass;
     // A direct save (manual, unbind-prep, restore) that came while held; flushed by the schedule once released.
     private string? _pendingHeldSave;
+    // Set when a restore save was refused by the hold; an unbind that saw it waits in _unbindsAwaitingRelease (key -> mac) and re-runs once released.
+    private bool _restoreRefusedByHold;
+    private readonly Dictionary<string, string> _unbindsAwaitingRelease = new(StringComparer.Ordinal);
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -1562,7 +1565,31 @@ public sealed partial class Slv3Hub : IDisposable
         finally
         {
             FlushOwned();
+            ResumeUnbindsAwaitingRelease();
         }
+    }
+
+    // Runs off the tick thread: the pre-unbind restore uploads and saves without the hub lock.
+    private void ResumeUnbindsAwaitingRelease()
+    {
+        List<string>? macs = null;
+        lock (_lock)
+        {
+            if (_unbindsAwaitingRelease.Count == 0 || _saveHeld)
+            {
+                return;
+            }
+            macs = _unbindsAwaitingRelease.Values.ToList();
+            _unbindsAwaitingRelease.Clear();
+        }
+        _ = Task.Run(() =>
+        {
+            foreach (var mac in macs)
+            {
+                ServiceLog.Info($"[lianli-wireless] unbind of {mac} deferred by a dark HydroShift II screen, proceeding");
+                Unbind(mac, out _);
+            }
+        });
     }
 
     // BoundAioKeys, but gives up after wait when the hub lock is busy (null).
@@ -3845,6 +3872,7 @@ public sealed partial class Slv3Hub : IDisposable
             _userUnbound.Remove(key);
             _unboundHere.Remove(key);
             _deferredUnbinds.Remove(key);
+            _unbindsAwaitingRelease.Remove(key);
             _rebindGaveUp.Remove(key);
             var wired = IsWiredOwned(key);
             _intents[key] = new BindIntent(slot) { Manual = true, StartedMs = _nowMs(), NextSendMs = wired ? _nowMs() + WiredBindResendMs : 0 };
@@ -3936,11 +3964,12 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return false;
             }
-            if (alreadyDeferred)
+            if (alreadyDeferred || _unbindsAwaitingRelease.ContainsKey(key))
             {
                 return true;
             }
             restoreBeforeUnbind = IsBoundToUsLocked(existing) && BeforeUnbind is not null;
+            _restoreRefusedByHold = false;
             if (!restoreBeforeUnbind && FinishUnbindLocked(key, macHex, existing))
             {
                 return true;
@@ -3956,7 +3985,18 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     return false;
                 }
-                if (alreadyDeferred || FinishUnbindLocked(key, macHex, existing))
+                if (alreadyDeferred)
+                {
+                    return true;
+                }
+                // A release now would leave the sleep-time black in the fan's flash; wait for the hold to end and restore first.
+                if (_restoreRefusedByHold)
+                {
+                    _unbindsAwaitingRelease[key] = macHex;
+                    ServiceLog.Info($"[lianli-wireless] unbind of {key} waits for a dark HydroShift II screen before its restore save");
+                    return true;
+                }
+                if (FinishUnbindLocked(key, macHex, existing))
                 {
                     return true;
                 }
@@ -4403,7 +4443,13 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return false;
             }
-            return respectHold ? SaveCfgOrHoldLocked(reason) : SendSaveCfgLocked(reason);
+            if (respectHold && SaveCfgHeldLocked())
+            {
+                _pendingHeldSave ??= reason;
+                _restoreRefusedByHold = true;
+                return false;
+            }
+            return SendSaveCfgLocked(reason);
         }
         finally
         {
@@ -5501,6 +5547,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         public long DeadlineMs { get; set; } = deadlineMs;
         public bool Extended { get; set; }
+        public bool HeldByScreen { get; set; }
         public string MacHex { get; } = macHex;
         public long ClearedAtMs { get; set; } = -1;
         public bool SavedAgain { get; set; }
