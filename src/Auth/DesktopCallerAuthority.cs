@@ -337,6 +337,7 @@ public sealed class DesktopCallerAuthority
     /// our own installed binary (Nexus / nexus-overlay), the current process itself,
     /// WebView2 / WKWebView, or a standard desktop web browser (not from a temp folder).
     /// Refuses arbitrary local tools such as curl, python, powershell, or custom scripts.
+    /// On Linux this is defense in depth within one uid, not a boundary: a same-uid process can hand its socket to a browser it spawns.
     /// </summary>
     internal bool IsVerifiedDesktopClient(LoopbackPeerInfo peer)
     {
