@@ -625,6 +625,68 @@ public class Slv3BootDarkTests
     }
 
     [Fact]
+    public async Task A_waiting_unbind_survives_a_dongle_disconnect_and_runs_after_reconnect()
+    {
+        var rig = await BlackedOutFansWithDarkAio();
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        rig.Hub.Disconnect();
+        Assert.True(rig.Hub.EnsureConnected());
+        Assert.True(rig.Hub.DriveTick());
+        Assert.True(rig.Hub.DriveTick());
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac1));
+
+        rig.UnlockAndSettle();
+
+        AssertRestoredThenReleased(rig.Tx, FanMac1);
+    }
+
+    [Fact]
+    public async Task Turning_the_lock_setting_on_while_an_unbind_waits_cancels_it()
+    {
+        var rig = await BlackedOutFansWithDarkAio();
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        rig.Hub.SetLockBoundDevices(true);
+        rig.UnlockAndSettle();
+        Assert.True(rig.Hub.DriveTick());
+
+        Assert.Equal(-1, ReleaseIndexFor(rig.Tx, FanMac1));
+        Assert.Contains(rig.Hub.State.Fans, f => f.Mac == Convert.ToHexString(FanMac1) && f.BoundToUs);
+    }
+
+    [Fact]
+    public async Task A_failed_schedule_of_the_waiting_unbind_is_retried_on_a_later_tick()
+    {
+        var rig = await BlackedOutFansWithDarkAio();
+        using var _1 = rig.Hub;
+        using var _2 = rig.Engine;
+        using var _3 = rig.Writer;
+        var throwOnce = true;
+        rig.Hub.RunInBackground = work =>
+        {
+            if (throwOnce)
+            {
+                throwOnce = false;
+                throw new InvalidOperationException("scheduler down");
+            }
+            work();
+        };
+
+        Assert.True(rig.Hub.Unbind(Convert.ToHexString(FanMac1), out var error), error);
+        rig.UnlockAndSettle();
+
+        Assert.False(throwOnce);
+        AssertRestoredThenReleased(rig.Tx, FanMac1);
+    }
+
+    [Fact]
     public async Task Two_unbinds_while_held_each_restore_and_save_before_their_own_release()
     {
         var rig = await BlackedOutFansWithDarkAio(secondChain: true);

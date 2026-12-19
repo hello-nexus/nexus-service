@@ -166,6 +166,7 @@ public sealed partial class Slv3Hub : IDisposable
     private bool _saveHeld;
     private bool _forcedDarkLastPass;
     // A direct save (manual, unbind-prep, restore) that came while held; flushed by the schedule once released.
+    // Kept across a dongle disconnect: the chains keep their RAM state, so the held save is still owed after reconnect.
     private string? _pendingHeldSave;
     // Unbinds whose pre-unbind restore could not be saved while held (key -> mac); each re-runs once released unless a bind removes it first.
     private readonly Dictionary<string, string> _unbindsAwaitingRelease = new(StringComparer.Ordinal);
@@ -1060,7 +1061,6 @@ public sealed partial class Slv3Hub : IDisposable
         _ownedSlotSightings.Clear();
         _pendingCommands.Clear();
         _deferredUnbinds.Clear();
-        _unbindsAwaitingRelease.Clear();
         _userOps.Clear();
         _userBoundWired.Clear();
         _boundSeen.Clear();
@@ -1579,38 +1579,52 @@ public sealed partial class Slv3Hub : IDisposable
         List<string> keys;
         lock (_lock)
         {
-            if (_disposed || _unbindsAwaitingRelease.Count == 0 || _saveHeld || _awaitingUnbindsRunning)
+            // Waiting unbinds survive a disconnect; they run only on a connected hub whose pass has just refreshed the device list.
+            if (_disposed || !IsConnected || _unbindsAwaitingRelease.Count == 0 || _saveHeld || _awaitingUnbindsRunning)
             {
                 return;
             }
             _awaitingUnbindsRunning = true;
             keys = _unbindsAwaitingRelease.Keys.ToList();
         }
-        RunInBackground(() =>
+        try
         {
-            try
+            RunInBackground(() => RunAwaitingUnbinds(keys));
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] deferred unbind could not be scheduled: {ex.Message}");
+            lock (_lock)
             {
-                foreach (var key in keys)
-                {
-                    ResumeAwaitingUnbind(key);
-                }
-                FlushOwned();
+                _awaitingUnbindsRunning = false;
             }
-            catch (Exception ex)
-            {
-                ServiceLog.Warn($"[lianli-wireless] deferred unbind failed: {ex.Message}");
-            }
-            finally
-            {
-                lock (_lock)
-                {
-                    _awaitingUnbindsRunning = false;
-                }
-            }
-        });
+        }
     }
 
-    // Each step re-checks under the lock that the unbind is still wanted: a bind, disconnect or dispose removes it.
+    private void RunAwaitingUnbinds(List<string> keys)
+    {
+        try
+        {
+            foreach (var key in keys)
+            {
+                ResumeAwaitingUnbind(key);
+            }
+            FlushOwned();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] deferred unbind failed: {ex.Message}");
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _awaitingUnbindsRunning = false;
+            }
+        }
+    }
+
+    // Each step re-checks under the lock that the unbind is still wanted: a bind or dispose removes it, and the lock setting or another live master cancels it.
     private void ResumeAwaitingUnbind(string key)
     {
         lock (_lock)
@@ -1628,8 +1642,20 @@ public sealed partial class Slv3Hub : IDisposable
                 return;
             }
             _unbindsAwaitingRelease.Remove(key);
+            Slv3DeviceRecord record = default;
+            var found = TryParseMac(macHex, out var mac) && TryFindRecordLocked(mac, out record);
+            if (_lockBound)
+            {
+                ServiceLog.Info($"[lianli-wireless] unbind of {key} deferred by a dark HydroShift II screen cancelled: the lock setting is on");
+                return;
+            }
+            if (found && !IsBoundToUsLocked(record) && IsLiveMasterLocked(record.MasterMac))
+            {
+                ServiceLog.Info($"[lianli-wireless] unbind of {key} deferred by a dark HydroShift II screen cancelled: held by a live master");
+                return;
+            }
             ServiceLog.Info($"[lianli-wireless] unbind of {key} deferred by a dark HydroShift II screen, proceeding");
-            if (TryParseMac(macHex, out var mac) && TryFindRecordLocked(mac, out var record))
+            if (found)
             {
                 FinishUnbindLocked(key, macHex, record);
             }
@@ -5573,6 +5599,11 @@ public sealed partial class Slv3Hub : IDisposable
             try { DisplayWatch?.Dispose(); } catch { /* best effort */ }
             _diagLockState?.Changed -= OnLockDiag;
             DisconnectLocked();
+            if (_unbindsAwaitingRelease.Count > 0)
+            {
+                ServiceLog.Warn($"[lianli-wireless] {_unbindsAwaitingRelease.Count} unbind(s) waiting on a dark HydroShift II screen dropped at shutdown: {string.Join(", ", _unbindsAwaitingRelease.Keys)}");
+                _unbindsAwaitingRelease.Clear();
+            }
         }
         Diag.Dispose();
     }
