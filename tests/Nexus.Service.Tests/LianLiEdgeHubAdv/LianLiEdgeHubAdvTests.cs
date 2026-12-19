@@ -645,7 +645,7 @@ public class LianLiEdgeHubAdvTests
         var prevUnlocked = DeviceControlPolicy.ExperimentalUnlocked;
         try
         {
-            // Prerelease build: experimental, unlocked, defaults on, no conflict app.
+            // Prerelease build: not experimental (read-only), defaults on, no conflict app.
             DeviceControlPolicy.ExperimentalUnlocked = true;
 
             // Absent or different 39B0 PID -> not connected.
@@ -663,7 +663,7 @@ public class LianLiEdgeHubAdvTests
             Assert.True(item.Connected);
             Assert.False(item.HasPage);
             Assert.True(item.SupportsNexusControl);
-            Assert.True(item.Experimental);
+            Assert.False(item.Experimental);
             Assert.False(item.RequiresBeta);
             Assert.True(item.NexusControlEnabled);
             Assert.Null(item.ConflictAppId);
@@ -675,17 +675,18 @@ public class LianLiEdgeHubAdvTests
             Assert.False(disabled.NexusControlEnabled);
             Assert.False(gate.IsEnabled(LianLiEdgeHubAdvProtocol.DeviceId));
 
-            // Stable (non-prerelease) build: lianli prefix makes it experimental + RequiresBeta.
+            // Stable (non-prerelease) build: read-only, so it stays on despite the lianli prefix.
+            gate.SetEnabled(LianLiEdgeHubAdvProtocol.DeviceId, true);
             DeviceControlPolicy.ExperimentalUnlocked = false;
             var stable = Assert.Single(manager.GetAll());
             Assert.True(stable.Connected);
             Assert.False(stable.HasPage);
             Assert.True(stable.SupportsNexusControl);
-            Assert.True(stable.Experimental);
-            Assert.True(stable.RequiresBeta);
-            Assert.False(stable.NexusControlEnabled);
+            Assert.False(stable.Experimental);
+            Assert.False(stable.RequiresBeta);
+            Assert.True(stable.NexusControlEnabled);
             Assert.Null(stable.ConflictAppId);
-            Assert.False(gate.IsEnabled(LianLiEdgeHubAdvProtocol.DeviceId));
+            Assert.True(gate.IsEnabled(LianLiEdgeHubAdvProtocol.DeviceId));
         }
         finally
         {

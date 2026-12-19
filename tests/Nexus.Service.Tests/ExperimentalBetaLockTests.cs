@@ -51,6 +51,7 @@ public class ExperimentalBetaLockTests : IDisposable
     [InlineData("asus-ryujin-extreme")]
     [InlineData("asus-glacial-lcd")]
     [InlineData("deepcool-mystique")]
+    [InlineData("lianli-edge-hub-adv")]
     public void RequiresBeta_FirstPartyOrStableHandler_IsFalse(string handlerId)
     {
         Assert.False(DeviceControlPolicy.RequiresBeta(handlerId));
@@ -62,6 +63,14 @@ public class ExperimentalBetaLockTests : IDisposable
         DeviceControlPolicy.ExperimentalUnlocked = true;
 
         Assert.False(DeviceControlPolicy.RequiresBeta("lianli"));
+    }
+
+    [Fact]
+    public void Gate_ReadOnlyEdgeHubAdv_StaysOnOnAStableBuild()
+    {
+        var gate = new DeviceControlGate(new InMemoryConfigStore());
+
+        Assert.True(gate.IsEnabled("lianli-edge-hub-adv"));
     }
 
     [Fact]

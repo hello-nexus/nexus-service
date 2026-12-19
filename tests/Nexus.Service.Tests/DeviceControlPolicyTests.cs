@@ -56,6 +56,7 @@ public class DeviceControlPolicyTests
     [InlineData("thermalright-lcd")]
     [InlineData("thermalright-trofeo-vision")]
     [InlineData("idcooling-fx-lcd")]
+    [InlineData("lianli-edge-hub-adv")]
     public void IsExperimental_OtherThirdPartyHardware_IsFalse(string handlerId)
     {
         Assert.False(DeviceControlPolicy.IsExperimental(handlerId));

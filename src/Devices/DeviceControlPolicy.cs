@@ -46,6 +46,12 @@ public static class DeviceControlPolicy
     // support is experimental (surfaced with a badge in the UI); no other is.
     private static readonly string[] ExperimentalHandlerPrefixes = { "lianli", "strimer", "corsair" };
 
+    // Read-only sensor hubs under those prefixes: Nexus only reads them, so they ship on stable builds.
+    private static readonly HashSet<string> StableHandlers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvProtocol.DeviceId,
+    };
+
     /// <summary>
     /// Handlers that default off for a reason other than a competing app: hardware whose
     /// protocol we transcribed but have never run against a unit. A wrong guess here drives
@@ -145,9 +151,10 @@ public static class DeviceControlPolicy
         => BusByHandler.TryGetValue(handlerId, out var bus) ? bus : "usb";
 
     /// <summary>
-    /// True for Lian Li and Corsair handlers, whose support is experimental.
+    /// True for Lian Li and Corsair handlers, whose support is experimental, except the read-only ones in StableHandlers.
     /// Drives the "Experimental" badge in the UI.
     /// </summary>
     public static bool IsExperimental(string handlerId) =>
-        ExperimentalHandlerPrefixes.Any(p => handlerId.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+        !StableHandlers.Contains(handlerId)
+        && ExperimentalHandlerPrefixes.Any(p => handlerId.StartsWith(p, StringComparison.OrdinalIgnoreCase));
 }
