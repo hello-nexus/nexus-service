@@ -78,7 +78,7 @@ public sealed class TouchPresenceTrackerTests
     [Fact]
     public void Recovery_from_missing_is_immediate()
     {
-        var tracker = new TouchPresenceTracker();
+        var tracker = TrackerWithOk();
         tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
         tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
         Assert.Equal("missing", tracker.StateFor("y70"));
@@ -93,6 +93,7 @@ public sealed class TouchPresenceTrackerTests
     {
         var tracker = new TouchPresenceTracker();
         Assert.Null(tracker.StateFor("y70"));
+        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0.AddSeconds(-1), helperConnected: true);
         tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
         tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
         Assert.True(tracker.HasAttachedPanel());
@@ -106,7 +107,7 @@ public sealed class TouchPresenceTrackerTests
     [Fact]
     public void Helper_gone_clears_the_state()
     {
-        var tracker = new TouchPresenceTracker();
+        var tracker = TrackerWithOk();
         tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
         tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
         Assert.Equal("missing", tracker.StateFor("y70"));
@@ -283,6 +284,53 @@ public sealed class TouchPresenceTrackerTests
         tracker.Observe(snapshot, T0, helperConnected: true);
         Assert.Null(tracker.StateFor("y70"));
         Assert.False(tracker.HasAttachedPanel());
+    }
+
+    [Fact]
+    public void Never_seen_digitizer_reports_no_state_past_the_window()
+    {
+        var tracker = new TouchPresenceTracker();
+        var (changed, recheck) = tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
+        Assert.Empty(changed);
+        Assert.Null(recheck);
+        (changed, recheck) = tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
+        Assert.Empty(changed);
+        Assert.Null(recheck);
+        Assert.Null(tracker.StateFor("y70"));
+        Assert.True(tracker.HasAttachedPanel());
+    }
+
+    [Fact]
+    public void Seen_then_absent_digitizer_turns_missing_after_the_window()
+    {
+        var tracker = TrackerWithOk();
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(1), helperConnected: true);
+        var (changed, _) = tracker.Observe(Snapshot(true, null), T0.AddSeconds(32), helperConnected: true);
+        Assert.Equal(new[] { "y70" }, changed);
+        Assert.Equal("missing", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Display_detach_resets_the_seen_latch()
+    {
+        var tracker = TrackerWithOk();
+        tracker.Observe(Snapshot(false, null), T0.AddSeconds(1), helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2), helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(40), helperConnected: true);
+        Assert.Null(tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Seen_latch_survives_a_helper_restart()
+    {
+        var tracker = TrackerWithOk();
+        tracker.Observe(null, T0.AddSeconds(1), helperConnected: false);
+        Assert.Null(tracker.StateFor("y70"));
+
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2), helperConnected: true);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(33), helperConnected: true);
+        Assert.Equal("missing", tracker.StateFor("y70"));
     }
 
     [Fact]

@@ -20,14 +20,7 @@ public static class TouchPresenceSignal
     }
 }
 
-/// <summary>
-/// Live touch state of each reportable catalog touch panel: "ok" while its
-/// digitizer is enumerated, "missing" once the digitizer has been absent for
-/// <see cref="MissingAfter"/> while the panel display stays attached. No
-/// state (null) while the panel display is not attached, the helper is gone,
-/// or absence cannot be judged. Detection only: it reads snapshots and never
-/// touches the device. Times are monotonic readings that count suspended time.
-/// </summary>
+/// <summary>Live touch state ("ok", "missing" or null) of each reportable catalog touch panel, from read-only snapshots.</summary>
 public sealed class TouchPresenceTracker
 {
     public const string Ok = "ok";
@@ -36,11 +29,7 @@ public sealed class TouchPresenceTracker
     /// <summary>A drop must persist this long before it is reported; a resume re-enumeration recovers well inside it.</summary>
     public static readonly TimeSpan MissingAfter = TimeSpan.FromSeconds(30);
 
-    /// <summary>
-    /// Longest silence between observations of a pending absence. Rechecks are
-    /// armed within <see cref="MissingAfter"/>, so a longer gap means the host
-    /// slept or stalled and the absence window starts over.
-    /// </summary>
+    /// <summary>A longer silence between observations of a pending absence means the host slept or stalled: the window starts over.</summary>
     public static readonly TimeSpan MaxObserveGap = TimeSpan.FromSeconds(45);
 
     private sealed class Entry
@@ -53,6 +42,10 @@ public sealed class TouchPresenceTracker
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _byFamily = new(StringComparer.Ordinal);
     private readonly HashSet<string> _reportable;
+    // Families whose digitizer was seen since their panel display last attached.
+    // A catalog family spans variants with no digitizer, so only these can turn
+    // "missing". Kept across Clear: a helper restart is not a detach.
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
     public TouchPresenceTracker()
     {
@@ -80,7 +73,7 @@ public sealed class TouchPresenceTracker
         }
     }
 
-    /// <summary>Forgets everything (helper gone, so nothing can be judged). Returns the families that had a reported state.</summary>
+    /// <summary>Forgets every state and pending absence (helper gone, so nothing can be judged). Returns the families that had a reported state.</summary>
     public IReadOnlyList<string> Clear()
     {
         lock (_gate)
@@ -110,6 +103,7 @@ public sealed class TouchPresenceTracker
         TimeSpan? recheck = null;
         lock (_gate)
         {
+            _seen.RemoveWhere(family => !presence.ContainsKey(family));
             foreach (var family in new List<string>(_byFamily.Keys))
             {
                 if (presence.ContainsKey(family)) continue;
@@ -130,8 +124,13 @@ public sealed class TouchPresenceTracker
                 }
                 else if (present == true)
                 {
+                    _seen.Add(family);
                     entry.AbsentSince = null;
                     entry.State = Ok;
+                }
+                else if (!_seen.Contains(family))
+                {
+                    entry.AbsentSince = null;
                 }
                 else
                 {

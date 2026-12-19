@@ -11,17 +11,13 @@ using Nexus.Service.Helper.Domains;
 
 namespace Nexus.Service.Platform.Displays;
 
-/// <summary>
-/// Keeps TouchPresenceTracker current. Re-reads the helper's digitizer
-/// snapshot (read only, no repair, no device I/O) on display changes, helper
-/// connect, and any USB/HID interface arrival or removal, and re-checks when
-/// a pending absence is due to turn "missing". Pushes the device list so the
-/// page updates without a reload.
-/// </summary>
+/// <summary>Keeps TouchPresenceTracker current from read-only helper snapshots and pushes the device list when a state changes.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class TouchPresenceService : BackgroundService
 {
     private const int EventDebounceMs = 1000;
+    // Lands the due recheck just past the window, so it sees the absence as expired.
+    private const int RecheckMarginMs = 250;
     private readonly TouchPresenceRetry _retry = new();
 
     private readonly HelperRegistry _helpers;
@@ -152,7 +148,7 @@ public sealed class TouchPresenceService : BackgroundService
                     var helperConnected = _helpers.GetAny() is not null;
                     var (changed, recheck) = _tracker.Observe(snapshot, stamp, helperConnected);
                     PublishChanged(changed);
-                    if (recheck is { } delay) ArmAt(delay + TimeSpan.FromMilliseconds(250));
+                    if (recheck is { } delay) ArmAt(delay + TimeSpan.FromMilliseconds(RecheckMarginMs));
                     if (snapshot is not null) _retry.MarkSuccess();
                     // A failed query leaves the state as is; retry with backoff while a panel is tracked
                     // or nothing has succeeded since the helper connected.
