@@ -147,11 +147,12 @@ internal static class HostNameOwnership
             return failed;
         }
         // The slot frees when the OS lookup returns, not at the timeout: a blocking getaddrinfo ignores cancellation.
+        // Inline, so a finished lookup never holds its slot while the continuation waits for a busy thread pool.
         _ = pending.ContinueWith(static t =>
         {
             _ = t.Exception; // observed, so an abandoned failed lookup never reaches the unobserved-task error report
             Interlocked.Decrement(ref _lookupsInFlight);
-        }, TaskScheduler.Default);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try
         {
             var done = await Task.WhenAny(pending, Task.Delay(LookupTimeout)).ConfigureAwait(false);

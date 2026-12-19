@@ -296,6 +296,7 @@ public class H7M3NetworkAndPairingTests
             Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
             for (var i = 0; i < 200; i++)
                 Assert.False(await HostNameOwnership.NamesThisMachineAsync($"flood{i}.lan", local));
+            Assert.Equal(0, HostNameOwnership.LookupsInFlight); // answered lookups free their slots before returning
             Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
             Assert.True(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
         });
