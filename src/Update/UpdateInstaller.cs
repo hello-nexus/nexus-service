@@ -254,7 +254,7 @@ public static class UpdateInstaller
             catch (Exception ex) { Console.Error.WriteLine($"[ota-install] suspend failure-actions failed: {ex.Message}"); }
         }
 
-        ServiceLog.Info($"[ota-install] scheduled task {taskName} triggered: {ran}");
+        if (ran) ServiceLog.Info($"[ota-install] scheduled task {taskName} triggered");
         return ran ? OtaLaunchResult.Launched : OtaLaunchResult.Failed;
     }
 
