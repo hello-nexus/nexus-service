@@ -1,6 +1,9 @@
 using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +12,7 @@ using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Relay;
+using Nexus.Service.Routes;
 using Nexus.Service.Security;
 using Nexus.Service.Sockets;
 
@@ -324,18 +328,150 @@ public class H7M3NetworkAndPairingTests
     public void InitiatePairWifi_UnarmedSpam_HitsRateLimit()
     {
         var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
         var lanHttps = MakeCtx("192.168.1.101", "192.168.1.10:9443", isHttps: true);
 
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < PanelPhonePairingService.UnarmedWifiMaxRequests; i++)
         {
             var r = pairing.InitiatePairWifi("Scanner", lanHttps);
             Assert.False(r.Accepted);
             Assert.Equal("pairing-not-armed", r.Error);
         }
 
-        var sixth = pairing.InitiatePairWifi("Scanner", lanHttps);
-        Assert.False(sixth.Accepted);
-        Assert.Equal("rate-limited", sixth.Error);
+        var flooded = pairing.InitiatePairWifi("Scanner", lanHttps);
+        Assert.False(flooded.Accepted);
+        Assert.Equal("rate-limited", flooded.Error);
+        Assert.True(flooded.RetryAfterSeconds > 0);
+
+        // Once the flood window expires, the IP is unthrottled again.
+        now += PanelPhonePairingService.UnarmedWifiWindowMs + 1;
+        var afterWindow = pairing.InitiatePairWifi("Scanner", lanHttps);
+        Assert.False(afterWindow.Accepted);
+        Assert.Equal("pairing-not-armed", afterWindow.Error);
+    }
+
+    private sealed class FixedRemoteIpStartupFilter(IPAddress remoteIp) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((ctx, inner) =>
+            {
+                ctx.Connection.RemoteIpAddress = remoteIp;
+                return inner();
+            });
+            next(app);
+        };
+    }
+
+    [Fact]
+    public async Task InitiatePairWifiRoute_ClosedPairing_Returns403WithSentenceAndErrorCode_AndFiveTapsDoNotLockOut()
+    {
+        using var baseFactory = new Nexus.Service.Tests.Integration.NexusAppFactory();
+        using var factory = baseFactory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+            s.AddSingleton<IStartupFilter>(new FixedRemoteIpStartupFilter(IPAddress.Parse("192.168.1.66")))));
+        var pairing = factory.Services.GetRequiredService<PanelPhonePairingService>();
+        pairing.SpkiFingerprint = "fp-route-test";
+        using var client = factory.CreateClient();
+
+        async Task<(HttpStatusCode Status, JsonElement Body)> PostWifiInitiate()
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://192.168.1.10:9443/panel/phone/pair-wifi/initiate")
+            {
+                Content = new StringContent("{\"deviceName\":\"User iPhone\"}", Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("User-Agent", PhoneUa);
+            using var resp = await client.SendAsync(req);
+            var text = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(text);
+            return (resp.StatusCode, doc.RootElement.Clone());
+        }
+
+        // Five taps while Pair remote is closed each return HTTP 403 with the plain-English
+        // sentence and machine-readable errorCode, without tripping the 5-attempt lockout.
+        for (var i = 0; i < 5; i++)
+        {
+            var (status, body) = await PostWifiInitiate();
+            Assert.Equal(HttpStatusCode.Forbidden, status);
+            Assert.False(body.GetProperty("accepted").GetBoolean());
+            Assert.Equal(PanelRoutes.PairingNotArmedUserMessage, body.GetProperty("error").GetString());
+            Assert.Contains("Pair remote", body.GetProperty("error").GetString());
+            Assert.Equal("pairing-not-armed", body.GetProperty("errorCode").GetString());
+        }
+
+        // Opening Pair remote on the PC lets the same phone connect right away.
+        pairing.ArmWifiPairing();
+        var (okStatus, okBody) = await PostWifiInitiate();
+        Assert.Equal(HttpStatusCode.OK, okStatus);
+        Assert.True(okBody.GetProperty("accepted").GetBoolean());
+        Assert.False(string.IsNullOrEmpty(okBody.GetProperty("requestId").GetString()));
+        Assert.False(okBody.TryGetProperty("errorCode", out _));
+    }
+
+    [Fact]
+    public void SubmitPairCode_WrongCodesWhileOpen_StillLockOutAfterFiveAttempts()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+        var started = pairing.StartPairCode();
+        Assert.Equal(6, started.Code.Length);
+
+        var wrongCode = started.Code == "000000" ? "111111" : "000000";
+        var lanHttps = MakeCtx("192.168.1.102", "192.168.1.10:9443", isHttps: true);
+
+        for (var i = 0; i < 5; i++)
+        {
+            var r = pairing.SubmitPairCode(wrongCode, lanHttps);
+            Assert.False(r.Accepted);
+            Assert.Equal("invalid-code", r.Error);
+        }
+
+        // Sixth attempt (even with the real code) is locked out for 5 minutes.
+        var locked = pairing.SubmitPairCode(started.Code, lanHttps);
+        Assert.False(locked.Accepted);
+        Assert.Equal("rate-limited", locked.Error);
+        Assert.True(locked.RetryAfterSeconds > 0);
+
+        // The same locked-out IP is also blocked from Wi-Fi initiate until lockout expires.
+        var wifiLocked = pairing.InitiatePairWifi("Attacker", lanHttps);
+        Assert.False(wifiLocked.Accepted);
+        Assert.Equal("rate-limited", wifiLocked.Error);
+    }
+
+    [Fact]
+    public async Task InitiatePairWifiRoute_FloodingWhileClosed_Returns429()
+    {
+        using var baseFactory = new Nexus.Service.Tests.Integration.NexusAppFactory();
+        using var factory = baseFactory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+            s.AddSingleton<IStartupFilter>(new FixedRemoteIpStartupFilter(IPAddress.Parse("192.168.1.103")))));
+        var pairing = factory.Services.GetRequiredService<PanelPhonePairingService>();
+        pairing.SpkiFingerprint = "fp-flood-test";
+        using var client = factory.CreateClient();
+
+        async Task<(HttpStatusCode Status, JsonElement Body)> PostClosed()
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://192.168.1.10:9443/panel/phone/pair-wifi/initiate")
+            {
+                Content = new StringContent("{\"deviceName\":\"Flooder\"}", Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("User-Agent", PhoneUa);
+            using var resp = await client.SendAsync(req);
+            var text = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(text);
+            return (resp.StatusCode, doc.RootElement.Clone());
+        }
+
+        for (var i = 0; i < PanelPhonePairingService.UnarmedWifiMaxRequests; i++)
+        {
+            var (status, _) = await PostClosed();
+            Assert.Equal(HttpStatusCode.Forbidden, status);
+        }
+
+        var (throttledStatus, throttledBody) = await PostClosed();
+        Assert.Equal(HttpStatusCode.TooManyRequests, throttledStatus);
+        Assert.Equal("rate-limited", throttledBody.GetProperty("error").GetString());
+        Assert.True(throttledBody.GetProperty("retryAfterSeconds").GetInt32() > 0);
     }
 
     [Fact]
@@ -372,6 +508,105 @@ public class H7M3NetworkAndPairingTests
         _ = pairing.StartPairCode();
         Assert.True(pairing.IsWifiPairingArmed());
         pairing.SetPairBroadcast("never", 0);
+        Assert.False(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_ClosingOneDialogKeepsPairingArmedForTheOthers()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        _ = pairing.CreatePairQr("desktop");
+        _ = pairing.StartPairCode("panel");
+        pairing.ReleaseWifiPairingHold("desktop");
+        Assert.True(pairing.IsWifiPairingArmed());
+
+        pairing.ReleaseWifiPairingHold("panel");
+        Assert.False(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_AQrRequestLandingAfterTheCloseDoesNotReArm()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        _ = pairing.CreatePairQr("desktop");
+        pairing.ReleaseWifiPairingHold("desktop");
+        var lateQr = pairing.CreatePairQr("desktop");
+        var lateCode = pairing.StartPairCode("desktop");
+        Assert.False(pairing.IsWifiPairingArmed());
+        Assert.False(pairing.ArmWifiPairing(holdId: "desktop").Armed);
+        Assert.Contains("pair=", lateQr.Url);
+        Assert.Matches("^[0-9]{6}$", lateCode.Code);
+
+        _ = pairing.CreatePairQr("reopened");
+        Assert.True(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_ReleasingADialogKeepsATimedBroadcastArmed()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        pairing.SetPairBroadcast("until", DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300);
+        _ = pairing.CreatePairQr("desktop");
+        pairing.ReleaseWifiPairingHold("desktop");
+        Assert.True(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_ExpireWithoutARefreshAndAllEndOnDisarm()
+    {
+        var pairing = NewPairing();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        pairing.ClockMs = () => now;
+
+        _ = pairing.CreatePairQr("desktop");
+        now += (PanelPhonePairingService.PairArmWindowSeconds + 5) * 1000L;
+        Assert.False(pairing.IsWifiPairingArmed());
+
+        _ = pairing.CreatePairQr("desktop");
+        _ = pairing.CreatePairQr("panel");
+        pairing.DisarmWifiPairing();
+        Assert.False(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public void WifiPairingHolds_AMalformedIdArmsTheSharedWindowAndCannotReleaseIt()
+    {
+        var pairing = NewPairing();
+
+        _ = pairing.CreatePairQr("not a valid id!");
+        pairing.ReleaseWifiPairingHold("not a valid id!");
+        Assert.True(pairing.IsWifiPairingArmed());
+    }
+
+    [Fact]
+    public async Task PairArmRoute_ReleasesOnlyTheNamedHold()
+    {
+        using var factory = new Nexus.Service.Tests.Integration.NexusAppFactory();
+        var pairing = factory.Services.GetRequiredService<PanelPhonePairingService>();
+        var token = factory.Services.GetRequiredService<TokenService>().Token;
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+
+        using (var qr = await client.GetAsync("/panel/phone/pair-qr?hold=desktop"))
+            Assert.Equal(HttpStatusCode.OK, qr.StatusCode);
+        using (var code = await client.PostAsync("/panel/phone/pair-code/start?hold=panel", null))
+            Assert.Equal(HttpStatusCode.OK, code.StatusCode);
+
+        using (var release = await client.DeleteAsync("/panel/phone/pair-arm?hold=desktop"))
+            Assert.Equal(HttpStatusCode.OK, release.StatusCode);
+        Assert.True(pairing.IsWifiPairingArmed());
+
+        using (var release = await client.DeleteAsync("/panel/phone/pair-arm?hold=panel"))
+            Assert.Equal(HttpStatusCode.OK, release.StatusCode);
         Assert.False(pairing.IsWifiPairingArmed());
     }
 

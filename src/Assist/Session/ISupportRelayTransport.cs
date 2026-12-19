@@ -5,7 +5,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Assist.Crypto;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Identity;
 
 namespace Nexus.Service.Assist.Session;
@@ -46,11 +45,10 @@ public sealed record SupportRelayHostAuth(
     string BuildCredential,
     byte[]? HostTicketEnvelope,
     byte[]? LeaseEnvelope,
-    IDeviceIdentityKey? DeviceKey,
-    long? TrustedNowUnixSeconds = null);
+    IDeviceIdentityKey? DeviceKey);
 
 /// <summary>
-/// Connects to a directory-allowlisted wss:// relay URL as a Nexus Assist v3 host,
+/// Connects to a wss:// relay URL as a Nexus Assist v3 host,
 /// completes the challenge-nonce hello (host_ticket during OFFER_OPEN on rid_rest, or
 /// lease + K_dev host_pop during active sessions), and returns an authenticated link.
 /// </summary>
@@ -64,7 +62,7 @@ public interface ISupportRelayTransport
 
 /// <summary>
 /// Production WebSocket relay transport for Nexus Assist v3 (Spec Sections 0.2, 5.3, 6.1).
-/// - Validates relayUrl against IBrandDirectoryService.IsAllowedRelayUrl BEFORE connecting.
+/// - Validates relayUrl with RelayEndpoint BEFORE connecting.
 /// - Disables HTTP redirects (zero redirects permitted).
 /// - Negotiates subprotocol "nexus-assist-v3".
 /// - Enforces MAX_FRAME_BYTES (256 KiB) on receive before buffering.
@@ -73,23 +71,15 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
 {
     public const string Subprotocol = "nexus-assist-v3";
 
-    private readonly IBrandDirectoryService _directoryService;
-    private readonly IAssistClock _clock;
     private readonly Func<SocketsHttpHandler>? _handlerFactory;
 
-    public WebSocketSupportRelayTransport(IBrandDirectoryService directoryService, IAssistClock? clock = null)
-        : this(directoryService, clock, handlerFactory: null)
+    public WebSocketSupportRelayTransport()
+        : this(handlerFactory: null)
     {
     }
 
-    internal WebSocketSupportRelayTransport(
-        IBrandDirectoryService directoryService,
-        IAssistClock? clock,
-        Func<SocketsHttpHandler>? handlerFactory)
+    internal WebSocketSupportRelayTransport(Func<SocketsHttpHandler>? handlerFactory)
     {
-        ArgumentNullException.ThrowIfNull(directoryService);
-        _directoryService = directoryService;
-        _clock = clock ?? SystemAssistClock.Instance;
         _handlerFactory = handlerFactory;
     }
 
@@ -99,11 +89,6 @@ public sealed class WebSocketSupportRelayTransport : ISupportRelayTransport
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(auth);
-
-        // Strict relay_allowlist check (Spec Section 6.1 & 6.3 step 5) using conservative trusted time when available.
-        var trustedNow = auth.TrustedNowUnixSeconds ?? _clock.UtcNowUnixSeconds;
-        if (!_directoryService.IsAllowedRelayUrl(relayUrl, trustedNow))
-            throw new InvalidOperationException($"Relay URL '{relayUrl}' is not permitted by the verified brand directory relay_allowlist.");
 
         if (!RelayEndpoint.TryParseStrictWss(relayUrl, out _))
             throw new InvalidOperationException($"Relay URL '{relayUrl}' failed strict wss:// validation.");

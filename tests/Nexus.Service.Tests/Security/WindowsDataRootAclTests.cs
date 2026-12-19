@@ -91,7 +91,7 @@ public class WindowsDataRootAclTests : IDisposable
 
     [System.Runtime.Versioning.SupportedOSPlatformGuard("windows")]
     private static bool IsElevatedWindows() =>
-        OperatingSystem.IsWindows()
+        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)
         && (WindowsDirectorySecurity.IsLocalSystem() || ProcessElevation.GetCurrent().IsElevated);
 
     [Fact]

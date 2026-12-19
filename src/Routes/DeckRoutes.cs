@@ -124,6 +124,7 @@ public static class DeckRoutes
                 {
                     deck.Pages.Add(new DeckPage());
                 }
+                DeckPanelPageTargets.ClearDuplicates(deck);
 
                 created = new DeckPreset
                 {
@@ -196,6 +197,7 @@ public static class DeckRoutes
                 if (body.Deck is not null)
                 {
                     p.Deck = DeckConfigNavigation.DeepCopyConfig(body.Deck);
+                    DeckPanelPageTargets.ClearDuplicates(p.Deck);
                 }
                 // A preset must always have at least one page for its editor to add keys to.
                 if (p.Deck.Pages.Count == 0)
@@ -461,6 +463,7 @@ public static class DeckRoutes
                     maxLength: 20);
                 var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
                 DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
+                DeckPanelPageTargets.ClearDuplicates(deck);
                 created = new DeckPreset
                 {
                     Id = DeckModesMigration.NewPresetId(),
@@ -540,7 +543,7 @@ public static class DeckRoutes
             {
                 return Results.Json(ApiResponse.Fail("invalid instance id"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
-            if (body.Mode is not null && body.Mode is not ("fixed" or "custom" or "recentApps" or "appAware"))
+            if (body.Mode is not null && body.Mode is not ("fixed" or "custom" or "recentApps" or "appAware" or "pageSwitcher"))
             {
                 return Results.Json(ApiResponse.Fail("invalid mode"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
@@ -550,9 +553,14 @@ public static class DeckRoutes
             // A physical deck is workstation hardware, not a panel's own
             // surface: only the desktop app may retarget one.
             var isDesktop = ServiceTokenRequests.HasServiceToken(ctx, tokens);
-            if (!isDesktop && id.StartsWith("streamdeck:", System.StringComparison.Ordinal))
+            var isPhysical = id.StartsWith("streamdeck:", System.StringComparison.Ordinal);
+            if (!isDesktop && isPhysical)
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
+            }
+            if (isPhysical && (mode == "pageSwitcher" || body.ShowPageNumbers.HasValue))
+            {
+                return Results.Json(ApiResponse.Fail("pageSwitcher mode is only supported on panel Deck widgets"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
 
             if (body.ActivePresetId is not null)
@@ -573,8 +581,7 @@ public static class DeckRoutes
                     return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
                 }
             }
-
-            var result = activator.Activate(id, body.ActivePresetId, mode);
+            var result = activator.Activate(id, body.ActivePresetId, mode, body.ShowPageNumbers);
             return Results.Json(new DeckInstanceResponse { Instance = result }, AppJsonContext.Default.DeckInstanceResponse);
         }).AllowPanel();
 
@@ -874,6 +881,7 @@ public static class DeckRoutes
 
             var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
             DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
+            DeckPanelPageTargets.ClearDuplicates(deck);
             created = new DeckPreset
             {
                 Id = DeckModesMigration.NewPresetId(),

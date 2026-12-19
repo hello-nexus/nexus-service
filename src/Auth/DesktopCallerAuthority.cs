@@ -63,6 +63,7 @@ public sealed class DesktopCallerAuthority
     internal Func<uint?>? LinuxSessionUidOverride { get; set; }
     internal Func<int?>? QSeriesTunnelPortOverride { get; set; }
     internal Func<string?, bool>? IsOwnBinaryOverride { get; set; }
+    internal Func<LoopbackPeerInfo, bool>? IsVerifiedMacOverlayHelperOverride { get; set; }
 
     public DesktopCallerAuthority(
         TokenService tokens,
@@ -349,41 +350,16 @@ public sealed class DesktopCallerAuthority
         if (IsOwnBinary(exe))
             return true;
 
+        if (IsMacOs() && IsVerifiedMacOverlayHelper(peer))
+            return true;
+
         // Refuse executables running out of temp/scratch directories so a rogue tool
         // cannot spoof a browser binary name from /tmp or %TEMP%.
         if (IsTempOrUntrustedDirectory(exe))
             return false;
 
         var name = ExtractFileName(exe);
-        return name.Equals("msedgewebview2.exe", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("msedge.exe", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("brave.exe", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("firefox.exe", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("vivaldi.exe", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("opera.exe", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("com.apple.WebKit.Networking", StringComparison.Ordinal)
-            || name.Equals("Safari", StringComparison.Ordinal)
-            || name.Equals("Google Chrome", StringComparison.Ordinal)
-            || name.Equals("Google Chrome Helper", StringComparison.Ordinal)
-            || name.Equals("Microsoft Edge", StringComparison.Ordinal)
-            || name.Equals("Microsoft Edge Helper", StringComparison.Ordinal)
-            || name.Equals("Brave Browser", StringComparison.Ordinal)
-            || name.Equals("Brave Browser Helper", StringComparison.Ordinal)
-            || name.Equals("Arc", StringComparison.Ordinal)
-            || name.Equals("Arc Helper", StringComparison.Ordinal)
-            || name.Equals("firefox", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("firefox-bin", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("chrome", StringComparison.Ordinal)
-            || name.Equals("chromium", StringComparison.Ordinal)
-            || name.Equals("chromium-browser", StringComparison.Ordinal)
-            || name.Equals("google-chrome", StringComparison.Ordinal)
-            || name.Equals("microsoft-edge", StringComparison.Ordinal)
-            || name.Equals("msedge", StringComparison.Ordinal)
-            || name.Equals("brave", StringComparison.Ordinal)
-            || name.Equals("brave-browser", StringComparison.Ordinal)
-            || name.Equals("vivaldi-bin", StringComparison.Ordinal)
-            || name.Equals("opera", StringComparison.Ordinal);
+        return Nexus.Service.Platform.DesktopBrowserCatalog.IsKnownDesktopBrowserFileName(name);
     }
 
     internal bool IsOwnBinary(string? executablePath)
@@ -392,6 +368,14 @@ public sealed class DesktopCallerAuthority
             return IsOwnBinaryOverride(executablePath);
 
         return IsInstalledNexusBinary(executablePath);
+    }
+
+    internal bool IsVerifiedMacOverlayHelper(LoopbackPeerInfo peer)
+    {
+        if (IsVerifiedMacOverlayHelperOverride is not null)
+            return IsVerifiedMacOverlayHelperOverride(peer);
+
+        return MacCodeSignatureVerifier.IsVerifiedOverlayHelper(peer);
     }
 
     /// <summary>

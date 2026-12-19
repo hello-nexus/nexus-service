@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using System.Security.Cryptography;
-using Nexus.Service.Assist.Directory;
+using Nexus.Service.Assist.Session;
 using Nexus.Service.Assist.Enrollment;
 using Nexus.Service.Assist.Envelope;
 using Nexus.Service.Assist.Identity;
@@ -40,7 +40,7 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         using var store1 = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
         var key1 = store1.GetOrCreateKey();
 
-        Assert.Equal(PinnedKeyEntry.CanonicalP256SpkiLength, key1.PublicKeySpkiDer.Length);
+        Assert.Equal(AssistPublicKey.CanonicalP256SpkiLength, key1.PublicKeySpkiDer.Length);
         Assert.Equal(32, key1.Fingerprint.Length);
         Assert.Equal(64, key1.FingerprintHex.Length);
         Assert.True(StrictJsonReader.IsLowercaseHex(key1.FingerprintHex, 64));
@@ -77,13 +77,13 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         Assert.Equal(key1.FingerprintHex, key2.FingerprintHex);
         Assert.Equal(key1.PublicKeySpkiDer.ToArray(), key2.PublicKeySpkiDer.ToArray());
 
-        // Signatures created by key1 verify under key2 and under standalone PinnedKeyEntry.
+        // Signatures created by key1 verify under key2 and under standalone AssistPublicKey.
         var msg = "nexus-assist-device-key-test"u8.ToArray();
         var sig = key1.SignData(msg);
         Assert.Equal(SignedEnvelope.SignatureLength, sig.Length);
         Assert.True(key2.VerifyData(msg, sig));
 
-        var pinned = new PinnedKeyEntry(key1.FingerprintHex, key1.PublicKeySpkiDer.Span, 0, long.MaxValue, [AssistKeyPurposes.DeviceAudit]);
+        var pinned = new AssistPublicKey(key1.FingerprintHex, key1.PublicKeySpkiDer.Span);
         Assert.True(pinned.VerifyP1363(msg, sig));
     }
 
@@ -246,14 +246,14 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
             "15587238c240d7f463d2374e33a61fba18e7eea1758bdf8f08f675f1a155d699",
             Convert.ToHexStringLower(SHA256.HashData(popMsg)));
 
-        // Sign and verify with a real device key across all 5 allowed end_reason values.
+        // Sign and verify with a real device key across all 6 allowed end_reason values.
         using var store = new ProtectedFileDeviceIdentityKeyStore(_tempRoot);
         var key = store.GetOrCreateKey();
 
         var activateSig = DeviceSignatureContracts.SignSessionActivate(key, sessionId, challenge);
         Assert.True(key.VerifyData(DeviceSignatureContracts.BuildSessionActivateMessage(sessionId, key.Fingerprint.Span, challenge), activateSig));
 
-        foreach (var reason in new[] { "customer_end", "identity_declined", "identity_timeout", "offer_burned", "local_error" })
+        foreach (var reason in new[] { "customer_end", "identity_declined", "identity_timeout", "idle_timeout", "offer_burned", "local_error" })
         {
             var sig = DeviceSignatureContracts.SignDeviceEnd(key, sessionId, reason, challenge);
             Assert.True(key.VerifyData(DeviceSignatureContracts.BuildDeviceEndMessage(sessionId, key.Fingerprint.Span, reason, challenge), sig));
@@ -314,13 +314,10 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
     [Fact]
     public void SmbiosProofChecker_MatchesCaseInsensitiveAndHandlesNullEmptyAndOemInfoCtor()
     {
-        var activeBrand = new BrandEntry(
-            BrandId: "ibuypower",
-            BrandName: "iBUYPOWER Support",
-            Status: BrandStatus.Active,
-            EntryPointAppIds: ["com.ibuypower.control"],
-            PcProof: new BrandPcProofPolicy(1, ["iBUYPOWER"], Array.Empty<string>()),
-            SessionPolicy: new BrandSessionPolicy(60, 120, ["lighting"]));
+        using var apiKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var activeBrand = new AssistBrand(
+            "ibuypower", "iBUYPOWER Support", ["iBUYPOWER"], DefaultDurationMin: 60, MaxDurationMin: 120,
+            new AssistPublicKey("api-1", apiKey.ExportSubjectPublicKeyInfo()));
 
         var matchingChecker = new SmbiosProofChecker(() => ("  ibuypower  ", "Y70 Touch"));
         var match = matchingChecker.Check(activeBrand);
@@ -344,14 +341,8 @@ public sealed class AssistDeviceIdentityAndProofTests : IDisposable
         Assert.False(emptyMfgChecker.Check(activeBrand).IsMatched);
 
         // Empty smbios_manufacturers list fails closed.
-        var emptyBrandList = activeBrand with { PcProof = new BrandPcProofPolicy(1, Array.Empty<string>(), Array.Empty<string>()) };
+        var emptyBrandList = activeBrand with { SmbiosManufacturers = [] };
         Assert.False(matchingChecker.Check(emptyBrandList).IsMatched);
-
-        var suspendedBrand = activeBrand with { Status = BrandStatus.Suspended };
-        Assert.False(matchingChecker.Check(suspendedBrand).IsMatched);
-
-        var higherProofBrand = activeBrand with { PcProof = new BrandPcProofPolicy(3, ["iBUYPOWER"], Array.Empty<string>()) };
-        Assert.False(matchingChecker.Check(higherProofBrand).IsMatched);
 
         // OemInfo constructor uses the supplied OemInfo manufacturer and model (not hardcoded).
         var oemMatchChecker = new SmbiosProofChecker(new OemInfo("  iBUYPOWER  ", "Y70 Touch"));

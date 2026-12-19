@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -46,6 +47,8 @@ public sealed record AssistExtendResponse(
 /// </summary>
 public interface IAssistApiClient
 {
+    /// <summary>The brand behind a support app, or null when the app is not a support entry point or its brand is off.</summary>
+    Task<AssistBrand?> GetBrandAsync(string appId, CancellationToken ct);
     Task<AssistChallengeResponse> RequestOfferChallengeAsync(string brandId, string deviceKeyFp, CancellationToken ct);
     Task<AssistCreateOfferResponse> CreateOfferAsync(AssistCreateOfferRequest request, CancellationToken ct);
     Task<AssistChallengeResponse> RequestOfferCancelChallengeAsync(string sessionId, CancellationToken ct);
@@ -69,6 +72,12 @@ public sealed class AssistApiException : Exception
     }
 }
 
+/// <summary>Build credential for the assist API and relay. Empty in a build we did not publish, where every /assist route answers 404.</summary>
+public sealed record AssistBuildCredential(string Value)
+{
+    public bool IsPresent => !string.IsNullOrEmpty(Value);
+}
+
 /// <summary>
 /// AOT-safe (zero-reflection) HTTPS client for nexus-api assist endpoints.
 /// Enforces https:// base URL, disables HTTP redirects, and validates responses with StrictJsonReader.
@@ -80,19 +89,21 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly Uri _baseUri;
+    private readonly string _buildCredential;
 
-    public HttpAssistApiClient(string baseUrl, HttpClient? httpClient = null)
-        : this(baseUrl, httpClient, configureDefaultHandler: null)
+    public HttpAssistApiClient(string baseUrl, HttpClient? httpClient = null, string buildCredential = "")
+        : this(baseUrl, httpClient, configureDefaultHandler: null, buildCredential)
     {
     }
 
     internal HttpAssistApiClient(string baseUrl, Action<SocketsHttpHandler>? configureDefaultHandler)
-        : this(baseUrl, httpClient: null, configureDefaultHandler)
+        : this(baseUrl, httpClient: null, configureDefaultHandler, buildCredential: "")
     {
     }
 
-    private HttpAssistApiClient(string baseUrl, HttpClient? httpClient, Action<SocketsHttpHandler>? configureDefaultHandler)
+    private HttpAssistApiClient(string baseUrl, HttpClient? httpClient, Action<SocketsHttpHandler>? configureDefaultHandler, string buildCredential)
     {
+        _buildCredential = buildCredential;
         if (string.IsNullOrWhiteSpace(baseUrl) ||
             !Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var uri) ||
             !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
@@ -116,6 +127,18 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
             configureDefaultHandler?.Invoke(handler);
             _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
             _ownsHttp = true;
+        }
+    }
+
+    public async Task<AssistBrand?> GetBrandAsync(string appId, CancellationToken ct)
+    {
+        try
+        {
+            return ParseBrand(await SendJsonAsync(HttpMethod.Get, $"assist/apps/{Uri.EscapeDataString(appId)}", body: null, ct).ConfigureAwait(false));
+        }
+        catch (AssistApiException ex) when (ex.StatusCode == 404)
+        {
+            return null;
         }
     }
 
@@ -236,6 +259,7 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
     private async Task<byte[]> SendJsonAsync(HttpMethod method, string relativePath, byte[]? body, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(method, new Uri(_baseUri, relativePath));
+        Nexus.Service.Common.ClientCredential.Apply(req, _buildCredential);
         if (body is not null)
         {
             req.Content = new ByteArrayContent(body);
@@ -280,6 +304,38 @@ public sealed class HttpAssistApiClient : IAssistApiClient, IDisposable
             w.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();
+    }
+
+    internal static AssistBrand ParseBrand(byte[] bytes)
+    {
+        if (!StrictJsonReader.ValidateStructure(bytes, out var err))
+            throw new AssistApiException(502, $"Invalid JSON in brand response: {err}");
+
+        using var doc = JsonDocument.Parse(bytes);
+        var root = doc.RootElement;
+        if (root.ValueKind == JsonValueKind.Object
+            && Text(root, "brand_id") is { Length: > 0 and <= 64 } brandId
+            && Text(root, "brand_name") is { } brandName && !string.IsNullOrWhiteSpace(StrictJsonReader.SanitizeDisplayText(brandName, 64))
+            && root.TryGetProperty("smbios_manufacturers", out var makers) && makers.ValueKind == JsonValueKind.Array
+            && root.TryGetProperty("default_duration_min", out var def) && def.ValueKind == JsonValueKind.Number && def.TryGetInt32(out var defaultMin)
+            && root.TryGetProperty("max_duration_min", out var max) && max.ValueKind == JsonValueKind.Number && max.TryGetInt32(out var maxMin)
+            && defaultMin >= 1 && maxMin >= defaultMin && maxMin <= AssistBrand.MaxDurationLimitMinutes
+            && root.TryGetProperty("api_key", out var key) && key.ValueKind == JsonValueKind.Object
+            && Text(key, "kid") is { } kid && AssistPublicKey.IsValidKid(kid)
+            && AssistPublicKey.TryDecodeSpkiBase64Url(Text(key, "spki_der"), out var spki))
+        {
+            var manufacturers = new List<string>();
+            foreach (var maker in makers.EnumerateArray())
+            {
+                if (maker.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(maker.GetString()))
+                    manufacturers.Add(maker.GetString()!);
+            }
+            return new AssistBrand(brandId, brandName, manufacturers, defaultMin, maxMin, new AssistPublicKey(kid, spki));
+        }
+        throw new AssistApiException(502, "Brand response is missing required valid fields.");
+
+        static string? Text(JsonElement owner, string name) =>
+            owner.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
     private static AssistChallengeResponse ParseChallengeResponse(byte[] bytes, string challengeFieldName)

@@ -53,6 +53,8 @@ public sealed class PanelPhonePairingService
     private const int PairArmMaxTtlSeconds = 600;
     private const int PairCodeMaxAttempts = 5;
     private const long PairCodeLockoutMs = 5 * 60 * 1000;
+    internal const int UnarmedWifiMaxRequests = 20;
+    internal const long UnarmedWifiWindowMs = 60_000;
     private static readonly byte[] SasInfoPrefix = Encoding.UTF8.GetBytes("nexus-pair-sas-v1|");
 
     private readonly IConfigStore _store;
@@ -68,6 +70,11 @@ public sealed class PanelPhonePairingService
     // Unix ms until which unsolicited Wi-Fi pairing requests are accepted
     // (armed when the user opens pairing on the PC). Guarded by _pairCodeLock.
     private long _wifiPairArmedUntilMs;
+    // Per-dialog arm windows keyed by the hold id each open Pair remote surface sends; guarded by _pairCodeLock.
+    private readonly Dictionary<string, long> _wifiPairHoldsUntilMs = new(StringComparer.Ordinal);
+    // Released hold ids, kept for one arm window so a QR or code request still in flight at close cannot re-arm them.
+    private readonly Dictionary<string, long> _wifiPairReleasedHoldsUntilMs = new(StringComparer.Ordinal);
+    private const int MaxWifiPairHolds = 32;
     // Relay pair tokens parked on a pending request (guarded by _lock). A held
     // token cannot be claimed again, so one photographed QR is one prompt.
     private readonly HashSet<string> _heldRelayTokens = new(StringComparer.Ordinal);
@@ -79,6 +86,10 @@ public sealed class PanelPhonePairingService
     // Collection window an approved request keeps past its original expiry.
     private const long ApprovedCollectGraceMs = 15_000;
     private readonly Dictionary<string, PairCodeAttempt> _pairCodeAttempts = new(StringComparer.Ordinal);
+    // Sliding-window flood guard for unarmed /pair-wifi/initiate probes, kept
+    // separate from _pairCodeAttempts so closed-pairing taps never trigger the
+    // 5-attempt failed-code lockout. Guarded by _pairCodeLock.
+    private readonly Dictionary<string, Queue<long>> _unarmedWifiProbes = new(StringComparer.Ordinal);
 
     public int ServicePort { get; set; } = 9400;
     public int HttpsPort { get; set; }
@@ -450,7 +461,7 @@ public sealed class PanelPhonePairingService
         return ResolveMachineName();
     }
 
-    public PanelPhonePairQrResponse CreatePairQr()
+    public PanelPhonePairQrResponse CreatePairQr(string? holdId = null)
     {
         var token = CreateToken(24);
         var expires = DateTime.UtcNow.AddSeconds(PairTtlSeconds);
@@ -460,7 +471,7 @@ public sealed class PanelPhonePairingService
             _pairTokens[token] = expires;
         }
         // Opening the Pair Remote QR dialog signals explicit user intent to pair.
-        ArmWifiPairing(PairArmWindowSeconds);
+        ArmWifiPairing(PairArmWindowSeconds, holdId);
         // A fresh outstanding token: the relay registers its pair rendezvous.
         RaisePairTokensChanged();
 
@@ -1406,7 +1417,8 @@ public sealed class PanelPhonePairingService
     /// Opens the Wi-Fi pairing arm window so <see cref="InitiatePairWifi"/>
     /// accepts requests while the user is actively pairing on the PC.
     /// </summary>
-    public PanelPhonePairArmResponse ArmWifiPairing(int? ttlSeconds = null)
+    /// <param name="holdId">Id of the Pair remote surface asking; its window is released alone by <see cref="ReleaseWifiPairingHold"/>. Null arms the shared window (timed broadcast, clients that send no id).</param>
+    public PanelPhonePairArmResponse ArmWifiPairing(int? ttlSeconds = null, string? holdId = null)
     {
         if (!GetRemoteControlEnabled())
         {
@@ -1414,23 +1426,70 @@ public sealed class PanelPhonePairingService
             return new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 };
         }
         var clamped = Math.Clamp(ttlSeconds ?? PairArmWindowSeconds, 1, PairArmMaxTtlSeconds);
-        var expiresAt = ClockMs() + clamped * 1000L;
+        var nowMs = ClockMs();
         lock (_pairCodeLock)
         {
-            if (expiresAt > _wifiPairArmedUntilMs)
-                _wifiPairArmedUntilMs = expiresAt;
-            return new PanelPhonePairArmResponse { Armed = true, ExpiresAt = _wifiPairArmedUntilMs };
+            var expiresAt = ExtendArmLocked(nowMs, nowMs + clamped * 1000L, holdId);
+            return new PanelPhonePairArmResponse { Armed = expiresAt > nowMs, ExpiresAt = expiresAt };
         }
     }
 
-    /// <summary>Closes the Wi-Fi pairing arm window immediately.</summary>
+    /// <summary>Closes every Wi-Fi pairing arm window immediately, shared and per-dialog.</summary>
     public void DisarmWifiPairing()
     {
         lock (_pairCodeLock)
         {
             _wifiPairArmedUntilMs = 0;
+            _wifiPairHoldsUntilMs.Clear();
         }
     }
+
+    /// <summary>Ends one Pair remote surface's arm window; pairing stays armed while another surface or the shared window still holds it.</summary>
+    public void ReleaseWifiPairingHold(string holdId)
+    {
+        if (!IsValidHoldId(holdId))
+            return;
+        var nowMs = ClockMs();
+        lock (_pairCodeLock)
+        {
+            _wifiPairHoldsUntilMs.Remove(holdId);
+            PruneAndCap(_wifiPairReleasedHoldsUntilMs, nowMs, holdId);
+            _wifiPairReleasedHoldsUntilMs[holdId] = nowMs + PairArmWindowSeconds * 1000L;
+        }
+    }
+
+    internal static bool IsValidHoldId(string? holdId)
+        => holdId is { Length: > 0 and <= 64 } && holdId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    // Caller holds _pairCodeLock. Returns the expiry of the window that was extended.
+    private long ExtendArmLocked(long nowMs, long untilMs, string? holdId)
+    {
+        if (!IsValidHoldId(holdId))
+        {
+            if (untilMs > _wifiPairArmedUntilMs)
+                _wifiPairArmedUntilMs = untilMs;
+            return _wifiPairArmedUntilMs;
+        }
+        if (_wifiPairReleasedHoldsUntilMs.TryGetValue(holdId!, out var releasedUntil) && releasedUntil > nowMs)
+            return 0;
+        PruneAndCap(_wifiPairHoldsUntilMs, nowMs, holdId!);
+        var held = _wifiPairHoldsUntilMs.TryGetValue(holdId!, out var prior) && prior > untilMs ? prior : untilMs;
+        _wifiPairHoldsUntilMs[holdId!] = held;
+        return held;
+    }
+
+    // Caller holds _pairCodeLock. Drops expired entries, then the earliest-expiring one if adding holdId would pass the cap.
+    private static void PruneAndCap(Dictionary<string, long> windows, long nowMs, string holdId)
+    {
+        foreach (var expired in windows.Where(h => h.Value <= nowMs).Select(h => h.Key).ToList())
+            windows.Remove(expired);
+        if (!windows.ContainsKey(holdId) && windows.Count >= MaxWifiPairHolds)
+            windows.Remove(windows.MinBy(h => h.Value).Key);
+    }
+
+    // Caller holds _pairCodeLock.
+    private bool IsWifiPairingArmedLocked(long nowMs)
+        => _wifiPairArmedUntilMs > nowMs || _wifiPairHoldsUntilMs.Values.Any(until => until > nowMs);
 
     /// <summary>True while Wi-Fi pairing is actively armed on the PC.</summary>
     public bool IsWifiPairingArmed()
@@ -1438,7 +1497,7 @@ public sealed class PanelPhonePairingService
         var nowMs = ClockMs();
         lock (_pairCodeLock)
         {
-            return _wifiPairArmedUntilMs > nowMs;
+            return IsWifiPairingArmedLocked(nowMs);
         }
     }
 
@@ -1959,11 +2018,11 @@ public sealed class PanelPhonePairingService
     /// when the killswitch is off, so a code that would be rejected on
     /// submit is never minted.
     /// </summary>
-    public PanelPhonePairCodeStartResponse StartPairCode()
+    public PanelPhonePairCodeStartResponse StartPairCode(string? holdId = null)
     {
         if (!GetRemoteControlEnabled())
             return new PanelPhonePairCodeStartResponse { Code = "", TtlSeconds = 0 };
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = ClockMs();
         var expires = now + PairCodeTtlSeconds * 1000L;
         var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
         var nonce = RandomNumberGenerator.GetBytes(16);
@@ -1984,9 +2043,7 @@ public sealed class PanelPhonePairingService
                 Nonce = nonce,
                 ExpiresAt = expires,
             };
-            var armUntil = ClockMs() + PairArmWindowSeconds * 1000L;
-            if (armUntil > _wifiPairArmedUntilMs)
-                _wifiPairArmedUntilMs = armUntil;
+            ExtendArmLocked(now, now + PairArmWindowSeconds * 1000L, holdId);
         }
 
         DropRelayPairToken(supersededRelayToken);
@@ -2032,7 +2089,7 @@ public sealed class PanelPhonePairingService
             return new PanelPhonePairCodeSubmitResponse { Error = "https-required" };
 
         var remoteAddress = NormalizeRemoteAddress(RemoteKey(context));
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowMs = ClockMs();
 
         lock (_pairCodeLock)
         {
@@ -2170,14 +2227,26 @@ public sealed class PanelPhonePairingService
                 };
             }
 
-            // Pairing must be explicitly armed on the PC (Pair Remote open or
+            if (TryGetUnarmedWifiThrottleLocked(remoteAddress, nowMs) is { } floodRetrySeconds)
+            {
+                return new PanelPhonePairCodeSubmitResponse
+                {
+                    Error = "rate-limited",
+                    RetryAfterSeconds = floodRetrySeconds,
+                };
+            }
+
+            // Pairing must be explicitly armed on the PC (Pair remote open or
             // timed discovery active). Wired Android phones over USB ADB
             // (PhoneTunnelPorts.IsTunnelRequest) are exempt because physical USB
             // attachment + ADB RSA authorization + on-PC SAS Allow/Deny already
             // prove user presence, and IsTunnelRequest is unforgeable from LAN.
-            if (!PhoneTunnelPorts.IsTunnelRequest(context) && _wifiPairArmedUntilMs <= nowMs)
+            // Unarmed requests carry no secret or code to guess, so they count
+            // only toward the separate flood guard and never trip the 5-attempt
+            // failed-code lockout.
+            if (!PhoneTunnelPorts.IsTunnelRequest(context) && !IsWifiPairingArmedLocked(nowMs))
             {
-                RegisterFailedAttemptLocked(remoteAddress, nowMs);
+                RecordUnarmedWifiProbeLocked(remoteAddress, nowMs);
                 return new PanelPhonePairCodeSubmitResponse
                 {
                     Error = "pairing-not-armed",
@@ -2201,6 +2270,9 @@ public sealed class PanelPhonePairingService
             {
                 _pairCode = null;
             }
+
+            // Armed Wi-Fi initiation succeeded; drop any earlier unarmed probe count.
+            _unarmedWifiProbes.Remove(remoteAddress);
 
             // Mint a fresh SAS bound to the captured SPKI. The "code" in
             // PairCodeState is empty for wifi-initiated requests; ComputeSas
@@ -2590,23 +2662,79 @@ public sealed class PanelPhonePairingService
             attempt.LockoutUntilMs = nowMs + PairCodeLockoutMs;
     }
 
+    private int? TryGetUnarmedWifiThrottleLocked(string remoteAddress, long nowMs)
+    {
+        if (!_unarmedWifiProbes.TryGetValue(remoteAddress, out var timestamps))
+            return null;
+
+        var cutoff = nowMs - UnarmedWifiWindowMs;
+        while (timestamps.Count > 0 && timestamps.Peek() <= cutoff)
+            timestamps.Dequeue();
+
+        if (timestamps.Count == 0)
+        {
+            _unarmedWifiProbes.Remove(remoteAddress);
+            return null;
+        }
+
+        if (timestamps.Count < UnarmedWifiMaxRequests)
+            return null;
+
+        var remainingMs = timestamps.Peek() + UnarmedWifiWindowMs - nowMs;
+        return (int)Math.Max(1, (remainingMs + 999) / 1000);
+    }
+
+    private void RecordUnarmedWifiProbeLocked(string remoteAddress, long nowMs)
+    {
+        if (!_unarmedWifiProbes.TryGetValue(remoteAddress, out var timestamps))
+        {
+            timestamps = new Queue<long>();
+            _unarmedWifiProbes[remoteAddress] = timestamps;
+        }
+
+        var cutoff = nowMs - UnarmedWifiWindowMs;
+        while (timestamps.Count > 0 && timestamps.Peek() <= cutoff)
+            timestamps.Dequeue();
+
+        timestamps.Enqueue(nowMs);
+    }
+
     private void PruneAttemptsLocked(long nowMs)
     {
-        if (_pairCodeAttempts.Count == 0)
-            return;
-        var stale = _pairCodeAttempts
-            .Where(kvp =>
-                // Expired lockouts.
-                (kvp.Value.LockoutUntilMs > 0 && kvp.Value.LockoutUntilMs <= nowMs)
-                // Accumulating attempts that never crossed the lockout
-                // threshold but have gone quiet for at least one lockout
-                // window. Without this the dictionary grows for the life
-                // of the process under sustained scan-then-give-up probing.
-                || (kvp.Value.LockoutUntilMs <= 0 && nowMs - kvp.Value.LastAttemptMs > PairCodeLockoutMs))
-            .Select(kvp => kvp.Key)
-            .ToList();
-        foreach (var key in stale)
-            _pairCodeAttempts.Remove(key);
+        if (_pairCodeAttempts.Count > 0)
+        {
+            var stale = _pairCodeAttempts
+                .Where(kvp =>
+                    // Expired lockouts.
+                    (kvp.Value.LockoutUntilMs > 0 && kvp.Value.LockoutUntilMs <= nowMs)
+                    // Accumulating attempts that never crossed the lockout
+                    // threshold but have gone quiet for at least one lockout
+                    // window. Without this the dictionary grows for the life
+                    // of the process under sustained scan-then-give-up probing.
+                    || (kvp.Value.LockoutUntilMs <= 0 && nowMs - kvp.Value.LastAttemptMs > PairCodeLockoutMs))
+                .Select(kvp => kvp.Key)
+                .ToList();
+            foreach (var key in stale)
+                _pairCodeAttempts.Remove(key);
+        }
+
+        if (_unarmedWifiProbes.Count > 0)
+        {
+            var cutoff = nowMs - UnarmedWifiWindowMs;
+            List<string>? expiredProbes = null;
+            foreach (var kvp in _unarmedWifiProbes)
+            {
+                while (kvp.Value.Count > 0 && kvp.Value.Peek() <= cutoff)
+                    kvp.Value.Dequeue();
+                if (kvp.Value.Count == 0)
+                    (expiredProbes ??= new List<string>()).Add(kvp.Key);
+            }
+            if (expiredProbes is not null)
+            {
+                foreach (var key in expiredProbes)
+                    _unarmedWifiProbes.Remove(key);
+            }
+        }
     }
 
     private sealed class PairCodeState

@@ -26,6 +26,47 @@ public class JsonConfigStoreMigrationTests : IDisposable
     }
 
     [Fact]
+    public void Load_SavedDuplicatePanelPageKeys_KeepTheFirstAndLeaveTheRestWithoutAPage()
+    {
+        var json = $$"""
+        {
+          "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+          "streamDeck": {
+            "presets": [
+              { "id": "p", "name": "P", "cols": 2, "rows": 1, "deck": { "pages": [ { "slots": [
+                { "label": "Home", "action": { "type": "panelPage", "op": "goto", "pageId": "home" } },
+                { "label": "Also home", "action": { "type": "panelPage", "op": "goto", "pageId": "home" } }
+              ] } ] } }
+            ]
+          }
+        }
+        """;
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var slots = store.Load().StreamDeck.Presets[0].Deck.Pages[0].Slots;
+            Assert.Equal("home", slots[0].Action!.PageId);
+            Assert.Equal("", slots[1].Action!.PageId);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reopened = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal("", reopened.Load().StreamDeck.Presets[0].Deck.Pages[0].Slots[1].Action!.PageId);
+        }
+        finally
+        {
+            reopened.Dispose();
+        }
+    }
+
+    [Fact]
     public void Load_DropsPerGpuIgnoreEntriesFromAFileAtTheFirstHealthChecksGeneration()
     {
         var json = $$"""

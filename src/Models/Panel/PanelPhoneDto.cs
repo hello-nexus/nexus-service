@@ -377,6 +377,7 @@ public sealed class PanelPhonePairCodeSubmitResponse
     public string MachineName { get; set; } = "";
     public long ExpiresAt { get; set; }
     public string Error { get; set; } = "";
+    public string? ErrorCode { get; set; }
     public int RetryAfterSeconds { get; set; }
 }
 

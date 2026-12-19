@@ -64,7 +64,7 @@ internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyPr
                     }
 
                     var spki = ecdsa.ExportSubjectPublicKeyInfo();
-                    if (!PinnedKeyEntry.IsValidCanonicalP256Spki(spki))
+                    if (!AssistPublicKey.IsValidCanonicalP256Spki(spki))
                     {
                         ecdsa.Dispose();
                         throw new CryptographicException("Persisted device identity key is not a valid P-256 key.");
@@ -225,7 +225,7 @@ internal sealed class ProtectedFileDeviceIdentityKeyStore : IDeviceIdentityKeyPr
         {
             _ecdsa = ecdsa;
             _spkiDer = ecdsa.ExportSubjectPublicKeyInfo();
-            if (!PinnedKeyEntry.IsValidCanonicalP256Spki(_spkiDer))
+            if (!AssistPublicKey.IsValidCanonicalP256Spki(_spkiDer))
                 throw new CryptographicException("Device identity key SPKI is not canonical 91-byte P-256.");
 
             _fingerprint = SHA256.HashData(_spkiDer);

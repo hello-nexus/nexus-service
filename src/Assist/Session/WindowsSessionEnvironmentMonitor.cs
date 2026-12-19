@@ -128,10 +128,7 @@ public sealed class WindowsSessionEnvironmentMonitor : ISessionEnvironmentMonito
 
         Nexus.Service.Lifecycle.WindowsServiceHost.SessionEventReceived += OnWtsEvent;
         Nexus.Service.Lighting.Rgb.PowerEventListener.SystemSuspending += OnPowerSuspend;
-        if (_updateService is not null)
-        {
-            _updateService.UpdateInstalling += OnUpdateInstalling;
-        }
+        _updateService?.UpdateInstalling += OnUpdateInstalling;
         _stoppingReg = lifetime.ApplicationStopping.Register(OnServiceStopping);
     }
 
@@ -171,10 +168,7 @@ public sealed class WindowsSessionEnvironmentMonitor : ISessionEnvironmentMonito
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Nexus.Service.Lifecycle.WindowsServiceHost.SessionEventReceived -= OnWtsEvent;
         Nexus.Service.Lighting.Rgb.PowerEventListener.SystemSuspending -= OnPowerSuspend;
-        if (_updateService is not null)
-        {
-            _updateService.UpdateInstalling -= OnUpdateInstalling;
-        }
+        _updateService?.UpdateInstalling -= OnUpdateInstalling;
         try { _stoppingReg.Dispose(); } catch { }
     }
 }

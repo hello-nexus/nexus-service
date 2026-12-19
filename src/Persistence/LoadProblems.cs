@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Persistence;
@@ -15,6 +16,15 @@ public sealed class LoadProblem
     public List<string> Sections { get; set; } = [];
     public string? KeptPath { get; set; }
     public long At { get; set; }
+
+    /// <summary>Set when the file is an app's save; the app was moved aside and started over.</summary>
+    public string? AppId { get; set; }
+
+    /// <summary>Set when the file did not read and its last good copy was put back, so nothing started over.</summary>
+    public bool Restored { get; set; }
+
+    /// <summary>The installed app's manifest name, filled when the list is served; null when the app is not installed.</summary>
+    public string? AppName { get; set; }
 
     /// <summary>Full path of the file, so two data folders never share a problem. Not on the wire.</summary>
     internal string Path { get; set; } = "";
@@ -93,8 +103,8 @@ public static class LoadProblems
         }
     }
 
-    /// <summary>Keeps <paramref name="path"/>'s current content aside, logs, and lists the problem. Empty <paramref name="sections"/> means the whole file was unreadable. Returns the copy's path, or null when this content was already reported or the copy failed.</summary>
-    internal static string? Report(string path, string content, IReadOnlyList<string> sections)
+    /// <summary>Keeps <paramref name="path"/>'s current content aside (at <paramref name="keepAs"/> when given), logs, and lists the problem. Empty <paramref name="sections"/> means the whole file was unreadable. Returns the copy's path, or null when this content was already reported or the copy failed.</summary>
+    internal static string? Report(string path, string content, IReadOnlyList<string> sections, string? keepAs = null, byte[]? raw = null)
     {
         var seen = (Hash(content), string.Join(",", sections));
         lock (Gate)
@@ -106,10 +116,31 @@ public static class LoadProblems
             Seen[path] = seen;
         }
 
-        var kept = KeepCopy(path, content);
+        var kept = raw is null ? KeepCopy(keepAs ?? path, content) : KeepCopy(keepAs ?? path, raw);
+        List(path, sections, kept);
+        return kept;
+    }
+
+    /// <summary>For a caller that keeps its own copy: lists the problem once per content and copy, so a copy named later is listed again even after a dismiss.</summary>
+    internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept, string? appId = null, bool restored = false)
+    {
+        var seen = (Hash(content), string.Join(",", sections) + "\n" + kept + (restored ? "\nrestored" : ""));
+        lock (Gate)
+        {
+            if (Seen.TryGetValue(path, out var known) && known == seen)
+            {
+                return;
+            }
+            Seen[path] = seen;
+        }
+        List(path, sections, kept, appId, restored);
+    }
+
+    private static void List(string path, IReadOnlyList<string> sections, string? kept, string? appId = null, bool restored = false)
+    {
         var file = Path.GetFileName(path);
         var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
-        ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}); the original is kept at {kept ?? "(no copy could be made)"}");
+        ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}){(restored ? "; its last good copy was restored" : "")}; the original is kept at {kept ?? "(no copy could be made)"}");
 
         lock (Gate)
         {
@@ -122,19 +153,26 @@ public static class LoadProblems
                 Sections = sections.ToList(),
                 KeptPath = kept,
                 At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                AppId = appId,
+                Restored = restored,
             });
         }
         Changed?.Invoke();
-        return kept;
     }
 
-    /// <summary>Writes <c>&lt;path&gt;.corrupt-&lt;stamp&gt;</c> without replacing anything, then drops the oldest beyond <see cref="KeepCopies"/>.</summary>
-    internal static string? KeepCopy(string path, string content, DateTime? utcNow = null)
+    internal static string? KeepCopy(string path, string content, DateTime? utcNow = null) =>
+        KeepCopy(path, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content), utcNow);
+
+    /// <summary>Writes <paramref name="content"/> to <c>&lt;path&gt;.corrupt-&lt;stamp&gt;</c>, flushed to disk, without replacing anything, then drops the oldest beyond <see cref="KeepCopies"/>. Null when no whole copy could be made.</summary>
+    internal static string? KeepCopy(string path, byte[] content, DateTime? utcNow = null)
     {
+        string? created = null;
         try
         {
+            var dir = Path.GetDirectoryName(path)!;
+            Directory.CreateDirectory(dir);
             // A restart that finds the same unreadable file again points at the copy it already has.
-            if (NewestCopy(path) is { } newest && File.ReadAllText(newest) == content)
+            if (NewestCopy(path) is { } newest && File.ReadAllBytes(newest).AsSpan().SequenceEqual(content))
             {
                 return newest;
             }
@@ -144,12 +182,26 @@ public static class LoadProblems
             {
                 target = path + ".corrupt-" + stamp + "-" + n;
             }
-            File.WriteAllText(target, content);
+            // Flushed, so a caller that removes the original next never leaves only an empty copy after a power loss.
+            using (var fs = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = target;
+                fs.Write(content);
+                fs.Flush(flushToDisk: true);
+            }
+            if (!OperatingSystem.IsWindows())
+            {
+                AtomicJsonFile.FsyncDirectoryUnix(dir);
+            }
             Prune(path);
             return target;
         }
         catch (Exception ex)
         {
+            if (created is not null)
+            {
+                try { File.Delete(created); } catch { /* a partial copy that cannot go is pruned with the others */ }
+            }
             ServiceLog.Warn($"[persistence] could not keep a copy of {Path.GetFileName(path)}: {ex.GetType().Name}: {ex.Message}");
             return null;
         }

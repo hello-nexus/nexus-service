@@ -6,7 +6,6 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Nexus.Service.Assist.Audit;
 using Nexus.Service.Assist.Crypto;
 using Nexus.Service.Assist.Session;
 using Nexus.Service.Models.Panel;
@@ -496,12 +495,12 @@ public sealed class AssistSessionMustCoverageTests
     // =========================================================================
 
     [Fact]
-    public async Task Section4_ResumptionRetriesBackoffBadR1RenewedLeaseAuditPostR3FailureAndMax20()
+    public async Task Section4_ResumptionRetriesBackoffBadR1RenewedLeasePostR3FailureAndMax20()
     {
         // 1. Transient relay connect failure retried with backoff (H8), uncommitted R1 drop allows retry,
         //    bad R1 variants (wrong epoch, replayed c_nonce, low-order E_c, seq rollback, seq conflict) -> 0x07,
         //    unauthenticated R3 with no staged R1 -> 0x07 without terminating (H3),
-        //    and renewed lease in R1 commits + audits AuditEventTypes.LeaseUpdate (H9).
+        //    and renewed lease in R1 commits (H9).
         await using (var env = await TestHarness.CreateAsync())
         {
             var (offerRes, console) = await env.StartActiveSessionAsync();
@@ -569,16 +568,12 @@ public sealed class AssistSessionMustCoverageTests
             Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(await console.ReceiveRawHandshakeAsync(), out var repNonceCode));
             Assert.Equal(HandshakeAbortCode.ResumptionRejected, repNonceCode);
 
-            // Complete resumption with a RENEWED lease (seq = 2) -> commits lease AND records AuditEventTypes.LeaseUpdate (H9)!
+            // Complete resumption with a RENEWED lease (seq = 2) -> commits lease (H9)!
             env.Clock.AdvanceSeconds(10);
             var lease2 = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 2, env.Clock.UtcNowUnixSeconds);
             await console.CompleteResumptionAsync(epoch: 1, customLeaseEnv: lease2);
             await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.ActiveConnected && env.Coordinator.CurrentEpoch == 1, "active epoch 1");
             _ = await console.ReadNextSealedJsonAsync();
-
-            var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
-            Assert.NotNull(receipt);
-            Assert.Contains(receipt!.Entries, e => e.EventType == AuditEventTypes.LeaseUpdate && e.RedactedSummary.Contains("seq=2"));
 
             // Now freeze again and verify R1 with lease.seq < active (seq 1 < seq 2) returns 0x07!
             var prevConnects2 = env.Relay.HostConnectAttempts;
@@ -669,11 +664,11 @@ public sealed class AssistSessionMustCoverageTests
     }
 
     // =========================================================================
-    // Section 5, 6.1, 7.3, 7.5 + M1 + H9: Timers, policy, env triggers, outage, audit recovery
+    // Section 5, 6.1, 7.3, 7.5 + M1 + H9: Timers, policy, env triggers, outage
     // =========================================================================
 
     [Fact]
-    public async Task Section5_6_7_IdleTimerSessionCeilingDirectoryPolicyEnvTriggersOutageAndAuditRecovery()
+    public async Task Section5_6_7_IdleTimerSessionCeilingDirectoryPolicyEnvTriggersOutage()
     {
         // 1. 10-minute idle_timeout NOT reset by liveness_response, lease_update, or /ws traffic!
         await using (var env = await TestHarness.CreateAsync(enableLiveHub: true))
@@ -684,15 +679,19 @@ public sealed class AssistSessionMustCoverageTests
 
             // Advance 5 minutes and send liveness_response, lease_update, and /ws subscribe (none may reset idle timer!)
             env.Clock.AdvanceSeconds(10);
+            var leaseDeadlineBefore = env.Coordinator.LeaseDeadlineMonoSeconds;
+            var livenessDeadlineBefore = env.Coordinator.LivenessDeadlineMonoSeconds;
+
+            // An invalid lease_update (bad base64url) is rejected (H9). Frames are handled in order, so once the
+            // liveness_response sent after it has moved the liveness deadline, the lease_update was handled too.
+            await console.SendSealedAsync(Encoding.UTF8.GetBytes("{\"t\":\"lease_update\",\"lease\":\"!!!invalid!!!\"}"));
             await console.SendLivenessResponseAsync(
                 liv.RootElement.GetProperty("epoch").GetUInt32(),
                 liv.RootElement.GetProperty("challenge_id").GetString()!,
                 liv.RootElement.GetProperty("nonce").GetString()!);
-
-            // Send an invalid lease_update (bad base64url) -> audited as rejected (H9)
-            await console.SendSealedAsync(Encoding.UTF8.GetBytes("{\"t\":\"lease_update\",\"lease\":\"!!!invalid!!!\"}"));
-            // Wait for liveness_response and invalid lease_update to be processed before advancing the clock by 100s.
-            await env.WaitForAsync(() => env.AuditStore.LoadSession(offerRes.LocalSessionId!)!.Entries.Any(e => e.EventType == AuditEventTypes.LeaseUpdate), "rejected lease_update audited");
+            await env.WaitForAsync(() => env.Coordinator.LivenessDeadlineMonoSeconds != livenessDeadlineBefore, "liveness_response processed");
+            Assert.Equal(leaseDeadlineBefore, env.Coordinator.LeaseDeadlineMonoSeconds);
+            Assert.Equal(AssistProtocolState.ActiveConnected, env.Coordinator.State);
 
             // Renew lease periodically so lease does NOT expire before 10-minute idle timeout
             for (ulong seq = 2; seq <= 6; seq++)
@@ -712,9 +711,6 @@ public sealed class AssistSessionMustCoverageTests
             await env.Coordinator.CheckDeadlinesOnceAsync();
             await env.WaitForEndedAsync();
             Assert.Equal("idle_timeout", env.UiSink.LastEndedReason);
-
-            var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
-            Assert.Contains(receipt!.Entries, e => e.EventType == AuditEventTypes.LeaseUpdate && e.RedactedSummary.StartsWith("rejected:", StringComparison.Ordinal));
         }
 
         // 1b. local_max_session_mono hard cap termination (60-minute default ceiling).
@@ -743,48 +739,7 @@ public sealed class AssistSessionMustCoverageTests
             Assert.Equal("session_limit_reached", env.UiSink.LastEndedReason);
         }
 
-        // 2. brand_suspended in ClientInit (M1), active session brand_suspended, revoked_api_kids, and directory expiry.
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
-            Assert.True(offerRes.Succeeded);
-            var console = env.CreateConsole(offerRes.Code!.SessionId, offerRes.Code.Locator4);
-            await console.ReconnectRestAsync(env.Relay);
-
-            // Suspend brand in directory BEFORE ClientInit (without running CheckDeadlinesOnceAsync first, M1).
-            env.ApplyDirectoryUpdate(version: 2, brandStatus: "suspended");
-            var lease1 = env.Api.MintLease(offerRes.Code.SessionId, console.ConsoleKeyFpHex, seq: 1, env.Clock.UtcNowUnixSeconds);
-            await console.SendRawHandshakeAsync(console.BuildSignedClientInitWithSameNonce(RandomNumberGenerator.GetBytes(16), lease1));
-            var resp = await console.ReceiveRawHandshakeAsync();
-            Assert.True(AssistHandshakeWire.TryDecodeHandshakeAbort(resp, out var code));
-            Assert.Equal(HandshakeAbortCode.OfferExpiredOrBurned, code);
-            await env.WaitForEndedAsync();
-        }
-
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var (_, console) = await env.StartActiveSessionAsync();
-            _ = await console.ReadNextSealedJsonAsync();
-
-            env.ApplyDirectoryUpdate(version: 2, revokedApiKids: ["api-1"]);
-            await env.Coordinator.EvaluateDirectoryPolicyAsync();
-            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-            Assert.Equal("api_key_revoked", env.UiSink.LastEndedReason);
-        }
-
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var (_, console) = await env.StartActiveSessionAsync();
-            _ = await console.ReadNextSealedJsonAsync();
-
-            env.ApplyDirectoryUpdate(version: 2, expiresAtOffset: 30);
-            env.Clock.AdvanceSeconds(31);
-            await env.Coordinator.EvaluateDirectoryPolicyAsync();
-            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-            Assert.Equal("directory_invalid", env.UiSink.LastEndedReason);
-        }
-
-        // 3. All remaining OS/environment triggers: UserSwitch, Logoff, Sleep, AppCapabilityRevoked, AppRemoved.
+        // 2. All remaining OS/environment triggers: UserSwitch, Logoff, Sleep, AppCapabilityRevoked, AppRemoved.
         foreach (var ev in new[]
         {
             SessionEnvironmentEvent.UserSwitch,
@@ -815,36 +770,6 @@ public sealed class AssistSessionMustCoverageTests
             Assert.False(activated);
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
             Assert.True(env.Api.DeviceEndCalled);
-        }
-
-        // 5. audit_flush_failed aborts identity_decision activation and terminates session (Spec 7.5).
-        await using (var env = await TestHarness.CreateAsync(
-            auditStoreFactory: (kp, root) => new ThrowOnCheckpointAuditStore(new LocalAuditChainStore(kp, root))))
-        {
-            var offerRes = await env.Coordinator.StartOfferAsync("com.ibuypower.control");
-            var prs = ExtractPrsFromDisplayCode(offerRes.Code!.DisplayCode);
-            var console = env.CreateConsole(offerRes.Code.SessionId, offerRes.Code.Locator4);
-            await console.CompleteInitialHandshakeAsync(prs);
-            await env.WaitForIdentityPromptAsync();
-
-            var activated = await env.Coordinator.SubmitIdentityDecisionAsync(env.Approval.LastPrompt!.ApprovalId, allowed: true);
-            Assert.False(activated);
-            Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-            Assert.Equal("audit_flush_failed", env.UiSink.LastEndedReason);
-        }
-
-        // 6. StartAsync RecoverUnclosedSessions crash recovery appends session_abrupted checkpoint (Spec 7.5).
-        await using (var env = await TestHarness.CreateAsync())
-        {
-            var unclosedId = Guid.NewGuid().ToString("D");
-            env.AuditStore.StartSession(unclosedId, new AuditEntryInput(
-                AuditEventTypes.OfferCreated, 1000, 1_790_000_000_000UL, SessionId: Guid.NewGuid().ToString("D"), RedactedSummary: "crash_test"));
-
-            await env.Coordinator.StartAsync(CancellationToken.None);
-            var recovered = env.AuditStore.LoadSession(unclosedId);
-            Assert.NotNull(recovered);
-            Assert.True(recovered!.IsClosed);
-            Assert.Contains(recovered.Entries, e => e.EventType == AuditEventTypes.SessionAbrupted);
         }
     }
 
@@ -904,10 +829,6 @@ public sealed class AssistSessionMustCoverageTests
             Assert.True(observedSendCt.IsCancellationRequested, "Terminal session_end SendBinaryAsync token must cancel when stalled.");
             Assert.True(sw.ElapsedMilliseconds < 1500, $"Stalled terminal session_end took {sw.ElapsedMilliseconds} ms.");
             Assert.Equal(AssistProtocolState.Ended, env.Coordinator.State);
-
-            var receipt = env.AuditStore.LoadSession(offerRes.LocalSessionId!);
-            Assert.NotNull(receipt);
-            Assert.True(receipt!.IsClosed);
         }
     }
 
@@ -1190,28 +1111,5 @@ public sealed class AssistSessionMustCoverageTests
 
             await env.WaitForAsync(() => env.Coordinator.State == AssistProtocolState.FrozenForResumption, "frozen after auto rekey_required");
         }
-    }
-
-    private sealed class ThrowOnCheckpointAuditStore : ILocalAuditChainStore
-    {
-        private readonly LocalAuditChainStore _inner;
-        public ThrowOnCheckpointAuditStore(LocalAuditChainStore inner) => _inner = inner;
-        public string AuditDirectoryPath => _inner.AuditDirectoryPath;
-        public bool IsChainIntegrityCompromised => _inner.IsChainIntegrityCompromised;
-        public IReadOnlyList<string> CompromisedSessionFiles => _inner.CompromisedSessionFiles;
-        public AuditSessionReceipt StartSession(string localSessionId, AuditEntryInput initialEntry) =>
-            _inner.StartSession(localSessionId, initialEntry);
-        public AuditEntry Append(string localSessionId, AuditEntryInput input, bool forceCheckpoint = false)
-        {
-            if (forceCheckpoint && input.EventType == AuditEventTypes.IdentityDecision)
-                throw new InvalidOperationException("Simulated fsync failure.");
-            return _inner.Append(localSessionId, input, forceCheckpoint);
-        }
-        public AuditSessionReceipt FinalizeSession(string localSessionId, ulong timestampMonoMs, ulong timestampUtcMs, string sessionId, byte[]? transcriptHash, string endReason, uint grantEpoch = 0) =>
-            _inner.FinalizeSession(localSessionId, timestampMonoMs, timestampUtcMs, sessionId, transcriptHash, endReason, grantEpoch);
-        public AuditSessionReceipt? LoadSession(string localSessionId) => _inner.LoadSession(localSessionId);
-        public byte[] ExportReceiptJson(string localSessionId) => _inner.ExportReceiptJson(localSessionId);
-        public IReadOnlyList<string> RecoverUnclosedSessions(ulong timestampMonoMs, ulong timestampUtcMs) =>
-            _inner.RecoverUnclosedSessions(timestampMonoMs, timestampUtcMs);
     }
 }

@@ -607,6 +607,8 @@ if (!testHost)
 if (!testHost)
 {
     _ = app.Services.GetRequiredService<Nexus.Service.Deck.ListedAppIds>();
+    // Before InitializeProfiles, which can load a different profile's cooling.
+    _ = app.Services.GetRequiredService<Nexus.Service.Cooling.CoolingChangeLog>();
 }
 
 // Before the fan screens' workers start, so a folded half turn is never shown as the old rotation first.
@@ -781,6 +783,21 @@ app.Use(async (ctx, next) =>
 app.UseCors();
 
 app.UseNexusPathAuth();
+app.Use((HttpContext ctx, RequestDelegate next) => Nexus.Service.Auth.RemoteAssistRequest.RunGuardedAsync(ctx, next));
+
+// After path auth, which marks a support rep's requests; an inner scope names a more specific cause.
+app.Use(async (ctx, next) =>
+{
+    if (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method) || HttpMethods.IsOptions(ctx.Request.Method))
+    {
+        await next(ctx);
+        return;
+    }
+    using var cause = Nexus.Service.Cooling.CoolingChangeCause.Begin(Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx)
+        ? Nexus.Service.Cooling.CoolingChangeCause.SupportRep
+        : Nexus.Service.Cooling.CoolingChangeCause.User);
+    await next(ctx);
+});
 Nexus.Service.Lifecycle.BootTimer.Mark("after middleware wire");
 
 // ── Map all routes ──
@@ -1347,14 +1364,7 @@ static void OpenInAppMode(string url)
     {
         string? browser = null;
         string[] candidates = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
-            ? new[]
-            {
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-                "/Applications/Chromium.app/Contents/MacOS/Chromium",
-                "/Applications/Arc.app/Contents/MacOS/Arc",
-                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            }
+            ? Nexus.Service.Platform.DesktopBrowserCatalog.MacAppModeBrowserPaths
             : Array.Empty<string>();
 
         foreach (var path in candidates)

@@ -13,6 +13,10 @@ namespace Nexus.Service.Routes;
 
 public static class PanelRoutes
 {
+    /// <summary>User-facing error text shown by shipped mobile apps when Wi-Fi pairing is not armed.</summary>
+    internal const string PairingNotArmedUserMessage =
+        "Open Pair remote in Nexus on your PC, then tap to connect again.";
+
     /// <summary>
     /// Stamps displayAttached on display-bound records. The virtual monitor a USB device owns reads as
     /// detached, so a leftover panel record on it never gets a sidebar entry next to the device's own.
@@ -42,8 +46,8 @@ public static class PanelRoutes
             };
         }).AllowPanel();
 
-        app.MapGet("/panel/phone/pair-qr", (PanelPhonePairingService pairing) =>
-            pairing.CreatePairQr());
+        app.MapGet("/panel/phone/pair-qr", (string? hold, PanelPhonePairingService pairing) =>
+            pairing.CreatePairQr(hold));
 
         app.MapPost("/panel/phone/claim", (HttpContext ctx, PanelPhoneClaimBody body, PanelPhonePairingService pairing) =>
         {
@@ -261,16 +265,20 @@ public static class PanelRoutes
             return Results.Json(state, AppJsonContext.Default.PanelPhonePairArmResponse);
         });
 
-        app.MapDelete("/panel/phone/pair-arm", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        // With ?hold=<id> only that dialog's window ends; without it every window ends.
+        app.MapDelete("/panel/phone/pair-arm", (string? hold, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
 
-            pairing.DisarmWifiPairing();
-            return Results.Json(new PanelPhonePairArmResponse { Armed = false, ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
+            if (hold is null)
+                pairing.DisarmWifiPairing();
+            else
+                pairing.ReleaseWifiPairingHold(hold);
+            return Results.Json(new PanelPhonePairArmResponse { Armed = pairing.IsWifiPairingArmed(), ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
         });
 
-        // iOS/Android Wi-Fi discovery → tap → initiate. Requires pairing to be
+        // iOS/Android Wi-Fi discovery -> tap -> initiate. Requires pairing to be
         // actively armed on the PC so LAN hosts cannot raise unsolicited prompts.
         app.MapPost("/panel/phone/pair-wifi/initiate", (HttpContext ctx, PairWifiInitiateRequest body, PanelPhonePairingService pairing) =>
         {
@@ -283,6 +291,15 @@ public static class PanelRoutes
                 "pairing-not-armed" => 403,
                 _ => 400,
             };
+            if (result.Error == "pairing-not-armed")
+            {
+                result = new PanelPhonePairCodeSubmitResponse
+                {
+                    Accepted = false,
+                    Error = PairingNotArmedUserMessage,
+                    ErrorCode = "pairing-not-armed",
+                };
+            }
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: statusCode);
         }).AllowPublic();
 
@@ -290,11 +307,11 @@ public static class PanelRoutes
         // token (only a user at the PC can mint / approve a code). /submit
         // and /confirm are public so the phone (no session yet) can drive its
         // half; the auth bypass is added to the middleware list in Program.cs.
-        app.MapPost("/panel/phone/pair-code/start", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        app.MapPost("/panel/phone/pair-code/start", (string? hold, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
-            return Results.Json(pairing.StartPairCode(), AppJsonContext.Default.PanelPhonePairCodeStartResponse);
+            return Results.Json(pairing.StartPairCode(hold), AppJsonContext.Default.PanelPhonePairCodeStartResponse);
         });
 
         app.MapPost("/panel/phone/pair-code/submit", (HttpContext ctx, PanelPhonePairCodeSubmitBody body, PanelPhonePairingService pairing) =>
@@ -534,6 +551,18 @@ public static class PanelRoutes
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, slotBefore, updated.Layout);
             }
             return Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
+        }).AllowPanel();
+
+        // Atomic active-page switch (used by cross-panel Deck "Panel page" keys).
+        app.MapPost("/panel/devices/{id}/page", (string id, PanelPageSwitchBody body, PanelDeviceRegistry registry, MultiplexHub hub) =>
+        {
+            if (registry.Get(id) is null)
+                return Results.NotFound(ApiResponse.Fail("device not found"));
+            if (body.Op is not ("goto" or "next" or "prev"))
+                return Results.BadRequest(ApiResponse.Fail("invalid op"));
+            if (registry.SetActivePage(id, body.Op, body.PageId))
+                BroadcastDeviceChanged(hub, id);
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         }).AllowPanel();
 
         // Named personalization snapshots per panel. Dashboard-only, like the

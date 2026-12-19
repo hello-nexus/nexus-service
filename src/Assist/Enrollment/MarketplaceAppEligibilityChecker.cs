@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
-using Nexus.Service.Assist.Directory;
 using Nexus.Service.Assist.Session;
 using Nexus.Service.Store;
 using Nexus.Service.Widgets;
@@ -13,11 +12,7 @@ public sealed record AppEligibilityStatus(
     string AppId,
     bool MarketplaceVerified,
     bool DeclaresSupportAssist,
-    bool Approved,
-    bool? DirectoryListed,
-    bool? PcEligible,
-    string? BrandId,
-    string? BrandName);
+    bool Approved);
 
 /// <summary>
 /// Production <see cref="IAppEligibilityChecker"/> per PLAN.md Section 7.2 and Spec Section 6.3 step 1.
@@ -27,71 +22,30 @@ public sealed record AppEligibilityStatus(
 /// 3. Valid Marketplace <see cref="StoreSignature"/> over (appId, version, archiveSha256).
 /// 4. On-disk manifest.json SHA-256 matches the verified Marketplace extraction digest.
 /// 5. Signed manifest declares <c>capabilities["support.assist"] == true</c>.
-/// 6. User explicitly approved <c>support.assist</c> for this app (approve-on-update flow).
-/// 7. Active, unexpired K_dir-signed brand directory lists <paramref name="appId"/> as an entry point.
+/// 6. The OS user who asks approved <c>support.assist</c> for this app (approve-on-update flow).
 /// </summary>
 public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
 {
     private readonly AppRegistry _registry;
     private readonly StoreProvenanceStore _provenance;
-    private readonly IBrandDirectoryService _directoryService;
-    private readonly IAssistClock _clock;
     private readonly string _storePublicKeySpki;
 
     public MarketplaceAppEligibilityChecker(
         AppRegistry registry,
         StoreProvenanceStore provenance,
-        IBrandDirectoryService directoryService,
-        IAssistClock? clock = null,
         string storePublicKeySpki = StoreSignature.PublicKeySpki)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _provenance = provenance ?? throw new ArgumentNullException(nameof(provenance));
-        _directoryService = directoryService ?? throw new ArgumentNullException(nameof(directoryService));
-        _clock = clock ?? SystemAssistClock.Instance;
         _storePublicKeySpki = storePublicKeySpki ?? throw new ArgumentNullException(nameof(storePublicKeySpki));
     }
 
-    public bool IsAppEligible(string appId, out string? failureReason)
-    {
-        if (!IsLocallyApprovedMarketplaceApp(appId, out failureReason))
-            return false;
-
-        if (!_directoryService.TryFindActiveBrandForApp(appId, _clock.UtcNowUnixSeconds, out var brand, out var dirFailure)
-            || brand is null)
-        {
-            failureReason = $"App '{appId}' is not listed as an active entry point in the signed brand directory ({dirFailure}).";
-            return false;
-        }
-
-        failureReason = null;
-        return true;
-    }
-
-    /// <summary>
-    /// Returns true if at least one installed app passes all local Marketplace + StoreSignature +
-    /// approved support.assist checks (used to gate brand directory polling so users without an
-    /// approved support.assist app generate zero network traffic).
-    /// </summary>
-    public bool HasAnyInstalledSupportAssistApp()
-    {
-        foreach (var entry in _registry.All())
-        {
-            if (IsLocallyApprovedMarketplaceApp(entry.Id, out _))
-                return true;
-        }
-        return false;
-    }
-
-    public bool IsLocallyEligible(string appId, out string? failureReason)
-        => IsLocallyApprovedMarketplaceApp(appId, out failureReason);
-
-    internal bool IsLocallyApprovedMarketplaceApp(string appId, out string? failureReason)
+    public bool IsAppEligible(string appId, string userId, out string? failureReason)
     {
         if (!VerifyLocalMarketplaceIntegrity(appId, out var prov, out failureReason) || prov is null)
             return false;
 
-        if (!prov.SupportAssistApproved)
+        if (!prov.IsSupportAssistApprovedBy(userId))
         {
             failureReason = $"App '{appId}' support.assist capability has not been approved by the user.";
             return false;
@@ -101,14 +55,9 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         return true;
     }
 
-    /// <summary>
-    /// Returns a read-only local eligibility snapshot for <paramref name="appId"/> without performing
-    /// any network fetch (reads only local registry, provenance, cached directory, and SMBIOS).
-    /// </summary>
-    public AppEligibilityStatus GetAppEligibilityStatus(string appId, ISmbiosProofChecker smbiosProofChecker)
+    /// <summary>What this PC knows about the app: registry, provenance and this OS user's approval.</summary>
+    public AppEligibilityStatus GetAppEligibilityStatus(string appId, string userId)
     {
-        ArgumentNullException.ThrowIfNull(smbiosProofChecker);
-
         bool declaresSupportAssist = false;
         if (AppIds.IsValid(appId) && _registry.TryGet(appId, out var entry))
         {
@@ -116,39 +65,13 @@ public sealed class MarketplaceAppEligibilityChecker : IAppEligibilityChecker
         }
 
         bool marketplaceVerified = VerifyLocalMarketplaceCore(appId, requireSupportAssist: false, out _, out var prov, out _);
-        bool approved = marketplaceVerified && declaresSupportAssist && prov is not null && prov.SupportAssistApproved;
-
-        bool? directoryListed = null;
-        bool? pcEligible = null;
-        string? brandId = null;
-        string? brandName = null;
-
-        // Only inspect an already-loaded local directory (never trigger a network fetch).
-        var nowUnix = _clock.UtcNowUnixSeconds;
-        if (_directoryService.TryGetActiveDirectory(nowUnix, out var activeDir, out _) && activeDir is not null)
-        {
-            if (_directoryService.TryFindActiveBrandForApp(appId, nowUnix, out var brand, out _) && brand is not null)
-            {
-                directoryListed = true;
-                brandId = brand.BrandId;
-                brandName = brand.SanitizedDisplayName;
-                pcEligible = smbiosProofChecker.Check(brand).IsMatched;
-            }
-            else
-            {
-                directoryListed = false;
-            }
-        }
+        bool approved = marketplaceVerified && declaresSupportAssist && prov is not null && prov.IsSupportAssistApprovedBy(userId);
 
         return new AppEligibilityStatus(
             AppId: appId,
             MarketplaceVerified: marketplaceVerified,
             DeclaresSupportAssist: declaresSupportAssist,
-            Approved: approved,
-            DirectoryListed: directoryListed,
-            PcEligible: pcEligible,
-            BrandId: brandId,
-            BrandName: brandName);
+            Approved: approved);
     }
 
     /// <summary>

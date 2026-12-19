@@ -211,6 +211,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 && Nexus.Service.Panel.PanelLayoutSlotsMigration.WouldMove(doc);
             Migrate(doc);
             Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock(doc);
+            Nexus.Service.Deck.DeckPanelPageTargets.ClearDuplicates(doc);
             if (preUsbMonitor && doc.UsbMonitorPanelPairs is not null)
             {
                 // The v29 copy overwrites a USB device's look; keep the file it was read from, once.
@@ -267,6 +268,11 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 recovered = true;
             }
             if (NormalizeDeckInstanceModes(doc))
+            {
+                recovered = true;
+            }
+            // Every load: a build without the one-key-per-page rule can save two keys on the same panel page.
+            if (Nexus.Service.Deck.DeckPanelPageTargets.ClearDuplicates(doc))
             {
                 recovered = true;
             }
@@ -633,14 +639,26 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
 
     public event Action? OnChanged;
 
+    public event Action<NexusSettings>? OnMutated;
+
+    private void RaiseMutatedLocked(NexusSettings doc)
+    {
+        try
+        { OnMutated?.Invoke(doc); }
+        catch (Exception ex) { Console.Error.WriteLine($"[config-store] OnMutated handler threw: {ex.Message}"); }
+    }
+
     public void Update(Action<NexusSettings> mutator)
     {
         lock (_lock)
         {
             var doc = _cached ?? Load();
+            var guard = BeginRepWriteLocked(doc);
             mutator(doc);
+            RefuseRepWriteLocked(doc, guard);
             _dirty = true;
             ScheduleFlushLocked();
+            RaiseMutatedLocked(doc);
         }
         try
         { OnChanged?.Invoke(); }
@@ -652,14 +670,35 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         lock (_lock)
         {
             var doc = _cached ?? Load();
+            var guard = BeginRepWriteLocked(doc);
             if (!mutator(doc)) return false;
+            RefuseRepWriteLocked(doc, guard);
             _dirty = true;
             ScheduleFlushLocked();
+            RaiseMutatedLocked(doc);
         }
         try
         { OnChanged?.Invoke(); }
         catch (Exception ex) { Console.Error.WriteLine($"[config-store] OnChanged handler threw: {ex.Message}"); }
         return true;
+    }
+
+    private static (string Json, HashSet<string> Known)? BeginRepWriteLocked(NexusSettings doc) =>
+        Nexus.Service.Auth.RepWriteScope.IsActive
+            ? (JsonSerializer.Serialize(doc, PersistenceJsonContext.Default.NexusSettings), Nexus.Service.Deck.DeckActionPolicy.RepGuardedState(doc))
+            : null;
+
+    /// <summary>Puts the previous document back and throws when a rep-marked write added something a rep may not save.</summary>
+    private void RefuseRepWriteLocked(NexusSettings doc, (string Json, HashSet<string> Known)? guard)
+    {
+        if (guard is not { } before || Nexus.Service.Deck.DeckActionPolicy.RepGuardedState(doc).IsSubsetOf(before.Known))
+        {
+            return;
+        }
+        var restored = JsonSerializer.Deserialize(before.Json, PersistenceJsonContext.Default.NexusSettings)!;
+        restored.Unread = doc.Unread;
+        _cached = restored;
+        throw new Nexus.Service.Auth.RepWriteRefusedException();
     }
 
     public void Read(Action<NexusSettings> reader)

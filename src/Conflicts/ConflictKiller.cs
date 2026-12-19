@@ -39,7 +39,15 @@ public static class ConflictKiller
             }
         }
 
-        foreach (var name in def.ProcessNames)
+        KillProcessNames(def, def.ProcessNames, gate);
+        KillProcessNames(def, def.ServiceProcessNames, gate);
+
+        return new KillOutcome(runningBefore, AnyProcessRunning(def, gate));
+    }
+
+    private static void KillProcessNames(ConflictAppDefinition def, string[] names, ConflictSignerGate gate)
+    {
+        foreach (var name in names)
         {
             if (def.Signers.Length == 0)
             {
@@ -71,8 +79,6 @@ public static class ConflictKiller
             }
             ProcessKiller.KillAllCounted(ours);
         }
-
-        return new KillOutcome(runningBefore, AnyProcessRunning(def, gate));
     }
 
     /// <summary>Pids of the running processes named in <see cref="ConflictAppDefinition.GracefulProcessNames"/> that pass the signer gate.</summary>
@@ -159,7 +165,13 @@ public static class ConflictKiller
                 && WindowsDynamicLighting.IsSupported()
                 && WindowsDynamicLighting.ReadEnabled() is { Available: true, Enabled: true };
         }
-        foreach (var name in def.ProcessNames)
+        return AnyNamedProcessRunning(def, def.ProcessNames, gate)
+            || AnyNamedProcessRunning(def, def.ServiceProcessNames, gate);
+    }
+
+    private static bool AnyNamedProcessRunning(ConflictAppDefinition def, string[] names, ConflictSignerGate gate)
+    {
+        foreach (var name in names)
         {
             try
             {
