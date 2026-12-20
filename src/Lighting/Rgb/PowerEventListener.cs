@@ -42,6 +42,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private const uint DeviceNotifyCallback = 2;
     private bool _subscribed;
     private IntPtr _suspendResumeHandle;
+    private Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch? _displayWatch;
     // The native callback is static; it reaches the Galleon handlers through the one registered listener.
     private static PowerEventListener? s_nativeOwner;
 #endif
@@ -97,6 +98,14 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             // same listener so both S3 and S0ix suspend fire SystemSuspending without
             // triggering on plain display-off.
             RegisterModernStandbyNotification();
+            if (_galleon is not null || _galleonDials is not null)
+            {
+                _displayWatch = new Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch(state => HandleNativeDisplayState(
+                    state == ConsoleDisplayOn, _galleonResume,
+                    _galleon is null ? null : _galleon.OnSystemResumed,
+                    _galleonDials is null ? null : _galleonDials.OnSystemResumed,
+                    work => _ = Task.Run(work)));
+            }
         }
 #endif
         return Task.CompletedTask;
@@ -154,11 +163,11 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     }
 #endif
 
-    /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included; taking the gate keeps the native path from running the Galleon handlers again for this wake.</summary>
+    /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included, except the Galleon handlers when the native path already ran them for this wake.</summary>
     internal static void RunSystemEventsPeripheralResume(GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action? curve, Action? aio, Action? ryujin)
     {
-        gate.TryTake();
-        RunPeripheralResume(galleon, galleonDials, curve, aio, ryujin);
+        var galleonDue = gate.TakeForSystemEvents();
+        RunPeripheralResume(galleonDue ? galleon : null, galleonDue ? galleonDials : null, curve, aio, ryujin);
     }
 
     internal static void RunPeripheralResume(
@@ -190,11 +199,26 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             try { onSuspend?.Invoke(); }
             catch { /* native callback must not throw */ }
         }
-        else if (type == NativePbtApmResumeSuspend && gate.TryTake() && (galleon is not null || galleonDials is not null))
+        else if (type == NativePbtApmResumeSuspend && (galleon is not null || galleonDials is not null) && gate.TryTakeNative())
         {
             dispatch(() => RunPeripheralResume(galleon, galleonDials, curve: null, aio: null));
         }
     }
+
+    /// <summary>
+    /// GUID_CONSOLE_DISPLAY_STATE. A Modern Standby exit turns the display on only for user input, so after a suspend a
+    /// display-on retakes the Galleon when no PBT_APMRESUMESUSPEND or SystemEvents resume did; an unattended wake leaves it off.
+    /// </summary>
+    internal static void HandleNativeDisplayState(bool on, GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action<Action> dispatch)
+    {
+        if (on && (galleon is not null || galleonDials is not null) && gate.TryTakeNative())
+        {
+            dispatch(() => RunPeripheralResume(galleon, galleonDials, curve: null, aio: null));
+        }
+    }
+
+    // GUID_CONSOLE_DISPLAY_STATE data: 0 off, 1 on, 2 dimmed.
+    internal const int ConsoleDisplayOn = 1;
 
     internal const uint NativePbtApmSuspend = 0x0004;
     internal const uint NativePbtApmResumeSuspend = 0x0007;
@@ -223,6 +247,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 try { _ = PowerUnregisterSuspendResumeNotification(handle); } catch { }
             }
             Interlocked.CompareExchange(ref s_nativeOwner, null, this);
+            Interlocked.Exchange(ref _displayWatch, null)?.Dispose();
         }
 #endif
     }
@@ -290,14 +315,18 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
 #endif
 }
 
-/// <summary>Keeps the native path from running the Galleon resume for a wake the SystemEvents resume already handled.</summary>
+/// <summary>Runs the Galleon resume once per wake across the SystemEvents resume, PBT_APMRESUMESUSPEND and display-on.</summary>
 internal sealed class GalleonResumeGate
 {
-    private int _armed;
+    private const int Idle = 0, Armed = 1, TakenByNative = 2;
+    private int _state;
 
-    /// <summary>A suspend was seen; the next native user-present resume may run the Galleon handlers.</summary>
-    public void Arm() => Volatile.Write(ref _armed, 1);
+    /// <summary>A suspend was seen; the next native user-present signal may run the Galleon handlers.</summary>
+    public void Arm() => Volatile.Write(ref _state, Armed);
 
-    /// <summary>True once per armed suspend, false for any later report of the same wake.</summary>
-    public bool TryTake() => Interlocked.Exchange(ref _armed, 0) == 1;
+    /// <summary>True once per armed suspend, for the first native user-present signal of the wake.</summary>
+    public bool TryTakeNative() => Interlocked.CompareExchange(ref _state, TakenByNative, Armed) == Armed;
+
+    /// <summary>The SystemEvents resume: true unless the native path already ran the Galleon handlers for this wake.</summary>
+    public bool TakeForSystemEvents() => Interlocked.Exchange(ref _state, Idle) != TakenByNative;
 }

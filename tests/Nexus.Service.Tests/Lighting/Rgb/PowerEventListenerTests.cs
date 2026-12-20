@@ -128,6 +128,65 @@ public class PowerEventListenerTests
         gate.Arm();
         PowerEventListener.HandleNativePowerEvent(0x000A, gate, null, () => runs++, () => runs++, work => work());
         Assert.Equal(0, runs);
-        Assert.True(gate.TryTake());
+        Assert.True(gate.TryTakeNative());
+    }
+
+    [Fact]
+    public void Display_on_after_an_unattended_native_wake_retakes_the_galleon_once()
+    {
+        var gate = new GalleonResumeGate();
+        var order = new List<string>();
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmSuspend, gate, null, null, null, work => work());
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeAutomatic, gate, null, () => order.Add("galleon"), () => order.Add("galleonDials"), work => work());
+
+        PowerEventListener.HandleNativeDisplayState(true, gate, () => order.Add("galleon"), () => order.Add("galleonDials"), work => work());
+        Assert.Equal(new[] { "galleon", "galleonDials" }, order);
+        PowerEventListener.HandleNativeDisplayState(true, gate, () => order.Add("galleon"), () => order.Add("galleonDials"), work => work());
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeSuspend, gate, null, () => order.Add("galleon"), () => order.Add("galleonDials"), work => work());
+
+        Assert.Equal(new[] { "galleon", "galleonDials" }, order);
+    }
+
+    [Fact]
+    public void Unattended_native_wake_with_the_display_staying_off_does_not_retake_the_galleon()
+    {
+        var gate = new GalleonResumeGate();
+        var runs = 0;
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmSuspend, gate, null, null, null, work => work());
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeAutomatic, gate, null, () => runs++, () => runs++, work => work());
+
+        PowerEventListener.HandleNativeDisplayState(false, gate, () => runs++, () => runs++, work => work());
+
+        Assert.Equal(0, runs);
+    }
+
+    [Fact]
+    public void Display_on_without_a_suspend_does_not_retake_the_galleon()
+    {
+        var gate = new GalleonResumeGate();
+        var runs = 0;
+
+        PowerEventListener.HandleNativeDisplayState(true, gate, () => runs++, () => runs++, work => work());
+
+        Assert.Equal(0, runs);
+    }
+
+    [Fact]
+    public void A_native_user_present_wake_before_the_systemevents_resume_runs_the_galleon_handlers_once()
+    {
+        var gate = new GalleonResumeGate();
+        var galleonRuns = 0;
+        var curveRuns = 0;
+        gate.Arm();
+
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeSuspend, gate, null, () => galleonRuns++, null, work => work());
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => galleonRuns++, null, () => curveRuns++, null, null);
+
+        Assert.Equal(1, galleonRuns);
+        Assert.Equal(1, curveRuns);
+
+        // The next resume with no suspend before it (critical battery) runs the Galleon handlers again.
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => galleonRuns++, null, null, null, null);
+        Assert.Equal(2, galleonRuns);
     }
 }
