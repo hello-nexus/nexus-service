@@ -29,6 +29,9 @@ internal sealed class DynamicLightingReleaseTracker
 /// <summary>Why a watch ended.</summary>
 public enum DynamicLightingWatchEnd { SessionChanged, LoggedOff, Refused, Failed, Cancelled }
 
+/// <summary>What a session event asks of the running watch.</summary>
+public enum DynamicLightingSessionWake { None, SessionChanged, LoggedOff }
+
 /// <summary>What the run loop does next.</summary>
 public enum DynamicLightingWatchPlan { Stop, Resolve, WaitSession, WaitSessionOrHive }
 
@@ -59,6 +62,24 @@ internal sealed class DynamicLightingWatchState
     public void OnConsoleChanged()
     {
         lock (_lock) _loggedOff = null;
+    }
+
+    /// <summary>
+    /// One WTS session event. Only logon and console connect clear the logoff latch: a lock or disconnect after a
+    /// logoff must not reopen keys in a hive that is unloading.
+    /// </summary>
+    public DynamicLightingSessionWake OnSessionEvent(uint eventType, int session)
+    {
+        if (eventType is Nexus.Service.Lifecycle.ConsoleLockTracker.SessionLogon or Nexus.Service.Lifecycle.ConsoleLockTracker.ConsoleConnect)
+        {
+            OnConsoleChanged();
+            return DynamicLightingSessionWake.SessionChanged;
+        }
+        if (eventType == Nexus.Service.Assist.Session.SessionEnvironmentMonitorCore.WtsSessionLogoff && session >= 0)
+        {
+            return OnLogoff((uint)session) ? DynamicLightingSessionWake.LoggedOff : DynamicLightingSessionWake.None;
+        }
+        return DynamicLightingSessionWake.None;
     }
 
     /// <summary>Publishes the console session being watched; false when it already logged off, and nothing is published.</summary>
@@ -125,7 +146,6 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
     private static partial uint WTSGetActiveConsoleSessionId();
 
     private const uint NoSession = 0xFFFFFFFF;
-    private const uint WtsSessionLogoff = 0x6;
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -139,17 +159,12 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
         using var loggingOff = new AutoResetEvent(false);
         using var hivesChanged = new AutoResetEvent(false);
         var state = new DynamicLightingWatchState();
-        // Only logon and console connect clear the logoff latch; a lock or disconnect must not reopen keys in a hive that is unloading.
         void OnSessionEvent(uint eventType, int session)
         {
-            if (eventType is ConsoleLockTracker.SessionLogon or ConsoleLockTracker.ConsoleConnect)
+            switch (state.OnSessionEvent(eventType, session))
             {
-                state.OnConsoleChanged();
-                sessionChanged.Set();
-            }
-            else if (eventType == WtsSessionLogoff && session >= 0)
-            {
-                if (state.OnLogoff((uint)session)) loggingOff.Set();
+                case DynamicLightingSessionWake.SessionChanged: sessionChanged.Set(); break;
+                case DynamicLightingSessionWake.LoggedOff: loggingOff.Set(); break;
             }
         }
         WindowsServiceHost.SessionEventReceived += OnSessionEvent;

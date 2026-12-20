@@ -105,4 +105,31 @@ public class DynamicLightingWatchStateTests
     {
         Assert.Equal(expected, DynamicLightingWatchState.Plan(end, hiveArmed));
     }
+
+    [Theory]
+    [InlineData(0x5u, DynamicLightingSessionWake.SessionChanged, true)]  // logon
+    [InlineData(0x1u, DynamicLightingSessionWake.SessionChanged, true)]  // console connect
+    [InlineData(0x2u, DynamicLightingSessionWake.None, false)]           // console disconnect
+    [InlineData(0x7u, DynamicLightingSessionWake.None, false)]           // lock
+    [InlineData(0x8u, DynamicLightingSessionWake.None, false)]           // unlock
+    public void Only_logon_and_console_connect_clear_the_logoff_latch(uint eventType, DynamicLightingSessionWake wake, bool clears)
+    {
+        var state = new DynamicLightingWatchState();
+        Assert.Equal(DynamicLightingSessionWake.None, state.OnSessionEvent(0x6, 1));
+
+        Assert.Equal(wake, state.OnSessionEvent(eventType, 1));
+
+        Assert.Equal(clears, state.TryBeginWatch(1));
+    }
+
+    [Fact]
+    public void A_logoff_event_wakes_only_the_watch_of_that_session_and_ignores_an_unknown_session()
+    {
+        var state = new DynamicLightingWatchState();
+        Assert.True(state.TryBeginWatch(1));
+
+        Assert.Equal(DynamicLightingSessionWake.None, state.OnSessionEvent(0x6, -1));
+        Assert.Equal(DynamicLightingSessionWake.None, state.OnSessionEvent(0x6, 2));
+        Assert.Equal(DynamicLightingSessionWake.LoggedOff, state.OnSessionEvent(0x6, 1));
+    }
 }
