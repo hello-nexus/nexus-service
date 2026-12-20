@@ -56,6 +56,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public bool ProbeDone { get; set; }
         public bool ForeignHandle { get; set; }
         public bool ForeignSeen { get; set; }
+        /// <summary>An onboard transaction of Nexus's own is on the wire; its status-06 replies are not another app's.</summary>
+        public bool OwnOnboardTx { get; set; }
         public bool ForeignYielded { get; set; }
         public long LastForeignStamp { get; set; }
         public long NextForeignCheckStamp { get; set; }
@@ -391,9 +393,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (slot is null) return;
             if (!saved)
             {
+                var wasSaved = slot.SavedMode;
                 slot.SavedMode = false;
                 SetBlocked(null);
                 if (undo) UndoOnboardIfNeededLocked(slot);
+                if (wasSaved) ResetForeignLocked(slot);
                 return;
             }
             try
@@ -404,6 +408,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     slot.HasLast = false;
                     slot.HandleSettled = false;
                     slot.Ob.BeginSaved();
+                    ResetForeignLocked(slot);
                 }
                 if (slot.ModeTouched)
                 {
@@ -460,6 +465,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var slot = _slot;
             if (slot is null) return;
+            if (slot.SavedMode) ResetForeignLocked(slot);
             slot.SavedMode = false;
             slot.HasLast = false;
         }
@@ -898,7 +904,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             {
                 slot.ParsedReplyLength = Math.Min(n, slot.ParsedReply.Length);
                 span.Slice(0, slot.ParsedReplyLength).CopyTo(slot.ParsedReply);
-                if (check && reply.Status == GalleonSdProtocol.StatusHandleError)
+                if (check && reply.Status == GalleonSdProtocol.StatusHandleError && !slot.OwnOnboardTx)
                 {
                     NoteStatus06(slot, span);
                 }
@@ -1112,6 +1118,17 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         slot.ForeignYielded = true;
         slot.NextForeignCheckStamp = slot.NextReassertStamp;
         return false;
+    }
+
+    // WriteFrame returns before the quiet check while saved, so an episode seen then (or a reassert gap the saved-mode hold set) would outlive saved mode.
+    private void ResetForeignLocked(Slot slot)
+    {
+        slot.ForeignSeen = false;
+        slot.ForeignYielded = false;
+        slot.NextForeignCheckStamp = 0;
+        slot.NextReassertStamp = 0;
+        slot.EpisodeTriggerLogs = 0;
+        Volatile.Write(ref _anotherAppActive, false);
     }
 
     private void EmitInfo(string line)

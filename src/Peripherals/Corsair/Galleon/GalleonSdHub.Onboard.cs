@@ -299,13 +299,14 @@ public sealed partial class GalleonSdHub
         var ok = false;
         var ioFailure = false;
         ob.LastDeterministic = false;
+        slot.OwnOnboardTx = true;
         try { ok = body(); }
         catch (TxAbort ex)
         {
             ob.LastDeterministic = ex.Deterministic;
             ServiceLog.Warn($"[galleon-sd-onboard] {kind} aborted: {ex.Message}");
         }
-        catch (ObjectDisposedException) { return false; }
+        catch (ObjectDisposedException) { slot.OwnOnboardTx = false; return false; }
         catch (Exception ex)
         {
             ioFailure = true;
@@ -316,7 +317,7 @@ public sealed partial class GalleonSdHub
             ob.Unsettled = true;
             if (ob.OpenHandle >= 0)
             {
-                try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", ProbeReplyMs, log: true); }
+                try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", ProbeReplyMs, log: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext); }
                 catch (Exception) { /* the device is gone; the failure count below handles it */ }
                 ob.OpenHandle = -1;
             }
@@ -327,6 +328,7 @@ public sealed partial class GalleonSdHub
             }
             if (ioFailure) RecordFailureLocked(slot, "onboard-io");
         }
+        slot.OwnOnboardTx = false;
         ServiceLog.Info($"[galleon-sd-onboard] {kind} end ok={ok}");
         if (ok && PostTxProbe && !_stopRequested) RunProbe(slot);
         return ok;
@@ -408,9 +410,9 @@ public sealed partial class GalleonSdHub
     }
 
     // A close after a write commits it, and the board can answer it long after a normal reply window.
-    private void TxClose(Slot slot, byte handle, string tag, int replyMs = ProbeReplyMs)
+    private void TxClose(Slot slot, byte handle, string tag, int replyMs = ProbeReplyMs, byte expectedContinuationCmd = 0)
     {
-        var reply = Exchange(slot, GalleonSdProtocol.StopTransaction(handle), $"onboard {tag} close", replyMs, Lg(slot), check: true, drainFirst: true);
+        var reply = Exchange(slot, GalleonSdProtocol.StopTransaction(handle), $"onboard {tag} close", replyMs, Lg(slot), check: true, drainFirst: true, expectedContinuationCmd: expectedContinuationCmd);
         slot.Ob.OpenHandle = -1;
         if (!reply.IsOk) throw new TxAbort($"{tag} close not confirmed (parsed={reply.Parsed} status={reply.Status:X2})");
     }
@@ -422,9 +424,9 @@ public sealed partial class GalleonSdHub
         TxClose(slot, handle, $"{tag} handle check");
     }
 
-    private void TxCloseQuiet(Slot slot, byte handle, string tag)
+    private void TxCloseQuiet(Slot slot, byte handle, string tag, byte expectedContinuationCmd = 0)
     {
-        try { TxClose(slot, handle, tag); }
+        try { TxClose(slot, handle, tag, expectedContinuationCmd: expectedContinuationCmd); }
         catch (Exception) { /* the original failure is reported */ }
     }
 
@@ -486,11 +488,11 @@ public sealed partial class GalleonSdHub
             }
             DrainInput(slot);
             if (!ack.IsOk) throw new TxAbort($"{tag} write not acknowledged (parsed={ack.Parsed} status={ack.Status:X2})");
-            TxClose(slot, handle, tag, SlowReplyMs);
+            TxClose(slot, handle, tag, SlowReplyMs, GalleonSdProtocol.CmdBlockNext);
         }
         catch (Exception)
         {
-            if (slot.Ob.OpenHandle >= 0) TxCloseQuiet(slot, handle, tag);
+            if (slot.Ob.OpenHandle >= 0) TxCloseQuiet(slot, handle, tag, GalleonSdProtocol.CmdBlockNext);
             throw;
         }
         VerifyWrite(slot, res, data, tag);
