@@ -430,6 +430,20 @@ public sealed class WindowsHidEnumerator : IHidEnumerator, IHidWholeBusEnumerato
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool CancelIoEx(IntPtr handle, IntPtr overlapped);
 
+        // HID_IN_CTL_CODE / HID_OUT_CTL_CODE values from hidclass.h; the HidD_* report calls issue these synchronously.
+        public const uint IOCTL_HID_SET_FEATURE = 0xB0191;
+        public const uint IOCTL_HID_GET_FEATURE = 0xB0192;
+        public const uint IOCTL_HID_SET_OUTPUT_REPORT = 0xB0195;
+        public const uint IOCTL_HID_GET_INPUT_REPORT = 0xB01A2;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern unsafe bool DeviceIoControl(IntPtr handle, uint ioControlCode, byte* inBuffer, uint inBufferSize, byte* outBuffer, uint outBufferSize, IntPtr bytesReturned, NativeOverlapped* overlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "CancelIoEx")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern unsafe bool CancelIoExOverlapped(IntPtr handle, NativeOverlapped* overlapped);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern unsafe bool GetOverlappedResult(IntPtr handle, NativeOverlapped* overlapped, out uint transferred, [MarshalAs(UnmanagedType.Bool)] bool wait);

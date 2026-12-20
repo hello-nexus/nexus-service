@@ -38,7 +38,54 @@ public class LianLiWireTraceTests
 
         _hub.SendFrameSync();
 
-        Assert.Contains(_lines, l => l.EndsWith("FAIL"));
+        Assert.Contains(_lines, l => l.Contains(" FAIL"));
+    }
+
+    [Fact]
+    public void An_sl_v1_is_traced_too()
+    {
+        Attach(0xA100);
+
+        _hub.SendFrameSync();
+
+        Assert.Contains(_lines, l => l.Contains("tracing every write"));
+        Assert.Contains(_lines, l => l.Contains("[lianli-wire]") && l.EndsWith(" ok"));
+    }
+
+    [Fact]
+    public void Each_traced_call_carries_its_duration_and_a_failure_its_error()
+    {
+        Attach(0xA105);
+
+        _hub.Trace.Note("feature", new byte[] { 0xE0, 0x10 }, true, elapsedMs: 3);
+        _hub.Trace.Note("feature", new byte[] { 0xE0, 0x10 }, false, elapsedMs: 1001, error: 1460);
+
+        Assert.Contains(_lines, l => l.EndsWith("len=2 3 ms ok"));
+        Assert.Contains(_lines, l => l.EndsWith("len=2 1001 ms FAIL err=1460"));
+    }
+
+    [Fact]
+    public void A_failed_control_transfer_is_traced_with_the_devices_control_error()
+    {
+        Attach(0xA100);
+        _spy.RejectWrites = true;
+        _spy.LastControlError = 1460;
+
+        _hub.SendFrameSync();
+
+        Assert.Contains(_lines, l => l.Contains("feature ") && l.EndsWith(" FAIL err=1460"));
+    }
+
+    [Fact]
+    public void A_failed_interrupt_write_is_traced_with_the_devices_write_error()
+    {
+        Attach(0xA100);
+        _spy.RejectWrites = true;
+        _spy.LastWriteError = 31;
+
+        _hub.SendColorData(0, new byte[48]);
+
+        Assert.Contains(_lines, l => l.Contains(" write ") && l.EndsWith(" FAIL err=31"));
     }
 
     [Fact]

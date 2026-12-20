@@ -8,7 +8,7 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.LianLi;
 
 /// <summary>
-/// Bounded service-log trace of what an SL V2 hub is sent: every write for a window after attach, plus a line
+/// Bounded service-log trace of what an SL V1 or V2 hub is sent: every write for a window after attach, plus a line
 /// budget granted around each of the first firmware applies. It exists to settle which command a hub ignores.
 /// </summary>
 public sealed class LianLiWireTrace
@@ -73,7 +73,9 @@ public sealed class LianLiWireTrace
         Sink($"[lianli-wire] {_hubId} apply {what}");
     }
 
-    public void Note(string kind, ReadOnlySpan<byte> report, bool ok)
+    /// <param name="elapsedMs">How long the call took.</param>
+    /// <param name="error">The Win32 error of a failed call, zero when unknown.</param>
+    public void Note(string kind, ReadOnlySpan<byte> report, bool ok, long elapsedMs = 0, int error = 0)
     {
         if (Volatile.Read(ref _lines) <= 0)
         {
@@ -99,7 +101,19 @@ public sealed class LianLiWireTrace
         {
             sb.Append(report[i].ToString("X2"));
         }
-        sb.Append(" len=").Append(report.Length).Append(ok ? " ok" : " FAIL");
+        sb.Append(" len=").Append(report.Length).Append(' ').Append(elapsedMs).Append(" ms");
+        if (ok)
+        {
+            sb.Append(" ok");
+        }
+        else
+        {
+            sb.Append(" FAIL");
+            if (error != 0)
+            {
+                sb.Append(" err=").Append(error);
+            }
+        }
         Sink(sb.ToString());
     }
 }
@@ -122,11 +136,13 @@ internal sealed class TracingHidDevice : IHidDevice
     public string? Serial => _inner.Serial;
     public int UsagePage => _inner.UsagePage;
     public int Usage => _inner.Usage;
+    public int LastWriteError => _inner.LastWriteError;
 
     public bool SetFeature(ReadOnlySpan<byte> report)
     {
+        var start = Stopwatch.GetTimestamp();
         var ok = _inner.SetFeature(report);
-        _trace.Note("feature", report, ok);
+        Note("feature", report, ok, start);
         return ok;
     }
 
@@ -134,23 +150,32 @@ internal sealed class TracingHidDevice : IHidDevice
 
     public bool GetInputReport(Span<byte> buffer)
     {
+        var start = Stopwatch.GetTimestamp();
         var ok = _inner.GetInputReport(buffer);
-        _trace.Note("getinput", buffer, ok);
+        Note("getinput", buffer, ok, start);
         return ok;
     }
 
     public bool Write(ReadOnlySpan<byte> report)
     {
+        var start = Stopwatch.GetTimestamp();
         var ok = _inner.Write(report);
-        _trace.Note("write", report, ok);
+        Note("write", report, ok, start);
         return ok;
     }
 
     public bool SetOutputReport(ReadOnlySpan<byte> report)
     {
+        var start = Stopwatch.GetTimestamp();
         var ok = _inner.SetOutputReport(report);
-        _trace.Note("output", report, ok);
+        Note("output", report, ok, start);
         return ok;
+    }
+
+    private void Note(string kind, ReadOnlySpan<byte> report, bool ok, long start)
+    {
+        var error = ok ? 0 : kind == "write" ? _inner.LastWriteError : _inner is IHidControlTimeout c ? c.LastControlError : 0;
+        _trace.Note(kind, report, ok, (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds, error);
     }
 
     public int Read(Span<byte> buffer, int timeoutMs) => _inner.Read(buffer, timeoutMs);

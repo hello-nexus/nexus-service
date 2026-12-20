@@ -8,8 +8,14 @@ namespace Nexus.Service.Tests.LianLi;
 /// <summary>
 /// Records every SetFeature and Write call so transport routing can be asserted.
 /// </summary>
-internal sealed class HubTransportSpy : IHidDevice
+internal sealed class HubTransportSpy : IHidDevice, IHidControlTimeout
 {
+    /// <summary>The bound the hub's owner asked for; zero when none.</summary>
+    public int ControlTimeoutMs { get; private set; }
+    public bool BoundControlTransfers(int timeoutMs) { ControlTimeoutMs = timeoutMs; return true; }
+    public int LastControlError { get; set; }
+    public int LastWriteError { get; set; }
+
     public enum CallKind { Feature, Write, OutputReport }
 
     public readonly record struct Call(CallKind Kind, byte[] Bytes)

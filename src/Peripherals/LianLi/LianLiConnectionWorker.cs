@@ -27,6 +27,7 @@ public sealed class LianLiConnectionWorker : BackgroundService
     private const int ExtraHubScanMs = 30_000;
     private const int RpmPollMs = 2000;
     private const int MaxConsecutiveFailures = 3;
+    private const int ControlTimeoutMs = 1000;
     // A hub that never answers the version query stops being asked; each ask holds the hub lock the frame writer needs.
     private const int MaxFirmwareReads = 5;
     // An SL V2 can take much longer to answer after power-on, and the lighting writer re-applies once it has.
@@ -144,8 +145,10 @@ public sealed class LianLiConnectionWorker : BackgroundService
             }
             var hub = _hubs.Hubs[slot];
             if (hub.IsConnected || !_gate.IsEnabled(hub.DeviceId)) continue;
-            var device = _hid.Open(info.Path);
+            var bounded = profile.BoundedControlTransfers;
+            var device = _hid.Open(info.Path, forInput: bounded);
             if (device == null) continue;
+            if (bounded && device is IHidControlTimeout control) control.BoundControlTransfers(ControlTimeoutMs);
             hub.Attach(device, profile, info.Path);
             _failures[slot] = 0;
             _firmwareReads[slot] = 0;

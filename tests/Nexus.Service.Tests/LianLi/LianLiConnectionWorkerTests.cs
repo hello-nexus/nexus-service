@@ -18,6 +18,7 @@ public class LianLiConnectionWorkerTests
     {
         public List<HidDeviceInfo> Present { get; } = new();
         public Dictionary<string, HubTransportSpy> Opened { get; } = new();
+        public Dictionary<string, bool> OpenedForInput { get; } = new();
 
         public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) =>
             Present.Where(d => d.VendorId == vendorId && d.ProductId == productId).ToList();
@@ -28,6 +29,7 @@ public class LianLiConnectionWorkerTests
         {
             var spy = new HubTransportSpy { InputReport = new byte[LianLiProtocol.InputReportSize] };
             Opened[path] = spy;
+            OpenedForInput[path] = forInput;
             return spy;
         }
     }
@@ -37,10 +39,10 @@ public class LianLiConnectionWorkerTests
         public List<UsbDeviceEntry> Enumerate() => new() { new UsbDeviceEntry { VendorId = LianLiProtocol.VendorId, ProductId = LianLiProtocol.ProductId } };
     }
 
-    private static HidDeviceInfo Hub(string serial, string path) => new()
+    private static HidDeviceInfo Hub(string serial, string path, int productId = LianLiProtocol.ProductId) => new()
     {
         VendorId = LianLiProtocol.VendorId,
-        ProductId = LianLiProtocol.ProductId,
+        ProductId = productId,
         Serial = serial,
         Path = path,
         UsagePage = LianLiProtocol.VendorUsagePage,
@@ -56,6 +58,37 @@ public class LianLiConnectionWorkerTests
             hid, hubs, new LianLiLightingDeviceProvider(hubs, store, new Np50IdentifyTracker()), new LianLiCoolingProvider(hubs, store),
             gate, new HardwarePresence(new FakeUsb()), store);
         return (worker, hubs);
+    }
+
+    [Fact]
+    public void An_sl_v1_hub_is_opened_with_its_control_transfers_bounded()
+    {
+        var hid = new FakeHid();
+        hid.Present.Add(Hub("S1", "p1", productId: 0xA100));
+        var (worker, hubs) = Create(hid, new InMemoryConfigStore());
+
+        worker.Tick(0);
+
+        Assert.True(hubs.Hubs[0].IsConnected);
+        Assert.True(hid.OpenedForInput["p1"]);
+        Assert.Equal(1000, hid.Opened["p1"].ControlTimeoutMs);
+    }
+
+    [Theory]
+    [InlineData(LianLiProtocol.ProductId)]
+    [InlineData(0x7750)]
+    [InlineData(0xA105)]
+    public void Other_hubs_keep_unbounded_control_transfers(int productId)
+    {
+        var hid = new FakeHid();
+        hid.Present.Add(Hub("S1", "p1", productId));
+        var (worker, hubs) = Create(hid, new InMemoryConfigStore());
+
+        worker.Tick(0);
+
+        Assert.True(hubs.Hubs[0].IsConnected);
+        Assert.False(hid.OpenedForInput["p1"]);
+        Assert.Equal(0, hid.Opened["p1"].ControlTimeoutMs);
     }
 
     [Fact]

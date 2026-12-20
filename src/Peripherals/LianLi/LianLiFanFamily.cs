@@ -59,6 +59,9 @@ public readonly struct LianLiFanProfile
     /// <summary>Colour reports go out over the interrupt-OUT pipe (WriteFile) instead of the control pipe.</summary>
     public bool ColorViaInterruptOut { get; init; }
 
+    /// <summary>Control transfers fail at a bound instead of the USB stack's timeout: an SL v1 can stop answering them, and a stalled call holds the hub lock.</summary>
+    public bool BoundedControlTransfers { get; init; }
+
     /// <summary>
     /// The quantity command precedes every colour push (SL-Infinity: without it
     /// the panel repaints on its own ~0.6 Hz cadence). Off, it is sent once on
@@ -130,6 +133,7 @@ public static class LianLiFanProfiles
         InnerLedsPerFan = LianLiProtocol.SlLedsPerFan,
         OuterLedsPerFan = 0,
         ColorViaInterruptOut = true,
+        BoundedControlTransfers = true,
         StartActionPerFrame = false,
         ClearMergeOnAttach = true,
         MaxFans = 4,

@@ -22,7 +22,7 @@ public sealed class LianLiHub : IDisposable
         Trace = new LianLiWireTrace(deviceId);
     }
 
-    /// <summary>Service-log trace of the writes an SL V2 hub receives; idle for other families.</summary>
+    /// <summary>Service-log trace of the writes an SL V1 or V2 hub receives; idle for other families.</summary>
     public LianLiWireTrace Trace { get; }
 
     /// <summary>Hub id: the device id prefix of its zones and cooling channels.</summary>
@@ -90,7 +90,7 @@ public sealed class LianLiHub : IDisposable
     {
         lock (_lock)
         {
-            var traced = profile.Family == LianLiFanFamily.SlV2;
+            var traced = profile.Family is LianLiFanFamily.SlV2 or LianLiFanFamily.Sl;
             _device = traced ? new TracingHidDevice(device, Trace) : device;
             _profile = profile;
             AttachedPath = path ?? device.Path;
