@@ -143,16 +143,23 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
-            var galleonDue = _galleonResume.TryTake();
-            RunPeripheralResume(
-                !galleonDue || _galleon is null ? null : _galleon.OnSystemResumed,
-                !galleonDue || _galleonDials is null ? null : _galleonDials.OnSystemResumed,
+            RunSystemEventsPeripheralResume(
+                _galleonResume,
+                _galleon is null ? null : _galleon.OnSystemResumed,
+                _galleonDials is null ? null : _galleonDials.OnSystemResumed,
                 _curve is null ? null : _curve.OnSystemResumed,
                 _aio is null ? null : _aio.OnSystemResumed,
                 _ryujin is null ? null : _ryujin.OnSystemResumed);
         }
     }
 #endif
+
+    /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included; taking the gate keeps the native path from running the Galleon handlers again for this wake.</summary>
+    internal static void RunSystemEventsPeripheralResume(GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action? curve, Action? aio, Action? ryujin)
+    {
+        gate.TryTake();
+        RunPeripheralResume(galleon, galleonDials, curve, aio, ryujin);
+    }
 
     internal static void RunPeripheralResume(
         Action? galleon,
@@ -170,9 +177,10 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     }
 
     /// <summary>
-    /// One native suspend/resume notification. Modern Standby delivers its wake only here, so a suspend arms the
-    /// Galleon resume and a resume runs it off the callback thread; the SystemEvents path takes the same gate, so
-    /// whichever wake arrives first runs it once. Every other device keeps its SystemEvents-only resume.
+    /// One native suspend/resume notification. Modern Standby delivers its wake only here, so a suspend arms the gate
+    /// and a user-present resume (PBT_APMRESUMESUSPEND) runs the Galleon handlers off the callback thread, unless the
+    /// SystemEvents resume of the same wake already took the gate. PBT_APMRESUMEAUTOMATIC comes with unattended wakes
+    /// too, and a mode write reaches Windows as input, so it runs nothing. Every other device keeps its SystemEvents-only resume.
     /// </summary>
     internal static void HandleNativePowerEvent(uint type, GalleonResumeGate gate, Action? onSuspend, Action? galleon, Action? galleonDials, Action<Action> dispatch)
     {
@@ -182,7 +190,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             try { onSuspend?.Invoke(); }
             catch { /* native callback must not throw */ }
         }
-        else if ((type is NativePbtApmResumeSuspend or NativePbtApmResumeAutomatic) && gate.TryTake() && (galleon is not null || galleonDials is not null))
+        else if (type == NativePbtApmResumeSuspend && gate.TryTake() && (galleon is not null || galleonDials is not null))
         {
             dispatch(() => RunPeripheralResume(galleon, galleonDials, curve: null, aio: null));
         }
@@ -255,14 +263,9 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         try
         {
             var owner = Volatile.Read(ref s_nativeOwner);
-            if (owner is null)
-            {
-                if (type == NativePbtApmSuspend) SystemSuspending?.Invoke();
-                return 0;
-            }
-            HandleNativePowerEvent(type, owner._galleonResume, SystemSuspending,
-                owner._galleon is null ? null : owner._galleon.OnSystemResumed,
-                owner._galleonDials is null ? null : owner._galleonDials.OnSystemResumed,
+            HandleNativePowerEvent(type, owner?._galleonResume ?? new GalleonResumeGate(), SystemSuspending,
+                owner?._galleon is { } galleon ? galleon.OnSystemResumed : null,
+                owner?._galleonDials is { } dials ? dials.OnSystemResumed : null,
                 work => _ = Task.Run(work));
         }
         catch { /* native callback must not throw */ }
@@ -287,14 +290,14 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
 #endif
 }
 
-/// <summary>Lets the Galleon resume run once per wake when both the SystemEvents and the native notification report it.</summary>
+/// <summary>Keeps the native path from running the Galleon resume for a wake the SystemEvents resume already handled.</summary>
 internal sealed class GalleonResumeGate
 {
     private int _armed;
 
-    /// <summary>A suspend was seen; the next resume runs the Galleon handlers.</summary>
+    /// <summary>A suspend was seen; the next native user-present resume may run the Galleon handlers.</summary>
     public void Arm() => Volatile.Write(ref _armed, 1);
 
-    /// <summary>True for the first resume after a suspend, false for any later report of the same wake.</summary>
+    /// <summary>True once per armed suspend, false for any later report of the same wake.</summary>
     public bool TryTake() => Interlocked.Exchange(ref _armed, 0) == 1;
 }

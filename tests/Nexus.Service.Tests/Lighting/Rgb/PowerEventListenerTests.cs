@@ -64,7 +64,7 @@ public class PowerEventListenerTests
     }
 
     [Fact]
-    public void Modern_standby_wake_runs_galleon_handlers_from_the_native_notification_once()
+    public void Native_user_present_wake_runs_galleon_handlers_once()
     {
         var gate = new GalleonResumeGate();
         var order = new List<string>();
@@ -75,30 +75,48 @@ public class PowerEventListenerTests
         Native(PowerEventListener.NativePbtApmSuspend);
         Native(PowerEventListener.NativePbtApmResumeAutomatic);
         Native(PowerEventListener.NativePbtApmResumeSuspend);
+        Native(PowerEventListener.NativePbtApmResumeSuspend);
 
         Assert.Equal(1, suspends);
         Assert.Equal(new[] { "galleon", "galleonDials" }, order);
-        Assert.False(gate.TryTake());
     }
 
     [Fact]
-    public void A_wake_reported_by_both_paths_runs_galleon_handlers_once_whichever_arrives_first()
+    public void Native_unattended_wake_does_not_run_galleon_handlers()
     {
-        // S3: SystemEvents resume first, then the native notifications.
+        var gate = new GalleonResumeGate();
+        var runs = 0;
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmSuspend, gate, null, () => runs++, () => runs++, work => work());
+
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeAutomatic, gate, null, () => runs++, () => runs++, work => work());
+
+        Assert.Equal(0, runs);
+    }
+
+    [Fact]
+    public void SystemEvents_resume_runs_galleon_handlers_even_without_an_observed_suspend()
+    {
+        var gate = new GalleonResumeGate();
+        var order = new List<string>();
+
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => order.Add("galleon"), () => order.Add("galleonDials"), null, null, null);
+
+        Assert.Equal(new[] { "galleon", "galleonDials" }, order);
+    }
+
+    [Fact]
+    public void Native_path_does_not_run_galleon_handlers_again_after_the_systemevents_resume_of_the_same_wake()
+    {
         var gate = new GalleonResumeGate();
         var nativeRuns = 0;
-        gate.Arm();
+        var systemRuns = 0;
         PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmSuspend, gate, null, () => nativeRuns++, null, work => work());
-        Assert.True(gate.TryTake());
-        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeAutomatic, gate, null, () => nativeRuns++, null, work => work());
-        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeSuspend, gate, null, () => nativeRuns++, null, work => work());
-        Assert.Equal(0, nativeRuns);
 
-        // Native first: the SystemEvents resume that follows skips the Galleon handlers.
-        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmSuspend, gate, null, () => nativeRuns++, null, work => work());
-        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeAutomatic, gate, null, () => nativeRuns++, null, work => work());
-        Assert.Equal(1, nativeRuns);
-        Assert.False(gate.TryTake());
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => systemRuns++, null, null, null, null);
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeSuspend, gate, null, () => nativeRuns++, null, work => work());
+
+        Assert.Equal(1, systemRuns);
+        Assert.Equal(0, nativeRuns);
     }
 
     [Fact]
@@ -106,7 +124,7 @@ public class PowerEventListenerTests
     {
         var gate = new GalleonResumeGate();
         var runs = 0;
-        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeAutomatic, gate, null, () => runs++, () => runs++, work => work());
+        PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeSuspend, gate, null, () => runs++, () => runs++, work => work());
         gate.Arm();
         PowerEventListener.HandleNativePowerEvent(0x000A, gate, null, () => runs++, () => runs++, work => work());
         Assert.Equal(0, runs);
