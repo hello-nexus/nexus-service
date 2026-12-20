@@ -691,16 +691,21 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
 
+        // Captured before the _startGate wait so a Stop issued while this caller queues behind another start aborts it.
+        long startGen;
+        lock (_lock)
+        {
+            startGen = _stopGeneration;
+        }
+
         lock (_startGate)
         {
-            long startGen;
             lock (_lock)
             {
-                if (_disposed || _proc is { HasExited: false })
+                if (_disposed || _stopGeneration != startGen || _proc is { HasExited: false })
                 {
                     return;
                 }
-                startGen = _stopGeneration;
             }
 
             // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
