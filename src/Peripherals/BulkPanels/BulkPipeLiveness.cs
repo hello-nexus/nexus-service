@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace Nexus.Service.Peripherals.BulkPanels;
 
@@ -15,6 +16,14 @@ internal static class BulkPipeLiveness
     private const int ErrorNoSuchDevice = 433;
     private const int ErrorDeviceNotConnected = 1167;
     internal const int ErrorSemTimeout = 121;
+
+    /// <summary>WinUSB transfer timeout the Windows pipe sets on its bulk pipes.</summary>
+    internal const int TransferTimeoutMs = 5000;
+
+    private static int _removals;
+
+    /// <summary>Counts every USB removal observed, so a waiter can tell that something was unplugged or re-enumerated since it looked.</summary>
+    public static int RemovalCount => Volatile.Read(ref _removals);
     internal const int MaxTrackedKeys = 256;
 
     private static readonly object EpochLock = new();
@@ -33,6 +42,7 @@ internal static class BulkPipeLiveness
             return;
         }
         var instanceId = ExtractUsbDeviceInstanceId(symbolicLink);
+        Interlocked.Increment(ref _removals);
         lock (EpochLock)
         {
             BumpLocked(symbolicLink);

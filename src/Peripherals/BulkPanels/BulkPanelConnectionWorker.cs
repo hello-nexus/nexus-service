@@ -26,6 +26,8 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     private readonly int _presencePollMs;
     private readonly int _failingReopenBaseMs;
     private readonly int _failingReopenCapMs;
+    private readonly Func<int, CancellationToken, Task> _backoffWait;
+    private readonly Func<int> _usbRemovals;
 
     /// <summary>Back-to-back sessions ended by failing writes with no successful push; reset by a push or any other session end.</summary>
     private int _failingReopens;
@@ -41,8 +43,11 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     public BulkPanelConnectionWorker(
         IHidEnumerator hid, IBulkUsbPipeFactory pipes, BulkPanelHub hub, DeviceControlGate gate, HardwarePresence presence,
         int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null,
-        int failingReopenBaseMs = 5000, int failingReopenCapMs = 300_000)
+        int failingReopenBaseMs = 5000, int failingReopenCapMs = 300_000,
+        Func<int, CancellationToken, Task>? backoffWait = null, Func<int>? usbRemovals = null)
     {
+        _backoffWait = backoffWait ?? ((ms, ct) => Task.Delay(ms, ct));
+        _usbRemovals = usbRemovals ?? (() => BulkPipeLiveness.RemovalCount);
         _failingReopenBaseMs = failingReopenBaseMs;
         _failingReopenCapMs = failingReopenCapMs;
         _holderLookup = holderLookup;
@@ -163,9 +168,9 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
                 _failingReopens = writesFailed ? _failingReopens + 1 : 0;
                 var backoffMs = FailingReopenDelayMs(_failingReopens, _failingReopenBaseMs, _failingReopenCapMs);
-                if (backoffMs > 0)
+                if (backoffMs > 0 && await BackoffEndedByUsbChangeAsync(backoffMs, stoppingToken).ConfigureAwait(false))
                 {
-                    await Task.Delay(backoffMs, stoppingToken).ConfigureAwait(false);
+                    _failingReopens = 0;
                 }
             }
             catch (OperationCanceledException)
@@ -186,6 +191,27 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     /// <summary>Wait before reopening after the given count of back-to-back failing-write sessions: none for the first, then doubling from the base up to the cap.</summary>
     internal static int FailingReopenDelayMs(int failingReopens, int baseMs, int capMs) =>
         failingReopens <= 1 ? 0 : (int)Math.Min(capMs, (long)baseMs << Math.Min(failingReopens - 2, 30));
+
+    /// <summary>
+    /// Waits out a failing-reopen backoff in presence-scan steps. True when it ended early because the
+    /// panel left the bus or any USB device was removed, so a replug, resume or re-enumeration reopens at once.
+    /// </summary>
+    private async Task<bool> BackoffEndedByUsbChangeAsync(int backoffMs, CancellationToken ct)
+    {
+        var driver = _hub.Driver;
+        var removals = _usbRemovals();
+        for (var remaining = backoffMs; remaining > 0;)
+        {
+            var step = Math.Min(Math.Max(1, _presencePollMs), remaining);
+            await _backoffWait(step, ct).ConfigureAwait(false);
+            remaining -= step;
+            if (_usbRemovals() != removals || !_presence.UsbPresent(driver.VendorId, driver.ProductIds))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private bool TryOpen(out IBulkUsbPipe? pipe, out IHidDevice? hid)
     {

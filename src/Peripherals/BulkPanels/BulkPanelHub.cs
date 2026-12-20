@@ -35,8 +35,8 @@ public sealed class BulkPanelHub : IDisposable
     /// <summary>Failed pushes the run also needs, so one slow write across the window does not count as sustained.</summary>
     internal const int FailedWritesToReopen = 5;
 
-    /// <summary>The run's newest failure must be this recent, and a gap longer than this starts a new run; back-to-back failures land within WinUSB's 5 s transfer timeout.</summary>
-    internal const long RecentFailureMs = 6_000;
+    /// <summary>The run's newest failure must be this recent, and an idle gap this long before a push starts a new run; three transfer timeouts cover a driver that retries a timed-out write or waits on the hub lock.</summary>
+    internal const long RecentFailureMs = 3L * BulkPipeLiveness.TransferTimeoutMs;
 
     public BulkPanelHub(IBulkPanelDriver driver, Func<long>? clock = null)
     {
@@ -140,7 +140,7 @@ public sealed class BulkPanelHub : IDisposable
     public string PipeDiagnostics { get { lock (_lock) { return _pipe?.Diagnostics ?? ""; } } }
 
     /// <summary>Counts a failed push only when the pipe saw a failed transfer, so a driver refusing for its own reasons (a missed ack) never counts.</summary>
-    private bool TrackWrite(int pipeFailuresBefore, bool ok)
+    private bool TrackWrite(long pushStartMs, int pipeFailuresBefore, bool ok)
     {
         if (ok)
         {
@@ -149,14 +149,14 @@ public sealed class BulkPanelHub : IDisposable
         }
         else if (_pipe is not null && _pipe.WriteFailures != pipeFailuresBefore)
         {
-            var now = _clock();
-            if (_failedWrites == 0 || now - _lastFailureMs > RecentFailureMs)
+            // The gap runs from the last failure's end to this push's start, so a slow failing push never splits the run.
+            if (_failedWrites == 0 || pushStartMs - _lastFailureMs > RecentFailureMs)
             {
                 _failedWrites = 0;
-                _failingSinceMs = now;
+                _failingSinceMs = pushStartMs;
             }
             _failedWrites++;
-            _lastFailureMs = now;
+            _lastFailureMs = _clock();
         }
         return ok;
     }
@@ -223,7 +223,8 @@ public sealed class BulkPanelHub : IDisposable
                 return false;
             }
             var failures = _pipe.WriteFailures;
-            return TrackWrite(failures, _driver.SendFrame(_pipe, _hid, bgra));
+            var started = _clock();
+            return TrackWrite(started, failures, _driver.SendFrame(_pipe, _hid, bgra));
         }
     }
 
@@ -236,7 +237,8 @@ public sealed class BulkPanelHub : IDisposable
                 return false;
             }
             var failures = _pipe.WriteFailures;
-            return TrackWrite(failures, _driver.SendFrame(_pipe, _hid, bgra));
+            var started = _clock();
+            return TrackWrite(started, failures, _driver.SendFrame(_pipe, _hid, bgra));
         }
     }
 
@@ -260,7 +262,8 @@ public sealed class BulkPanelHub : IDisposable
                 return false;
             }
             var failures = _pipe.WriteFailures;
-            return TrackWrite(failures, _driver.Resend(_pipe, _hid));
+            var started = _clock();
+            return TrackWrite(started, failures, _driver.Resend(_pipe, _hid));
         }
     }
 

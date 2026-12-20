@@ -26,7 +26,7 @@ namespace Nexus.Service.Peripherals.BulkPanels;
 /// </summary>
 public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
 {
-    private const uint TransferTimeoutMs = 5000;
+    private const uint TransferTimeoutMs = BulkPipeLiveness.TransferTimeoutMs;
     private const uint WaitObject0 = 0;
 
     private readonly SafeFileHandle _fileHandle;

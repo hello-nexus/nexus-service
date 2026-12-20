@@ -440,7 +440,7 @@ public class BulkPanelConnectionWorkerTests
             {
                 hub.SendFrame(Frame, 320, 320);
             }
-            clock.Advance(BulkPanelHub.FailingWritesReopenMs);
+            clock.Advance(BulkPanelHub.RecentFailureMs + 1);
             Assert.False(hub.WritesFailing);
 
             // One failure long after the burst starts a new run rather than completing the old one.
@@ -524,39 +524,141 @@ public class BulkPanelConnectionWorkerTests
         var driver = new FakeDriver();
         var hub = new BulkPanelHub(driver, clock.Read);
         var pipes = new PipeFactory { FailNewPipes = true };
+        var waits = new ConcurrentQueue<int>();
         var worker = new BulkPanelConnectionWorker(
             new NoHid(), pipes, hub, new DeviceControlGate(Claimed(driver)), new HardwarePresence(usb),
-            connectPollMs: 100, presencePollMs: 50, failingReopenBaseMs: baseMs, failingReopenCapMs: 10 * baseMs);
+            connectPollMs: 100, presencePollMs: 50, failingReopenBaseMs: baseMs, failingReopenCapMs: 10 * baseMs,
+            backoffWait: RecordWait(waits), usbRemovals: () => 0);
 
         await worker.StartAsync(CancellationToken.None);
         try
         {
             Assert.True(await Eventually(() => hub.IsConnected));
 
-            // The first failing session reopens at once.
+            // The first failing session reopens with no backoff.
             FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
-            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected, 1000));
+            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected));
+            Assert.Empty(waits);
 
-            // The second waits the base delay before opening again.
+            // The second waits out the base delay in presence-scan steps before opening again.
             FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
-            Assert.True(await Eventually(() => !hub.IsConnected));
-            await Task.Delay(baseMs / 2);
-            Assert.Equal(2, pipes.Opened.Count);
             Assert.True(await Eventually(() => pipes.Opened.Count == 3 && hub.IsConnected));
+            Assert.Equal(baseMs, Sum(waits));
+            Assert.All(waits, ms => Assert.Equal(50, ms));
 
-            // A push that goes through ends the streak, so the next failing session reopens at once again.
+            // The third doubles it.
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 4 && hub.IsConnected));
+            Assert.Equal(3 * baseMs, Sum(waits));
+
+            // A push that goes through ends the streak, so the next failing session reopens with no backoff.
             foreach (var p in pipes.Opened) p.FailWrites = false;
             Assert.True(hub.SendFrame(Frame, 320, 320));
             var pollsBefore = usb.Polls;
             Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
             foreach (var p in pipes.Opened) p.FailWrites = true;
             FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
-            Assert.True(await Eventually(() => pipes.Opened.Count == 4 && hub.IsConnected, 1000));
+            Assert.True(await Eventually(() => pipes.Opened.Count == 5 && hub.IsConnected));
+            Assert.Equal(3 * baseMs, Sum(waits));
         }
         finally
         {
             await worker.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_replug_or_usb_removal_during_the_backoff_ends_it_and_resets_the_streak(bool byRemoval)
+    {
+        const int baseMs = 60_000;
+        var clock = new TestClock();
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver, clock.Read);
+        var pipes = new PipeFactory { FailNewPipes = true };
+        var waits = new ConcurrentQueue<int>();
+        int removals = 0;
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), pipes, hub, new DeviceControlGate(Claimed(driver)), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50, failingReopenBaseMs: baseMs, failingReopenCapMs: baseMs,
+            backoffWait: (ms, ct) =>
+            {
+                if (waits.Count == 2)
+                {
+                    if (byRemoval)
+                    {
+                        Interlocked.Increment(ref removals);
+                    }
+                    else
+                    {
+                        usb.Present = false;
+                    }
+                }
+                waits.Enqueue(ms);
+                return Task.CompletedTask;
+            },
+            usbRemovals: () => Volatile.Read(ref removals));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected));
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
+
+            // The backoff stops on the third scan step instead of running its full minute.
+            Assert.True(await Eventually(() => waits.Count == 3));
+            // Two more presence scans put the backoff's own check behind us before the panel returns.
+            var pollsBefore = usb.Polls;
+            Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 2));
+            usb.Present = true;
+            Assert.True(await Eventually(() => pipes.Opened.Count == 3 && hub.IsConnected));
+            Assert.Equal(3, waits.Count);
+
+            // The streak restarted, so the next failing session reopens with no backoff.
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 4 && hub.IsConnected));
+            Assert.Equal(3, waits.Count);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void A_stale_pipe_whose_pushes_each_take_two_transfer_timeouts_still_trips()
+    {
+        var clock = new TestClock();
+        var driver = new FakeDriver { OnSend = () => clock.Advance(2L * BulkPipeLiveness.TransferTimeoutMs) };
+        var hub = new BulkPanelHub(driver, clock.Read);
+        Assert.True(hub.Attach(new NullPipe { FailWrites = true }, null));
+
+        for (int i = 0; i < BulkPanelHub.FailedWritesToReopen - 1; i++)
+        {
+            Assert.False(hub.SendFrame(Frame));
+            Assert.False(hub.WritesFailing);
+            // Lock contention or a keepalive delays the next push by most of another timeout.
+            clock.Advance(BulkPipeLiveness.TransferTimeoutMs);
+        }
+        Assert.False(hub.SendFrame(Frame));
+        Assert.True(hub.WritesFailing);
+    }
+
+    private static Func<int, CancellationToken, Task> RecordWait(ConcurrentQueue<int> waits) => (ms, ct) =>
+    {
+        waits.Enqueue(ms);
+        return Task.CompletedTask;
+    };
+
+    private static int Sum(ConcurrentQueue<int> waits)
+    {
+        var total = 0;
+        foreach (var ms in waits) total += ms;
+        return total;
     }
 
     [Theory]
@@ -592,9 +694,7 @@ public class BulkPanelConnectionWorkerTests
         {
             hub.SendFrame(Frame);
         }
-        clock.Advance(BulkPanelHub.RecentFailureMs);
-        hub.SendFrame(Frame);
-        clock.Advance(BulkPanelHub.FailingWritesReopenMs - BulkPanelHub.RecentFailureMs - 1);
+        clock.Advance(BulkPanelHub.FailingWritesReopenMs - 1);
         hub.SendFrame(Frame);
         Assert.False(hub.WritesFailing);
         clock.Advance(1);
@@ -703,7 +803,7 @@ public class BulkPanelConnectionWorkerTests
         public void Dispose() { }
     }
 
-    private static async Task<bool> Eventually(Func<bool> condition, int timeoutMs = 4000)
+    private static async Task<bool> Eventually(Func<bool> condition, int timeoutMs = 10_000)
     {
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)
@@ -738,6 +838,7 @@ public class BulkPanelConnectionWorkerTests
         public int Disconnects;
         public volatile bool RefuseFrames;
         public bool OptOut;
+        public Action? OnSend;
 
         public string HandlerId => "fake-bulk";
         public string Name => "Fake bulk panel";
@@ -750,7 +851,11 @@ public class BulkPanelConnectionWorkerTests
         public bool NeedsHidChannel => false;
 
         public (int Width, int Height)? Connect(IBulkUsbPipe pipe, IHidDevice? hid) => (320, 320);
-        public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra) => pipe.Write(bgra) && !RefuseFrames;
+        public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra)
+        {
+            OnSend?.Invoke();
+            return pipe.Write(bgra) && !RefuseFrames;
+        }
         public bool ReopenOnFailingWrites => !OptOut;
         public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid) => Interlocked.Increment(ref Disconnects);
     }
