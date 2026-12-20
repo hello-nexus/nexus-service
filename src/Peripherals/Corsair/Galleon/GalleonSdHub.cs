@@ -176,7 +176,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     public const string SavedBlockedForeignHost = "foreign-host";
     public const string SavedBlockedWriteFailed = "write-failed";
     public const string SavedBlockedWriteCap = "write-cap";
-    /// <summary>The frame keeps changing, so nothing is written; unlike the other reasons it keeps saved mode on and clears once a frame holds still.</summary>
+    /// <summary>The frame keeps changing, so nothing is written; unlike the other reasons it keeps saved mode on and clears once a frame holds still, no frame is passed, or the hardware hold is lost.</summary>
     public const string SavedBlockedAnimated = "animated";
 
     private void ClearAnimatedBlock()

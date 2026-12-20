@@ -543,6 +543,17 @@ public class GalleonSdOnboardTests
 
     private static bool Lit(LightingEngine engine) => engine.Devices.Any(d => d.LedBytes.ToArray().Any(b => b != 0));
 
+    // Every key painted, so a tick never reads a half-painted first frame.
+    private static bool AllBlue(LightingEngine engine) => engine.Devices.All(d =>
+    {
+        var bytes = d.LedBytes.ToArray();
+        for (var i = 0; i + 2 < bytes.Length; i += 3)
+        {
+            if (bytes[i] != 0 || bytes[i + 1] != 0 || bytes[i + 2] != 255) return false;
+        }
+        return true;
+    });
+
     [Fact]
     public void A_lock_blackout_through_the_writer_keeps_the_saved_layers_and_unlock_rewrites_nothing()
     {
@@ -553,7 +564,7 @@ public class GalleonSdOnboardTests
         engine.SetEffect(new FillEffect());
         var writer = new GalleonSdLightingFrameWriter(engine, rig.Hub, rig.Store, new Np50IdentifyTracker());
         rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
-        WaitFor(() => Lit(engine));
+        WaitFor(() => AllBlue(engine));
 
         writer.Tick();
         rig.Advance(5.1);
@@ -576,7 +587,7 @@ public class GalleonSdOnboardTests
         Assert.All(owned, id => Assert.True(rig.Board.Store.ContainsKey(id)));
 
         engine.SetBlackout(false);
-        WaitFor(() => Lit(engine));
+        WaitFor(() => AllBlue(engine));
         writer.Tick();
         rig.Advance(5.1);
         writer.Tick();
