@@ -11,6 +11,9 @@ public interface ISpdPageReset
 {
     /// <summary>Synchronous and bounded by <paramref name="budget"/>; never throws. Returns the DIMM count reset, 0 when SPD reading was never active.</summary>
     int ResetSpdPages(TimeSpan budget);
+
+    /// <summary>Stops further sensor walks so a walk in progress drains before <see cref="ResetSpdPages"/> needs the update lock.</summary>
+    void FenceWalks();
 }
 
 /// <summary>The outcome of comparing the wanted SPD state with the applied one.</summary>
@@ -143,11 +146,18 @@ public static class ShutdownSpdSequence
         Task lightsOff,
         Task fanRelease,
         Func<Task> stopDaemon,
+        Action fenceWalks,
         Action<TimeSpan> resetSpdPages,
         Func<TimeSpan> elapsed,
         TimeSpan teardownCap,
         TimeSpan maxSpdBudget)
     {
+        try
+        {
+            fenceWalks();
+        }
+        catch { }
+
         try
         {
             await lightsOff.ConfigureAwait(false);

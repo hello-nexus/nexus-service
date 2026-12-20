@@ -452,6 +452,9 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     private static readonly TimeSpan SpdLiveResetBudget = TimeSpan.FromMilliseconds(750);
 
     /// <inheritdoc />
+    public void FenceWalks() => _shuttingDown = true;
+
+    /// <inheritdoc />
     public int ResetSpdPages(TimeSpan budget)
     {
         // Fence off further LHM sensor walks so nothing touches the SMBus after the shutdown reset.

@@ -1226,6 +1226,7 @@ static void FastServiceShutdown(WebApplication app)
                             reserve: Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve).ConfigureAwait(false);
                     }
                 },
+                () => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.FenceWalks(),
                 budget => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(budget),
                 () => sw.Elapsed,
                 cap,

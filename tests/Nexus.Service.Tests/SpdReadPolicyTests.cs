@@ -267,6 +267,7 @@ public class SpdReadPolicyTests
                 await releaseDaemon.Task;
                 order.Enqueue("stopDaemon");
             },
+            () => order.Enqueue("fenceWalks"),
             budget =>
             {
                 seenBudget = budget;
@@ -286,6 +287,7 @@ public class SpdReadPolicyTests
         await run.WaitAsync(TimeSpan.FromSeconds(5));
 
         var events = order.ToArray();
+        Assert.Equal("fenceWalks", events[0]);
         Assert.Equal("resetSpd", events[^1]);
         Assert.Equal("stopDaemon", events[^2]);
         Assert.Equal(TimeSpan.FromMilliseconds(1200), seenBudget);
@@ -299,6 +301,7 @@ public class SpdReadPolicyTests
             Task.CompletedTask,
             Task.CompletedTask,
             () => throw new InvalidOperationException("daemon stuck"),
+            () => { },
             budget => seenBudget = budget,
             () => TimeSpan.FromMilliseconds(3700),
             teardownCap: TimeSpan.FromMilliseconds(4000),
@@ -311,6 +314,7 @@ public class SpdReadPolicyTests
             Task.CompletedTask,
             Task.CompletedTask,
             () => Task.CompletedTask,
+            () => { },
             _ => calledWhenExpired = true,
             () => TimeSpan.FromMilliseconds(4500),
             teardownCap: TimeSpan.FromMilliseconds(4000),
