@@ -1853,6 +1853,35 @@ public class GalleonSdOnboardTests
     }
 
     [Fact]
+    public void Turning_save_on_while_another_app_is_talking_keeps_the_dials_aside_until_quiet()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        rig.Board.InjectReply(foreign);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+        rig.Advance(1);
+        var before = DialRanges(dialsHid);
+        Assert.True(dials.WriteFrame(DialFrame(50)));
+        Assert.Equal(before, DialRanges(dialsHid));
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        rig.Advance(1);
+        Assert.True(dials.WriteFrame(DialFrame(60)));
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
     public void Another_app_still_talking_while_saved_keeps_the_dials_aside()
     {
         var rig = new Rig();

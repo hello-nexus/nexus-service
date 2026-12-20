@@ -412,7 +412,6 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     slot.HasLast = false;
                     slot.HandleSettled = false;
                     slot.Ob.BeginSaved();
-                    ResetForeignLocked(slot);
                 }
                 if (slot.ModeTouched)
                 {
@@ -1125,24 +1124,18 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         return false;
     }
 
-    // An episode left over from live streaming would otherwise hold the dials aside for all of saved mode: WriteFrame returns before the quiet check while saved.
-    private void ResetForeignLocked(Slot slot)
-    {
-        slot.ForeignSeen = false;
-        slot.ForeignYielded = false;
-        slot.NextForeignCheckStamp = 0;
-        slot.NextReassertStamp = 0;
-        slot.EpisodeTriggerLogs = 0;
-        Volatile.Write(ref _anotherAppActive, false);
-    }
-
     // Saved mode holds hardware mode on purpose, so another app's episode ends on quiet alone, with no mode readback or write.
     private void ExpireForeignWhileSavedLocked(Slot slot)
     {
         try { DrainInput(slot); }
         catch (Exception) { return; }
         if (!slot.ForeignSeen || StampsToMs(_clock() - slot.LastForeignStamp) < ForeignQuietMs) return;
-        ResetForeignLocked(slot);
+        slot.ForeignSeen = false;
+        slot.ForeignYielded = false;
+        slot.NextForeignCheckStamp = 0;
+        slot.EpisodeTriggerLogs = 0;
+        Volatile.Write(ref _anotherAppActive, false);
+        EmitInfo($"[galleon-sd] another app quiet for {ForeignQuietMs / 1000:F0}s while saved to device, dials resume");
     }
 
     private void EmitInfo(string line)
