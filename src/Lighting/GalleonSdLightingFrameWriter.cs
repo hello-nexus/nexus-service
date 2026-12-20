@@ -97,10 +97,11 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
         // Onboard writes cannot run (foreign host, gave up, cap): stream live instead of leaving the board on its own defaults.
         // A write-cap block ends by itself once the transaction window frees; saved mode resumes then.
         if (wanted && _hub.SavedBlockedReason == GalleonSdHub.SavedBlockedWriteCap) _hub.TryClearWriteCap();
-        var blocked = wanted && _hub.SavedBlockedReason is not null;
+        var reason = _hub.SavedBlockedReason;
+        var blocked = wanted && reason is not null && reason != GalleonSdHub.SavedBlockedAnimated;
         if (blocked)
         {
-            NoteSaved(false, $"blocked: {_hub.SavedBlockedReason}");
+            NoteSaved(false, $"blocked: {reason}");
             _hub.FallBackToLive();
         }
         var saved = wanted && !blocked;
@@ -132,11 +133,12 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
 
         // Saved to the keyboard: the board stays in hardware mode and no live frame is sent. The composed frame
         // goes to the hub, which writes it into onboard layers once it holds still. No effect means no frame, so
-        // whatever the keyboard already holds is left alone.
+        // whatever the keyboard already holds is left alone. A lock or sleep blackout (fade, hold and wake ramp) is
+        // not a frame to save: a settled black frame would delete every Nexus layer.
         if (saved)
         {
             _wasStreaming = false;
-            var frame = _engine.CurrentEffectName != "none" && devices.Length > 0
+            var frame = !_engine.Blackout && _engine.CurrentEffectName != "none" && devices.Length > 0
                 ? Compose(structure, zones, devices, settings, uncontrolled)
                 : null;
             NoteSaved(true, "setting on");

@@ -131,7 +131,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
 
     public int Version => Volatile.Read(ref _version);
 
-    /// <summary>Why saved colors cannot be written right now (<see cref="SavedBlockedForeignHost"/>, <see cref="SavedBlockedWriteFailed"/>, <see cref="SavedBlockedWriteCap"/>), else null. Read lock-free; cleared when saving is turned off, for a foreign host once handle 0 opens again, and for write-cap once the window frees (<see cref="TryClearWriteCap"/>).</summary>
+    /// <summary>Why saved colors cannot be written right now (<see cref="SavedBlockedForeignHost"/>, <see cref="SavedBlockedWriteFailed"/>, <see cref="SavedBlockedWriteCap"/>, <see cref="SavedBlockedAnimated"/>), else null. Read lock-free; cleared when saving is turned off, for a foreign host once handle 0 opens again, for write-cap once the window frees (<see cref="TryClearWriteCap"/>), and for animated once a frame holds still or no frame is passed.</summary>
     public string? SavedBlockedReason => _savedBlocked;
 
     /// <summary>Raised on a thread-pool thread after <see cref="SavedBlockedReason"/> changes, never under the hub's I/O lock; bursts coalesce into one raise, so subscribers read the current reason.</summary>
@@ -143,6 +143,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     {
         var old = onlyIfClear ? Interlocked.CompareExchange(ref _savedBlocked, value, null) : Interlocked.Exchange(ref _savedBlocked, value);
         if (onlyIfClear ? old is not null : old == value) return;
+        QueueBlockedNotify();
+    }
+
+    private void QueueBlockedNotify()
+    {
         if (Interlocked.Exchange(ref _blockedNotifyQueued, 1) != 0) return;
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -171,6 +176,13 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     public const string SavedBlockedForeignHost = "foreign-host";
     public const string SavedBlockedWriteFailed = "write-failed";
     public const string SavedBlockedWriteCap = "write-cap";
+    /// <summary>The frame keeps changing, so nothing is written; unlike the other reasons it keeps saved mode on and clears once a frame holds still.</summary>
+    public const string SavedBlockedAnimated = "animated";
+
+    private void ClearAnimatedBlock()
+    {
+        if (Interlocked.CompareExchange(ref _savedBlocked, null, SavedBlockedAnimated) == SavedBlockedAnimated) QueueBlockedNotify();
+    }
 
     /// <summary>Opens the unit when <paramref name="allowed"/> and closes it (board back in hardware mode) when not. True when the attached state changed.</summary>
     public bool Reconcile(bool allowed)
@@ -368,6 +380,12 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     }
                 }
                 if (!frame.IsEmpty && slot.HardwareHeld) ServiceOnboardLocked(slot, frame);
+                else if (frame.IsEmpty)
+                {
+                    // No frame ends the changing run: nothing is pending, so an animated reason would be stale.
+                    slot.Ob.RunActive = false;
+                    ClearAnimatedBlock();
+                }
             }
             catch (ObjectDisposedException) { return; }
             catch (Exception ex)

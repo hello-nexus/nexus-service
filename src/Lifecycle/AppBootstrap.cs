@@ -375,7 +375,7 @@ internal static class AppBootstrap
         app.Services.GetRequiredService<Nexus.Service.Peripherals.LianLiTl.TlFanHub>().TopologyChanged +=
             () => PanelTopics.BroadcastLighting(muxHub);
 
-        // The keyboard's saved-colors card reason (foreign host, write cap, failed writes) has no engine frame either.
+        // The keyboard's saved-colors card reason (foreign host, write cap, failed writes, animated) has no engine frame either.
         app.Services.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub>().SavedBlockedChanged +=
             () => PanelTopics.BroadcastLighting(muxHub);
 

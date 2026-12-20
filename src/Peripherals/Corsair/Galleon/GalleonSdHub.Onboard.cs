@@ -170,15 +170,20 @@ public sealed partial class GalleonSdHub
                 ob.RunActive = true;
                 ob.RunStart = now;
             }
-            else if (!ob.AnimatedLogged && StampsToMs(now - ob.RunStart) >= AnimatedLogMs)
+            else if (StampsToMs(now - ob.RunStart) >= AnimatedLogMs)
             {
-                ob.AnimatedLogged = true;
-                ServiceLog.Info("[galleon-sd-onboard] the frame keeps changing (animated effect); nothing is written until it holds still");
+                SetBlocked(SavedBlockedAnimated, onlyIfClear: true);
+                if (!ob.AnimatedLogged)
+                {
+                    ob.AnimatedLogged = true;
+                    ServiceLog.Info("[galleon-sd-onboard] the frame keeps changing (animated effect); nothing is written until it holds still");
+                }
             }
             return;
         }
         if (StampsToMs(now - ob.ChangedStamp) < DebounceMs) return;
         ob.RunActive = false;
+        ClearAnimatedBlock();
         if (ob.DoneVersion == ob.FrameVersion || now < ob.NextTxStamp) return;
 
         var desired = GalleonSdOnboardCodec.Quantize(ob.LastFrame);

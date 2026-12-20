@@ -81,9 +81,14 @@ public class GalleonSdWriterAndWorkerTests
         public GalleonSdHub Hub { get; }
         public GalleonSdLightingFrameWriter Writer { get; }
 
+        /// <summary>Added to the real clock, so the debounce can be skipped while silent reads still time out.</summary>
+        public long Offset { get; set; }
+
+        public void Advance(double seconds) => Offset += (long)(seconds * System.Diagnostics.Stopwatch.Frequency);
+
         public KeyboardRig(FeatureGates? gates = null)
         {
-            Hub = new GalleonSdHub(Hid, matchOnLinux: true);
+            Hub = new GalleonSdHub(Hid, () => System.Diagnostics.Stopwatch.GetTimestamp() + Offset, matchOnLinux: true);
             Hub.Reconcile(true);
             var provider = new GalleonSdLightingDeviceProvider(Hub, Store, new Np50IdentifyTracker());
             Light(Engine, provider);
@@ -205,6 +210,51 @@ public class GalleonSdWriterAndWorkerTests
         rig.Store.Update(s => s.Devices.UncontrolledLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId + GalleonSdLightingDeviceProvider.LedsSuffix });
         rig.Writer.Tick();
 
+        Assert.Equal(GalleonSdProtocol.ModeHardware, Commands(rig.Hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
+        rig.Hub.Dispose();
+    }
+
+    [Fact]
+    public void Saved_mode_passes_no_frame_while_a_blackout_holds_so_nothing_is_written()
+    {
+        var rig = new KeyboardRig();
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+        rig.Writer.Tick();
+        rig.Hid.Device.Writes.Clear();
+        rig.Engine.SetBlackout(true);
+        rig.Writer.Tick();
+        rig.Advance(5.1);
+        rig.Writer.Tick();
+
+        Assert.All(rig.Hid.Device.Writes, w => Assert.Equal(GalleonSdProtocol.CmdSet, w[3]));
+
+        rig.Engine.SetBlackout(false);
+        rig.Writer.Tick();
+        rig.Advance(5.1);
+        rig.Writer.Tick();
+
+        Assert.Contains(rig.Hid.Device.Writes, w => w[3] != GalleonSdProtocol.CmdSet);
+        rig.Hub.Dispose();
+    }
+
+    [Fact]
+    public void The_animated_reason_keeps_saved_mode_on_instead_of_streaming_live()
+    {
+        var rig = new KeyboardRig();
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+        rig.Writer.Tick();
+        for (var i = 0; i < 18; i++)
+        {
+            rig.Hub.SetSavedToDevice(true, Enumerable.Repeat(new RgbColor((byte)(i % 2 * 255), 0, 0), GalleonSdProtocol.LedCount).ToArray());
+            rig.Advance(1);
+        }
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+
+        rig.Writer.Tick();
+
+        Assert.Empty(Commands(rig.Hid.Device, GalleonSdProtocol.CmdBlockFirst));
         Assert.Equal(GalleonSdProtocol.ModeHardware, Commands(rig.Hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
         rig.Hub.Dispose();
     }

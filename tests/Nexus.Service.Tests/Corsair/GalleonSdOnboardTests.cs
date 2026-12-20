@@ -481,6 +481,49 @@ public class GalleonSdOnboardTests
         Assert.Equal(GalleonSdHub.SavedBlockedWriteFailed, rig.Hub.SavedBlockedReason);
     }
 
+    private static void Animate(Rig rig, double seconds)
+    {
+        for (var i = 0; i < seconds; i++)
+        {
+            rig.Hub.SetSavedToDevice(true, Solid(i % 2 == 0 ? Red : Blue));
+            rig.Advance(1);
+        }
+    }
+
+    [Fact]
+    public void A_frame_that_keeps_changing_reports_animated_and_clears_once_a_frame_settles_and_is_written()
+    {
+        var rig = new Rig();
+
+        Animate(rig, 10);
+        Assert.Null(rig.Hub.SavedBlockedReason);
+        Animate(rig, 8);
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Empty(OnboardWrites(rig));
+
+        rig.Settle(Solid(Blue));
+
+        Assert.Null(rig.Hub.SavedBlockedReason);
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.NotNull(rig.Record);
+    }
+
+    [Fact]
+    public void No_frame_clears_the_animated_reason_and_a_new_run_sets_it_again()
+    {
+        var rig = new Rig();
+        Animate(rig, 18);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+
+        rig.Hub.SetSavedToDevice(true);
+        Assert.Null(rig.Hub.SavedBlockedReason);
+
+        Animate(rig, 18);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Empty(OnboardWrites(rig));
+    }
+
     // ---- quantizer ----
 
     [Fact]
