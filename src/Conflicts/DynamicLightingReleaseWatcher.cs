@@ -2,11 +2,12 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Assist.Session;
+using Nexus.Service.Lifecycle;
 #if WINDOWS
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
-using Nexus.Service.Lifecycle;
 using Nexus.Service.Platform;
 #endif
 
@@ -70,12 +71,12 @@ internal sealed class DynamicLightingWatchState
     /// </summary>
     public DynamicLightingSessionWake OnSessionEvent(uint eventType, int session)
     {
-        if (eventType is Nexus.Service.Lifecycle.ConsoleLockTracker.SessionLogon or Nexus.Service.Lifecycle.ConsoleLockTracker.ConsoleConnect)
+        if (eventType is ConsoleLockTracker.SessionLogon or ConsoleLockTracker.ConsoleConnect)
         {
             OnConsoleChanged();
             return DynamicLightingSessionWake.SessionChanged;
         }
-        if (eventType == Nexus.Service.Assist.Session.SessionEnvironmentMonitorCore.WtsSessionLogoff && session >= 0)
+        if (eventType == SessionEnvironmentMonitorCore.WtsSessionLogoff && session >= 0)
         {
             return OnLogoff((uint)session) ? DynamicLightingSessionWake.LoggedOff : DynamicLightingSessionWake.None;
         }
