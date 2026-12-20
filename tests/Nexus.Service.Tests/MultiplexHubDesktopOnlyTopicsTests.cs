@@ -34,6 +34,40 @@ public sealed class MultiplexHubDesktopOnlyTopicsTests
     }
 
     [Fact]
+    public async Task Phone_session_socket_cannot_subscribe_to_the_clipboard_history_topic()
+    {
+        var hub = new MultiplexHub();
+        using var cts = new CancellationTokenSource();
+        var phone = new ScriptedWebSocket("{\"sub\":[\"" + PanelTopics.ClipboardHistory + "\",\"volume\"]}");
+
+        var loop = hub.HandleClientAsync(phone, "sess-phone", MultiplexHub.ClientTransport.Lan, cts.Token);
+        await WaitUntilAsync(() => hub.TopicHasSubscribers("volume"), TimeSpan.FromSeconds(5),
+            "the phone's ordinary subscription never registered");
+
+        Assert.False(hub.TopicHasSubscribers(PanelTopics.ClipboardHistory));
+
+        cts.Cancel();
+        phone.Unblock();
+        await loop;
+    }
+
+    [Fact]
+    public async Task Desktop_socket_can_subscribe_to_the_clipboard_history_topic()
+    {
+        var hub = new MultiplexHub();
+        using var cts = new CancellationTokenSource();
+        var desktop = new ScriptedWebSocket("{\"sub\":[\"" + PanelTopics.ClipboardHistory + "\"]}");
+
+        var loop = hub.HandleClientAsync(desktop, phoneSessionId: null, MultiplexHub.ClientTransport.Lan, cts.Token);
+        await WaitUntilAsync(() => hub.TopicHasSubscribers(PanelTopics.ClipboardHistory), TimeSpan.FromSeconds(5),
+            "the desktop subscription never registered");
+
+        cts.Cancel();
+        desktop.Unblock();
+        await loop;
+    }
+
+    [Fact]
     public async Task Phone_session_socket_can_subscribe_to_the_app_data_topics_including_reset()
     {
         var hub = new MultiplexHub();

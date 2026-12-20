@@ -1,5 +1,6 @@
 using Nexus.Service.Devices;
 using Nexus.Service.Models.Devices;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

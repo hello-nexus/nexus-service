@@ -72,7 +72,7 @@ public sealed class AssignedToDto
 /// <summary>403 body of a switch to a profile assigned to someone else.</summary>
 public sealed class ProfileAssignedToOtherResponse : ApiResponse
 {
-    public AssignedToDto AssignedTo { get; set; } = new();
+    public AssignedToDto? AssignedTo { get; set; }
 }
 
 /// <summary>409 body when the login already holds another profile.</summary>

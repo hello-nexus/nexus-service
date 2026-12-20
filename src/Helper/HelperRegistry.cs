@@ -169,6 +169,33 @@ public sealed class HelperRegistry
     public HelperConnection? GetForSession(int sessionId)
         => _bySession.TryGetValue(sessionId, out var c) ? c : null;
 
+    /// <summary>
+    /// Returns the helper connection owned by <paramref name="userSid"/> (and matching
+    /// <paramref name="sessionId"/> when specified). Never falls back to another user's
+    /// helper, preventing cross-user spawns/input injection on shared Windows machines.
+    /// </summary>
+    public HelperConnection? GetForUser(string userSid, int? sessionId = null)
+    {
+        if (string.IsNullOrWhiteSpace(userSid)) return null;
+        if (sessionId is int sid)
+        {
+            return _bySession.TryGetValue(sid, out var exact)
+                && string.Equals(exact.UserSid, userSid, StringComparison.OrdinalIgnoreCase)
+                ? exact
+                : null;
+        }
+        foreach (var conn in _bySession.Values)
+        {
+            if (string.Equals(conn.UserSid, userSid, StringComparison.OrdinalIgnoreCase))
+                return conn;
+        }
+        return null;
+    }
+
+    /// <summary>True when a helper verified for <paramref name="userSid"/> in <paramref name="sessionId"/> is connected.</summary>
+    public bool HasVerifiedUser(string userSid, int sessionId)
+        => GetForUser(userSid, sessionId) is not null;
+
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();
 

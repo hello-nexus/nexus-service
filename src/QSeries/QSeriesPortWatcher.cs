@@ -226,6 +226,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Q-series serial adb lists as unauthorized this tick, else null.</summary>
     private string? _unauthorizedSerial;
 
+    /// <summary>Test seam: the unauthorized serial a tick would latch from adb.</summary>
+    internal string? UnauthorizedSerialForTest { set => _unauthorizedSerial = value; }
+
+    /// <summary>Test seam: the devnode lookup the invisible-panel recovery runs; null on a real host.</summary>
+    internal Func<string, string?>? FindUsbInstanceIdOverride { get; init; }
+
+    /// <summary>Test seam: the USB reset the invisible-panel recovery issues; null on a real host.</summary>
+    internal Func<string, bool>? ResetPanelUsbOverride { get; init; }
+
     /// <summary>Automatic USB resets issued while unauthorized, for the attached Q-series as a whole (one panel per host).</summary>
     private int _unauthorizedResets;
 
@@ -1201,10 +1210,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// offline path (a USB reset, which restarts adbd in firmware), keyed off the
     /// MediaTek PnP entry.
     /// </summary>
-    private void TryRecoverInvisibleQSeries(HashSet<string> onlineQSeries, bool force)
+    internal void TryRecoverInvisibleQSeries(HashSet<string> onlineQSeries, bool force)
     {
         // Windows-only, matching the offline path.
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows() && ResetPanelUsbOverride is null) return;
 
         // A flash legitimately takes the panel off adb - the factory-reset wipe window
         // especially - and resetting the devnode under it would corrupt the install.
@@ -1293,7 +1302,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             }
             _lastInvisibleLookupBySerial[serial] = now;
 
-            var instanceId = TryFindUsbInstanceId(serial);
+            var instanceId = FindUsbInstanceIdOverride is { } find ? find(serial) : TryFindUsbInstanceId(serial);
             if (instanceId is null || !IsMediaTekInstanceId(instanceId)) continue;
             if (!force
                 && _lastRecoveryByInstanceId.TryGetValue(instanceId, out var last)
@@ -1308,7 +1317,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
             ServiceLog.Info(
                 $"[qseries-port-watcher] {serial}: present on USB but {(unauthorized ? "unauthorized on" : "absent from")} adb for {invisibleFor.TotalSeconds:F0}s, resetting USB {instanceId}");
             _lastRecoveryByInstanceId[instanceId] = now;
-            if (ResetPanelUsb(instanceId, out var resetOut, out var resetExit))
+            var resetOut = "";
+            var resetExit = 0;
+            if (ResetPanelUsbOverride?.Invoke(instanceId) ?? ResetPanelUsb(instanceId, out resetOut, out resetExit))
             {
                 ServiceLog.Info(
                     $"[qseries-port-watcher] {serial}: USB reset succeeded; awaiting re-enumeration ({resetOut})");

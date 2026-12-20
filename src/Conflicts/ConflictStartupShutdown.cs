@@ -298,6 +298,7 @@ public sealed class ConflictStartupShutdown : IHostedService
             var def = ConflictWatcher.FindById(detected.Id);
             if (def is null || detected.BackOffOnly) continue;
             if (!def.AlwaysEnded && (!sweep || excluded.Contains(detected.Id))) continue;
+            if (!_watcher.CanAutoEnd(def)) continue;
             // Not marked as tried: the app is ended once the installer is gone.
             if (def.BackOffOnlyProcessNames.Length > 0 && _backOffRunning(def)) continue;
             var key = $"{detected.Id}:{detected.Pid}";

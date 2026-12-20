@@ -77,8 +77,9 @@ public class OpenRgbGracefulStopTests : IDisposable
     [InlineData(3, true, GracefulStopOutcome.Exited)]
     [InlineData(4, true, GracefulStopOutcome.ExitedReleaseIncomplete)]
     [InlineData(5, true, GracefulStopOutcome.ExitedReleaseIncomplete)]
-    [InlineData(5, false, GracefulStopOutcome.Exited)]
-    public async Task An_exit_code_reporting_an_unfinished_release_counts_only_when_one_was_asked_for(int exitCode, bool release, GracefulStopOutcome expected)
+    [InlineData(4, false, GracefulStopOutcome.ExitedReleaseIncomplete)]
+    [InlineData(5, false, GracefulStopOutcome.ExitedReleaseIncomplete)]
+    public async Task An_exit_code_reporting_an_unfinished_release_is_reported_on_both_full_and_drain_exits(int exitCode, bool release, GracefulStopOutcome expected)
     {
         var (manager, _) = Spawn(honorsFlag: true, exitCode: exitCode);
 

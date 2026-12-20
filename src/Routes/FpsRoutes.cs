@@ -147,7 +147,7 @@ public static class FpsRoutes
             if (resolved.Url.Length > 0) return Results.Redirect(resolved.Url);
             if (resolved.Bytes.Length > 0) return Results.File(resolved.Bytes, "image/png");
             return Results.NotFound();
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         app.MapDelete("/api/fps/sessions/{id}", (string id, BinaryFpsSessionStore store) =>
         {

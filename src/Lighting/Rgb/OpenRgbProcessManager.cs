@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,6 +33,11 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// drivers that report their negotiated wire parameters only at debug.</summary>
     internal const string VerbosityEnvVar = "NEXUS_OPENRGB_VERBOSITY";
 
+    /// <summary>Environment variable carrying the per-launch SDK auth secret to the child daemon.</summary>
+    internal const string AuthTokenEnvVar = "NEXUS_OPENRGB_AUTH_TOKEN";
+
+    internal const string DefaultHost = "127.0.0.1";
+
     private const int VersionProbeTimeoutMs = 2000;
 
     private static int _daemonBuildLogged;
@@ -53,6 +59,13 @@ public sealed class OpenRgbProcessManager : IDisposable
     private bool _disposed;
     private readonly OpenRgbLoaderFailureTracker _loaderFailures;
     private int _refusalLogged;
+    private string? _authToken;
+
+    /// <summary>Per-launch secret presented by <see cref="OpenRgbController"/> on connect; rotated on every daemon spawn.</summary>
+    public string? AuthToken => Volatile.Read(ref _authToken);
+
+    internal static string GenerateAuthToken()
+        => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
     public OpenRgbProcessManager(string? overrideExePath = null, Nexus.Service.Persistence.IConfigStore? store = null,
         Nexus.Service.Devices.DeviceControlGate? gate = null, bool? giveUpOnLoaderFailures = null)
@@ -90,37 +103,30 @@ public sealed class OpenRgbProcessManager : IDisposable
         };
 
     /// <summary>
-    /// Kill any OpenRGB-headless processes left behind by a crashed or force-killed
-    /// service. Called on startup before spawning a new instance.
+    /// Kills Nexus-owned OpenRGB-headless processes left behind by a crashed or
+    /// force-killed service. Never stops a user's separate OpenRGB install.
     /// </summary>
     public static void CleanupOrphans()
+        => OpenRgbOrphanCleanup.Cleanup(ResolveDefaultPath(), ResolveConfigDir());
+
+    internal static void CleanupOrphans(string expectedExePath, string expectedConfigDir)
+        => OpenRgbOrphanCleanup.Cleanup(expectedExePath, expectedConfigDir);
+
+    // A listener left after the orphan sweep may be the user's own OpenRGB or a Nexus process the sweep logged as still alive.
+    internal static bool LogForeignPortHolder(int port = DefaultPort)
     {
         try
         {
-            var name = OperatingSystem.IsWindows() ? "OpenRGB-headless" : "openrgb-headless";
-            foreach (var proc in Process.GetProcessesByName(name))
-            {
-                try
-                {
-                    proc.Kill(entireProcessTree: true);
-                    if (proc.WaitForExit(1000))
-                    {
-                        ServiceLog.Info($"[openrgb-proc] killed orphan PID {proc.Id}");
-                        SmbusMutexReclaimer.ReclaimWithBackoff("after orphan kill");
-                    }
-                    else
-                    {
-                        ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} still alive 1s after kill");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} kill failed: {ex.GetType().Name}: {ex.Message}");
-                }
-                finally { proc.Dispose(); }
-            }
+            if (!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == port))
+                return false;
+            ServiceLog.Warn($"[openrgb-proc] port conflict: port {port} is still in use after the orphan sweep; whatever holds it is left running");
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            ServiceLog.Info($"[openrgb-proc] port check skipped: {ex.GetType().Name}");
+            return false;
+        }
     }
 
     /// <summary>Gate blocking daemon spawn while an SMBus-using conflict app is being hard-killed; replaceable in tests.</summary>
@@ -163,10 +169,9 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     /// <summary>
     /// Resolved path: <c>{AppContext.BaseDirectory}/openrgb/&lt;binary&gt;</c>. The
-    /// bundled binary name differs per platform - Windows ships
-    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux the
-    /// lowercase <c>openrgb-headless</c> (which is also what <see cref="CleanupOrphans"/>
-    /// greps for off-Windows).
+    /// bundled binary name differs per platform: Windows ships
+    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux
+    /// <c>openrgb-headless</c>.
     /// </summary>
     public static string ResolveDefaultPath()
     {
@@ -708,7 +713,8 @@ public sealed class OpenRgbProcessManager : IDisposable
             }
             else
             {
-                CleanupOrphans();
+                CleanupOrphans(_exePath, ResolveConfigDir());
+                _ = LogForeignPortHolder();
                 // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
                 SmbusMutexReclaimer.ReclaimWithBackoff("before OpenRGB spawn");
             }
@@ -763,6 +769,9 @@ public sealed class OpenRgbProcessManager : IDisposable
                 EnsureExecutable(_exePath);
                 LogDaemonBuildOnce(_exePath);
 
+                var authToken = GenerateAuthToken();
+                Volatile.Write(ref _authToken, authToken);
+
                 var psi = new ProcessStartInfo
                 {
                     FileName = _exePath,
@@ -772,7 +781,10 @@ public sealed class OpenRgbProcessManager : IDisposable
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                 };
+                psi.Environment[AuthTokenEnvVar] = authToken;
                 psi.ArgumentList.Add("--server");
+                psi.ArgumentList.Add("--server-host");
+                psi.ArgumentList.Add(DefaultHost);
                 psi.ArgumentList.Add("--server-port");
                 psi.ArgumentList.Add(DefaultPort.ToString());
                 psi.ArgumentList.Add("--noautoconnect");
@@ -856,7 +868,7 @@ public sealed class OpenRgbProcessManager : IDisposable
         /// <summary>The request was accepted but the daemon did not exit inside the deadline; it was killed.</summary>
         KilledAtDeadline,
 
-        /// <summary>Asked to release, the daemon exited by itself but reported a controller left unreleased (exit code 4 cut, 5 skipped).</summary>
+        /// <summary>The daemon exited by itself but reported a controller left unreleased (exit code 4 cut, 5 skipped), either on a full release or a drain-exit hand-back.</summary>
         ExitedReleaseIncomplete,
     }
 
@@ -916,7 +928,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                         {
                             await proc.WaitForExitAsync(deadlineCts.Token).ConfigureAwait(false);
                             exitCode = proc.ExitCode;
-                            outcome = release && IsReleaseIncompleteExitCode(exitCode)
+                            outcome = IsReleaseIncompleteExitCode(exitCode)
                                 ? GracefulStopOutcome.ExitedReleaseIncomplete
                                 : GracefulStopOutcome.Exited;
                         }

@@ -27,9 +27,9 @@ public static class GalleryRoutes
         app.MapGet("/gallery/sources", (GalleryLibrary lib) =>
             new GallerySourcesResponse { Sources = lib.ListSources() });
 
-        app.MapPost("/gallery/sources", (AddGallerySourceBody body, GalleryLibrary lib, MultiplexHub hub) =>
+        app.MapPost("/gallery/sources", (AddGallerySourceBody body, HttpContext ctx, GalleryLibrary lib, MultiplexHub hub) =>
         {
-            var result = lib.AddReference(body.Path, body.Kind);
+            var result = lib.AddReference(body.Path, body.Kind, PathAuthMiddleware.GetDesktopCaller(ctx));
             if (result.Error)
             {
                 return Results.BadRequest(result);
@@ -134,18 +134,31 @@ public static class GalleryRoutes
         app.MapGet("/gallery/items/{id}/file",
             async Task<IResult> (string id, GalleryLibrary lib, GalleryResizeCache resize, HttpContext ctx) =>
         {
-            var path = MediaLibrary.IsValidId(id) ? lib.ResolveItemPath(id) : null;
-            if (path is null || !File.Exists(path))
+            var entry = MediaLibrary.IsValidId(id) ? lib.ResolveItemEntry(id) : null;
+            if (entry is null)
             {
                 return Results.NotFound();
             }
 
-            // ?w= asks for a panel-sized derivative instead of the user's
-            // full-resolution file. Parsed leniently on purpose: a malformed
-            // width is a request for "whatever you have", not a 400, so no
-            // client ever has to handle a resize error. Every failure inside
-            // the cache - unsupported format, no ffmpeg, an encode that timed
-            // out or was too busy - comes back null and falls through here too.
+            // Open and validate under the owning user's OS rights (never SYSTEM or root),
+            // verify the opened handle's canonical path stays inside the registered source
+            // root (no escaping symlinks/reparse points or TOCTOU swap), and verify media
+            // magic bytes BEFORE serving or handing the path to ffmpeg (audit H4).
+            var caller = PathAuthMiddleware.GetDesktopCaller(ctx);
+            var effectiveOwner = entry.OwnerUserId ?? caller?.UserId;
+            var effectiveSession = caller is not null
+                && (string.IsNullOrEmpty(entry.OwnerUserId) || string.Equals(entry.OwnerUserId, caller.UserId, StringComparison.OrdinalIgnoreCase))
+                ? caller.SessionId
+                : (int?)null;
+
+            var file = GalleryPathGuard.TryOpenValidatedMedia(
+                entry.FilePath, entry.CanonicalRoot, entry.IsFileSource, effectiveOwner, effectiveSession);
+            if (file is null)
+            {
+                return Results.NotFound();
+            }
+
+            var path = entry.FilePath;
             var wantsStill = int.TryParse(ctx.Request.Query["w"], out var requested) && requested > 0;
             var isVideo = GalleryLibrary.IsVideoFile(path);
             if (wantsStill)
@@ -153,20 +166,10 @@ public static class GalleryRoutes
                 var derived = await resize.GetAsync(id, path, requested, ctx.RequestAborted);
                 if (derived is not null)
                 {
-                    // Opened here rather than handed to Kestrel as a path: the
-                    // cache sweep could otherwise unlink it between this check
-                    // and the response being written, which faults the request
-                    // instead of falling back. Holding the handle also makes
-                    // the sweep's delete fail and skip a file being served.
                     try
                     {
                         var stream = new FileStream(derived, FileMode.Open, FileAccess.Read, FileShare.Read);
-                        // The file name doubles as the ETag and covers the
-                        // source's mtime and size, so a photo replaced on disk
-                        // invalidates the panel's copy. The URL alone cannot do
-                        // that: item ids hash the path, not the contents. Hence
-                        // must-revalidate, which turns a revisit into a 304
-                        // rather than another full body over the panel link.
+                        await file.DisposeAsync();
                         ctx.Response.Headers.CacheControl = "private, max-age=0, must-revalidate";
                         var etag = new EntityTagHeaderValue($"\"{Path.GetFileNameWithoutExtension(derived)}\"");
                         return Results.File(stream, "image/jpeg", entityTag: etag);
@@ -181,41 +184,18 @@ public static class GalleryRoutes
                 // the whole clip in an <img>. The un-suffixed URL still plays it.
                 if (isVideo)
                 {
+                    await file.DisposeAsync();
                     return Results.NotFound();
                 }
             }
 
-            // A OneDrive/iCloud placeholder hydrates on first read, which the cloud
-            // filter can deny the service; probing one byte makes that a 404.
-            FileStream file;
-            try
-            {
-                file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return Results.NotFound();
-            }
-            try
-            {
-                await file.ReadAtLeastAsync(new byte[1], 1, throwOnEndOfStream: false, ctx.RequestAborted);
-                file.Position = 0;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                await file.DisposeAsync();
-                return Results.NotFound();
-            }
-            catch
-            {
-                await file.DisposeAsync();
-                throw;
-            }
+            DateTimeOffset? lastModified = null;
+            try { lastModified = File.GetLastWriteTimeUtc(path); } catch { }
             // Without ranges the Chromium <video> on the panel has to land the
             // whole clip in one uninterrupted response and cannot seek or loop
             // without refetching it.
-            return Results.File(file, ContentTypeFor(path), lastModified: File.GetLastWriteTimeUtc(path), enableRangeProcessing: isVideo);
-        }).AllowPanel();
+            return Results.File(file, ContentTypeFor(path), lastModified: lastModified, enableRangeProcessing: isVideo);
+        }).AllowPanel().AllowQueryToken();
 
         // Hide a folder item / clear a source's exclusion list. References
         // only - nothing on disk is ever touched.
@@ -251,7 +231,7 @@ public static class GalleryRoutes
         app.MapPost("/gallery/pick", async (GalleryPickBody body, IFileDialogPicker picker, HttpContext ctx) =>
         {
             var mode = body.Folder ? FileDialogPickMode.Folder : FileDialogPickMode.MediaMultiSelect;
-            var result = await picker.PickAsync(mode, ctx.RequestAborted);
+            var result = await picker.PickAsync(mode, ctx.RequestAborted, PathAuthMiddleware.GetDesktopCaller(ctx));
             return new GalleryPickResponse
             {
                 Paths = result.Paths,

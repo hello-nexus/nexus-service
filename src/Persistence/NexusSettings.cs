@@ -28,9 +28,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// a migration in <c>JsonConfigStore.Load()</c>. Lives as a constant so
     /// tests and tooling can reference "current" without bit-rotting.
     /// </summary>
-    public const int CurrentSchemaVersion = 33;
+    public const int CurrentSchemaVersion = 34;
 
-    /// <summary>Persisted profile schema. v2 nests Theme/Panel/Overlay/Monitoring out of UiSettings into matching top-level POCOs that mirror install-defaults.json. v3 drops the <c>{s/n/b}</c> wrapper on per-widget config values; values are raw JSON (string/number/bool/object/array). v4 retires the type-scoped marketplace <c>Widgets</c> bag - every placement keeps its own config under <see cref="Nexus.Service.Models.Panel.PanelWidgetDto.Config"/>. v5 renames the <c>performance</c> cooling preset to <c>turbo</c>. v6 re-keys per-card LED map overrides/aspect ratios into the device-scoped segment-local <see cref="DevicesSettings.DeviceLedOverrides"/> / <see cref="DevicesSettings.DeviceAspectRatios"/> (zones model). v8 marks any pre-existing settings.json as already-onboarded (see <see cref="OnboardingCompleted"/>) so the first-run welcome screen only shows for installs with no settings.json at all. v9 prunes <see cref="AnimateSettings.Templates"/> to user deltas against the canonical defaults (see <see cref="Nexus.Service.Lighting.AnimateTemplateDefaults"/>). v10 prunes <see cref="AnimateSettings.States"/> entries equal to the effect's resolved selected-slot look. v11 rewrites the legacy <c>marketplace:</c> app-placement prefix to <c>app:</c> across all persisted widget types (see <see cref="Nexus.Service.Widgets.AppPrefixMigration"/>). v12 adds the <see cref="ProfileSharing.Device"/> sharing category (Stream Deck bindings), defaulted to Shared so an upgrading install keeps today's workstation-global behavior. v13 marks any pre-existing settings.json as already lighting-onboarded (see <see cref="LightingOnboardingCompleted"/>) so the lighting device-selection screen only shows for fresh installs. v14 seeded a per-page density mode that was later removed; it is now a plain version bump. v15 seeds <see cref="UiSettings.LightingDashboardMode"/> and <see cref="UiSettings.CoolingDashboardMode"/> to "advanced" for any pre-existing settings.json, so the reintroduced per-page density mode default ("simple") only applies to fresh installs. v16 marks any pre-existing settings.json as already features-onboarded (see <see cref="FeaturesOnboardingCompleted"/>) so the feature-pillars onboarding screen only shows for fresh installs; <see cref="Features"/> itself is additive (every flag already defaults true) and carries no migration arm. v18 hoists per-serial Stream Deck presets/config into the host-wide <see cref="StreamDeckSettings.Presets"/> list plus per-instance <see cref="StreamDeckSettings.Instances"/>, and lifts every deck widget's inline layout config the same way (see <see cref="Nexus.Service.Deck.DeckModesMigration"/>). v19 keeps Stream Deck and Tryx on for an upgrading install that never chose (their default turned off) and seeds the default conflict whitelist (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration"/>). v20 keeps the NZXT Kraken and ZMatrices LCD on for an upgrading install that never chose, since their defaults turned off (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.KeepThirdPartyDevicesOn"/>). v21 marks any pre-existing settings.json as features-onboarded again, since Lighting and Cooling now read off until that flag is set. v22 opts an existing install's mice into OpenRGB (see <see cref="Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMiceOn"/>), since new installs hold them off. v23 rewrites the removed Game Sync lighting mode to static. v24 moves the stored lighting render backend "wgl" (the old default) to "angle", the new default. v25 moves a stored keeb firmware brightness equal to the old default to the new default (the old default was always persisted). v26 was stamped by a branch build with another meaning, so v27 also whitelists the DeepCool app for an install whose Mystique is not on (idempotent, see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.WhitelistDeepCool"/>) and clears the retired desktop overlay's settings from a block that holds no widgets (see <see cref="LegacyOverlaySettings"/>). v28 folds simple mode's rainbow, bars and breathing tiles into the advanced rainbow, sharplines and breathing effects and moves the advanced rainbow's stored presets one slot up (see <see cref="Nexus.Service.Lighting.SimplePatternMigration"/>). v29 gives a USB device in secondary-monitor mode the panel look built on its virtual display (see <see cref="Nexus.Service.Panel.UsbMonitorPanelMigration"/>). v30 derives the stored simple-mode flag of the running sweep from the persisted lighting dashboard mode (see <see cref="Nexus.Service.Lighting.AnimateSimpleMigration"/>). v31 folds each panel record's Flip180 and Portrait into one clockwise Rotation (see <see cref="Nexus.Service.Panel.PanelRotationMigration"/>). v32 places the 8.8 inch strip's single layout in the slot of the orientation it is mounted in (see <see cref="Nexus.Service.Panel.PanelLayoutSlotsMigration"/>). v33 folds the keeb's keys zone level into the one shared <see cref="KeebSettings.FirmwareLighting"/> brightness, in the settings and in each layout preset (see <see cref="KeebSharedBrightness"/>). The v1-v4 load-time migrations were removed; records now load as-is and a malformed/older file falls back to defaults (see <see cref="JsonConfigStore"/>).</summary>
+    /// <summary>Persisted profile schema. v2 nests Theme/Panel/Overlay/Monitoring out of UiSettings into matching top-level POCOs that mirror install-defaults.json. v3 drops the <c>{s/n/b}</c> wrapper on per-widget config values; values are raw JSON (string/number/bool/object/array). v4 retires the type-scoped marketplace <c>Widgets</c> bag - every placement keeps its own config under <see cref="Nexus.Service.Models.Panel.PanelWidgetDto.Config"/>. v5 renames the <c>performance</c> cooling preset to <c>turbo</c>. v6 re-keys per-card LED map overrides/aspect ratios into the device-scoped segment-local <see cref="DevicesSettings.DeviceLedOverrides"/> / <see cref="DevicesSettings.DeviceAspectRatios"/> (zones model). v8 marks any pre-existing settings.json as already-onboarded (see <see cref="OnboardingCompleted"/>) so the first-run welcome screen only shows for installs with no settings.json at all. v9 prunes <see cref="AnimateSettings.Templates"/> to user deltas against the canonical defaults (see <see cref="Nexus.Service.Lighting.AnimateTemplateDefaults"/>). v10 prunes <see cref="AnimateSettings.States"/> entries equal to the effect's resolved selected-slot look. v11 rewrites the legacy <c>marketplace:</c> app-placement prefix to <c>app:</c> across all persisted widget types (see <see cref="Nexus.Service.Widgets.AppPrefixMigration"/>). v12 adds the <see cref="ProfileSharing.Device"/> sharing category (Stream Deck bindings), defaulted to Shared so an upgrading install keeps today's workstation-global behavior. v13 marks any pre-existing settings.json as already lighting-onboarded (see <see cref="LightingOnboardingCompleted"/>) so the lighting device-selection screen only shows for fresh installs. v14 seeded a per-page density mode that was later removed; it is now a plain version bump. v15 seeds <see cref="UiSettings.LightingDashboardMode"/> and <see cref="UiSettings.CoolingDashboardMode"/> to "advanced" for any pre-existing settings.json, so the reintroduced per-page density mode default ("simple") only applies to fresh installs. v16 marks any pre-existing settings.json as already features-onboarded (see <see cref="FeaturesOnboardingCompleted"/>) so the feature-pillars onboarding screen only shows for fresh installs; <see cref="Features"/> itself is additive (every flag already defaults true) and carries no migration arm. v18 hoists per-serial Stream Deck presets/config into the host-wide <see cref="StreamDeckSettings.Presets"/> list plus per-instance <see cref="StreamDeckSettings.Instances"/>, and lifts every deck widget's inline layout config the same way (see <see cref="Nexus.Service.Deck.DeckModesMigration"/>). v19 keeps Stream Deck and Tryx on for an upgrading install that never chose (their default turned off) and seeds the default conflict whitelist (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration"/>). v20 keeps the NZXT Kraken and ZMatrices LCD on for an upgrading install that never chose, since their defaults turned off (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.KeepThirdPartyDevicesOn"/>). v21 marks any pre-existing settings.json as features-onboarded again, since Lighting and Cooling now read off until that flag is set. v22 opts an existing install's mice into OpenRGB (see <see cref="Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMiceOn"/>), since new installs hold them off. v23 rewrites the removed Game Sync lighting mode to static. v24 moves the stored lighting render backend "wgl" (the old default) to "angle", the new default. v25 moves a stored keeb firmware brightness equal to the old default to the new default (the old default was always persisted). v26 was stamped by a branch build with another meaning, so v27 also whitelists the DeepCool app for an install whose Mystique is not on (idempotent, see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.WhitelistDeepCool"/>) and clears the retired desktop overlay's settings from a block that holds no widgets (see <see cref="LegacyOverlaySettings"/>). v28 folds simple mode's rainbow, bars and breathing tiles into the advanced rainbow, sharplines and breathing effects and moves the advanced rainbow's stored presets one slot up (see <see cref="Nexus.Service.Lighting.SimplePatternMigration"/>). v29 gives a USB device in secondary-monitor mode the panel look built on its virtual display (see <see cref="Nexus.Service.Panel.UsbMonitorPanelMigration"/>). v30 derives the stored simple-mode flag of the running sweep from the persisted lighting dashboard mode (see <see cref="Nexus.Service.Lighting.AnimateSimpleMigration"/>). v31 folds each panel record's Flip180 and Portrait into one clockwise Rotation (see <see cref="Nexus.Service.Panel.PanelRotationMigration"/>). v32 places the 8.8 inch strip's single layout in the slot of the orientation it is mounted in (see <see cref="Nexus.Service.Panel.PanelLayoutSlotsMigration"/>). v33 folds the keeb's keys zone level into the one shared <see cref="KeebSettings.FirmwareLighting"/> brightness, in the settings and in each layout preset (see <see cref="KeebSharedBrightness"/>). v34 keeps every Lian Li device off for an install upgrading from a stable build, where they were locked to beta builds (see <see cref="Nexus.Service.Devices.LianLiStableMigration"/>). The v1-v4 load-time migrations were removed; records now load as-is and a malformed/older file falls back to defaults (see <see cref="JsonConfigStore"/>).</summary>
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
     public ThemeSettings Theme { get; set; } = new();
@@ -56,6 +56,8 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     public UiSettings Ui { get; set; } = new();
     public UnitsSettings Units { get; set; } = new();
     public ScreenTimeSettings ScreenTime { get; set; } = new();
+    /// <summary>Song lyrics on media widgets. NOT profile-scoped: a privacy choice for this PC.</summary>
+    public MediaLyricsSettings MediaLyrics { get; set; } = new();
     public FpsSettings Fps { get; set; } = new();
     public FocusSettings Focus { get; set; } = new();
     public ObsSettings Obs { get; set; } = new();
@@ -97,6 +99,7 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     public List<string> UserRemovedApps { get; set; } = new();
 
     /// <summary>User-overridden display name for this host PC. Empty means "fall back to Environment.MachineName". Surfaced in the panel tray header and in the QR/claim payload paired phones see. NOT profile-scoped: a host has one name regardless of which profile is active.</summary>
+    [SupportBundleSecret]
     public string HostDisplayName { get; set; } = "";
 
     /// <summary>Whether this machine reports its specs to the signed-in account, which then lists it among the account's Systems. NOT profile-scoped.</summary>
@@ -104,6 +107,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
 
     /// <summary>Folder where phone→PC transfers land. Empty means auto-resolve (interactive user's Downloads/Nexus, falling back to CommonApplicationData/Nexus/inbox - see <see cref="Nexus.Service.Transfer.TransferInbox"/>). NOT profile-scoped.</summary>
     public string TransferInboxPath { get; set; } = "";
+
+    /// <summary>Clipboard history capture is paused. Only this flag persists; the history itself is memory-only. Whole-PC, not profile-scoped.</summary>
+    public bool ClipboardHistoryPaused { get; set; }
 
     /// <summary>Profile id designated as the source for any category currently in <c>SharedCategories</c>. When a category is shared, switching profiles still loads its values from this profile, and edits to that category save back here. NOT profile-scoped: this routing decision is workstation-level and survives profile switches. Null means no Primary; shared categories then fall back to the active profile.</summary>
     public string? PrimaryProfileId { get; set; }
@@ -137,6 +143,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
 
     /// <summary>OTA self-update settings. NOT profile-scoped: workstation-level.</summary>
     public UpdateSettings Update { get; set; } = new();
+
+    /// <summary>BIOS version read at the last start, so a BIOS update shows in the log (<see cref="Nexus.Service.Diagnostics.BoardFirmware"/>). NOT profile-scoped: it describes this PC.</summary>
+    public string? LastBiosVersion { get; set; }
 
     /// <summary>Seconds (0-60, 0 disables) to hold one-shot hardware enumeration - LHM's open and the OpenRGB spawn - after service start, so a boot-time bus burst from third-party vendor tools drains first. See <see cref="Nexus.Service.Lifecycle.StartupDelayGate"/>. NOT profile-scoped: workstation-level.</summary>
     public int StartupDelaySeconds { get; set; }
@@ -260,6 +269,7 @@ public sealed class AiIntegrationSettings
 
     public bool Enabled { get; set; }
     /// <summary>Bearer token the MCP client presents on every request. Minted on first enable; empty until then.</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     /// <summary>Port the MCP listener binds. 0 means an ephemeral port (test use only).</summary>
     public const int DefaultPort = 9420;
@@ -339,10 +349,12 @@ public sealed class SmartLightConfig
     public string Host { get; set; } = "";
     /// <summary>Hardware-stable key (bridge id / device serial / MAC) used to
     /// re-resolve the host when DHCP moves it.</summary>
+    [SupportBundleSecret]
     public string StableKey { get; set; } = "";
     /// <summary>Auth credential (Hue app-key, Nanoleaf/Twinkly token). Wrapped at
     /// rest via <see cref="Nexus.Service.Security.SecretProtector"/> on Windows;
     /// plaintext on macOS/Linux (same as Steam/Discord secrets).</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     /// <summary>Brand-specific opaque payload (Hue v2 resource id, LIFX zone
     /// count, Nanoleaf panel layout, …). Driver-defined contents.</summary>
@@ -361,6 +373,7 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     public bool CollectAnonymousData { get; set; }
 
     /// <summary>Anonymous per-install id; survives opt-out so a later opt-in resumes it instead of double-counting installs.</summary>
+    [SupportBundleSecret]
     public string InstallId { get; set; } = "";
 
     /// <summary>True once the one-time "install" fleet event reached nexus-api; an existing opted-in install backfills it once after upgrading.</summary>
@@ -368,6 +381,12 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
 
     /// <summary>Hash of the specs summary last delivered to nexus-api; a changed hash triggers a re-send.</summary>
     public string FleetSpecsHash { get; set; } = "";
+
+    /// <summary>Hash of (version, detected OpenRGB controllers) last delivered to nexus-api; a changed hash triggers a re-send once the daily rate limit allows.</summary>
+    public string FleetOpenRgbHash { get; set; } = "";
+
+    /// <summary>Round-trip UTC timestamp of the last specs send that included OpenRGB controllers; bounds OpenRGB controller updates to at most once per 24 hours per install.</summary>
+    public string FleetOpenRgbSentAt { get; set; } = "";
 
     /// <summary>Hash of the profile signature last sent as the nexus-api profile event; persisted so a restart does not resend an unchanged profile.</summary>
     public string ProfileSignature { get; set; } = "";
@@ -407,6 +426,15 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
 
     /// <summary>Round-trip UTC timestamp FleetPendingConsentEvent was armed; an opt_out undelivered past 7 days is abandoned instead of retried forever.</summary>
     public string FleetPendingConsentSince { get; set; } = "";
+}
+
+public sealed class MediaLyricsSettings
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>Opt-in: while false, no song metadata is sent to the lyrics source.</summary>
+    public bool Enabled { get; set; }
 }
 
 public sealed class ScreenTimeSettings
@@ -522,6 +550,7 @@ public sealed class ObsSettings
 
     public string Host { get; set; } = InstallDefaults.Obs.Host;
     public int Port { get; set; } = InstallDefaults.Obs.Port;
+    [SupportBundleSecret]
     public string Password { get; set; } = "";
 }
 
@@ -559,7 +588,9 @@ public sealed class SteamSettings
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string ApiKey { get; set; } = "";
+    [SupportBundleSecret]
     public string SteamId { get; set; } = "";
 }
 
@@ -569,6 +600,7 @@ public sealed class DiscordSettings
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     public string ClientId { get; set; } = "";
+    [SupportBundleSecret]
     public string ClientSecret { get; set; } = "";
     /// <summary>Rich Presence needs no OAuth, so it is independent of ClientId/ClientSecret above.</summary>
     public bool RichPresenceEnabled { get; set; }
@@ -585,6 +617,7 @@ public sealed class HomeAssistantSettings : System.Text.Json.Serialization.IJson
 
     public string Url { get; set; } = "";
     /// <summary>Wrapped via SecretProtector on Windows; plaintext on macOS/Linux.</summary>
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     public bool Enabled { get; set; } = true;
 }
@@ -605,8 +638,11 @@ public sealed class WeatherSavedLocation
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public double Lat { get; set; }
+    [SupportBundleSecret]
     public double Lon { get; set; }
+    [SupportBundleSecret(Conditional = true)]
     public string Label { get; set; } = "";
     public string Cc { get; set; } = "";
 }
@@ -1807,6 +1843,9 @@ public sealed class TryxSettings
     /// <summary>Last-selected preset id or custom filename, re-applied on connect.</summary>
     public string CurrentMedia { get; set; } = "";
     public bool CurrentMediaIsCustom { get; set; }
+    /// <summary>The built-in preset and the custom clip most recently on screen, whichever path put them there; the Deck source key returns to them.</summary>
+    public string LastPresetMedia { get; set; } = "";
+    public string LastCustomMedia { get; set; } = "";
     public int Brightness { get; set; } = 100;
     /// <summary>Clockwise degrees (0, 90, 180, 270) the overlay layout and new uploads are turned for a screen mounted rotated.</summary>
     public int ScreenRotation { get; set; }
@@ -1959,7 +1998,20 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+        OpenRgbMouseDpiStages ??= new();
+        foreach (var key in new List<string>(OpenRgbMouseDpiStages.Keys))
+        {
+            var list = OpenRgbMouseDpiStages[key];
+            list?.RemoveAll(e => e is null || !Nexus.Service.Lighting.Rgb.DpiStage.TryParseColor(e.Color, out _, out _, out _));
+            if (list is null || list.Count == 0)
+            {
+                OpenRgbMouseDpiStages.Remove(key);
+            }
+        }
+    }
 
     /// <summary>
     /// Hidden, no UI. Pacing of the Glacial LCD picture upload as a percent of the gaps copied
@@ -2002,12 +2054,16 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     public List<string> UncontrolledLightingDevices { get; set; } = new();
     /// <summary>Stable ids of Logitech G560 speakers whose stored mode Nexus set to Off at OS shutdown. The Off stays in the speaker's flash, so it is undone (<see cref="Nexus.Service.Lighting.Rgb.RgbBridge"/>) when Nexus stops driving the device, and a listed device is not written again at the next shutdown. Hardware state, so not profile-scoped.</summary>
     public List<string> OffSavedLightingDevices { get; set; } = new();
+    /// <summary>Touch panel display identities ("family:EDID fragment") whose touch digitizer has been seen on this PC; only these can report touch "missing". Never cleared on detach, sleep or restart. Hardware state, so not profile-scoped.</summary>
+    public List<string> TouchDigitizerSeenDisplays { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted out of (Nexus Control off). Overrides the brand default; a Hyte/iBUYPOWER handler absent here stays on.</summary>
     public List<string> NexusControlDisabled { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted into (Nexus Control on). Overrides the brand default; a handler that defaults off stays off while absent here.</summary>
     public List<string> NexusControlEnabled { get; set; } = new();
     /// <summary>Conflict apps a stable build put on the whitelist because every device they compete for is locked to beta builds (<see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock"/>); an unlocked build takes them off again.</summary>
     public List<string> BetaLockWhitelisted { get; set; } = new();
+    /// <summary>Set by <see cref="Nexus.Service.Devices.LianLiStableMigration"/> on an install whose Lian Li devices it kept off; the dashboard then offers them once, until one is turned on.</summary>
+    public bool LianLiAvailableNotice { get; set; }
     public Dictionary<string, LightingDevicePreference> LightingDevicePrefs { get; set; } = new();
     /// <summary>
     /// Firmware animation last written to each NZXT Kraken RGB channel, keyed by zone id.
@@ -2146,6 +2202,22 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>OpenRGB stable ids of MS-7E56 boards that actually upgraded from the old layout, used so older saved profiles without a trailing zone key still remap once on load.</summary>
     public List<string> Msi761JafRemovedRemapped { get; set; } = new();
+
+    /// <summary>
+    /// User DPI stages per OpenRGB device stable id, for mice that refuse the stage properties so the stages live here.
+    /// Absence of a key means the daemon-reported default stages apply.
+    /// </summary>
+    public Dictionary<string, List<MouseDpiStageEntry>> OpenRgbMouseDpiStages { get; set; } = new();
+}
+
+/// <summary>One stored DPI stage: the DPI and the <c>#rrggbb</c> color of the DPI indicator dots.</summary>
+public sealed class MouseDpiStageEntry
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int Dpi { get; set; }
+    public string Color { get; set; } = "#00ffff";
 }
 
 /// <summary>
@@ -2651,10 +2723,12 @@ public sealed class DeckInstance
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    /// <summary>"custom" | "recentApps" | "appAware". Unrecognized reads as "custom".</summary>
+    /// <summary>"custom" | "recentApps" | "appAware" | "pageSwitcher". Unrecognized reads as "custom".</summary>
     public string Mode { get; set; } = "custom";
     /// <summary>The preset this instance shows in Custom/App Aware mode. Null only transiently, before the first preset is assigned.</summary>
     public string? ActivePresetId { get; set; }
+    /// <summary>Whether keys in "pageSwitcher" mode display page numbers. Null defaults to true on clients.</summary>
+    public bool? ShowPageNumbers { get; set; }
 }
 
 /// <summary>One entry of the host-wide Recent Apps MRU ring.</summary>
@@ -2994,7 +3068,7 @@ public sealed class RyujinDisplaySettings
     /// <summary>Armoury Crate's default, and the value assumed until the user changes it.</summary>
     public int Brightness { get; set; } = Nexus.Service.Peripherals.Ryujin.RyujinMonitorProtocol.DefaultBrightness;
 
-    /// <summary>0 or 90, the two values Armoury Crate sends.</summary>
+    /// <summary>0 or 90 on Extreme; 0, 90, 180, or 270 on STRIX LC III.</summary>
     public int Rotation { get; set; }
 
     /// <summary>How many readings the screen shows, from MinCount to MaxCount.</summary>
@@ -3259,6 +3333,8 @@ public sealed class AsiahorseUmbraSettings
     public Dictionary<string, UmbraEffectGroupSettings> Async { get; set; } = new();
     /// <summary>True lets the fans follow the motherboard PWM header, which withholds the cooling channel.</summary>
     public bool FanSyncMb { get; set; }
+    /// <summary>True on an install upgraded from a build without V1 fan control: the first V1 connect turns FanSyncMb on so its fans stay on the motherboard header.</summary>
+    public bool V1KeepMbOnConnect { get; set; }
 }
 
 public sealed class UmbraEffectGroupSettings
@@ -3348,7 +3424,16 @@ public sealed class AuthSettings
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
+    /// <summary>
+    /// Whether Nexus is reachable from the local subnet on Windows networks
+    /// marked as Public. True by default (existing installs upgrade with it on).
+    /// When true, Windows Firewall keeps Private+Domain unrestricted and adds a
+    /// LocalSubnet-scoped rule for Public; when false, the Public rule is removed.
+    /// </summary>
+    public bool AllowPublicNetworkLocalSubnet { get; set; } = true;
+
     public List<PanelPhoneSessionToken> PanelPhoneSessions { get; set; } = new();
     /// <summary>
     /// Master killswitch for the Pair Remote feature. When false, any
@@ -3384,12 +3469,15 @@ public sealed class AuthSettings
     public List<CloudAccountRecord> CloudAccounts { get; set; } = new();
 
     /// <summary>Id of the currently active cloud account, or null when logged out of all. Must match the <see cref="CloudAccountRecord.AccountId"/> of an entry in <see cref="CloudAccounts"/>.</summary>
+    [SupportBundleSecret]
     public string? ActiveCloudAccountId { get; set; }
 
     /// <summary>The cloud account the local profile library belongs to; survives logout, null until the first account adopts it. Install-scoped, never profile-synced.</summary>
+    [SupportBundleSecret]
     public string? LibraryOwnerAccountId { get; set; }
 
     /// <summary>The account whose edits are held out of the owner's profile; lives in settings.json so it travels with the held edits.</summary>
+    [SupportBundleSecret]
     public string? LibraryHeldFor { get; set; }
 
     /// <summary>Names the staging directory of a library swap whose owner change is already stored; boot finishes the swap, then clears it.</summary>
@@ -3409,13 +3497,19 @@ public sealed class CloudAccountRecord
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    [SupportBundleSecret]
     public string AccountId { get; set; } = "";
+    [SupportBundleSecret]
     public string Email { get; set; } = "";
+    [SupportBundleSecret]
     public string Username { get; set; } = "";
+    [SupportBundleSecret]
     public string AvatarLarge { get; set; } = "";
+    [SupportBundleSecret]
     public string AvatarSmall { get; set; } = "";
     public bool IsPrivate { get; set; }
     public bool EmailVerified { get; set; }
+    [SupportBundleSecret]
     public string RefreshToken { get; set; } = "";
     public string CreatedAt { get; set; } = "";
     public string LastSyncAt { get; set; } = "";
@@ -3506,6 +3600,7 @@ public sealed class PanelPhonePushTarget
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     public string Platform { get; set; } = "";
+    [SupportBundleSecret]
     public string Token { get; set; } = "";
     public string Environment { get; set; } = "";
     public string Title { get; set; } = "";
@@ -3518,10 +3613,13 @@ public sealed class PanelPhoneSessionToken
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     /// <summary>Push target for Sentry alerts. Lives and dies with the session: unpair and revoke remove the record, and this with it.</summary>
+    [SupportBundleSecret]
     public PanelPhonePushTarget? PushTarget { get; set; }
 
     public string Id { get; set; } = "";
+    [SupportBundleSecret]
     public string Hash { get; set; } = "";
+    [SupportBundleSecret]
     public string Name { get; set; } = "";
 
     /// <summary>
@@ -3557,6 +3655,22 @@ public sealed class PanelPhoneSessionToken
     public bool ClaimedOverHttps { get; set; } = true;
 
     /// <summary>
+    /// Per-device permission for power actions (lock/sleep/shutdown/restart/logout).
+    /// Defaults to <c>true</c> for newly paired sessions; <c>null</c> means a legacy
+    /// session persisted before this field existed and is also treated as allowed.
+    /// Can be revoked per device via <c>POST /panel/phone/sessions/{id}/permissions</c>.
+    /// </summary>
+    public bool? AllowPower { get; set; }
+
+    /// <summary>
+    /// Per-device permission for OS screen capture / screen record triggers.
+    /// Defaults to <c>true</c> for newly paired sessions; <c>null</c> means a legacy
+    /// session persisted before this field existed and is also treated as allowed.
+    /// Can be revoked per device via <c>POST /panel/phone/sessions/{id}/permissions</c>.
+    /// </summary>
+    public bool? AllowScreenCapture { get; set; }
+
+    /// <summary>
     /// Base64 (standard, padded) of the relay root key for this session,
     /// derived at claim time from the transient plaintext session token via
     /// HKDF (<c>nexus-relay-root-v1</c>). The token itself is never stored
@@ -3567,6 +3681,7 @@ public sealed class PanelPhoneSessionToken
     /// claimed before the relay feature shipped - those simply can't relay
     /// until they re-pair, which is the correct fail-closed behavior.
     /// </summary>
+    [SupportBundleSecret]
     public string RelayKey { get; set; } = "";
 }
 

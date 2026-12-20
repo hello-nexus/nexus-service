@@ -91,17 +91,37 @@ public class UpgradeRegressionTests : IDisposable
         return true;
     }
 
+    // The v34 migration adds explicit Lian Li offs for an install upgrading from a stable build; everything else in the list stays as stored.
+    private static JsonNode WithoutLianLiMigrationOffs(JsonNode raw, JsonNode loaded)
+    {
+        var copy = loaded.DeepClone();
+        var stored = (At(raw, "devices.nexusControlDisabled") as JsonArray)?.Select(n => n!.GetValue<string>()).ToHashSet() ?? new HashSet<string>();
+        if (At(copy, "devices.nexusControlDisabled") is JsonArray list)
+        {
+            foreach (var node in list.ToList())
+            {
+                var id = node!.GetValue<string>();
+                if (!stored.Contains(id) && Nexus.Service.Devices.LianLiStableMigration.Handlers.Contains(id))
+                {
+                    list.Remove(node);
+                }
+            }
+        }
+        return copy;
+    }
+
     private static int AssertStablePathsSurvive(JsonNode raw, JsonNode loaded, string label)
     {
         var compared = 0;
         foreach (var path in StablePaths)
         {
             var before = At(raw, path);
+            var after = path == "devices.nexusControlDisabled" ? WithoutLianLiMigrationOffs(raw, loaded) : loaded;
             if (before is null)
             {
                 continue;
             }
-            Assert.True(Survives(before, At(loaded, path), At(FreshDefaults, path)), $"{label}: {path} changed on load");
+            Assert.True(Survives(before, At(after, path), At(FreshDefaults, path)), $"{label}: {path} changed on load");
             compared++;
         }
         return compared;

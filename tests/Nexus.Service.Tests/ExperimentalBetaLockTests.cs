@@ -28,13 +28,12 @@ public class ExperimentalBetaLockTests : IDisposable
         using var store = new JsonConfigStore(path);
         var gate = new DeviceControlGate(store) { KeepsDeviceClaimed = _ => true };
 
-        Assert.False(gate.IsClaimed("lianli-screen88"));
+        Assert.False(gate.IsClaimed("corsair-link-lcd"));
         try { System.IO.File.Delete(path); } catch { }
     }
 
     [Theory]
-    [InlineData("lianli")]
-    [InlineData("lianli2")]
+    [InlineData("strimer")]
     [InlineData("corsair")]
     [InlineData("corsair-link-lcd")]
     public void RequiresBeta_ExperimentalHandlerOnStableBuild_IsTrue(string handlerId)
@@ -51,6 +50,12 @@ public class ExperimentalBetaLockTests : IDisposable
     [InlineData("asus-ryujin-extreme")]
     [InlineData("asus-glacial-lcd")]
     [InlineData("deepcool-mystique")]
+    [InlineData("lianli")]
+    [InlineData("lianli2")]
+    [InlineData("lianli-tl")]
+    [InlineData("lianli-wireless")]
+    [InlineData("lianli-hydroshift2-curve")]
+    [InlineData("lianli-edge-hub-adv")]
     public void RequiresBeta_FirstPartyOrStableHandler_IsFalse(string handlerId)
     {
         Assert.False(DeviceControlPolicy.RequiresBeta(handlerId));
@@ -61,19 +66,26 @@ public class ExperimentalBetaLockTests : IDisposable
     {
         DeviceControlPolicy.ExperimentalUnlocked = true;
 
-        Assert.False(DeviceControlPolicy.RequiresBeta("lianli"));
+        Assert.False(DeviceControlPolicy.RequiresBeta("corsair"));
+    }
+
+    [Fact]
+    public void Gate_ReadOnlyEdgeHubAdv_StaysOnOnAStableBuild()
+    {
+        var gate = new DeviceControlGate(new InMemoryConfigStore());
+
+        Assert.True(gate.IsEnabled("lianli-edge-hub-adv"));
     }
 
     [Fact]
     public void Gate_LockedHandler_StaysOffWhateverTheStoredChoice()
     {
         var store = new InMemoryConfigStore();
-        store.Update(s => s.Devices.NexusControlEnabled = new List<string> { "lianli", "corsair" });
+        store.Update(s => s.Devices.NexusControlEnabled = new List<string> { "strimer", "corsair" });
         var gate = new DeviceControlGate(store);
 
-        Assert.False(gate.IsEnabled("lianli"));
+        Assert.False(gate.IsEnabled("strimer"));
         Assert.False(gate.IsChosenOn("corsair"));
-        Assert.False(gate.IsEnabled("lianli3"));
     }
 
     [Fact]
@@ -83,31 +95,31 @@ public class ExperimentalBetaLockTests : IDisposable
         var gate = new DeviceControlGate(store);
         var whitelist = store.Load().Ui.ConflictAutoKillExclusions.ToList();
 
-        gate.SetEnabled("lianli-tl", true);
+        gate.SetEnabled("corsair", true);
 
         Assert.Empty(store.Load().Devices.NexusControlEnabled);
         Assert.Equal(whitelist, store.Load().Ui.ConflictAutoKillExclusions);
-        Assert.False(gate.IsEnabled("lianli-tl"));
+        Assert.False(gate.IsEnabled("corsair"));
     }
 
     [Fact]
     public void Gate_StoredChoiceAppliesOnceUnlocked()
     {
         var store = new InMemoryConfigStore();
-        store.Update(s => s.Devices.NexusControlEnabled = new List<string> { "lianli" });
+        store.Update(s => s.Devices.NexusControlEnabled = new List<string> { "corsair" });
         var gate = new DeviceControlGate(store);
 
         DeviceControlPolicy.ExperimentalUnlocked = true;
 
-        Assert.True(gate.IsEnabled("lianli"));
+        Assert.True(gate.IsEnabled("corsair"));
     }
 
     [Fact]
     public void ConflictMappings_SkipLockedHandlers()
     {
-        Assert.Null(DeviceControlPolicy.ConflictAppFor("lianli"));
+        Assert.Null(DeviceControlPolicy.ConflictAppFor("strimer"));
         Assert.Null(DeviceControlPolicy.ConflictAppFor("corsair"));
-        Assert.Empty(DeviceControlPolicy.HandlersFor("lian-li-l-connect"));
+        Assert.DoesNotContain("strimer", DeviceControlPolicy.HandlersFor("lian-li-l-connect"));
         Assert.Empty(DeviceControlPolicy.HandlersFor("icue"));
         Assert.DoesNotContain(DeviceControlPolicy.HandlersWithConflictApp(), DeviceControlPolicy.IsExperimental);
         Assert.Equal("nzxt-cam", DeviceControlPolicy.ConflictAppFor("nzxt-kraken"));
@@ -118,16 +130,16 @@ public class ExperimentalBetaLockTests : IDisposable
     public void GetAll_LockedHandler_ReportsRequiresBetaOffWithNoConflictApp()
     {
         var store = new InMemoryConfigStore();
-        store.Update(s => s.Devices.NexusControlEnabled = new List<string> { "lianli-tl" });
+        store.Update(s => s.Devices.NexusControlEnabled = new List<string> { "corsair" });
         var manager = new DeviceManager(
-            new IDeviceHandler[] { new StubHandler("lianli-tl"), TestHandlers.Cnvs() },
+            new IDeviceHandler[] { new StubHandler("corsair"), TestHandlers.Cnvs() },
             new StubUsbEnumerator(),
             new PluginProviderRegistry(),
             new DeviceControlGate(store));
 
         var items = manager.GetAll();
 
-        var locked = items.Single(i => i.Id == "lianli-tl");
+        var locked = items.Single(i => i.Id == "corsair");
         Assert.True(locked.RequiresBeta);
         Assert.True(locked.Experimental);
         Assert.False(locked.NexusControlEnabled);
@@ -142,8 +154,9 @@ public class ExperimentalBetaLockTests : IDisposable
 
         Assert.True(ConflictWhitelistMigration.ReconcileBetaLock(doc));
 
-        Assert.Equal(new[] { "lian-li-l-connect", "icue" }, doc.Ui.ConflictAutoKillExclusions);
-        Assert.Equal(new[] { "lian-li-l-connect", "icue" }, doc.Devices.BetaLockWhitelisted);
+        // L-Connect's Lian Li devices are no longer locked, so only the Strimer stays locked and the app is not whitelisted.
+        Assert.Equal(new[] { "icue" }, doc.Ui.ConflictAutoKillExclusions);
+        Assert.Equal(new[] { "icue" }, doc.Devices.BetaLockWhitelisted);
         Assert.False(ConflictWhitelistMigration.ReconcileBetaLock(doc));
     }
 
@@ -159,11 +172,24 @@ public class ExperimentalBetaLockTests : IDisposable
     [Fact]
     public void ReconcileBetaLock_StableBuild_RespectsAUserWhoTookTheAppBackOff()
     {
-        var doc = Doc(enabled: new[] { "lianli" }, whitelist: new string[0]);
-        doc.Devices.BetaLockWhitelisted = new List<string> { "lian-li-l-connect" };
+        var doc = Doc(enabled: new[] { "corsair" }, whitelist: new string[0]);
+        doc.Devices.BetaLockWhitelisted = new List<string> { "icue" };
 
         Assert.False(ConflictWhitelistMigration.ReconcileBetaLock(doc));
         Assert.Empty(doc.Ui.ConflictAutoKillExclusions);
+    }
+
+    [Fact]
+    public void ReconcileBetaLock_StableBuild_AStoredChoiceForAStillLockedHandlerKeepsTheAppWhitelisted()
+    {
+        // L-Connect now groups unlocked Lian Li handlers with the still-locked Strimer.
+        var doc = Doc(enabled: new[] { "strimer" }, whitelist: new[] { "lian-li-l-connect" });
+        doc.Devices.BetaLockWhitelisted = new List<string> { "lian-li-l-connect" };
+
+        Assert.False(ConflictWhitelistMigration.ReconcileBetaLock(doc));
+
+        Assert.Equal(new[] { "lian-li-l-connect" }, doc.Ui.ConflictAutoKillExclusions);
+        Assert.Equal(new[] { "lian-li-l-connect" }, doc.Devices.BetaLockWhitelisted);
     }
 
     [Fact]

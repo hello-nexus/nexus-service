@@ -34,7 +34,7 @@
   #error Channel must be "stable" or "beta"
 #endif
 ; Bump on any change to this script; it is the only version this file has.
-#define StubVersion "1.0.2"
+#define StubVersion "1.0.3"
 #define AntivirusDocsUrl "https://hellonexus.com/docs/troubleshooting/antivirus"
 #define PayloadName "Nexus-Setup.exe"
 ; AppId of ..\Nexus.iss: its uninstall key holds the install location.
@@ -93,8 +93,151 @@ ReadyLabel2a=Click Install to continue, or click Back to review the settings.
 ReadyLabel2b=Click Install to continue.
 
 [Code]
+// Native Authenticode verification before running the downloaded payload,
+// matching Nexus.iss's WebView2 check so the stub spawns no scripting host.
+// Declarations assume Setup is a 32-bit process (Inno Setup 6).
+type
+  TTrustGuid = record
+    D1, D2, D3, D4: Cardinal;
+  end;
+  TTrustFileInfo = record
+    Size, FilePath, FileHandle, KnownSubject: Cardinal;
+  end;
+  TTrustData = record
+    Size, PolicyData, SipData, UIChoice, Revocation, UnionChoice, FileInfo,
+    StateAction, StateData, UrlRef, ProvFlags, UIContext, SigSettings: Cardinal;
+  end;
+
+procedure NxCopyMemory(var Dest: Cardinal; Src, Len: Cardinal);
+  external 'RtlMoveMemory@kernel32.dll stdcall';
+function NxNextChar(const S: String): Cardinal;
+  external 'CharNextW@user32.dll stdcall';
+function NxRecordNext(var R: TTrustFileInfo): Cardinal;
+  external 'CharNextW@user32.dll stdcall';
+function NxVerifyTrust(Wnd: Cardinal; var Action: TTrustGuid; var Data: TTrustData): Integer;
+  external 'WinVerifyTrust@wintrust.dll stdcall delayload';
+function NxProvData(State: Cardinal): Cardinal;
+  external 'WTHelperProvDataFromStateData@wintrust.dll stdcall delayload';
+function NxProvSigner(Prov, Index, Counter, CounterIndex: Cardinal): Cardinal;
+  external 'WTHelperGetProvSignerFromChain@wintrust.dll stdcall delayload';
+function NxProvCert(Signer, Index: Cardinal): Cardinal;
+  external 'WTHelperGetProvCertFromChain@wintrust.dll stdcall delayload';
+function NxCertName(Cert, NameType, Flags: Cardinal; var TypePara: Cardinal; Name, Chars: Cardinal): Cardinal;
+  external 'CertGetNameStringW@crypt32.dll stdcall delayload';
+
+const
+  WTD_UI_NONE = 2;
+  WTD_CHOICE_FILE = 1;
+  WTD_STATEACTION_VERIFY = 1;
+  WTD_STATEACTION_CLOSE = 2;
+  CERT_NAME_RDN_TYPE = 2;
+  CERT_NAME_ISSUER_FLAG = 1;
+  CERT_X500_NAME_STR = 3;
+  ExpectedSignerOrg = 'O=American Future Technology Corp';
+  ExpectedIssuerOrg = 'O=Microsoft Corporation';
+
 var
   DownloadPage: TDownloadWizardPage;
+
+function NewBuffer(Chars: Integer): String;
+var
+  I: Integer;
+begin
+  SetLength(Result, Chars);
+  for I := 1 to Chars do Result[I] := ' ';
+end;
+
+function BufferAddress(const Buf: String): Cardinal;
+begin
+  Result := NxNextChar(Buf) - 2;
+end;
+
+// Exact RDN match in a comma-delimited X.500 name string so a prefix/suffix
+// spoof (e.g. "O=American Future Technology Corp Evil") cannot match.
+function X500HasRdn(const Dn, ExpectedRdn: String): Boolean;
+var
+  Haystack, Needle: String;
+begin
+  Haystack := ', ' + AnsiLowercase(Dn) + ',';
+  Needle := ', ' + AnsiLowercase(ExpectedRdn) + ',';
+  Result := Pos(Needle, Haystack) > 0;
+end;
+
+// Verifies the downloaded Nexus-Setup.exe has a valid OS-trusted Authenticode
+// signature issued by Microsoft Trusted Signing to our publisher organization
+// before ShellExec elevates it.
+function PayloadSignatureTrusted(const Path: String): Boolean;
+var
+  Action: TTrustGuid;
+  Data: TTrustData;
+  FileInfo: TTrustFileInfo;
+  Prov, Signer, CertCtx, CertPtr, TypePara: Cardinal;
+  SubjectBuf, IssuerBuf, SubjectStr, IssuerStr: String;
+  SubjectChars, IssuerChars: Cardinal;
+begin
+  Result := False;
+  if not FileExists(Path) then
+  begin
+    Log('Payload signature check failed: file missing at ' + Path);
+    Exit;
+  end;
+  Action.D1 := $00AAC56B;
+  Action.D2 := $11D0CD44;
+  Action.D3 := $C000C28C;
+  Action.D4 := $EE95C24F;
+  FileInfo.Size := 16;
+  FileInfo.FilePath := BufferAddress(Path);
+  FileInfo.FileHandle := 0;
+  FileInfo.KnownSubject := 0;
+  Data.Size := 52;
+  Data.PolicyData := 0;
+  Data.SipData := 0;
+  Data.UIChoice := WTD_UI_NONE;
+  Data.Revocation := 0;
+  Data.UnionChoice := WTD_CHOICE_FILE;
+  Data.StateAction := WTD_STATEACTION_VERIFY;
+  Data.StateData := 0;
+  Data.UrlRef := 0;
+  Data.ProvFlags := 0;
+  Data.UIContext := 0;
+  Data.SigSettings := 0;
+  Data.FileInfo := 0;
+  try
+    Data.FileInfo := NxRecordNext(FileInfo) - 2;
+    if NxVerifyTrust($FFFFFFFF, Action, Data) = 0 then
+    begin
+      Prov := NxProvData(Data.StateData);
+      Signer := 0;
+      if Prov <> 0 then Signer := NxProvSigner(Prov, 0, 0, 0);
+      if Signer <> 0 then CertPtr := NxProvCert(Signer, 0) else CertPtr := 0;
+      if CertPtr <> 0 then
+      begin
+        CertCtx := 0;
+        NxCopyMemory(CertCtx, CertPtr + 4, 4);
+        if CertCtx <> 0 then
+        begin
+          TypePara := CERT_X500_NAME_STR;
+          SubjectBuf := NewBuffer(512);
+          SubjectChars := NxCertName(CertCtx, CERT_NAME_RDN_TYPE, 0, TypePara, BufferAddress(SubjectBuf), 512);
+          IssuerBuf := NewBuffer(512);
+          IssuerChars := NxCertName(CertCtx, CERT_NAME_RDN_TYPE, CERT_NAME_ISSUER_FLAG, TypePara, BufferAddress(IssuerBuf), 512);
+          if (SubjectChars > 1) and (IssuerChars > 1) then
+          begin
+            SubjectStr := Copy(SubjectBuf, 1, SubjectChars - 1);
+            IssuerStr := Copy(IssuerBuf, 1, IssuerChars - 1);
+            Result := X500HasRdn(SubjectStr, ExpectedSignerOrg) and X500HasRdn(IssuerStr, ExpectedIssuerOrg);
+            Log('Payload signer subject: ' + SubjectStr);
+            Log('Payload signer issuer: ' + IssuerStr);
+          end;
+        end;
+      end;
+    end;
+  finally
+    Data.StateAction := WTD_STATEACTION_CLOSE;
+    NxVerifyTrust($FFFFFFFF, Action, Data);
+  end;
+  Log('Payload Authenticode signature trusted=' + IntToStr(Integer(Result)));
+end;
 
 function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
 begin
@@ -286,16 +429,25 @@ end;
 // activation for the process it launches.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
+  PayloadPath: String;
   Params: String;
   ResultCode: Integer;
 begin
   if CurStep <> ssInstall then
     Exit;
+  PayloadPath := ExpandConstant('{tmp}\{#PayloadName}');
+  if not PayloadSignatureTrusted(PayloadPath) then
+  begin
+    Log('Aborting install: {#PayloadName} failed digital signature verification.');
+    if not WizardSilent then
+      SuppressibleMsgBox('{#PayloadName} failed digital signature verification.', mbCriticalError, MB_OK, IDOK);
+    Abort;
+  end;
   if WizardSilent then
     Params := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
   else
     Params := '/SILENT /DESKTOPICON=1';
-  if not ShellExec('', ExpandConstant('{tmp}\{#PayloadName}'), Params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+  if not ShellExec('', PayloadPath, Params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
   begin
     // 1223 = the user declined the UAC prompt: as deliberate as a cancel.
     if ResultCode = 1223 then

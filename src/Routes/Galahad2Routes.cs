@@ -6,6 +6,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Peripherals.Galahad2;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

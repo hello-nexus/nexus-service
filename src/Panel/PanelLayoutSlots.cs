@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using Nexus.Service.Deck;
 using Nexus.Service.Models.Panel;
 
 namespace Nexus.Service.Panel;
@@ -30,8 +32,23 @@ public static class PanelLayoutSlots
     public static PanelLayoutDto? Active(PanelDeviceRecord record) =>
         UsesPortraitSlot(record) ? record.PortraitLayout : record.Layout;
 
+    /// <summary>Only a Deck can be docked; any other widget goes back on the first page.</summary>
+    public static void KeepOnlyDeckDocked(PanelLayoutDto? layout)
+    {
+        if (layout?.Docked is { } docked && !string.Equals(docked.Type, DeckLayoutPolicy.DeckWidgetType, StringComparison.Ordinal))
+        {
+            if (layout.Pages.Count == 0)
+            {
+                layout.Pages.Add(new PanelPageDto());
+            }
+            layout.Pages[0].Widgets.Add(docked);
+            layout.Docked = null;
+        }
+    }
+
     public static void SetActiveLayout(PanelDeviceRecord record, PanelLayoutDto? layout)
     {
+        KeepOnlyDeckDocked(layout);
         if (UsesPortraitSlot(record))
         {
             record.PortraitLayout = layout;

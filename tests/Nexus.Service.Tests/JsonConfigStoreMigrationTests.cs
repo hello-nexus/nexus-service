@@ -26,6 +26,47 @@ public class JsonConfigStoreMigrationTests : IDisposable
     }
 
     [Fact]
+    public void Load_SavedDuplicatePanelPageKeys_KeepTheFirstAndLeaveTheRestWithoutAPage()
+    {
+        var json = $$"""
+        {
+          "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+          "streamDeck": {
+            "presets": [
+              { "id": "p", "name": "P", "cols": 2, "rows": 1, "deck": { "pages": [ { "slots": [
+                { "label": "Home", "action": { "type": "panelPage", "op": "goto", "pageId": "home" } },
+                { "label": "Also home", "action": { "type": "panelPage", "op": "goto", "pageId": "home" } }
+              ] } ] } }
+            ]
+          }
+        }
+        """;
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var slots = store.Load().StreamDeck.Presets[0].Deck.Pages[0].Slots;
+            Assert.Equal("home", slots[0].Action!.PageId);
+            Assert.Equal("", slots[1].Action!.PageId);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reopened = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal("", reopened.Load().StreamDeck.Presets[0].Deck.Pages[0].Slots[1].Action!.PageId);
+        }
+        finally
+        {
+            reopened.Dispose();
+        }
+    }
+
+    [Fact]
     public void Load_DropsPerGpuIgnoreEntriesFromAFileAtTheFirstHealthChecksGeneration()
     {
         var json = $$"""
@@ -1430,6 +1471,62 @@ public class JsonConfigStoreMigrationTests : IDisposable
         {
             Assert.False(reloaded.Load().ReadRamTemperatures);
             Assert.Matches("\"readRamTemperatures\":\\s*false", File.ReadAllText(_settingsPath));
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_NewInstallLeavesUmbraV1FanControlWithNexus()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(store.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(reloaded.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 33 }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "fanSyncMb": false } } }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "v1KeepMbOnConnect": false } } }""", false)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "v1KeepMbOnConnect": true } } }""", true)]
+    public void Load_UpgradedInstallKeepsUmbraV1FansOnTheMotherboard(string json, bool expected)
+    {
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var umbra = store.Load().Devices.AsiahorseUmbra;
+            Assert.Equal(expected, umbra.V1KeepMbOnConnect);
+            Assert.False(umbra.FanSyncMb);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(expected, reloaded.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
         }
         finally
         {

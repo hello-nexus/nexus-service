@@ -14,12 +14,12 @@ namespace Nexus.Service.Mcp.Tools;
 /// values and the current value. Companion to set_device_setting.</summary>
 public sealed class ListDeviceSettingsTool : IMcpTool
 {
-    private readonly IReadOnlyList<IDeviceSettingsAdapter> _adapters;
+    private readonly DeviceSettingsService _settings;
     private readonly IConfigStore _store;
 
     public ListDeviceSettingsTool(IEnumerable<IDeviceSettingsAdapter> adapters, IConfigStore store)
     {
-        _adapters = adapters.ToList();
+        _settings = new DeviceSettingsService(adapters, null);
         _store = store;
     }
 
@@ -47,23 +47,9 @@ public sealed class ListDeviceSettingsTool : IMcpTool
     {
         var family = McpArgs.StringArg(args, "family");
         var consent = _store.Load().AiIntegration;
-        var result = new McpDeviceSettingsListResult();
-        foreach (var adapter in _adapters)
-        {
-            if (family is not null && !string.Equals(adapter.Family, family, System.StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var (devices, error) = await DeviceSettingsAdapterCalls.RunAsync(adapter, adapter.Describe, ct);
-            if (error is not null)
-            {
-                result.Skipped.Add(error);
-                continue;
-            }
-
-            result.Devices.AddRange(DeviceSettingsConsent.Filter(devices!, consent));
-        }
+        var listed = await _settings.ListAsync(family, ct);
+        var result = new McpDeviceSettingsListResult { Skipped = listed.Skipped };
+        result.Devices.AddRange(DeviceSettingsConsent.Filter(listed.Devices, consent));
 
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpDeviceSettingsListResult);
         return McpToolExecutionResult.Ok(json);

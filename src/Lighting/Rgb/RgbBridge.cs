@@ -331,6 +331,21 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Raised when the engine's frame set changes (a device or zone appears, goes away, or gains its LEDs), under the refresh lock, and after a contributor change even when the frame set did not change, outside the lock; handlers must not block.</summary>
     public event Action? DeviceSetChanged;
 
+    /// <summary>Raised when the daemon's controllers may have been recreated without the device set changing: a new daemon connection, or a finished detection pass. Handlers must not block.</summary>
+    public event Action? DaemonStateReset;
+
+    private void RaiseDaemonStateReset()
+    {
+        try
+        {
+            DaemonStateReset?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[rgb-bridge] daemon state reset handler failed: {ex.Message}");
+        }
+    }
+
     /// <summary>Raised once per refresh pass after a resize it sent shows its new count in the re-read, so views recount even though the device set did not change.</summary>
     public event Action? ZoneResizeApplied;
 
@@ -637,6 +652,27 @@ public sealed class RgbBridge : IDisposable
                 return budget > DaemonDrainFloor ? budget : DaemonDrainFloor;
             }, ct, release).ConfigureAwait(false);
         }, limit, release);
+    }
+
+    /// <summary>
+    /// Fast-teardown daemon stop for Windows service stop, tray quit in service mode, and OS shutdown.
+    /// Uses what remains of the teardown cap; falls back to an immediate kill only when too little
+    /// budget remains for a graceful exit plus its kill tail. Full release runs only when an uninstall
+    /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
+    /// without releasing other controllers.
+    /// </summary>
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
+        bool osShutdown,
+        TimeSpan elapsed,
+        Func<bool>? consumeReleaseMarker = null,
+        TimeSpan? reserve = null)
+    {
+        var cap = osShutdown
+            ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
+            : Lifecycle.HostShutdown.FastTeardownBudget;
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline, reserve);
+        var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
+        return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
     }
 
     /// <summary>
@@ -1557,6 +1593,7 @@ public sealed class RgbBridge : IDisposable
         }
         Volatile.Write(ref _detectionStartedSeen, 0);
         Volatile.Write(ref _initialDetectionPending, 0);
+        RaiseDaemonStateReset();
         OpenRgbDetectorMap.EndHold();
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
@@ -2315,6 +2352,7 @@ public sealed class RgbBridge : IDisposable
                 _fetchedList = Array.Empty<RgbDevice>();
                 _committedAddresses = Array.Empty<int>();
             }
+            RaiseDaemonStateReset();
             bool connected;
             try
             { connected = await _controller.TryConnectAsync().ConfigureAwait(false); }

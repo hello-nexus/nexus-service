@@ -262,6 +262,8 @@ internal static class WindowsServiceHost
         catch { }
         try { LogConsoleState($"after {why}"); }
         catch { }
+        try { SessionEventReceived?.Invoke(eventType, session); }
+        catch { }
         if (eventType == ConsoleLockTracker.SessionLogon)
         {
             try { SessionLogon?.Invoke(); }
@@ -294,6 +296,9 @@ internal static class WindowsServiceHost
 
     /// <summary>A session took over the physical console (fast user switching); per-session state keyed to the console must follow it.</summary>
     internal static event Action? ConsoleSessionChanged;
+
+    /// <summary>Every WTS session-change event observed by the existing SCM/poll watcher (eventType, sessionId). Subscribers must return promptly.</summary>
+    internal static event Action<uint, int>? SessionEventReceived;
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
     private static uint ControlHandler(uint dwControl, uint dwEventType, IntPtr lpEventData, IntPtr lpContext)
