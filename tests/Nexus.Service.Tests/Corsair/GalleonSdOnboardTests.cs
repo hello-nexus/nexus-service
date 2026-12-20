@@ -1819,4 +1819,58 @@ public class GalleonSdOnboardTests
         Assert.Contains("SET:02", rig.Board.Tokens());
         Assert.Contains("WRITE:h0", rig.Board.Tokens());
     }
+
+    [Fact]
+    public void Another_app_seen_while_saved_steps_the_dials_aside_only_until_quiet_with_no_keyboard_mode_write()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Advance(1);
+        var before = DialRanges(dialsHid);
+        Assert.True(dials.WriteFrame(DialFrame(50)));
+        Assert.Equal(before, DialRanges(dialsHid));
+
+        rig.Board.Writes.Clear();
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        Assert.DoesNotContain(rig.Board.Tokens(), t => t.StartsWith("SET:", StringComparison.Ordinal) || t.StartsWith("GET:", StringComparison.Ordinal));
+
+        rig.Advance(1);
+        Assert.True(dials.WriteFrame(DialFrame(60)));
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
+    public void Another_app_still_talking_while_saved_keeps_the_dials_aside()
+    {
+        var rig = new Rig();
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        for (var i = 0; i < 4; i++)
+        {
+            rig.Advance(2);
+            rig.Board.InjectReply(foreign);
+            rig.Hub.SetSavedToDevice(true, Solid(Blue));
+            Assert.True(rig.Hub.IsAnotherAppActive);
+        }
+    }
 }

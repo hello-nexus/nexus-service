@@ -290,7 +290,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             {
                 var slot = _slot;
                 if (slot is null) return false;
-                if (slot.SavedMode) return true;
+                if (slot.SavedMode)
+                {
+                    ExpireForeignWhileSavedLocked(slot);
+                    return true;
+                }
                 GalleonSdProtocol.EncodeDirect(leds, slot.Payload);
                 try
                 {
@@ -443,6 +447,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     }
                 }
                 if (!frame.IsEmpty && slot.HardwareHeld) ServiceOnboardLocked(slot, frame);
+                ExpireForeignWhileSavedLocked(slot);
             }
             catch (ObjectDisposedException) { return; }
             catch (Exception ex)
@@ -1129,6 +1134,15 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         slot.NextReassertStamp = 0;
         slot.EpisodeTriggerLogs = 0;
         Volatile.Write(ref _anotherAppActive, false);
+    }
+
+    // Saved mode holds hardware mode on purpose, so another app's episode ends on quiet alone, with no mode readback or write.
+    private void ExpireForeignWhileSavedLocked(Slot slot)
+    {
+        try { DrainInput(slot); }
+        catch (Exception) { return; }
+        if (!slot.ForeignSeen || StampsToMs(_clock() - slot.LastForeignStamp) < ForeignQuietMs) return;
+        ResetForeignLocked(slot);
     }
 
     private void EmitInfo(string line)
