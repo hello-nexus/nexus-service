@@ -300,35 +300,41 @@ public sealed partial class GalleonSdHub
         var ioFailure = false;
         ob.LastDeterministic = false;
         slot.OwnOnboardTx = true;
-        try { ok = body(); }
-        catch (TxAbort ex)
+        try
         {
-            ob.LastDeterministic = ex.Deterministic;
-            ServiceLog.Warn($"[galleon-sd-onboard] {kind} aborted: {ex.Message}");
-        }
-        catch (ObjectDisposedException) { slot.OwnOnboardTx = false; return false; }
-        catch (Exception ex)
-        {
-            ioFailure = true;
-            ServiceLog.Warn($"[galleon-sd-onboard] {kind} failed: {ex.GetType().Name}: {ex.Message}");
-        }
-        if (!ok)
-        {
-            ob.Unsettled = true;
-            if (ob.OpenHandle >= 0)
+            try { ok = body(); }
+            catch (TxAbort ex)
             {
-                try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", ProbeReplyMs, log: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext); }
-                catch (Exception) { /* the device is gone; the failure count below handles it */ }
-                ob.OpenHandle = -1;
+                ob.LastDeterministic = ex.Deterministic;
+                ServiceLog.Warn($"[galleon-sd-onboard] {kind} aborted: {ex.Message}");
             }
-            if (slot.ModeTouched || slot.SoftwareMode)
+            catch (ObjectDisposedException) { return false; }
+            catch (Exception ex)
             {
-                try { RestoreHardwareLocked(slot, "abort"); }
-                catch (Exception) { slot.HardwareHeld = false; }
+                ioFailure = true;
+                ServiceLog.Warn($"[galleon-sd-onboard] {kind} failed: {ex.GetType().Name}: {ex.Message}");
             }
-            if (ioFailure) RecordFailureLocked(slot, "onboard-io");
+            if (!ok)
+            {
+                ob.Unsettled = true;
+                if (ob.OpenHandle >= 0)
+                {
+                    try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", ProbeReplyMs, log: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext); }
+                    catch (Exception) { /* the device is gone; the failure count below handles it */ }
+                    ob.OpenHandle = -1;
+                }
+                if (slot.ModeTouched || slot.SoftwareMode)
+                {
+                    try { RestoreHardwareLocked(slot, "abort"); }
+                    catch (Exception) { slot.HardwareHeld = false; }
+                }
+                if (ioFailure) RecordFailureLocked(slot, "onboard-io");
+            }
         }
-        slot.OwnOnboardTx = false;
+        finally
+        {
+            slot.OwnOnboardTx = false;
+        }
         ServiceLog.Info($"[galleon-sd-onboard] {kind} end ok={ok}");
         if (ok && PostTxProbe && !_stopRequested) RunProbe(slot);
         return ok;

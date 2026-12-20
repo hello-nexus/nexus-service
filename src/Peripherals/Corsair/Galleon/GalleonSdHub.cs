@@ -393,11 +393,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (slot is null) return;
             if (!saved)
             {
-                var wasSaved = slot.SavedMode;
+                // A reassert gap the saved-mode hold set is dropped; another app's evidence is kept so the quiet check still runs.
+                if (slot.SavedMode) slot.NextReassertStamp = 0;
                 slot.SavedMode = false;
                 SetBlocked(null);
                 if (undo) UndoOnboardIfNeededLocked(slot);
-                if (wasSaved) ResetForeignLocked(slot);
                 return;
             }
             try
@@ -465,7 +465,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var slot = _slot;
             if (slot is null) return;
-            if (slot.SavedMode) ResetForeignLocked(slot);
+            if (slot.SavedMode) slot.NextReassertStamp = 0;
             slot.SavedMode = false;
             slot.HasLast = false;
         }
@@ -1120,7 +1120,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         return false;
     }
 
-    // WriteFrame returns before the quiet check while saved, so an episode seen then (or a reassert gap the saved-mode hold set) would outlive saved mode.
+    // An episode left over from live streaming would otherwise hold the dials aside for all of saved mode: WriteFrame returns before the quiet check while saved.
     private void ResetForeignLocked(Slot slot)
     {
         slot.ForeignSeen = false;

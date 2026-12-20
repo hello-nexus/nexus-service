@@ -1776,19 +1776,42 @@ public class GalleonSdOnboardTests
     }
 
     [Fact]
-    public void Another_app_seen_while_saved_does_not_outlive_saved_mode_and_live_resumes_on_the_next_frame()
+    public void Another_app_seen_while_saved_keeps_nexus_stepping_aside_after_save_is_turned_off_until_quiet()
     {
         var rig = new Rig();
         var foreign = new byte[GalleonSdProtocol.WireLength];
         foreign[2] = 0x01;
         foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
         rig.Board.InjectReply(foreign);
-
-        rig.Settle(Solid(Blue));
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.NotEmpty(OnboardWrites(rig));
         Assert.True(rig.Hub.IsAnotherAppActive);
 
         rig.Hub.SetSavedToDevice(false, undo: false);
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Board.Writes.Clear();
+        rig.Advance(0.1);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.DoesNotContain("SET:02", rig.Board.Tokens());
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.Contains($"GET:{GalleonSdProtocol.PropMode:X2}", rig.Board.Tokens());
+        Assert.Contains("SET:02", rig.Board.Tokens());
         Assert.False(rig.Hub.IsAnotherAppActive);
+    }
+
+    [Fact]
+    public void Without_another_app_live_resumes_on_the_next_frame_after_save_is_turned_off()
+    {
+        var rig = new Rig();
+        rig.Settle(Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(false, undo: false);
 
         rig.Board.Writes.Clear();
         rig.Advance(0.1);
