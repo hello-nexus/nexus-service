@@ -88,11 +88,12 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
 
                 sessionOpened = true;
                 _hub.SetOpenFailed(false);
-                ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}");
+                var pipeInfo = _hub.PipeDiagnostics;
+                ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}{(pipeInfo.Length > 0 ? $" ({pipeInfo})" : "")}");
                 try
                 {
-                    // The hub never detaches on a failed transfer, so presence, or a pipe that knows its
-                    // device re-enumerated, is what ends the session after an unplug.
+                    // The hub never detaches on a failed transfer, so presence, a pipe that knows its
+                    // device re-enumerated, or a sustained run of failed writes ends the session.
                     int misses = 0;
                     while (!stoppingToken.IsCancellationRequested
                         && _gate.IsClaimed(driver.HandlerId)
@@ -106,6 +107,11 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                         if (_hub.PipeGone)
                         {
                             ServiceLog.Info($"[{driver.HandlerId}] device re-enumerated; reopening");
+                            break;
+                        }
+                        if (_hub.WritesFailing)
+                        {
+                            ServiceLog.Warn($"[{driver.HandlerId}] frame writes keep failing (last error {_hub.LastWriteError}); reopening");
                             break;
                         }
                         if (driver.RebootWanted)

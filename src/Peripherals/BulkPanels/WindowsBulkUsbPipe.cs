@@ -58,6 +58,9 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
     /// True once the underlying USB device was removed or re-enumerated (PnP removal event,
     /// devnode arrival FILETIME change, or terminal Win32 device-gone error on I/O).
     /// </summary>
+    public string Diagnostics =>
+        $"path={_devicePath} usb={(_usbDeviceInstanceId.Length > 0 ? _usbDeviceInstanceId : "none")} instance={(_instanceId.Length > 0 ? _instanceId : "none")} arrival={_openedArrival}";
+
     public bool IsGone
     {
         get

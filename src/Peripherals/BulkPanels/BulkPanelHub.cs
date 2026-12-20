@@ -23,10 +23,20 @@ public sealed class BulkPanelHub : IDisposable
     private bool _disposed;
     private volatile bool _openAccessDenied;
     private volatile bool _openFailed;
+    private readonly Func<long> _clock;
+    private long _failingSinceMs;
+    private int _failedWrites;
 
-    public BulkPanelHub(IBulkPanelDriver driver)
+    /// <summary>A run of failed frame pushes at least this long, with no success in between, ends the session like a gone pipe.</summary>
+    internal const long FailingWritesReopenMs = 10_000;
+
+    /// <summary>Failed pushes the run also needs, so one slow write across the window does not count as sustained.</summary>
+    internal const int FailedWritesToReopen = 5;
+
+    public BulkPanelHub(IBulkPanelDriver driver, Func<long>? clock = null)
     {
         _driver = driver;
+        _clock = clock ?? (() => Environment.TickCount64);
     }
 
     public IBulkPanelDriver Driver => _driver;
@@ -99,6 +109,37 @@ public sealed class BulkPanelHub : IDisposable
 
     public bool PipeGone { get { lock (_lock) { return _pipe?.IsGone ?? false; } } }
 
+    /// <summary>True once frame pushes have failed back to back for <see cref="FailingWritesReopenMs"/>; a stale handle some transports cannot see as gone.</summary>
+    public bool WritesFailing
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _attached && _failedWrites >= FailedWritesToReopen && _clock() - _failingSinceMs >= FailingWritesReopenMs;
+            }
+        }
+    }
+
+    /// <summary>OS error of the attached pipe's most recent failed write; 0 when none or nothing is attached.</summary>
+    public int LastWriteError { get { lock (_lock) { return _pipe?.LastWriteError ?? 0; } } }
+
+    /// <summary>What the attached pipe recorded about its device at open, for the connect log; "" when it records nothing.</summary>
+    public string PipeDiagnostics { get { lock (_lock) { return _pipe?.Diagnostics ?? ""; } } }
+
+    private bool TrackWrite(bool ok)
+    {
+        if (ok)
+        {
+            _failedWrites = 0;
+        }
+        else if (_failedWrites++ == 0)
+        {
+            _failingSinceMs = _clock();
+        }
+        return ok;
+    }
+
     /// <summary>
     /// Takes ownership of the pipes and runs the driver's handshake. Returns false when the
     /// panel is not usable, and disposes whatever it was handed so the caller never has to.
@@ -160,7 +201,7 @@ public sealed class BulkPanelHub : IDisposable
             {
                 return false;
             }
-            return _driver.SendFrame(_pipe, _hid, bgra);
+            return TrackWrite(_driver.SendFrame(_pipe, _hid, bgra));
         }
     }
 
@@ -172,7 +213,7 @@ public sealed class BulkPanelHub : IDisposable
             {
                 return false;
             }
-            return _driver.SendFrame(_pipe, _hid, bgra);
+            return TrackWrite(_driver.SendFrame(_pipe, _hid, bgra));
         }
     }
 
@@ -191,7 +232,7 @@ public sealed class BulkPanelHub : IDisposable
     {
         lock (_lock)
         {
-            return _attached && _pipe is not null && _driver.Resend(_pipe, _hid);
+            return _attached && _pipe is not null && TrackWrite(_driver.Resend(_pipe, _hid));
         }
     }
 
@@ -228,6 +269,7 @@ public sealed class BulkPanelHub : IDisposable
             catch { /* the panel is usually already gone */ }
         }
         _attached = false;
+        _failedWrites = 0;
         _openAccessDenied = false;
         _width = 0;
         _height = 0;

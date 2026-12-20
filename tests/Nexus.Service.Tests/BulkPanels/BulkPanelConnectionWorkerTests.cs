@@ -332,6 +332,139 @@ public class BulkPanelConnectionWorkerTests
         }
     }
 
+    [Theory]
+    // Stream Vision 87AD:70DB, non-composite: opened through the generic USB device interface SetupDi reports in lower case.
+    [InlineData(@"\\?\usb#vid_87ad&pid_70db#253009181993a504#{a5dcbf10-6530-11d2-901f-00c04fb951ed}", "")]
+    // Same device opened through a WinUSB interface GUID: only its parent USB instance id can match the removal.
+    [InlineData(@"\\?\usb#vid_87ad&pid_70db#253009181993a504#{dee824ef-729b-4a0e-9c14-b7117d33a817}", @"USB\VID_87AD&PID_70DB\253009181993A504")]
+    public void A_half_second_removal_and_arrival_from_a_resume_log_marks_the_open_pipe_gone(string openedPath, string usbInstanceId)
+    {
+        const string removalLink = @"\\?\USB#VID_87AD&PID_70DB#253009181993a504#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+        var pathEpoch = BulkPipeLiveness.RemovalEpoch(openedPath);
+        var usbEpoch = BulkPipeLiveness.RemovalEpoch(usbInstanceId);
+        Assert.False(BulkPipeLiveness.IsPipeGone(openedPath, pathEpoch, usbInstanceId, usbEpoch, "", 0, _ => (true, 0)));
+
+        BulkPipeLiveness.ObserveUsbRemoval(removalLink);
+
+        // The arrival 0.5 s later registers nothing, so the device being back does not clear the removal.
+        Assert.True(BulkPipeLiveness.IsPipeGone(openedPath, pathEpoch, usbInstanceId, usbEpoch, "", 0, _ => (true, 0)));
+    }
+
+    [Fact]
+    public async Task Frame_writes_that_keep_failing_end_the_session_and_reopen_while_presence_never_misses()
+    {
+        long now = 0;
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver, () => Interlocked.Read(ref now));
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var pipes = new PipeFactory();
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), pipes, hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            var frame = new byte[320 * 320 * 4];
+
+            driver.FailWrites = true;
+            for (int i = 0; i < BulkPanelHub.FailedWritesToReopen; i++)
+            {
+                Assert.False(hub.SendFrame(frame, 320, 320));
+            }
+            var pollsBefore = usb.Polls;
+            Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
+            Assert.Single(pipes.Opened);
+
+            Interlocked.Exchange(ref now, BulkPanelHub.FailingWritesReopenMs);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected));
+            Assert.Equal(1, driver.Disconnects);
+            Assert.False(hub.WritesFailing);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task A_healthy_or_intermittently_failing_stream_keeps_its_session()
+    {
+        long now = 0;
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver, () => Interlocked.Read(ref now));
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var pipes = new PipeFactory();
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), pipes, hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            var frame = new byte[320 * 320 * 4];
+
+            for (int i = 0; i < 4 * BulkPanelHub.FailedWritesToReopen; i++)
+            {
+                driver.FailWrites = i % 2 == 0;
+                hub.SendFrame(frame, 320, 320);
+                Interlocked.Add(ref now, BulkPanelHub.FailingWritesReopenMs);
+            }
+            driver.FailWrites = false;
+            Assert.True(hub.SendFrame(frame, 320, 320));
+            Interlocked.Add(ref now, 10 * BulkPanelHub.FailingWritesReopenMs);
+
+            var pollsBefore = usb.Polls;
+            Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
+            Assert.Single(pipes.Opened);
+            Assert.Equal(1, hub.AttachGeneration);
+            Assert.Equal(0, driver.Disconnects);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void A_failing_run_needs_both_the_time_and_the_count_to_trip()
+    {
+        long now = 0;
+        var hub = new BulkPanelHub(new FakeDriver { FailWrites = true }, () => now);
+        Assert.True(hub.Attach(new NullPipe(), null));
+        var frame = new byte[320 * 320 * 4];
+
+        hub.SendFrame(frame);
+        now = 10 * BulkPanelHub.FailingWritesReopenMs;
+        Assert.False(hub.WritesFailing);
+
+        for (int i = 1; i < BulkPanelHub.FailedWritesToReopen; i++)
+        {
+            hub.SendFrame(frame);
+        }
+        Assert.True(hub.WritesFailing);
+
+        hub.Detach();
+        Assert.False(hub.WritesFailing);
+        Assert.True(hub.Attach(new NullPipe(), null));
+        for (int i = 0; i < 2 * BulkPanelHub.FailedWritesToReopen; i++)
+        {
+            hub.SendFrame(frame);
+        }
+        now += BulkPanelHub.FailingWritesReopenMs - 1;
+        Assert.False(hub.WritesFailing);
+        now += 1;
+        Assert.True(hub.WritesFailing);
+        Assert.True(hub.Resend());
+        Assert.False(hub.WritesFailing);
+    }
+
     private sealed class PathTrackedPipeFactory : IBulkUsbPipeFactory
     {
         private readonly string _path;
@@ -409,6 +542,7 @@ public class BulkPanelConnectionWorkerTests
         public const int Pid = 0x5678;
 
         public int Disconnects;
+        public volatile bool FailWrites;
 
         public string HandlerId => "fake-bulk";
         public string Name => "Fake bulk panel";
@@ -421,7 +555,7 @@ public class BulkPanelConnectionWorkerTests
         public bool NeedsHidChannel => false;
 
         public (int Width, int Height)? Connect(IBulkUsbPipe pipe, IHidDevice? hid) => (320, 320);
-        public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra) => true;
+        public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra) => !FailWrites;
         public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid) => Interlocked.Increment(ref Disconnects);
     }
 
