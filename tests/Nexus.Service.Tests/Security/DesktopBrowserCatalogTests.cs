@@ -99,4 +99,48 @@ public sealed class DesktopBrowserCatalogTests : IClassFixture<NexusAppFactory>
         var peer = new LoopbackPeerInfo(300, "501", -1, true, true, executablePath);
         Assert.False(_authority.IsVerifiedDesktopClient(peer));
     }
+
+    [Theory]
+    [InlineData(@"C:\Users\Alice\AppData\Local\Thorium\Application\thorium.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\TheBrowserCompany.Arc_1.0.0.0_x64__ttt1ap7aakyb4\Arc.exe")]
+    [InlineData(@"C:\Users\Alice\AppData\Local\Programs\Opera GX\opera.exe")]
+    [InlineData(@"C:\Users\Alice\AppData\Local\Chromium\Application\chrome.exe")]
+    [InlineData(@"C:\Users\Alice\AppData\Local\Yandex\YandexBrowser\Application\browser.exe")]
+    [InlineData("/Applications/Opera GX.app/Contents/MacOS/Opera")]
+    [InlineData("/Applications/Opera GX.app/Contents/Frameworks/Opera Framework.framework/Helpers/Opera Helper.app/Contents/MacOS/Opera Helper")]
+    [InlineData("/Applications/Yandex.app/Contents/MacOS/Yandex")]
+    [InlineData("/Applications/Yandex.app/Contents/Frameworks/Yandex Framework.framework/Helpers/Yandex Helper.app/Contents/MacOS/Yandex Helper")]
+    [InlineData("/Applications/Yandex.app/Contents/Frameworks/Yandex Framework.framework/Helpers/Yandex Helper (Aperitif).app/Contents/MacOS/Yandex Helper (Aperitif)")]
+    [InlineData("/opt/yandex/browser/yandex_browser")]
+    [InlineData("/usr/bin/yandex-browser-stable")]
+    public void AddedChromiumBrowsers_AreVerifiedDesktopClients(string executablePath)
+    {
+        var peer = new LoopbackPeerInfo(400, "501", -1, false, true, executablePath);
+        Assert.True(_authority.IsVerifiedDesktopClient(peer), executablePath);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\Alice\Downloads\browser.exe")]
+    [InlineData(@"C:\Users\Alice\AppData\Local\Yandex\YandexBrowser\Application\tools\browser.exe")]
+    [InlineData(@"C:\Users\Alice\AppData\Local\Temp\Yandex\YandexBrowser\Application\browser.exe")]
+    [InlineData("/usr/bin/browser.exe")]
+    public void GenericBrowserExe_OutsideTheYandexInstallFolder_StaysRejected(string executablePath)
+    {
+        var peer = new LoopbackPeerInfo(401, "501", -1, false, true, executablePath);
+        Assert.False(_authority.IsVerifiedDesktopClient(peer));
+    }
+
+    [Fact]
+    public void SupportedBrowserNames_NameEveryPlatformsChromiumAdditions()
+    {
+        foreach (var list in new[] { DesktopBrowserCatalog.WindowsSupportedBrowserNames, DesktopBrowserCatalog.MacSupportedBrowserNames })
+        {
+            foreach (var name in new[] { "Arc", "Opera GX", "Yandex Browser", "Chromium" })
+            {
+                Assert.Contains(name, list);
+            }
+        }
+        Assert.Contains("Thorium", DesktopBrowserCatalog.WindowsSupportedBrowserNames);
+        Assert.Contains("Yandex Browser", DesktopBrowserCatalog.LinuxSupportedBrowserNames);
+    }
 }

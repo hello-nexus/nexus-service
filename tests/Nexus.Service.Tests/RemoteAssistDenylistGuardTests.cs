@@ -230,6 +230,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
         ["/api/media"] = "the Linux desktop's own message bus",
         ["/api/media/{source}/album-art"] = "cover address reported by the customer's running media player",
         ["/api/media/{source}/album-art-hd"] = "fixed cover art service",
+        ["/api/media/{source}/lyrics"] = "fixed lyrics service",
         ["/cloud/account/devices"] = "Nexus API and its download host",
         ["/cloud/benchmarks/leaderboard"] = "Nexus API and its download host",
         ["/cloud/benchmarks/ranges"] = "Nexus API and its download host",

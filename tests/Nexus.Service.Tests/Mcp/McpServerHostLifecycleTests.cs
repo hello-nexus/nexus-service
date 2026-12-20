@@ -146,7 +146,7 @@ public sealed class McpServerHostLifecycleTests : IDisposable
     }
 
     [Fact]
-    public async Task Allow_remote_binds_https_with_pinned_cert_rejects_plain_http_and_requires_token()
+    public async Task Allow_remote_keeps_plain_loopback_and_serves_tls_with_pinned_cert()
     {
         var (store, host) = NewHost(withCert: true);
         var expectedSpki = LocalHttpsCertificate.ComputeSpkiBase64Url(_cert!);
@@ -164,6 +164,12 @@ public sealed class McpServerHostLifecycleTests : IDisposable
         Assert.True(host.BoundRemote);
         Assert.True(host.BoundHttps);
 
+        using var plainClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var plainUrl = $"http://127.0.0.1:{host.BoundPort}/mcp";
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await plainClient.GetAsync(plainUrl)).StatusCode);
+        var plainUnauth = await plainClient.PostAsync(plainUrl, new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, plainUnauth.StatusCode);
+
         string? seenSpki = null;
         using var handler = new HttpClientHandler
         {
@@ -175,16 +181,59 @@ public sealed class McpServerHostLifecycleTests : IDisposable
             },
         };
         using var httpsClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
-        var loopbackUrl = $"https://127.0.0.1:{host.BoundPort}/mcp";
-        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await httpsClient.GetAsync(loopbackUrl)).StatusCode);
+        var tlsUrl = $"https://127.0.0.1:{host.BoundPort}/mcp";
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await httpsClient.GetAsync(tlsUrl)).StatusCode);
         Assert.Equal(expectedSpki, seenSpki);
+        var tlsUnauth = await httpsClient.PostAsync(tlsUrl, new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, tlsUnauth.StatusCode);
 
-        var unauth = await httpsClient.PostAsync(loopbackUrl, new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+        var lanAddress = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        if (lanAddress is not null)
+        {
+            await Assert.ThrowsAnyAsync<HttpRequestException>(() => plainClient.GetAsync($"http://{lanAddress}:{host.BoundPort}/mcp"));
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, (await httpsClient.GetAsync($"https://{lanAddress}:{host.BoundPort}/mcp")).StatusCode);
+        }
+    }
 
-        // Plain HTTP against the TLS remote listener must not succeed.
-        using var plainClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        await Assert.ThrowsAnyAsync<HttpRequestException>(() => plainClient.GetAsync($"http://127.0.0.1:{host.BoundPort}/mcp"));
+    [Theory]
+    [InlineData("192.168.1.20", (byte)'G', true)]
+    [InlineData("192.168.1.20", (byte)0x16, true)]
+    [InlineData("::ffff:192.168.1.20", (byte)'P', true)]
+    [InlineData("127.0.0.1", (byte)'P', false)]
+    [InlineData("::ffff:127.0.0.1", (byte)'G', false)]
+    [InlineData("::1", (byte)'G', false)]
+    [InlineData("127.0.0.1", (byte)0x16, true)]
+    public async Task Remote_listener_sends_only_plain_loopback_peers_past_tls(string peer, byte firstByte, bool expectTls)
+    {
+        var transport = new System.IO.Pipelines.Pipe();
+        var application = new System.IO.Pipelines.Pipe();
+        var ctx = new Microsoft.AspNetCore.Connections.DefaultConnectionContext(
+            "c1",
+            new DuplexPipe(transport.Reader, application.Writer),
+            new DuplexPipe(application.Reader, transport.Writer))
+        {
+            RemoteEndPoint = new IPEndPoint(IPAddress.Parse(peer), 50000),
+        };
+        await transport.Writer.WriteAsync(new[] { firstByte });
+
+        string? route = null;
+        await McpServerHost.RouteByPeerAsync(ctx,
+            _ => { route = "tls"; return Task.CompletedTask; },
+            _ => { route = "plain"; return Task.CompletedTask; });
+
+        Assert.Equal(expectTls ? "tls" : "plain", route);
+        var unread = await ctx.Transport.Input.ReadAsync();
+        Assert.Equal(firstByte, unread.Buffer.FirstSpan[0]);
+    }
+
+    private sealed class DuplexPipe(System.IO.Pipelines.PipeReader input, System.IO.Pipelines.PipeWriter output) : System.IO.Pipelines.IDuplexPipe
+    {
+        public System.IO.Pipelines.PipeReader Input { get; } = input;
+        public System.IO.Pipelines.PipeWriter Output { get; } = output;
     }
 
     [Fact]

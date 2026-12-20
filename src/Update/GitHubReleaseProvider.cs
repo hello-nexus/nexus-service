@@ -7,6 +7,7 @@ using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Update;
@@ -210,7 +211,7 @@ public sealed class GitHubReleaseProvider : IUpdateSource
 
         if (sigAsset.Size > MaxSignatureAssetBytes)
         {
-            Console.Error.WriteLine($"[update] ignoring oversized signature asset {sigName} ({sigAsset.Size} bytes)");
+            ServiceLog.Warn($"[update] ignoring oversized signature asset {sigName} ({sigAsset.Size} bytes)");
             return null;
         }
 

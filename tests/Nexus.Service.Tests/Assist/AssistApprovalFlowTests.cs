@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -82,6 +83,9 @@ public sealed class AssistApprovalFlowTests : IClassFixture<NexusAppFactory>
     [Fact]
     public async Task Approval_decide_enforces_owner_origin_rep_marker_auth_remote_wrong_and_reused_id_and_allows_connection()
     {
+        if (!AssistRoutesMappedOrAssertAbsent())
+            return;
+
         var approvals = new InAppApprovalService();
         await using var env = await TestHarness.CreateAsync(approvalOverride: approvals);
         var ownerPeer = MakeDesktopPeer("owner-sid", sessionId: 1);
@@ -197,6 +201,9 @@ public sealed class AssistApprovalFlowTests : IClassFixture<NexusAppFactory>
     [Fact]
     public async Task Approval_decide_deny_and_timeout_both_refuse_connection_and_clear_prompt()
     {
+        if (!AssistRoutesMappedOrAssertAbsent())
+            return;
+
         // Part A: explicit Deny via POST /assist/approval/decide.
         {
             var approvals = new InAppApprovalService();
@@ -307,6 +314,9 @@ public sealed class AssistApprovalFlowTests : IClassFixture<NexusAppFactory>
     [Fact]
     public async Task Extension_approval_via_decide_supports_deny_timeout_and_allow_with_single_use_id()
     {
+        if (!AssistRoutesMappedOrAssertAbsent())
+            return;
+
         var approvals = new InAppApprovalService();
         await using var env = await TestHarness.CreateAsync(approvalOverride: approvals);
         var ownerPeer = MakeDesktopPeer("owner-ext", sessionId: 1);
@@ -411,6 +421,21 @@ public sealed class AssistApprovalFlowTests : IClassFixture<NexusAppFactory>
         Assert.Equal(StatusCodes.Status200OK, extAllowCtx.Response.StatusCode);
         Assert.Null(approvals.Current);
         Assert.True(env.Coordinator.GetHostStatusSnapshot().Extended);
+    }
+
+    // The /assist routes exist only in an official (client-token) or dev-tools build; any other build must not map them.
+    private bool AssistRoutesMappedOrAssertAbsent()
+    {
+#if DEV_TOOLS
+        return true;
+#else
+        if (Nexus.Service.Common.ClientCredential.IsOfficial)
+            return true;
+        var endpoints = _factory.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints;
+        Assert.DoesNotContain(endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>(),
+            e => (e.RoutePattern.RawText ?? "").StartsWith("/assist/", StringComparison.Ordinal));
+        return false;
+#endif
     }
 
     private WebApplicationFactoryWithCleanup CreateTestHost(

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -135,6 +136,36 @@ public static class LocalHttpsCertificate
 
         return Path.Combine(root, "Nexus", "nexus-local-https.pfx");
     }
+
+    /// <summary>
+    /// Names another machine can reach this one by that also validate against the
+    /// certificate: its DNS names except localhost, and the IPv4 addresses it was
+    /// issued for that this machine still holds.
+    /// </summary>
+    public static IReadOnlyList<string> RemoteHostNames(X509Certificate2 cert)
+    {
+        var san = cert.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
+        if (san is null)
+            return Array.Empty<string>();
+        // Addresses first: a bare machine name resolves from Windows peers but not from macOS or Linux.
+        var names = new List<string>();
+        var current = GetLocalIpv4Addresses().ToHashSet();
+        foreach (var ip in san.EnumerateIPAddresses())
+        {
+            if (current.Contains(ip))
+                names.Add(ip.ToString());
+        }
+        foreach (var dns in san.EnumerateDnsNames())
+        {
+            if (!string.Equals(dns, "localhost", StringComparison.OrdinalIgnoreCase))
+                names.Add(dns);
+        }
+        return names;
+    }
+
+    /// <summary>SHA-256 of the DER certificate as colon-separated uppercase hex, the form OS certificate viewers show.</summary>
+    public static string ComputeSha256Fingerprint(X509Certificate2 cert) =>
+        string.Join(":", Convert.ToHexString(SHA256.HashData(cert.RawData)).Chunk(2).Select(c => new string(c)));
 
     private static IEnumerable<IPAddress> GetLocalIpv4Addresses()
     {

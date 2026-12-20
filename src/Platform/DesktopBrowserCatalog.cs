@@ -29,6 +29,7 @@ internal static class DesktopBrowserCatalog
     {
         "Vivaldi",
         "Opera",
+        "Yandex",
     };
 
     private static readonly string[] MacAllChromiumBrowserNames =
@@ -43,7 +44,7 @@ internal static class DesktopBrowserCatalog
         "chromium", "chromium-browser", "chromium-freeworld", "ungoogled-chromium",
         "google-chrome", "google-chrome-stable", "brave", "brave-browser",
         "microsoft-edge", "microsoft-edge-stable", "vivaldi", "vivaldi-stable",
-        "thorium-browser", "helium",
+        "thorium-browser", "helium", "yandex-browser", "yandex-browser-stable",
     };
 
     internal static readonly string[] LinuxChromiumFlatpakIds =
@@ -87,6 +88,7 @@ internal static class DesktopBrowserCatalog
         "vivaldi-bin",
         "opera",
         "thorium",
+        "yandex_browser",
         "firefox-bin",
         "zen-bin",
         "librewolf-bin",
@@ -104,6 +106,35 @@ internal static class DesktopBrowserCatalog
         "firefox.exe",
         "vivaldi.exe",
         "opera.exe",
+        "thorium.exe",
+        "arc.exe",
+    };
+
+    // Windows browsers whose file name is too generic to match alone: the exe
+    // must sit directly in the install folder its installer always uses.
+    private static readonly (string FileName, string ParentDirSuffix)[] WindowsPathQualifiedBrowsers =
+    {
+        ("browser.exe", @"\Yandex\YandexBrowser\Application"),
+    };
+
+    // Names shown when an unlisted browser is refused.
+    internal static readonly string[] WindowsSupportedBrowserNames =
+    {
+        "Microsoft Edge", "Google Chrome", "Chromium", "Brave", "Vivaldi", "Opera", "Opera GX",
+        "Arc", "Thorium", "Yandex Browser", "Firefox",
+    };
+
+    internal static readonly string[] MacSupportedBrowserNames =
+    {
+        "Safari", "Google Chrome", "Microsoft Edge", "Chromium", "Brave", "Vivaldi", "Opera",
+        "Opera GX", "Arc", "Yandex Browser", "Firefox",
+    };
+
+    internal static readonly string[] LinuxSupportedBrowserNames =
+    {
+        "Chromium", "Google Chrome", "Microsoft Edge", "Brave", "Vivaldi", "Opera", "Thorium",
+        "Helium", "Yandex Browser", "Firefox", "Zen", "LibreWolf", "Floorp", "Waterfox",
+        "CachyOS Browser",
     };
 
     private static readonly HashSet<string> CaseInsensitiveNames = BuildCaseInsensitiveNames();
@@ -137,6 +168,28 @@ internal static class DesktopBrowserCatalog
         foreach (var n in LinuxFirefoxForkFlatpakIds) set.Add(n);
         foreach (var n in LinuxResolvedBrowserBinaries) set.Add(n);
         return set;
+    }
+
+    /// <summary>File-name match plus the path-qualified Windows entries.</summary>
+    internal static bool IsKnownDesktopBrowserExecutable(string executablePath, string fileName)
+    {
+        if (IsKnownDesktopBrowserFileName(fileName))
+            return true;
+
+        var normalized = executablePath.Replace('/', '\\');
+        var slash = normalized.LastIndexOf('\\');
+        if (slash <= 0)
+            return false;
+        var parent = normalized[..slash];
+        foreach (var (name, parentSuffix) in WindowsPathQualifiedBrowsers)
+        {
+            if (string.Equals(fileName, name, StringComparison.OrdinalIgnoreCase)
+                && parent.EndsWith(parentSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     internal static bool IsKnownDesktopBrowserFileName(string fileName)

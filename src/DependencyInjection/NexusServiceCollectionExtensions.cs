@@ -2759,6 +2759,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IBeatsProvider, StubBeatsProvider>();
 #endif
         services.AddSingleton<IAlbumArtHdResolver, AlbumArtHdResolver>();
+        services.AddSingleton<ILyricsResolver, LyricsResolver>();
         services.AddSingleton<ProcessIconCache>();
         services.AddSingleton<ProcessHashCache>();
         services.AddSingleton<IProcessDetailProvider, ProcessDetailProvider>();

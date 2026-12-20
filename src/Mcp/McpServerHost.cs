@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
@@ -124,9 +125,15 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             {
                 if (allowRemote)
                 {
-                    // Remote MCP carries a bearer token over the LAN, so serve it only
-                    // over TLS using the service's pinned local HTTPS certificate.
-                    k.ListenAnyIP(port, o => o.UseHttps(remoteCert!));
+                    // Remote MCP carries a bearer token over the LAN, so other machines
+                    // get TLS only; loopback peers keep the plain address local AI tools use.
+                    k.ListenAnyIP(port, o =>
+                    {
+                        ConnectionDelegate? plainHttp = null;
+                        o.Use(tls => ctx => RouteByPeerAsync(ctx, tls, plainHttp!));
+                        o.UseHttps(remoteCert!);
+                        o.Use(http => plainHttp = http);
+                    });
                 }
                 else
                 {
@@ -173,6 +180,51 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             BoundRemote = false;
             BoundHttps = false;
         }
+    }
+
+    /// <summary>Loopback peers not opening with a TLS record go straight to HTTP; all others must complete TLS.</summary>
+    internal static async Task RouteByPeerAsync(ConnectionContext ctx, ConnectionDelegate tls, ConnectionDelegate plainHttp)
+    {
+        if (!IsLoopbackPeer(ctx.RemoteEndPoint))
+        {
+            await tls(ctx).ConfigureAwait(false);
+            return;
+        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ctx.ConnectionClosed);
+        timeout.CancelAfter(FirstByteTimeout);
+        System.IO.Pipelines.ReadResult read;
+        try
+        {
+            read = await ctx.Transport.Input.ReadAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        var buffer = read.Buffer;
+        if (buffer.IsEmpty)
+        {
+            ctx.Transport.Input.AdvanceTo(buffer.Start);
+            return;
+        }
+        var isTls = buffer.FirstSpan[0] == TlsHandshakeRecordType;
+        ctx.Transport.Input.AdvanceTo(buffer.Start);
+        await (isTls ? tls(ctx) : plainHttp(ctx)).ConfigureAwait(false);
+    }
+
+    private const byte TlsHandshakeRecordType = 0x16;
+
+    // Matches Kestrel's default TLS handshake timeout.
+    private static readonly TimeSpan FirstByteTimeout = TimeSpan.FromSeconds(10);
+
+    internal static bool IsLoopbackPeer(EndPoint? remote)
+    {
+        if (remote is not IPEndPoint ip)
+        {
+            return false;
+        }
+        var address = ip.Address.IsIPv4MappedToIPv6 ? ip.Address.MapToIPv4() : ip.Address;
+        return IPAddress.IsLoopback(address);
     }
 
     /// <summary>

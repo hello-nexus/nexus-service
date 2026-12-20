@@ -1487,9 +1487,10 @@ public sealed class PanelPhonePairingService
             windows.Remove(windows.MinBy(h => h.Value).Key);
     }
 
-    // Caller holds _pairCodeLock.
+    // Caller holds _pairCodeLock. Broadcast "always" (the default) keeps pairing armed; the PC's SAS approval still gates every pair.
     private bool IsWifiPairingArmedLocked(long nowMs)
-        => _wifiPairArmedUntilMs > nowMs || _wifiPairHoldsUntilMs.Values.Any(until => until > nowMs);
+        => _wifiPairArmedUntilMs > nowMs || _wifiPairHoldsUntilMs.Values.Any(until => until > nowMs)
+            || GetPairBroadcast().Mode == "always";
 
     /// <summary>True while Wi-Fi pairing is actively armed on the PC.</summary>
     public bool IsWifiPairingArmed()
@@ -2236,8 +2237,8 @@ public sealed class PanelPhonePairingService
                 };
             }
 
-            // Pairing must be explicitly armed on the PC (Pair remote open or
-            // timed discovery active). Wired Android phones over USB ADB
+            // Pairing must be armed on the PC (Pair remote open, or discovery
+            // set to "always" or a timed window). Wired Android phones over USB ADB
             // (PhoneTunnelPorts.IsTunnelRequest) are exempt because physical USB
             // attachment + ADB RSA authorization + on-PC SAS Allow/Deny already
             // prove user presence, and IsTunnelRequest is unforgeable from LAN.

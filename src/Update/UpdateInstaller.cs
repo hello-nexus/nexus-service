@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 #if WINDOWS
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Platform;
 #endif
 
 namespace Nexus.Service.Update;
@@ -165,7 +166,7 @@ public static class UpdateInstaller
         // fails once the volume and registry go read-only, after it has already replaced files.
         if (Nexus.Service.Lifecycle.OsShutdownGuard.IsShuttingDown(UpdateDownloader.StagingDir, out var shutdownReason))
         {
-            Console.Error.WriteLine($"[ota-install] not launching {version}: {shutdownReason}");
+            ServiceLog.Info($"[ota-install] not launching {version}: {shutdownReason}");
             return OtaLaunchResult.Deferred;
         }
 
@@ -253,7 +254,7 @@ public static class UpdateInstaller
             catch (Exception ex) { Console.Error.WriteLine($"[ota-install] suspend failure-actions failed: {ex.Message}"); }
         }
 
-        Console.Error.WriteLine($"[ota-install] scheduled task {taskName} triggered: {ran}");
+        if (ran) ServiceLog.Info($"[ota-install] scheduled task {taskName} triggered");
         return ran ? OtaLaunchResult.Launched : OtaLaunchResult.Failed;
     }
 
@@ -289,7 +290,7 @@ public static class UpdateInstaller
 
                 if (!IsOwnedTaskName(taskName)) continue;
                 Schtasks("/Delete", "/TN", taskName, "/F");
-                Console.Error.WriteLine($"[ota-install] cleaned orphaned task: {taskName}");
+                ServiceLog.Info($"[ota-install] cleaned orphaned task: {taskName}");
             }
         }
         catch (Exception ex)
