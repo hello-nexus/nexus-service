@@ -47,6 +47,7 @@ internal static class WindowsServiceInstaller
     public const string PublicFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.PublicRuleName;
     public const string GoveeFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.GoveeRuleName;
     public const string GoveePublicFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.GoveePublicRuleName;
+    public const string LegacyGoveeFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.LegacyGoveeWorkaroundRuleName;
     public const string UninstallRegKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Nexus";
     public const int DefaultPort = 9400;
     public const int DefaultHttpsPort = 9443;
@@ -230,7 +231,7 @@ internal static class WindowsServiceInstaller
                 RunNetsh("advfirewall", "firewall", "delete", "rule",
                     $"name={PublicFirewallRuleName}");
             }
-            foreach (var goveeRule in new[] { GoveeFirewallRuleName, GoveePublicFirewallRuleName })
+            foreach (var goveeRule in new[] { GoveeFirewallRuleName, GoveePublicFirewallRuleName, LegacyGoveeFirewallRuleName })
             {
                 if (FirewallRuleExists(goveeRule))
                     RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={goveeRule}");
@@ -383,6 +384,11 @@ internal static class WindowsServiceInstaller
             $"name={GoveeFirewallRuleName}", "dir=in");
         RunNetsh("advfirewall", "firewall", "delete", "rule",
             $"name={GoveePublicFirewallRuleName}", "dir=in");
+        if (FirewallRuleExists(LegacyGoveeFirewallRuleName))
+        {
+            RunNetsh("advfirewall", "firewall", "delete", "rule",
+                $"name={LegacyGoveeFirewallRuleName}", "dir=in");
+        }
 
         // Machine-wide policy TouchMappingGuard sets while a touch panel is
         // attached; without this it outlives the product.
@@ -1125,6 +1131,7 @@ internal static class WindowsServiceInstaller
             (PublicFirewallRuleName, true, "NexusServicePublic"),
             (GoveeFirewallRuleName, needsGovee, "NexusGoveeLan"),
             (GoveePublicFirewallRuleName, true, "NexusGoveeLanPublic"),
+            (LegacyGoveeFirewallRuleName, true, "legacy Nexus Govee LAN"),
         };
         foreach (var (name, needed, label) in deletes)
         {

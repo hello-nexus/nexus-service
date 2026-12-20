@@ -181,6 +181,15 @@ public class H7M3NetworkAndPairingTests
     }
 
     [Fact]
+    public void FirewallRulePolicy_GoveeRules_LegacyWorkaroundFlagsRepair()
+    {
+        var legacy = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort=4002|RA4=LocalSubnet|RA6=LocalSubnet|App=C:\\Program Files\\Nexus\\Nexus.exe|Name=Nexus Govee LAN|";
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, GoveePublic, legacy }, true));
+        Assert.True(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, legacy }, false));
+        Assert.True(FirewallRulePolicy.IsNexusRule(legacy, FirewallRulePolicy.LegacyGoveeWorkaroundRuleName));
+    }
+
+    [Fact]
     public void FirewallRulePolicy_GoveeRules_NoInstallNoRepair()
     {
         Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { GoveeMain }, true));

@@ -26,6 +26,10 @@ public static class FirewallRulePolicy
     public const string GoveeRuleName = "NexusGoveeLan";
     public const string GoveePublicRuleName = "NexusGoveeLanPublic";
 
+    // Manual workaround posted on GitHub issue #25 before the Govee rules
+    // shipped: all profiles, so Public stayed open whatever the setting says.
+    public const string LegacyGoveeWorkaroundRuleName = "Nexus Govee LAN";
+
     /// <summary>
     /// True when an inbound Windows Firewall registry rule string names either
     /// <see cref="RuleName"/> or <see cref="PublicRuleName"/>.
@@ -157,13 +161,15 @@ public static class FirewallRulePolicy
     /// True when an existing install (the main <see cref="RuleName"/> Allow rule
     /// is present) has Govee rules that do not match
     /// <paramref name="allowPublicLocalSubnet"/>, mirroring <see cref="NeedsRepair"/>
-    /// for the TCP pair. Returns false on a host with no Nexus install.
+    /// for the TCP pair, or still carries the <see cref="LegacyGoveeWorkaroundRuleName"/>
+    /// workaround. Returns false on a host with no Nexus install.
     /// </summary>
     public static bool NeedsGoveeRepair(IEnumerable<string> ruleValues, bool allowPublicLocalSubnet = true)
     {
         var rules = ruleValues as IReadOnlyCollection<string> ?? new List<string>(ruleValues);
         var installed = false;
         var publicPresent = false;
+        var legacyPresent = false;
         foreach (var raw in rules)
         {
             if (string.IsNullOrEmpty(raw))
@@ -175,6 +181,10 @@ public static class FirewallRulePolicy
             {
                 installed = true;
             }
+            else if (string.Equals(rule.Name, LegacyGoveeWorkaroundRuleName, StringComparison.OrdinalIgnoreCase))
+            {
+                legacyPresent = true;
+            }
             else if (string.Equals(rule.Name, GoveePublicRuleName, StringComparison.OrdinalIgnoreCase))
             {
                 publicPresent = true;
@@ -184,7 +194,7 @@ public static class FirewallRulePolicy
         }
         if (!installed)
             return false;
-        if (NeedsGoveeMainRuleRepair(rules))
+        if (legacyPresent || NeedsGoveeMainRuleRepair(rules))
             return true;
         return allowPublicLocalSubnet ? !publicPresent : publicPresent;
     }
