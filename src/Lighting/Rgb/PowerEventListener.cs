@@ -37,11 +37,13 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? _galleonDials;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
     private readonly Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? _ryujin;
+    private readonly GalleonResumeGate _galleonResume = new();
 #if WINDOWS
     private const uint DeviceNotifyCallback = 2;
-    private const uint PbtApmSuspend = 0x0004;
     private bool _subscribed;
     private IntPtr _suspendResumeHandle;
+    // The native callback is static; it reaches the Galleon handlers through the one registered listener.
+    private static PowerEventListener? s_nativeOwner;
 #endif
 
 #if WINDOWS
@@ -119,6 +121,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         if (e.Mode == PowerModes.Suspend)
         {
             ServiceLog.Info($"[resume] suspend: devices={_bridge.Devices.Count}, smbus mutex={RgbBridge.ProbeSmbusMutex()}, {RgbBridge.LhmWalkSummary()}");
+            _galleonResume.Arm();
             try { SystemSuspending?.Invoke(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] suspend subscriber failed: {ex.Message}"); }
             _blackout.OnSuspending();
@@ -140,9 +143,10 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
+            var galleonDue = _galleonResume.TryTake();
             RunPeripheralResume(
-                _galleon is null ? null : _galleon.OnSystemResumed,
-                _galleonDials is null ? null : _galleonDials.OnSystemResumed,
+                !galleonDue || _galleon is null ? null : _galleon.OnSystemResumed,
+                !galleonDue || _galleonDials is null ? null : _galleonDials.OnSystemResumed,
                 _curve is null ? null : _curve.OnSystemResumed,
                 _aio is null ? null : _aio.OnSystemResumed,
                 _ryujin is null ? null : _ryujin.OnSystemResumed);
@@ -164,6 +168,29 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         TryResume("Galleon", galleon);
         TryResume("Galleon dials", galleonDials);
     }
+
+    /// <summary>
+    /// One native suspend/resume notification. Modern Standby delivers its wake only here, so a suspend arms the
+    /// Galleon resume and a resume runs it off the callback thread; the SystemEvents path takes the same gate, so
+    /// whichever wake arrives first runs it once. Every other device keeps its SystemEvents-only resume.
+    /// </summary>
+    internal static void HandleNativePowerEvent(uint type, GalleonResumeGate gate, Action? onSuspend, Action? galleon, Action? galleonDials, Action<Action> dispatch)
+    {
+        if (type == NativePbtApmSuspend)
+        {
+            gate.Arm();
+            try { onSuspend?.Invoke(); }
+            catch { /* native callback must not throw */ }
+        }
+        else if ((type is NativePbtApmResumeSuspend or NativePbtApmResumeAutomatic) && gate.TryTake() && (galleon is not null || galleonDials is not null))
+        {
+            dispatch(() => RunPeripheralResume(galleon, galleonDials, curve: null, aio: null));
+        }
+    }
+
+    internal const uint NativePbtApmSuspend = 0x0004;
+    internal const uint NativePbtApmResumeSuspend = 0x0007;
+    internal const uint NativePbtApmResumeAutomatic = 0x0012;
 
     private static void TryResume(string label, Action? resume)
     {
@@ -187,6 +214,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             {
                 try { _ = PowerUnregisterSuspendResumeNotification(handle); } catch { }
             }
+            Interlocked.CompareExchange(ref s_nativeOwner, null, this);
         }
 #endif
     }
@@ -199,6 +227,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     {
         try
         {
+            s_nativeOwner = this;
             var recipient = new DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
             {
                 Callback = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint>)&OnSuspendResumeNotification,
@@ -223,11 +252,20 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     private static uint OnSuspendResumeNotification(IntPtr context, uint type, IntPtr setting)
     {
-        if (type == PbtApmSuspend)
+        try
         {
-            try { SystemSuspending?.Invoke(); }
-            catch { /* native callback must not throw */ }
+            var owner = Volatile.Read(ref s_nativeOwner);
+            if (owner is null)
+            {
+                if (type == NativePbtApmSuspend) SystemSuspending?.Invoke();
+                return 0;
+            }
+            HandleNativePowerEvent(type, owner._galleonResume, SystemSuspending,
+                owner._galleon is null ? null : owner._galleon.OnSystemResumed,
+                owner._galleonDials is null ? null : owner._galleonDials.OnSystemResumed,
+                work => _ = Task.Run(work));
         }
+        catch { /* native callback must not throw */ }
         return 0;
     }
 
@@ -247,4 +285,16 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     [LibraryImport("powrprof.dll")]
     private static partial uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
 #endif
+}
+
+/// <summary>Lets the Galleon resume run once per wake when both the SystemEvents and the native notification report it.</summary>
+internal sealed class GalleonResumeGate
+{
+    private int _armed;
+
+    /// <summary>A suspend was seen; the next resume runs the Galleon handlers.</summary>
+    public void Arm() => Volatile.Write(ref _armed, 1);
+
+    /// <summary>True for the first resume after a suspend, false for any later report of the same wake.</summary>
+    public bool TryTake() => Interlocked.Exchange(ref _armed, 0) == 1;
 }
