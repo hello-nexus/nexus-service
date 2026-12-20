@@ -200,6 +200,66 @@ internal static class StrixLc3Protocol
         return new[] { RyujinMonitorProtocol.EncodeClock(local), list, mode };
     }
 
+    /// <summary>
+    /// One <c>EC 5C</c> write of Armoury Crate's Standby Mode switch (capture 4): the status the cooler just reported,
+    /// with bytes 5 and 9, byte 15, and byte 16 set where given and every other byte (rotation included) kept.
+    /// </summary>
+    public readonly record struct StandbyStatusEdit(byte? Bytes5And9, byte? Byte15, byte? Byte16);
+
+    /// <summary>
+    /// Armoury Crate's "Standby Mode off" (capture 4), which darkens the screen at once: sent after <c>EC 51 00</c>,
+    /// each write behind an <c>EC DC</c> read. Bytes 5 and 9 stay as read until the last write sets them to 1.
+    /// </summary>
+    public static readonly StandbyStatusEdit[] ScreenDarkWrites =
+    {
+        new(null, null, null),
+        new(null, null, 0x14),
+        new(null, 0x01, 0x00),
+        new(0x01, 0x01, 0x00),
+    };
+
+    /// <summary>Brightness bytes 5, 9 and 15 after <see cref="ScreenDarkWrites"/>.</summary>
+    public const int ScreenDarkBrightness = 0x01;
+
+    /// <summary>Brightness Armoury Crate's "Standby Mode on" ends at (capture 4); restored when no other value is known.</summary>
+    public const int StandbyOnBrightness = 0x64;
+
+    public static byte[] EncodeStandbyStatusWrite(ReadOnlySpan<byte> before, StandbyStatusEdit edit)
+    {
+        var report = EncodeDisplayStatusWrite(before);
+        if (edit.Bytes5And9 is { } level)
+        {
+            report[5] = level;
+            report[9] = level;
+        }
+        if (edit.Byte15 is { } b15)
+        {
+            report[15] = b15;
+        }
+        if (edit.Byte16 is { } b16)
+        {
+            report[16] = b16;
+        }
+        return report;
+    }
+
+    /// <summary>"Standby Mode off" opens with <c>EC 51 00</c> (capture 4).</summary>
+    public static byte[] EncodeScreenDarkMode() => Report(0x51);
+
+    /// <summary>The content writes of "Standby Mode on" (capture 4): <c>EC 5D 00 01 14 01 00 00 00 01</c>, <c>EC 51 14 01</c>.</summary>
+    public static byte[][] EncodeStandbyOnContent()
+    {
+        var list = Report(0x5D);
+        list[3] = 0x01;
+        list[4] = ModeDefault;
+        list[5] = 0x01;
+        list[9] = 0x01;
+        var mode = Report(0x51);
+        mode[2] = ModeDefault;
+        mode[3] = 0x01;
+        return new[] { list, mode };
+    }
+
     /// <summary>4096-byte bulk chunks with the final chunk zero-padded to 4096 bytes, matching the capture.</summary>
     public static IEnumerable<byte[]> Chunks(byte[] file)
     {

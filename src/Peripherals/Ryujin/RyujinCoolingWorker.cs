@@ -225,8 +225,25 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 _whiteHid?.ClearLinkFailed();
                 _uploadDisplay = null;
-                screenRan = ApplyScreenMode(ct);
-                displayChanged = ApplyDisplayChange();
+                if (_hub.TakeDarkRequest() is { } darkRequest)
+                {
+                    // Alone in its cycle: the host is suspending, so nothing else may delay the dark writes.
+                    try
+                    {
+                        DarkenForSleep();
+                    }
+                    finally
+                    {
+                        darkRequest.TrySetResult();
+                    }
+                    screenRan = false;
+                    displayChanged = false;
+                }
+                else
+                {
+                    screenRan = ApplyScreenMode(ct);
+                    displayChanged = ApplyDisplayChange();
+                }
                 linkFailed = (_whiteHid?.LinkFailed ?? false) || (_uploadDisplay?.LinkFailed ?? false);
             }
             if (screenRan | displayChanged)
@@ -379,6 +396,20 @@ public sealed class RyujinCoolingWorker : BackgroundService
             else
             {
                 ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports rotation {StrixLc3Protocol.RawRotation(status)}, outside the angles Nexus sets; not shown as its setting");
+            }
+        }
+        if (profile.IsStrixLc3)
+        {
+            _hub.ScreenOffDuringSleep = stored.ScreenOffDuringSleep;
+            // A reopen while the host is still suspended (Modern Standby keeps the service running) must not light the screen.
+            if (stored.ScreenDarkForSleep && !_hub.HostSuspended)
+            {
+                RestoreAfterSleep(stored);
+                if (white.LinkFailed)
+                {
+                    ServiceLog.Warn("[asus-ryujin-cooling] the link failed during the restore after sleep; reopening the handle");
+                    return false;
+                }
             }
         }
         return true;
@@ -560,6 +591,118 @@ public sealed class RyujinCoolingWorker : BackgroundService
         if (white.LinkFailed)
         {
             _rotationPending = true;
+        }
+    }
+
+    /// <summary>
+    /// A STRIX LC III "Screen off during sleep" flip sends nothing, except that turning it off restores a screen
+    /// still darkened for sleep.
+    /// </summary>
+    private void ApplyStrixScreenOffDuringSleep(RyujinDisplaySettings wanted, bool requested)
+    {
+        _hub.ScreenOffDuringSleep = wanted.ScreenOffDuringSleep;
+        if (requested && !wanted.ScreenOffDuringSleep && wanted.ScreenDarkForSleep)
+        {
+            _hub.HostSuspended = false;
+            RestoreAfterSleep(wanted);
+        }
+    }
+
+    /// <summary>
+    /// The host is suspending with "Screen off during sleep" on: reads the status, marks the screen as darkened
+    /// (with the brightness it had) before any dark write, so a partial run is restored too, then darkens it.
+    /// </summary>
+    private void DarkenForSleep()
+    {
+        var wanted = _store.Load().Devices.RyujinDisplay;
+        if (_whiteHid is not { } white || !RyujinDisplayProfile.For(_hub.ProductId).IsStrixLc3 || !wanted.ScreenOffDuringSleep
+            || _hub.DarkSinceResume || !_hub.HostSuspended)
+        {
+            return;
+        }
+        var before = white.ReadStatus();
+        if (before is null)
+        {
+            ServiceLog.Warn("[asus-ryujin-cooling] screen off during sleep: the status read failed; the screen stays as it is");
+            return;
+        }
+        if (!wanted.ScreenDarkForSleep)
+        {
+            int brightness = StrixLc3Protocol.Brightness(before);
+            _store.Update(s =>
+            {
+                s.Devices.RyujinDisplay.ScreenDarkForSleep = true;
+                s.Devices.RyujinDisplay.BrightnessBeforeSleep = brightness;
+            });
+        }
+        if (white.DarkenStrixScreen(before))
+        {
+            _hub.ReadBackBrightness = StrixLc3Protocol.ScreenDarkBrightness;
+            _hub.DarkSinceResume = true;
+        }
+    }
+
+    /// <summary>
+    /// Brightness a screen darkened for sleep gets back: the user's Nexus setting, else what the screen reported
+    /// before it was darkened, else the brightness Armoury Crate's "Standby Mode on" ends at.
+    /// </summary>
+    internal static int BrightnessAfterSleep(RyujinDisplaySettings settings) =>
+        settings.BrightnessSet ? settings.Brightness
+        : settings.BrightnessBeforeSleep is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness ? settings.BrightnessBeforeSleep
+        : StrixLc3Protocol.StandbyOnBrightness;
+
+    /// <summary>
+    /// Content first, brightness last: the content writes (<c>EC 5D</c>/<c>EC 51</c>) carry no brightness, and the
+    /// brightness writes re-send the status just read with only bytes 5/9/15 changed, so the last write leaves
+    /// the content alone; Armoury Crate's recorded sequences also send <c>EC 51</c> before their final <c>EC 5C</c>.
+    /// The mark is cleared only when both went through, so a failed restore runs again at the next session start.
+    /// </summary>
+    private void RestoreAfterSleep(RyujinDisplaySettings wanted)
+    {
+        if (_whiteHid is not { } white)
+        {
+            return;
+        }
+        bool contentOk = false;
+        if (ImageWanted(wanted) && wanted.UploadedSha == wanted.MediaSha)
+        {
+            int slot = PlaySlot();
+            if (white.PlayStored(slot))
+            {
+                _appliedMode = ModeImage;
+                _failedPlay = "";
+                contentOk = true;
+            }
+            else
+            {
+                _failedPlay = $"stored:{slot}:{wanted.MediaSha}";
+            }
+        }
+        if (!contentOk)
+        {
+            // Nothing picked, a pick not uploaded (failed, or still pending: it replaces this once it lands), or a
+            // stored pick that would not play: the built-in content, so the screen does not stay on the dark mode.
+            contentOk = white.PlayStrixStandbyOnContent();
+        }
+        int level = BrightnessAfterSleep(wanted);
+        var result = white.SetBrightness(level, out int? actual);
+        if (actual is { } reported)
+        {
+            _hub.ReadBackBrightness = reported;
+        }
+        if (contentOk && result != RyujinWhiteWrite.Failed)
+        {
+            _store.Update(s =>
+            {
+                s.Devices.RyujinDisplay.ScreenDarkForSleep = false;
+                s.Devices.RyujinDisplay.BrightnessBeforeSleep = 0;
+            });
+            _hub.DarkSinceResume = false;
+            ServiceLog.Info($"[asus-ryujin-cooling] screen restored after sleep at brightness {level} (set in Nexus: {wanted.BrightnessSet}, read before the dark: {wanted.BrightnessBeforeSleep})");
+        }
+        else
+        {
+            ServiceLog.Warn("[asus-ryujin-cooling] screen restore after sleep did not complete; it runs again at the next session start");
         }
     }
 
@@ -866,6 +1009,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         // Taken before the settings are read: a request is noted after its setting is stored.
         bool requested = _hub.TakeBrightnessRequest();
         bool rotationRequested = _hub.TakeRotationRequest();
+        bool screenOffDuringSleepRequested = _hub.TakeScreenOffDuringSleepRequest();
         var profile = RyujinDisplayProfile.For(_hub.ProductId);
         if (!profile.HasDisplay)
         {
@@ -881,6 +1025,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             if (profile.HasRotation)
             {
                 ApplyStrixRotation(wanted, rotationRequested, profile);
+            }
+            if (profile.IsStrixLc3)
+            {
+                ApplyStrixScreenOffDuringSleep(wanted, screenOffDuringSleepRequested);
             }
             return false;
         }

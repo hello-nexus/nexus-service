@@ -233,6 +233,44 @@ internal sealed class RyujinWhiteDisplay
         return RyujinWhiteWrite.Ok;
     }
 
+    /// <summary>
+    /// Darkens the STRIX LC III screen with Armoury Crate's recorded "Standby Mode off" (capture 4): <c>EC 51 00</c>,
+    /// then the <c>EC 5C</c> writes, the first editing <paramref name="before"/> (the <c>EC DC</c> read the caller
+    /// just made) and each later one the read just before it, so rotation stays as the cooler reports it.
+    /// </summary>
+    public bool DarkenStrixScreen(byte[] before)
+    {
+        if (!SendModeChange(new[] { StrixLc3Protocol.EncodeScreenDarkMode() }, "dark (screen off during sleep)"))
+        {
+            return false;
+        }
+        var last = WriteStandbyEdit(before, StrixLc3Protocol.ScreenDarkWrites[0]);
+        for (int i = 1; i < StrixLc3Protocol.ScreenDarkWrites.Length && last is not null; i++)
+        {
+            last = WriteStandbyEdit(ReadStatus(), StrixLc3Protocol.ScreenDarkWrites[i]);
+        }
+        if (last is null)
+        {
+            return false;
+        }
+        _info($"[asus-ryujin-cooling] screen darkened for sleep, status {Hex(last)}");
+        return true;
+    }
+
+    /// <summary>The content writes of Armoury Crate's "Standby Mode on" (capture 4), which bring back the built-in animation.</summary>
+    public bool PlayStrixStandbyOnContent() =>
+        SendModeChange(StrixLc3Protocol.EncodeStandbyOnContent(), "the built-in animation (Standby Mode on)");
+
+    private byte[]? WriteStandbyEdit(byte[]? status, StrixLc3Protocol.StandbyStatusEdit edit)
+    {
+        if (status is null)
+        {
+            return null;
+        }
+        var write = StrixLc3Protocol.EncodeStandbyStatusWrite(status, edit);
+        return WriteStatusReport(write) ? write : null;
+    }
+
     private bool WriteStatusReport(byte[] write)
     {
         Drain();

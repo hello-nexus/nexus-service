@@ -45,6 +45,8 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch? _displayWatch;
     // The native callback is static; it reaches the Galleon handlers through the one registered listener.
     private static PowerEventListener? s_nativeOwner;
+    // The native callback is static; the SystemEvents leg calls the hub through _ryujin instead.
+    private static Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? s_nativeSuspendRyujin;
 #endif
 
 #if WINDOWS
@@ -56,6 +58,12 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     /// Subscribers MUST be idempotent, thread-safe, and non-blocking.
     /// </summary>
     public static event Action? SystemSuspending;
+
+    /// <summary>
+    /// Raised by the suspend/resume notification on <c>PBT_APMRESUMEAUTOMATIC</c>: the only resume signal on
+    /// Modern Standby, and a second one on S3 next to <c>PowerModeChanged</c>. Subscribers MUST be idempotent.
+    /// </summary>
+    public static event Action? SystemStandbyResumed;
 #endif
 
     public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? galleon = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? galleonDials = null)
@@ -107,6 +115,11 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                     work => _ = Task.Run(work)),
                     "galleon-sd", "display on does not retake the Galleon after an unattended wake");
             }
+            if (_ryujin is not null)
+            {
+                Volatile.Write(ref s_nativeSuspendRyujin, _ryujin);
+                SystemStandbyResumed += _ryujin.OnStandbyResumed;
+            }
         }
 #endif
         return Task.CompletedTask;
@@ -132,6 +145,10 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         {
             ServiceLog.Info($"[resume] suspend: devices={_bridge.Devices.Count}, smbus mutex={RgbBridge.ProbeSmbusMutex()}, {RgbBridge.LhmWalkSummary()}");
             _galleonResume.Arm();
+            // The Ryujin screen darkens on its own worker while the blackout runs; its wait comes last.
+            Task? ryujinDark = null;
+            try { ryujinDark = _ryujin?.RequestSleepDark(); }
+            catch (Exception ex) { ServiceLog.Warn($"[asus-ryujin-cooling] suspend request failed: {ex.Message}"); }
             try { SystemSuspending?.Invoke(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] suspend subscriber failed: {ex.Message}"); }
             _blackout.OnSuspending();
@@ -139,6 +156,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             // attempt, hard-capped by the hub, so a stuck USB write cannot hold it.
             try { _ = _slv3?.OnSystemSuspending(); }
             catch (Exception ex) { ServiceLog.Warn($"[lianli-wireless] suspend SaveCfg failed: {ex.Message}"); }
+            _ryujin?.WaitForSleepDark(ryujinDark);
         }
         else if (e.Mode == PowerModes.Resume)
         {
@@ -190,7 +208,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     /// One native suspend/resume notification. Modern Standby delivers its wake only here, so a suspend arms the gate
     /// and a user-present resume (PBT_APMRESUMESUSPEND) runs the Galleon handlers off the callback thread, unless the
     /// SystemEvents resume of the same wake already took the gate. PBT_APMRESUMEAUTOMATIC comes with unattended wakes
-    /// too, and a mode write reaches Windows as input, so it runs nothing. Every other device keeps its SystemEvents-only resume.
+    /// too, and a mode write reaches Windows as input, so it runs no Galleon handler.
     /// </summary>
     internal static void HandleNativePowerEvent(uint type, GalleonResumeGate gate, Action? onSuspend, Action? galleon, Action? galleonDials, Action<Action> dispatch)
     {
@@ -242,6 +260,11 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
                 _subscribed = false;
             }
+            if (_ryujin is not null)
+            {
+                Interlocked.CompareExchange(ref s_nativeSuspendRyujin, null, _ryujin);
+                SystemStandbyResumed -= _ryujin.OnStandbyResumed;
+            }
             var handle = Interlocked.Exchange(ref _suspendResumeHandle, IntPtr.Zero);
             if (handle != IntPtr.Zero)
             {
@@ -289,13 +312,26 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         try
         {
             var owner = Volatile.Read(ref s_nativeOwner);
-            HandleNativePowerEvent(type, owner?._galleonResume ?? new GalleonResumeGate(), SystemSuspending,
+            HandleNativePowerEvent(type, owner?._galleonResume ?? new GalleonResumeGate(), OnNativeSuspend,
                 owner?._galleon is { } galleon ? galleon.OnSystemResumed : null,
                 owner?._galleonDials is { } dials ? dials.OnSystemResumed : null,
                 work => _ = Task.Run(work));
+            if (type == NativePbtApmResumeAutomatic)
+            {
+                try { SystemStandbyResumed?.Invoke(); }
+                catch { /* native callback must not throw */ }
+            }
         }
         catch { /* native callback must not throw */ }
         return 0;
+    }
+
+    private static void OnNativeSuspend()
+    {
+        try { SystemSuspending?.Invoke(); }
+        catch { /* native callback must not throw */ }
+        try { Volatile.Read(ref s_nativeSuspendRyujin)?.OnSystemSuspending(); }
+        catch { /* native callback must not throw */ }
     }
 
     [StructLayout(LayoutKind.Sequential)]
