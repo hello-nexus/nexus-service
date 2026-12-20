@@ -568,33 +568,46 @@ public class BulkPanelConnectionWorkerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_replug_or_usb_removal_during_the_backoff_ends_it_and_resets_the_streak(bool byRemoval)
+    // Ends at the 3rd step: the panel's own removal epoch moved, so the streak restarts.
+    [InlineData("own-removal", 3, true)]
+    // Ends at the 4th step after two missed scans in a row: the panel left the bus, so the streak restarts.
+    [InlineData("unplug", 4, true)]
+    // Ends at the 3rd step on another device's removal, but this panel is still broken, so the streak holds.
+    [InlineData("unrelated-removal", 3, false)]
+    // One missed scan neither ends the wait nor restarts the streak.
+    [InlineData("one-miss", BackoffMs / 50, false)]
+    public async Task A_usb_change_during_the_backoff_ends_it_and_only_the_panels_own_change_resets_the_streak(
+        string change, int expectedSteps, bool streakResets)
     {
-        const int baseMs = 60_000;
+        var link = $@"\\?\usb#vid_1234&pid_5678#backoff-{Guid.NewGuid():N}#{{a5dcbf10-6530-11d2-901f-00c04fb951ed}}";
         var clock = new TestClock();
         var usb = new SwitchableUsb { Present = true };
         var driver = new FakeDriver();
         var hub = new BulkPanelHub(driver, clock.Read);
-        var pipes = new PipeFactory { FailNewPipes = true };
+        var pipes = new PipeFactory { FailNewPipes = true, RemovalKey = link };
         var waits = new ConcurrentQueue<int>();
         int removals = 0;
         var worker = new BulkPanelConnectionWorker(
             new NoHid(), pipes, hub, new DeviceControlGate(Claimed(driver)), new HardwarePresence(usb),
-            connectPollMs: 100, presencePollMs: 50, failingReopenBaseMs: baseMs, failingReopenCapMs: baseMs,
+            connectPollMs: 100, presencePollMs: 50, failingReopenBaseMs: BackoffMs, failingReopenCapMs: BackoffMs,
             backoffWait: (ms, ct) =>
             {
-                if (waits.Count == 2)
+                switch (change, waits.Count)
                 {
-                    if (byRemoval)
-                    {
+                    case ("own-removal", 2):
+                        BulkPipeLiveness.ObserveUsbRemoval(link.ToUpperInvariant());
                         Interlocked.Increment(ref removals);
-                    }
-                    else
-                    {
+                        break;
+                    case ("unrelated-removal", 2):
+                        Interlocked.Increment(ref removals);
+                        break;
+                    case ("unplug", 2):
+                    case ("one-miss", 2):
                         usb.Present = false;
-                    }
+                        break;
+                    case ("one-miss", 3):
+                        usb.Present = true;
+                        break;
                 }
                 waits.Enqueue(ms);
                 return Task.CompletedTask;
@@ -609,25 +622,36 @@ public class BulkPanelConnectionWorkerTests
             Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected));
             FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
 
-            // The backoff stops on the third scan step instead of running its full minute.
-            Assert.True(await Eventually(() => waits.Count == 3));
-            // Two more presence scans put the backoff's own check behind us before the panel returns.
-            var pollsBefore = usb.Polls;
-            Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 2));
-            usb.Present = true;
+            Assert.True(await Eventually(() => waits.Count == expectedSteps));
+            if (change == "unplug")
+            {
+                // Two more presence scans put the backoff's own checks behind us before the panel returns.
+                var pollsBefore = usb.Polls;
+                Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 2));
+                usb.Present = true;
+            }
             Assert.True(await Eventually(() => pipes.Opened.Count == 3 && hub.IsConnected));
-            Assert.Equal(3, waits.Count);
+            Assert.Equal(expectedSteps, waits.Count);
 
-            // The streak restarted, so the next failing session reopens with no backoff.
+            // The next failing session reopens at once after a reset, and backs off again when the streak held.
             FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
             Assert.True(await Eventually(() => pipes.Opened.Count == 4 && hub.IsConnected));
-            Assert.Equal(3, waits.Count);
+            if (streakResets)
+            {
+                Assert.Equal(expectedSteps, waits.Count);
+            }
+            else
+            {
+                Assert.True(waits.Count > expectedSteps);
+            }
         }
         finally
         {
             await worker.StopAsync(CancellationToken.None);
         }
     }
+
+    private const int BackoffMs = 60_000;
 
     [Fact]
     public void A_stale_pipe_whose_pushes_each_take_two_transfer_timeouts_still_trips()
@@ -864,10 +888,15 @@ public class BulkPanelConnectionWorkerTests
     {
         public readonly ConcurrentQueue<NullPipe> Opened = new();
         public volatile bool FailNewPipes;
+        public string RemovalKey = "";
 
         public IBulkUsbPipe? Open(int vendorId, int productId, byte writePipeId, byte readPipeId)
         {
-            var pipe = new NullPipe { FailWrites = FailNewPipes };
+            var pipe = new NullPipe
+            {
+                FailWrites = FailNewPipes,
+                RemovalKeys = RemovalKey.Length > 0 ? new[] { RemovalKey } : Array.Empty<string>(),
+            };
             Opened.Enqueue(pipe);
             return pipe;
         }
@@ -894,6 +923,7 @@ public class BulkPanelConnectionWorkerTests
         private int _writeFailures;
 
         public bool IsGone => Gone;
+        public IReadOnlyList<string> RemovalKeys { get; init; } = Array.Empty<string>();
         public int WriteFailures => Volatile.Read(ref _writeFailures);
         public bool Write(ReadOnlySpan<byte> data) => Write(0x01, data);
         public bool Write(byte pipeId, ReadOnlySpan<byte> data)

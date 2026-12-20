@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 
 namespace Nexus.Service.Peripherals.BulkPanels;
@@ -51,6 +52,9 @@ public interface IBulkUsbPipe : IDisposable
 
     /// <summary>Write transfers that failed or timed out since open, counted up; 0 on a transport that keeps no count.</summary>
     int WriteFailures => 0;
+
+    /// <summary>Keys <see cref="BulkPipeLiveness.RemovalEpoch"/> tracks for this pipe's device; empty on a transport that keeps none.</summary>
+    IReadOnlyList<string> RemovalKeys => Array.Empty<string>();
 
     /// <summary>The device identity and arrival stamp the transport captured at open, for the connect log; "" when it keeps none.</summary>
     string Diagnostics => "";

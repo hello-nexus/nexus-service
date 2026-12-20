@@ -58,6 +58,9 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
 
     public int WriteFailures => Volatile.Read(ref _writeFailures);
 
+    public IReadOnlyList<string> RemovalKeys =>
+        _usbDeviceInstanceId.Length > 0 ? new[] { _devicePath, _usbDeviceInstanceId } : new[] { _devicePath };
+
     public string Diagnostics =>
         $"path={_devicePath} usb={(_usbDeviceInstanceId.Length > 0 ? _usbDeviceInstanceId : "none")} instance={(_instanceId.Length > 0 ? _instanceId : "none")} arrival={_openedArrival}";
 

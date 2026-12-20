@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -104,6 +105,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 // Past the first retry a panel whose writes keep failing reopens without logging each cycle.
                 var quiet = _failingReopens >= 2;
                 var writesFailed = false;
+                IReadOnlyList<string> removalKeys = Array.Empty<string>();
                 if (!quiet)
                 {
                     var pipeInfo = _hub.PipeDiagnostics;
@@ -160,6 +162,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
                 finally
                 {
+                    removalKeys = _hub.PipeRemovalKeys;
                     _hub.Detach();
                     if (!quiet || !writesFailed)
                     {
@@ -168,7 +171,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
                 _failingReopens = writesFailed ? _failingReopens + 1 : 0;
                 var backoffMs = FailingReopenDelayMs(_failingReopens, _failingReopenBaseMs, _failingReopenCapMs);
-                if (backoffMs > 0 && await BackoffEndedByUsbChangeAsync(backoffMs, stoppingToken).ConfigureAwait(false))
+                if (backoffMs > 0 && await BackoffEndedByOwnChangeAsync(backoffMs, removalKeys, stoppingToken).ConfigureAwait(false))
                 {
                     _failingReopens = 0;
                 }
@@ -193,19 +196,37 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
         failingReopens <= 1 ? 0 : (int)Math.Min(capMs, (long)baseMs << Math.Min(failingReopens - 2, 30));
 
     /// <summary>
-    /// Waits out a failing-reopen backoff in presence-scan steps. True when it ended early because the
-    /// panel left the bus or any USB device was removed, so a replug, resume or re-enumeration reopens at once.
+    /// Waits out a failing-reopen backoff in presence-scan steps, ending early on any USB removal or the panel leaving the bus.
+    /// True only for this panel's own change (its removal epoch moved, or it missed enough scans); a removal elsewhere keeps the streak.
     /// </summary>
-    private async Task<bool> BackoffEndedByUsbChangeAsync(int backoffMs, CancellationToken ct)
+    private async Task<bool> BackoffEndedByOwnChangeAsync(int backoffMs, IReadOnlyList<string> removalKeys, CancellationToken ct)
     {
         var driver = _hub.Driver;
         var removals = _usbRemovals();
+        var epochs = new int[removalKeys.Count];
+        for (var i = 0; i < epochs.Length; i++)
+        {
+            epochs[i] = BulkPipeLiveness.RemovalEpoch(removalKeys[i]);
+        }
+        var misses = 0;
         for (var remaining = backoffMs; remaining > 0;)
         {
             var step = Math.Min(Math.Max(1, _presencePollMs), remaining);
             await _backoffWait(step, ct).ConfigureAwait(false);
             remaining -= step;
-            if (_usbRemovals() != removals || !_presence.UsbPresent(driver.VendorId, driver.ProductIds))
+            for (var i = 0; i < epochs.Length; i++)
+            {
+                if (BulkPipeLiveness.RemovalEpoch(removalKeys[i]) != epochs[i])
+                {
+                    return true;
+                }
+            }
+            if (_usbRemovals() != removals)
+            {
+                return false;
+            }
+            misses = _presence.UsbPresent(driver.VendorId, driver.ProductIds) ? 0 : misses + 1;
+            if (misses >= MissesToDetach)
             {
                 return true;
             }

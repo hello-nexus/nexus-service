@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
 
@@ -135,6 +136,9 @@ public sealed class BulkPanelHub : IDisposable
 
     /// <summary>OS error of the attached pipe's most recent failed write; 0 when none or nothing is attached.</summary>
     public int LastWriteError { get { lock (_lock) { return _pipe?.LastWriteError ?? 0; } } }
+
+    /// <summary>The attached pipe's removal keys, read before a detach so a waiter can watch the same device afterwards.</summary>
+    public IReadOnlyList<string> PipeRemovalKeys { get { lock (_lock) { return _pipe?.RemovalKeys ?? Array.Empty<string>(); } } }
 
     /// <summary>What the attached pipe recorded about its device at open, for the connect log; "" when it records nothing.</summary>
     public string PipeDiagnostics { get { lock (_lock) { return _pipe?.Diagnostics ?? ""; } } }
