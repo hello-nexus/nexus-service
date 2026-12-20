@@ -380,9 +380,9 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     }
                 }
                 if (!frame.IsEmpty && slot.HardwareHeld) ServiceOnboardLocked(slot, frame);
-                else if (frame.IsEmpty)
+                else
                 {
-                    // No frame ends the changing run: nothing is pending, so an animated reason would be stale.
+                    // No frame, or no hardware hold, ends the changing run: nothing is being judged, so an animated reason would be stale.
                     slot.Ob.RunActive = false;
                     ClearAnimatedBlock();
                 }

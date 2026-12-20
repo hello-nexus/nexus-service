@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
+using Nexus.Service.Lighting;
+using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Peripherals.Corsair.Galleon;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hyte.Np50;
@@ -522,6 +525,65 @@ public class GalleonSdOnboardTests
         Animate(rig, 18);
         Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
         Assert.Empty(OnboardWrites(rig));
+    }
+
+    private sealed class FillEffect : IEffect
+    {
+        public string Name => "fill";
+        public void RenderFrame(CanvasBuffer canvas, double tickMs) => canvas.Fill(0, 0, 255);
+        public void Dispose() { }
+    }
+
+    private static void WaitFor(Func<bool> condition)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!condition() && sw.Elapsed < TimeSpan.FromSeconds(5)) Thread.Sleep(5);
+        Assert.True(condition());
+    }
+
+    private static bool Lit(LightingEngine engine) => engine.Devices.Any(d => d.LedBytes.ToArray().Any(b => b != 0));
+
+    [Fact]
+    public void A_lock_blackout_through_the_writer_keeps_the_saved_layers_and_unlock_rewrites_nothing()
+    {
+        var rig = new Rig();
+        using var engine = new LightingEngine { FrameIntervalMs = 5 };
+        var provider = new GalleonSdLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker());
+        engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+        engine.SetEffect(new FillEffect());
+        var writer = new GalleonSdLightingFrameWriter(engine, rig.Hub, rig.Store, new Np50IdentifyTracker());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+        WaitFor(() => Lit(engine));
+
+        writer.Tick();
+        rig.Advance(5.1);
+        writer.Tick();
+        var owned = rig.Record!.Owned.Select(o => (ushort)o.Id).ToArray();
+        Assert.NotEmpty(owned);
+        var writes = OnboardWrites(rig).Length;
+
+        engine.SetBlackout(true);
+        Assert.True(engine.WaitForBlackout(TimeSpan.FromSeconds(5)));
+        WaitFor(() => !Lit(engine));
+        for (var i = 0; i < 3; i++)
+        {
+            writer.Tick();
+            rig.Advance(5.1);
+        }
+        writer.Tick();
+
+        Assert.Equal(writes, OnboardWrites(rig).Length);
+        Assert.All(owned, id => Assert.True(rig.Board.Store.ContainsKey(id)));
+
+        engine.SetBlackout(false);
+        WaitFor(() => Lit(engine));
+        writer.Tick();
+        rig.Advance(5.1);
+        writer.Tick();
+
+        Assert.Equal(writes, OnboardWrites(rig).Length);
+        Assert.Equal(owned, rig.Record!.Owned.Select(o => (ushort)o.Id));
+        Assert.All(owned, id => Assert.True(rig.Board.Store.ContainsKey(id)));
     }
 
     // ---- quantizer ----

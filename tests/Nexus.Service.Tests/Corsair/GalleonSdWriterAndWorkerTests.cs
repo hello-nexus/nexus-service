@@ -215,30 +215,6 @@ public class GalleonSdWriterAndWorkerTests
     }
 
     [Fact]
-    public void Saved_mode_passes_no_frame_while_a_blackout_holds_so_nothing_is_written()
-    {
-        var rig = new KeyboardRig();
-        rig.Engine.SetEffect(new PaintEffect());
-        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
-        rig.Writer.Tick();
-        rig.Hid.Device.Writes.Clear();
-        rig.Engine.SetBlackout(true);
-        rig.Writer.Tick();
-        rig.Advance(5.1);
-        rig.Writer.Tick();
-
-        Assert.All(rig.Hid.Device.Writes, w => Assert.Equal(GalleonSdProtocol.CmdSet, w[3]));
-
-        rig.Engine.SetBlackout(false);
-        rig.Writer.Tick();
-        rig.Advance(5.1);
-        rig.Writer.Tick();
-
-        Assert.Contains(rig.Hid.Device.Writes, w => w[3] != GalleonSdProtocol.CmdSet);
-        rig.Hub.Dispose();
-    }
-
-    [Fact]
     public void The_animated_reason_keeps_saved_mode_on_instead_of_streaming_live()
     {
         var rig = new KeyboardRig();
