@@ -213,9 +213,9 @@ internal static class WindowsServiceInstaller
             // (matching existing installs), while Public is scoped to
             // remoteip=localsubnet so home Wi-Fi misclassified as Public keeps
             // working without exposing ports to routed/off-subnet peers.
-            // Rule names have no spaces and the program path has no embedded
-            // quotes - netsh is even pickier than sc.exe about ArgumentList
-            // tokenization.
+            // Each netsh argument goes through ArgumentList as one token, so the
+            // program path and the legacy "Nexus Govee LAN" name keep their
+            // spaces; neither may carry embedded quotes.
             Log("configuring firewall rules");
             // netsh has no upsert, so existing rules are removed before the add
             // or they stack up. On a first install there is nothing to remove,
@@ -1124,10 +1124,34 @@ internal static class WindowsServiceInstaller
         var needsGovee = existingRules is null
             || Nexus.Service.Security.FirewallRulePolicy.NeedsGoveeMainRuleRepair(existingRules);
 
-        // Every delete runs before any add so a failed add can never leave a Public rule open after the toggle went off.
+        // The private,domain TCP rule is replaced first and on its own: a later
+        // failed delete must never leave it gone, because repair skips a host
+        // with no NexusService rule.
+        if (needsMain)
+        {
+            if (FirewallRuleExists(FirewallRuleName)
+                && !RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={FirewallRuleName}", "dir=in"))
+            {
+                log?.Invoke("WARN failed to delete legacy NexusService firewall rule");
+                return false;
+            }
+            if (!RunNetsh("advfirewall", "firewall", "add", "rule",
+                $"name={FirewallRuleName}",
+                "dir=in", "action=allow",
+                $"program={program}",
+                "protocol=TCP",
+                $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
+                $"profile={FirewallProfiles}"))
+            {
+                log?.Invoke("WARN failed to add Private+Domain NexusService firewall rule");
+                return false;
+            }
+        }
+
+        // Every rule that can cover Public is deleted before any add, so a failed
+        // add can never leave a Public rule open after the toggle went off.
         var deletes = new List<(string Name, bool Needed, string Label)>
         {
-            (FirewallRuleName, needsMain, "legacy NexusService"),
             (PublicFirewallRuleName, true, "NexusServicePublic"),
             (GoveeFirewallRuleName, needsGovee, "NexusGoveeLan"),
             (GoveePublicFirewallRuleName, true, "NexusGoveeLanPublic"),
@@ -1141,19 +1165,6 @@ internal static class WindowsServiceInstaller
                 log?.Invoke($"WARN failed to delete {label} firewall rule");
                 return false;
             }
-        }
-
-        if (needsMain
-            && !RunNetsh("advfirewall", "firewall", "add", "rule",
-                $"name={FirewallRuleName}",
-                "dir=in", "action=allow",
-                $"program={program}",
-                "protocol=TCP",
-                $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
-                $"profile={FirewallProfiles}"))
-        {
-            log?.Invoke("WARN failed to add Private+Domain NexusService firewall rule");
-            return false;
         }
 
         if (allowPublicLocalSubnet

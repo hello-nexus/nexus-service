@@ -190,10 +190,25 @@ public class H7M3NetworkAndPairingTests
     }
 
     [Fact]
+    public void FirewallRulePolicy_GoveeRules_IgnoreBlockInactiveAndOutbound()
+    {
+        var blockPublic = GoveePublic.Replace("Action=Allow", "Action=Block");
+        var inactivePublic = GoveePublic.Replace("Active=TRUE", "Active=FALSE");
+        var outboundPublic = GoveePublic.Replace("Dir=In", "Dir=Out");
+        var outboundLegacy = "v2.33|Action=Allow|Active=TRUE|Dir=Out|Protocol=17|LPort=4002|Name=Nexus Govee LAN|";
+        foreach (var r in new[] { blockPublic, inactivePublic, outboundPublic, outboundLegacy })
+            Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { TcpMain, GoveeMain, r }, false));
+        var outboundMain = GoveeMain.Replace("Dir=In", "Dir=Out");
+        Assert.True(FirewallRulePolicy.NeedsGoveeMainRuleRepair(new[] { outboundMain }));
+    }
+
+    [Fact]
     public void FirewallRulePolicy_GoveeRules_NoInstallNoRepair()
     {
         Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { GoveeMain }, true));
         Assert.False(FirewallRulePolicy.NeedsGoveeRepair(System.Array.Empty<string>(), true));
+        var legacy = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort=4002|Name=Nexus Govee LAN|";
+        Assert.False(FirewallRulePolicy.NeedsGoveeRepair(new[] { legacy }, false));
     }
 
     [Fact]
