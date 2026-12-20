@@ -143,6 +143,8 @@ public class RgbBridgeWatchdogTests : IDisposable
         _bridge.DaemonUptimeProbe = () => TimeSpan.FromMinutes(5);
         _bridge.OneShotFactory = _deadlines.Create;
         _bridge.SettleStallEnabled = true;
+        // The default reads this machine's detector-map.json, which lists devices wherever Nexus is installed.
+        _bridge.ExpectedFromDetectorMap = () => 0;
     }
 
     public void Dispose()
@@ -1276,7 +1278,7 @@ public class RgbBridgeWatchdogTests : IDisposable
         _bridge.ExpectedFromDetectorMap = () => 4;
         WireSelfRestart();
         _bridge.Activate();
-        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1, TimeSpan.FromSeconds(10)));
+        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1 && !_bridge.RefreshInFlight, TimeSpan.FromSeconds(10)));
         Assert.Equal(4, _bridge.ExpectedDevices);
 
         Advance(TimeSpan.FromSeconds(30));
@@ -1324,7 +1326,7 @@ public class RgbBridgeWatchdogTests : IDisposable
         _bridge.ExpectedFromDetectorMap = () => 0;
         WireSelfRestart();
         _bridge.Activate();
-        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1, TimeSpan.FromSeconds(10)));
+        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1 && !_bridge.RefreshInFlight, TimeSpan.FromSeconds(10)));
 
         _bridge.ExpectedFromDetectorMap = () => 6;
         _bridge.RecoverAfterConflictExit();
@@ -1346,7 +1348,7 @@ public class RgbBridgeWatchdogTests : IDisposable
         _bridge.ExpectedFromDetectorMap = () => 4;
         WireSelfRestart("free");
         _bridge.Activate();
-        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1, TimeSpan.FromSeconds(10)));
+        Assert.True(await WaitUntilAsync(() => _controller.Count("getDevices") >= 1 && !_bridge.RefreshInFlight, TimeSpan.FromSeconds(10)));
 
         // First cold-boot settle check finds mutex free and refuses self-restart for the cold-boot episode.
         Advance(TimeSpan.FromSeconds(30));
