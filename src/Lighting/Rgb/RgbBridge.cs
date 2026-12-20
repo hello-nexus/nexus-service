@@ -1906,11 +1906,15 @@ public sealed class RgbBridge : IDisposable
             }
             finally
             {
+                // The refusal is recorded before the decision clears, so a conflict exit that sees no decision also sees the refusal.
+                if (!restarted)
+                {
+                    Interlocked.Exchange(ref _selfRestartRefusedResume, resume);
+                }
                 Interlocked.Exchange(ref _selfRestartDeciding, 0);
             }
             if (!restarted)
             {
-                Interlocked.Exchange(ref _selfRestartRefusedResume, resume);
                 // Hand the resume back to the daemon restart right away.
                 ArmSettleCheck(TimeSpan.Zero);
             }
