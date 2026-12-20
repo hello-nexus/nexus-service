@@ -84,7 +84,7 @@ public static class StrimerProtocol
     public static byte[] BuildEffectEnable() => new byte[] { ReportId, 0x20, 0x00, 0x00 };
 
     /// <summary>
-    /// One apply-latch per full update cycle. Byte 2/3 are a big-endian bitmask of the zones
+    /// One apply-latch per update cycle. Byte 2/3 are a big-endian bitmask of the zones
     /// the controller should light: bits 0..5 are the 24-pin ATX zones and bits 6.. the GPU
     /// harness, so a triple harness latches 0x0FFF and a dual one 0x03FF. Claiming zones that
     /// are not attached is what a fixed 0x0FFF did.

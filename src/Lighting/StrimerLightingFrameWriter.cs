@@ -18,6 +18,13 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
     // ~90ms tick matches the OpenRGB FPS gate for this device family. Source: OpenRGB.
     private const int TickPeriodMs = 90;
 
+    // Custom mode resends every zone at this interval even when nothing changed: no resume signal reaches this
+    // writer, and an interrupt write the controller drops still reports success.
+    internal const long FullRefreshMs = 2000;
+
+    /// <summary>Milliseconds on a monotonic clock; tests replace it.</summary>
+    internal Func<long> NowMs { get; set; } = () => Environment.TickCount64;
+
     private readonly LightingEngine _engine;
     private readonly StrimerUnits _units;
     private readonly IConfigStore _store;
@@ -38,6 +45,19 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         public bool ArgbSyncSent;
         public long ArgbRetryAtMs;
         public int Generation = -1;
+        // Custom mode: the LED bytes each wire zone last took, null for a zone that must be resent.
+        public readonly byte[]?[] SentLeds = new byte[]?[StrimerProtocol.ZoneCount];
+        public int SentCommitKey = -1;
+        public int SentGpuZones = -1;
+        public long RefreshAtMs;
+        public bool SkipNext;
+
+        public void ResetCustom()
+        {
+            Array.Clear(SentLeds);
+            SentCommitKey = -1;
+            SkipNext = false;
+        }
     }
 
     private readonly Dictionary<int, UnitState> _states = new();
@@ -126,6 +146,7 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
                 st.LastFirmwareSig = null;
                 st.ArgbSyncSent = false;
                 st.ArgbRetryAtMs = 0;
+                st.ResetCustom();
                 continue;
             }
             var generation = hub.Generation;
@@ -135,6 +156,7 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
                 st.LastFirmwareSig = null;
                 st.ArgbSyncSent = false;
                 st.ArgbRetryAtMs = 0;
+                st.ResetCustom();
             }
             TickUnit(hub, st);
         }
@@ -158,6 +180,7 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
             st.ArgbRetryAtMs = 0;
             st.ArgbSyncSent = ls.ArgbSync;
             st.LastFirmwareSig = null;
+            st.ResetCustom();
         }
         if (ls.ArgbSync) return;
 
@@ -173,6 +196,7 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
             return;
         }
 
+        st.ResetCustom();
         if (StrimerLightingModes.Find(ls.Mode) == null) return;
 
         // The plan walks dictionaries a settings write edits in place, so it is built under the store's lock.
@@ -191,8 +215,14 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         foreach (var hub in _units.Connected()) TickCustom(hub, StateFor(hub), settings, devices, globalBrightness);
     }
 
+    // A tick that overran the period is followed by a skipped one, so changing frames cannot keep the interrupt endpoint busy back to back.
     private void TickCustom(StrimerHub hub, UnitState st, NexusSettings settings, DeviceFrame[] devices, MasterLevel globalBrightness)
     {
+        if (st.SkipNext)
+        {
+            st.SkipNext = false;
+            return;
+        }
         var ls           = settings.Devices.StrimerLighting;
         var speedByte    = StrimerLightingModes.SpeedCodes[Math.Clamp(ls.Speed, 0, 4)];
         var dirByte      = StrimerLightingModes.DirectionByte(ls.Direction);
@@ -202,6 +232,18 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         var uncontrolled = settings.Devices.UncontrolledLightingDevices;
         var prefs    = settings.Devices.LightingDevicePrefs;
         var nowTicks = DateTime.UtcNow.Ticks;
+
+        var gpuZoneCount = StrimerProtocol.NormalizeGpuZoneCount(settings.Devices.StrimerGpuZones);
+        var commitKey = speedByte | (dirByte << 8) | (brightnessByte << 16);
+        var startMs = NowMs();
+        if (startMs >= st.RefreshAtMs || commitKey != st.SentCommitKey || gpuZoneCount != st.SentGpuZones)
+        {
+            Array.Clear(st.SentLeds);
+            st.SentCommitKey = commitKey;
+            st.SentGpuZones = gpuZoneCount;
+            st.RefreshAtMs = startMs + FullRefreshMs;
+        }
+        var sent = false;
 
         var structures = _provider.BuildStructures(hub);
 
@@ -215,11 +257,14 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         {
             // A fully uncontrolled strip skips its color/commit pair entirely,
             // so it stops updating rather than going black.
-            if (uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}atx:z{s}")) continue;
             var zone = StrimerProtocol.AtxZone(s);
+            if (uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}atx:z{s}"))
+            {
+                st.SentLeds[zone] = null;
+                continue;
+            }
             FillLedBuf(st.AtxSegBuf[s], StrimerProtocol.AtxLedsPerZone);
-            hub.SendColorData(zone, _ledBuf.AsSpan(0, StrimerProtocol.AtxLedsPerZone * 3));
-            hub.SendEffectCommit(zone, StrimerProtocol.ModeDirect, speedByte, dirByte, brightnessByte);
+            sent |= SendZoneIfChanged(hub, st, zone, StrimerProtocol.AtxLedsPerZone, speedByte, dirByte, brightnessByte);
         }
 
         // GPU: 4 or 6 segments depending on the harness, 27 LEDs each.
@@ -228,17 +273,37 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         SegmentFrameComposer.EnsureBuffers(gpuStructure, ref st.GpuSegBuf);
         SegmentFrameComposer.Compose(
             gpuStructure, gpuZones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, st.GpuSegBuf, _engine.Live, segmentGated: true);
-        var gpuZoneCount = StrimerProtocol.NormalizeGpuZoneCount(settings.Devices.StrimerGpuZones);
         for (var s = 0; s < gpuZoneCount; s++)
         {
-            if (uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}gpu:z{s}")) continue;
             var zone = StrimerProtocol.GpuZone(s);
+            if (uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}gpu:z{s}"))
+            {
+                st.SentLeds[zone] = null;
+                continue;
+            }
             FillLedBuf(st.GpuSegBuf[s], StrimerProtocol.GpuLedsPerZone);
-            hub.SendColorData(zone, _ledBuf.AsSpan(0, StrimerProtocol.GpuLedsPerZone * 3));
-            hub.SendEffectCommit(zone, StrimerProtocol.ModeDirect, speedByte, dirByte, brightnessByte);
+            sent |= SendZoneIfChanged(hub, st, zone, StrimerProtocol.GpuLedsPerZone, speedByte, dirByte, brightnessByte);
         }
 
-        hub.SendApplyLatch(gpuZoneCount);
+        if (!sent) return;
+        // The latch mask names the zones the controller lights, so it always covers the whole harness.
+        if (!hub.SendApplyLatch(gpuZoneCount)) Array.Clear(st.SentLeds);
+        st.SkipNext = NowMs() - startMs > TickPeriodMs;
+    }
+
+    // The color/commit pair goes out together, as OpenRGB sends Direct mode; a zone is recorded only once both landed.
+    private bool SendZoneIfChanged(StrimerHub hub, UnitState st, int zone, int leds, byte speedByte, byte dirByte, byte brightnessByte)
+    {
+        var bytes = _ledBuf.AsSpan(0, leds * 3);
+        var last = st.SentLeds[zone];
+        if (last is not null && bytes.SequenceEqual(last)) return false;
+        st.SentLeds[zone] = null;
+        if (hub.SendColorData(zone, bytes) && hub.SendEffectCommit(zone, StrimerProtocol.ModeDirect, speedByte, dirByte, brightnessByte))
+        {
+            st.SentLeds[zone] = last is not null && last.Length == bytes.Length ? last : new byte[bytes.Length];
+            bytes.CopyTo(st.SentLeds[zone]);
+        }
+        return true;
     }
 
     // Writes RGB values from src into _ledBuf as R,G,B. StrimerProtocol.WriteColorData

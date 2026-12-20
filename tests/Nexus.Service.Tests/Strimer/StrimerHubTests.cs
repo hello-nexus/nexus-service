@@ -18,7 +18,11 @@ internal sealed class StrimerTransportSpy : IHidDevice
     public int    Usage     => StrimerProtocol.VendorUsage;
 
     public bool SetFeature(ReadOnlySpan<byte> report)   { Calls.Add(new Call(true,  report.ToArray())); return true; }
-    public bool Write(ReadOnlySpan<byte> report)         { Calls.Add(new Call(false, report.ToArray())); return true; }
+    /// <summary>Runs on every write, e.g. to advance a test clock.</summary>
+    public Action? OnWrite { get; set; }
+    /// <summary>Writes this rejects; null accepts every write.</summary>
+    public Func<byte[], bool>? Reject { get; set; }
+    public bool Write(ReadOnlySpan<byte> report)         { var b = report.ToArray(); Calls.Add(new Call(false, b)); OnWrite?.Invoke(); return Reject?.Invoke(b) != true; }
     public bool GetFeature(Span<byte> buffer)            => false;
     public bool GetInputReport(Span<byte> buffer)        => false;
     public bool SetOutputReport(ReadOnlySpan<byte> rpt)  => false;

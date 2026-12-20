@@ -7,8 +7,8 @@ using Xunit;
 namespace Nexus.Service.Tests.Strimer;
 
 /// <summary>
-/// Verifies the TickCustom call sequence: per-zone color data followed immediately
-/// by a Direct mode-set, then a single apply-latch after all 12 zones.
+/// Verifies the TickCustom call sequence: per changed zone, color data followed immediately
+/// by a Direct mode-set, then a single apply-latch; nothing when no zone changed.
 /// </summary>
 public class StrimerFrameWriterTests
 {
@@ -63,6 +63,155 @@ public class StrimerFrameWriterTests
         Assert.Equal(0x2C, last[1]);
         Assert.Equal(0x0F, last[2]);
         Assert.Equal(0xFF, last[3]);
+    }
+
+    private long _now = 1000;
+
+    private void Custom(DeviceFrame[] frames)
+    {
+        _writer.NowMs = () => _now;
+        _writer.TickCustom(_store.Load(), frames, new MasterLevel(1f, false));
+    }
+
+    private static DeviceFrame[] Frames(byte red)
+    {
+        var frames = new DeviceFrame[12];
+        for (var s = 0; s < 6; s++) frames[s] = Lit(s, $"strimer:atx:z{s}", 20, red);
+        for (var s = 0; s < 6; s++) frames[6 + s] = Lit(6 + s, $"strimer:gpu:z{s}", 27, red);
+        return frames;
+    }
+
+    private static DeviceFrame Lit(int index, string id, int leds, byte red)
+    {
+        var f = new DeviceFrame(index, id, leds);
+        for (var i = 0; i < leds; i++) f.SetLed(i, red, 0, 0);
+        f.Publish();
+        return f;
+    }
+
+    [Fact]
+    public void An_unchanged_frame_sends_nothing()
+    {
+        var frames = Frames(200);
+        Custom(frames);
+        _spy.Calls.Clear();
+
+        Custom(frames);
+
+        Assert.Empty(_spy.Calls);
+    }
+
+    [Fact]
+    public void Only_the_changed_zone_is_sent_with_its_commit_then_one_whole_harness_latch()
+    {
+        var frames = Frames(200);
+        Custom(frames);
+        _spy.Calls.Clear();
+
+        frames[7] = Lit(7, "strimer:gpu:z1", 27, 10);
+        Custom(frames);
+
+        Assert.Equal(3, _spy.Calls.Count);
+        Assert.Equal((byte)(0x30 | 7), _spy.Calls[0].Bytes[1]);
+        Assert.Equal((byte)(0x10 | 7), _spy.Calls[1].Bytes[1]);
+        Assert.Equal(StrimerProtocol.ModeDirect, _spy.Calls[1].Bytes[2]);
+        Assert.Equal(new byte[] { 0xE0, 0x2C, 0x0F, 0xFF }, _spy.Calls[2].Bytes[0..4]);
+    }
+
+    [Fact]
+    public void A_brightness_change_resends_every_zone()
+    {
+        var frames = Frames(200);
+        Custom(frames);
+        _spy.Calls.Clear();
+
+        _store.Update(s => s.Devices.StrimerLighting.Brightness = 1);
+        Custom(frames);
+
+        Assert.Equal(25, _spy.Calls.Count);
+    }
+
+    [Fact]
+    public void An_unchanged_frame_is_resent_whole_after_the_refresh_interval()
+    {
+        var frames = Frames(200);
+        Custom(frames);
+        _spy.Calls.Clear();
+
+        _now += StrimerLightingFrameWriter.FullRefreshMs;
+        Custom(frames);
+
+        Assert.Equal(25, _spy.Calls.Count);
+    }
+
+    [Fact]
+    public void A_tick_whose_writes_overran_the_period_is_followed_by_a_skipped_tick()
+    {
+        _spy.OnWrite = () => _now += 5;
+        Custom(Frames(200));
+        _spy.Calls.Clear();
+
+        Custom(Frames(100));
+        Assert.Empty(_spy.Calls);
+
+        Custom(Frames(100));
+        Assert.Equal(25, _spy.Calls.Count);
+    }
+
+    [Fact]
+    public void A_zone_whose_write_failed_is_resent_on_the_next_tick()
+    {
+        var frames = Frames(200);
+        _spy.Reject = b => b[1] == (0x30 | 4);
+        Custom(frames);
+        _spy.Reject = null;
+        _spy.Calls.Clear();
+
+        Custom(frames);
+
+        Assert.Equal(3, _spy.Calls.Count);
+        Assert.Equal((byte)(0x30 | 4), _spy.Calls[0].Bytes[1]);
+    }
+
+    [Fact]
+    public void A_zone_handed_back_and_retaken_is_resent()
+    {
+        var frames = Frames(200);
+        Custom(frames);
+        _store.Update(s => s.Devices.UncontrolledLightingDevices.Add("strimer:atx:z2"));
+        Custom(frames);
+        _store.Update(s => s.Devices.UncontrolledLightingDevices.Remove("strimer:atx:z2"));
+        _spy.Calls.Clear();
+
+        Custom(frames);
+
+        Assert.Equal(3, _spy.Calls.Count);
+        Assert.Equal((byte)(0x30 | 2), _spy.Calls[0].Bytes[1]);
+    }
+
+    [Fact]
+    public void A_gpu_harness_change_resends_every_zone()
+    {
+        var frames = Frames(200);
+        Custom(frames);
+        _spy.Calls.Clear();
+
+        _store.Update(s => s.Devices.StrimerGpuZones = StrimerProtocol.GpuZoneCountDual);
+        Custom(frames);
+
+        Assert.Equal(6 * 2 + 4 * 2 + 1, _spy.Calls.Count);
+    }
+
+    [Fact]
+    public void A_tick_that_fits_the_period_is_not_followed_by_a_skip()
+    {
+        _spy.OnWrite = () => _now += 1;
+        Custom(Frames(200));
+        _spy.Calls.Clear();
+
+        Custom(Frames(100));
+
+        Assert.Equal(25, _spy.Calls.Count);
     }
 }
 
