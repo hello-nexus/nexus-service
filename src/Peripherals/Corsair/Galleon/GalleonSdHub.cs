@@ -131,7 +131,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
 
     public int Version => Volatile.Read(ref _version);
 
-    /// <summary>Why saved colors cannot be written right now (<see cref="SavedBlockedForeignHost"/>, <see cref="SavedBlockedWriteFailed"/>, <see cref="SavedBlockedWriteCap"/>, <see cref="SavedBlockedAnimated"/>), else null. Read lock-free; cleared when saving is turned off, for a foreign host once handle 0 opens again, for write-cap once the window frees (<see cref="TryClearWriteCap"/>), and for animated once a frame holds still or no frame is passed.</summary>
+    /// <summary>Why saved colors cannot be written right now (<see cref="SavedBlockedForeignHost"/>, <see cref="SavedBlockedWriteFailed"/>, <see cref="SavedBlockedWriteCap"/>, <see cref="SavedBlockedAnimated"/>), else null. Read lock-free; cleared when saving is turned off, for a foreign host once handle 0 opens again, for write-cap once the window frees (<see cref="TryClearWriteCap"/>), and for animated once a frame holds still, no frame is passed, or the hardware hold is lost.</summary>
     public string? SavedBlockedReason => _savedBlocked;
 
     /// <summary>Raised on a thread-pool thread after <see cref="SavedBlockedReason"/> changes, never under the hub's I/O lock; bursts coalesce into one raise, so subscribers read the current reason.</summary>
