@@ -106,6 +106,8 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 var quiet = _failingReopens >= 2;
                 var writesFailed = false;
                 IReadOnlyList<string> removalKeys = Array.Empty<string>();
+                int[] removalEpochs = Array.Empty<int>();
+                var usbRemovals = 0;
                 if (!quiet)
                 {
                     var pipeInfo = _hub.PipeDiagnostics;
@@ -162,7 +164,10 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
                 finally
                 {
+                    // Read before the detach, so a removal that lands while the panel is released still counts.
                     removalKeys = _hub.PipeRemovalKeys;
+                    removalEpochs = RemovalEpochs(removalKeys);
+                    usbRemovals = _usbRemovals();
                     _hub.Detach();
                     if (!quiet || !writesFailed)
                     {
@@ -171,7 +176,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
                 _failingReopens = writesFailed ? _failingReopens + 1 : 0;
                 var backoffMs = FailingReopenDelayMs(_failingReopens, _failingReopenBaseMs, _failingReopenCapMs);
-                if (backoffMs > 0 && await BackoffEndedByOwnChangeAsync(backoffMs, removalKeys, stoppingToken).ConfigureAwait(false))
+                if (backoffMs > 0 && await BackoffEndedByOwnChangeAsync(backoffMs, removalKeys, removalEpochs, usbRemovals, stoppingToken).ConfigureAwait(false))
                 {
                     _failingReopens = 0;
                 }
@@ -199,15 +204,10 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     /// Waits out a failing-reopen backoff in presence-scan steps, ending early on any USB removal or the panel leaving the bus.
     /// True only for this panel's own change (its removal epoch moved, or it missed enough scans); a removal elsewhere keeps the streak.
     /// </summary>
-    private async Task<bool> BackoffEndedByOwnChangeAsync(int backoffMs, IReadOnlyList<string> removalKeys, CancellationToken ct)
+    private async Task<bool> BackoffEndedByOwnChangeAsync(
+        int backoffMs, IReadOnlyList<string> removalKeys, int[] epochs, int removals, CancellationToken ct)
     {
         var driver = _hub.Driver;
-        var removals = _usbRemovals();
-        var epochs = new int[removalKeys.Count];
-        for (var i = 0; i < epochs.Length; i++)
-        {
-            epochs[i] = BulkPipeLiveness.RemovalEpoch(removalKeys[i]);
-        }
         var misses = 0;
         for (var remaining = backoffMs; remaining > 0;)
         {
@@ -232,6 +232,16 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
             }
         }
         return false;
+    }
+
+    private static int[] RemovalEpochs(IReadOnlyList<string> keys)
+    {
+        var epochs = new int[keys.Count];
+        for (var i = 0; i < epochs.Length; i++)
+        {
+            epochs[i] = BulkPipeLiveness.RemovalEpoch(keys[i]);
+        }
+        return epochs;
     }
 
     private bool TryOpen(out IBulkUsbPipe? pipe, out IHidDevice? hid)

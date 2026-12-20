@@ -576,17 +576,31 @@ public class BulkPanelConnectionWorkerTests
     [InlineData("unrelated-removal", 3, false)]
     // One missed scan neither ends the wait nor restarts the streak.
     [InlineData("one-miss", BackoffMs / 50, false)]
+    // The panel's own removal landing while the hub releases it still ends the wait at the 1st step.
+    [InlineData("own-removal-during-detach", 1, true)]
     public async Task A_usb_change_during_the_backoff_ends_it_and_only_the_panels_own_change_resets_the_streak(
         string change, int expectedSteps, bool streakResets)
     {
         var link = $@"\\?\usb#vid_1234&pid_5678#backoff-{Guid.NewGuid():N}#{{a5dcbf10-6530-11d2-901f-00c04fb951ed}}";
         var clock = new TestClock();
         var usb = new SwitchableUsb { Present = true };
+        int removals = 0;
         var driver = new FakeDriver();
+        if (change == "own-removal-during-detach")
+        {
+            driver.OnDisconnect = () =>
+            {
+                // Only the second session's release, the one followed by a backoff.
+                if (Volatile.Read(ref driver.Disconnects) == 2)
+                {
+                    BulkPipeLiveness.ObserveUsbRemoval(link);
+                    Interlocked.Increment(ref removals);
+                }
+            };
+        }
         var hub = new BulkPanelHub(driver, clock.Read);
         var pipes = new PipeFactory { FailNewPipes = true, RemovalKey = link };
         var waits = new ConcurrentQueue<int>();
-        int removals = 0;
         var worker = new BulkPanelConnectionWorker(
             new NoHid(), pipes, hub, new DeviceControlGate(Claimed(driver)), new HardwarePresence(usb),
             connectPollMs: 100, presencePollMs: 50, failingReopenBaseMs: BackoffMs, failingReopenCapMs: BackoffMs,
@@ -863,6 +877,7 @@ public class BulkPanelConnectionWorkerTests
         public volatile bool RefuseFrames;
         public bool OptOut;
         public Action? OnSend;
+        public Action? OnDisconnect;
 
         public string HandlerId => "fake-bulk";
         public string Name => "Fake bulk panel";
@@ -881,7 +896,11 @@ public class BulkPanelConnectionWorkerTests
             return pipe.Write(bgra) && !RefuseFrames;
         }
         public bool ReopenOnFailingWrites => !OptOut;
-        public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid) => Interlocked.Increment(ref Disconnects);
+        public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
+        {
+            Interlocked.Increment(ref Disconnects);
+            OnDisconnect?.Invoke();
+        }
     }
 
     private sealed class PipeFactory : IBulkUsbPipeFactory
