@@ -104,7 +104,8 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                     state == ConsoleDisplayOn, _galleonResume,
                     _galleon is null ? null : _galleon.OnSystemResumed,
                     _galleonDials is null ? null : _galleonDials.OnSystemResumed,
-                    work => _ = Task.Run(work)));
+                    work => _ = Task.Run(work)),
+                    "galleon-sd", "display on does not retake the Galleon after an unattended wake");
             }
         }
 #endif
