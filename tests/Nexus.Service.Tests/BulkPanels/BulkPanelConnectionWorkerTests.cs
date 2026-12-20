@@ -353,33 +353,27 @@ public class BulkPanelConnectionWorkerTests
     [Fact]
     public async Task Frame_writes_that_keep_failing_end_the_session_and_reopen_while_presence_never_misses()
     {
-        long now = 0;
+        var clock = new TestClock();
         var usb = new SwitchableUsb { Present = true };
         var driver = new FakeDriver();
-        var hub = new BulkPanelHub(driver, () => Interlocked.Read(ref now));
-        var store = new InMemoryConfigStore();
-        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var hub = new BulkPanelHub(driver, clock.Read);
         var pipes = new PipeFactory();
-        var worker = new BulkPanelConnectionWorker(
-            new NoHid(), pipes, hub, new DeviceControlGate(store), new HardwarePresence(usb),
-            connectPollMs: 100, presencePollMs: 50);
+        var worker = NewWorker(usb, hub, driver, pipes);
 
         await worker.StartAsync(CancellationToken.None);
         try
         {
             Assert.True(await Eventually(() => hub.IsConnected));
-            var frame = new byte[320 * 320 * 4];
+            Assert.True(pipes.Opened.TryPeek(out var first));
+            first!.FailWrites = true;
 
-            driver.FailWrites = true;
-            for (int i = 0; i < BulkPanelHub.FailedWritesToReopen; i++)
-            {
-                Assert.False(hub.SendFrame(frame, 320, 320));
-            }
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs - 1);
             var pollsBefore = usb.Polls;
             Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
             Assert.Single(pipes.Opened);
 
-            Interlocked.Exchange(ref now, BulkPanelHub.FailingWritesReopenMs);
+            clock.Advance(1);
+            Assert.False(hub.SendFrame(Frame, 320, 320));
             Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected));
             Assert.Equal(1, driver.Disconnects);
             Assert.False(hub.WritesFailing);
@@ -393,38 +387,30 @@ public class BulkPanelConnectionWorkerTests
     [Fact]
     public async Task A_healthy_or_intermittently_failing_stream_keeps_its_session()
     {
-        long now = 0;
+        var clock = new TestClock();
         var usb = new SwitchableUsb { Present = true };
         var driver = new FakeDriver();
-        var hub = new BulkPanelHub(driver, () => Interlocked.Read(ref now));
-        var store = new InMemoryConfigStore();
-        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var hub = new BulkPanelHub(driver, clock.Read);
         var pipes = new PipeFactory();
-        var worker = new BulkPanelConnectionWorker(
-            new NoHid(), pipes, hub, new DeviceControlGate(store), new HardwarePresence(usb),
-            connectPollMs: 100, presencePollMs: 50);
+        var worker = NewWorker(usb, hub, driver, pipes);
 
         await worker.StartAsync(CancellationToken.None);
         try
         {
             Assert.True(await Eventually(() => hub.IsConnected));
-            var frame = new byte[320 * 320 * 4];
+            Assert.True(pipes.Opened.TryPeek(out var pipe));
 
             for (int i = 0; i < 4 * BulkPanelHub.FailedWritesToReopen; i++)
             {
-                driver.FailWrites = i % 2 == 0;
-                hub.SendFrame(frame, 320, 320);
-                Interlocked.Add(ref now, BulkPanelHub.FailingWritesReopenMs);
+                pipe!.FailWrites = i % 2 == 0;
+                hub.SendFrame(Frame, 320, 320);
+                clock.Advance(BulkPanelHub.RecentFailureMs / 2);
             }
-            driver.FailWrites = false;
-            Assert.True(hub.SendFrame(frame, 320, 320));
-            Interlocked.Add(ref now, 10 * BulkPanelHub.FailingWritesReopenMs);
+            pipe!.FailWrites = false;
+            Assert.True(hub.SendFrame(Frame, 320, 320));
+            clock.Advance(10 * BulkPanelHub.FailingWritesReopenMs);
 
-            var pollsBefore = usb.Polls;
-            Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
-            Assert.Single(pipes.Opened);
-            Assert.Equal(1, hub.AttachGeneration);
-            Assert.Equal(0, driver.Disconnects);
+            await AssertSessionHolds(usb, hub, pipes, driver);
         }
         finally
         {
@@ -433,36 +419,244 @@ public class BulkPanelConnectionWorkerTests
     }
 
     [Fact]
+    public async Task A_burst_of_failed_writes_followed_by_silence_keeps_the_session()
+    {
+        var clock = new TestClock();
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver, clock.Read);
+        var pipes = new PipeFactory();
+        var worker = NewWorker(usb, hub, driver, pipes);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            Assert.True(pipes.Opened.TryPeek(out var pipe));
+            pipe!.FailWrites = true;
+
+            // A resume burst, then no pushes: a panel with no keepalive, or one whose display a monitor owns.
+            for (int i = 0; i < 2 * BulkPanelHub.FailedWritesToReopen; i++)
+            {
+                hub.SendFrame(Frame, 320, 320);
+            }
+            clock.Advance(BulkPanelHub.FailingWritesReopenMs);
+            Assert.False(hub.WritesFailing);
+
+            // One failure long after the burst starts a new run rather than completing the old one.
+            Assert.False(hub.SendFrame(Frame, 320, 320));
+            Assert.False(hub.WritesFailing);
+
+            await AssertSessionHolds(usb, hub, pipes, driver);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task A_driver_refusing_frames_while_its_pipe_transfers_succeed_keeps_the_session()
+    {
+        var clock = new TestClock();
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver { RefuseFrames = true };
+        var hub = new BulkPanelHub(driver, clock.Read);
+        var pipes = new PipeFactory();
+        var worker = NewWorker(usb, hub, driver, pipes);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            FailFor(hub, clock, 3 * BulkPanelHub.FailingWritesReopenMs);
+            Assert.False(hub.WritesFailing);
+
+            await AssertSessionHolds(usb, hub, pipes, driver);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task A_driver_that_opts_out_is_never_reopened_for_failing_writes()
+    {
+        var clock = new TestClock();
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver { OptOut = true };
+        var hub = new BulkPanelHub(driver, clock.Read);
+        var pipes = new PipeFactory();
+        var worker = NewWorker(usb, hub, driver, pipes);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            Assert.True(pipes.Opened.TryPeek(out var pipe));
+            pipe!.FailWrites = true;
+            FailFor(hub, clock, 3 * BulkPanelHub.FailingWritesReopenMs);
+            Assert.False(hub.WritesFailing);
+
+            await AssertSessionHolds(usb, hub, pipes, driver);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void The_HydroShift2_drivers_opt_out_of_failing_write_reopens()
+    {
+        Assert.False(((IBulkPanelDriver)new HydroShift2LcdDriver()).ReopenOnFailingWrites);
+        Assert.False(((IBulkPanelDriver)new HydroShift2CurveLcdDriver()).ReopenOnFailingWrites);
+        Assert.True(((IBulkPanelDriver)new FakeDriver()).ReopenOnFailingWrites);
+    }
+
+    [Fact]
+    public async Task Back_to_back_failing_sessions_back_off_and_a_successful_push_resets_the_streak()
+    {
+        const int baseMs = 600;
+        var clock = new TestClock();
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver, clock.Read);
+        var pipes = new PipeFactory { FailNewPipes = true };
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), pipes, hub, new DeviceControlGate(Claimed(driver)), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50, failingReopenBaseMs: baseMs, failingReopenCapMs: 10 * baseMs);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+
+            // The first failing session reopens at once.
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected, 1000));
+
+            // The second waits the base delay before opening again.
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
+            Assert.True(await Eventually(() => !hub.IsConnected));
+            await Task.Delay(baseMs / 2);
+            Assert.Equal(2, pipes.Opened.Count);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 3 && hub.IsConnected));
+
+            // A push that goes through ends the streak, so the next failing session reopens at once again.
+            foreach (var p in pipes.Opened) p.FailWrites = false;
+            Assert.True(hub.SendFrame(Frame, 320, 320));
+            var pollsBefore = usb.Polls;
+            Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
+            foreach (var p in pipes.Opened) p.FailWrites = true;
+            FailFor(hub, clock, BulkPanelHub.FailingWritesReopenMs);
+            Assert.True(await Eventually(() => pipes.Opened.Count == 4 && hub.IsConnected, 1000));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 0)]
+    [InlineData(2, 5_000)]
+    [InlineData(3, 10_000)]
+    [InlineData(4, 20_000)]
+    [InlineData(8, 300_000)]
+    [InlineData(1_000, 300_000)]
+    public void The_failing_reopen_backoff_doubles_from_the_second_reopen_up_to_the_cap(int reopens, int expectedMs)
+    {
+        Assert.Equal(expectedMs, BulkPanelConnectionWorker.FailingReopenDelayMs(reopens, 5_000, 300_000));
+    }
+
+    [Fact]
     public void A_failing_run_needs_both_the_time_and_the_count_to_trip()
     {
-        long now = 0;
-        var hub = new BulkPanelHub(new FakeDriver { FailWrites = true }, () => now);
-        Assert.True(hub.Attach(new NullPipe(), null));
-        var frame = new byte[320 * 320 * 4];
+        var clock = new TestClock();
+        var hub = new BulkPanelHub(new FakeDriver(), clock.Read);
+        Assert.True(hub.Attach(new NullPipe { FailWrites = true }, null));
 
-        hub.SendFrame(frame);
-        now = 10 * BulkPanelHub.FailingWritesReopenMs;
+        hub.SendFrame(Frame);
+        clock.Advance(BulkPanelHub.RecentFailureMs);
+        hub.SendFrame(Frame);
+        clock.Advance(BulkPanelHub.RecentFailureMs);
         Assert.False(hub.WritesFailing);
-
-        for (int i = 1; i < BulkPanelHub.FailedWritesToReopen; i++)
-        {
-            hub.SendFrame(frame);
-        }
-        Assert.True(hub.WritesFailing);
 
         hub.Detach();
         Assert.False(hub.WritesFailing);
-        Assert.True(hub.Attach(new NullPipe(), null));
+        Assert.True(hub.Attach(new NullPipe { FailWrites = true }, null));
         for (int i = 0; i < 2 * BulkPanelHub.FailedWritesToReopen; i++)
         {
-            hub.SendFrame(frame);
+            hub.SendFrame(Frame);
         }
-        now += BulkPanelHub.FailingWritesReopenMs - 1;
+        clock.Advance(BulkPanelHub.RecentFailureMs);
+        hub.SendFrame(Frame);
+        clock.Advance(BulkPanelHub.FailingWritesReopenMs - BulkPanelHub.RecentFailureMs - 1);
+        hub.SendFrame(Frame);
         Assert.False(hub.WritesFailing);
-        now += 1;
+        clock.Advance(1);
         Assert.True(hub.WritesFailing);
-        Assert.True(hub.Resend());
+        clock.Advance(BulkPanelHub.RecentFailureMs + 1);
         Assert.False(hub.WritesFailing);
+    }
+
+    [Theory]
+    [InlineData(0, "no OS error recorded")]
+    [InlineData(121, "timed out")]
+    [InlineData(31, "error 31")]
+    public void A_write_error_reads_as_a_timeout_or_an_error_in_the_log(int code, string text)
+    {
+        Assert.Equal(text, BulkPipeLiveness.DescribeWriteError(code));
+    }
+
+    private static readonly byte[] Frame = new byte[320 * 320 * 4];
+
+    /// <summary>Pushes two frames every half recent-failure gap until <paramref name="spanMs"/> has passed on the clock.</summary>
+    private static void FailFor(BulkPanelHub hub, TestClock clock, long spanMs)
+    {
+        long elapsed = 0;
+        while (true)
+        {
+            hub.SendFrame(Frame, 320, 320);
+            hub.SendFrame(Frame, 320, 320);
+            if (elapsed >= spanMs)
+            {
+                return;
+            }
+            var step = Math.Min(BulkPanelHub.RecentFailureMs / 2, spanMs - elapsed);
+            clock.Advance(step);
+            elapsed += step;
+        }
+    }
+
+    private static async Task AssertSessionHolds(SwitchableUsb usb, BulkPanelHub hub, PipeFactory pipes, FakeDriver driver)
+    {
+        var pollsBefore = usb.Polls;
+        Assert.True(await Eventually(() => usb.Polls >= pollsBefore + 3));
+        Assert.Single(pipes.Opened);
+        Assert.Equal(1, hub.AttachGeneration);
+        Assert.Equal(0, driver.Disconnects);
+    }
+
+    private static InMemoryConfigStore Claimed(FakeDriver driver)
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        return store;
+    }
+
+    private static BulkPanelConnectionWorker NewWorker(SwitchableUsb usb, BulkPanelHub hub, FakeDriver driver, PipeFactory pipes) =>
+        new(new NoHid(), pipes, hub, new DeviceControlGate(Claimed(driver)), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50);
+
+    private sealed class TestClock
+    {
+        private long _now;
+        public long Read() => Interlocked.Read(ref _now);
+        public void Advance(long ms) => Interlocked.Add(ref _now, ms);
     }
 
     private sealed class PathTrackedPipeFactory : IBulkUsbPipeFactory
@@ -542,7 +736,8 @@ public class BulkPanelConnectionWorkerTests
         public const int Pid = 0x5678;
 
         public int Disconnects;
-        public volatile bool FailWrites;
+        public volatile bool RefuseFrames;
+        public bool OptOut;
 
         public string HandlerId => "fake-bulk";
         public string Name => "Fake bulk panel";
@@ -555,17 +750,19 @@ public class BulkPanelConnectionWorkerTests
         public bool NeedsHidChannel => false;
 
         public (int Width, int Height)? Connect(IBulkUsbPipe pipe, IHidDevice? hid) => (320, 320);
-        public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra) => !FailWrites;
+        public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra) => pipe.Write(bgra) && !RefuseFrames;
+        public bool ReopenOnFailingWrites => !OptOut;
         public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid) => Interlocked.Increment(ref Disconnects);
     }
 
     private sealed class PipeFactory : IBulkUsbPipeFactory
     {
         public readonly ConcurrentQueue<NullPipe> Opened = new();
+        public volatile bool FailNewPipes;
 
         public IBulkUsbPipe? Open(int vendorId, int productId, byte writePipeId, byte readPipeId)
         {
-            var pipe = new NullPipe();
+            var pipe = new NullPipe { FailWrites = FailNewPipes };
             Opened.Enqueue(pipe);
             return pipe;
         }
@@ -588,10 +785,21 @@ public class BulkPanelConnectionWorkerTests
     private sealed class NullPipe : IBulkUsbPipe
     {
         public volatile bool Gone;
+        public volatile bool FailWrites;
+        private int _writeFailures;
 
         public bool IsGone => Gone;
-        public bool Write(ReadOnlySpan<byte> data) => true;
-        public bool Write(byte pipeId, ReadOnlySpan<byte> data) => true;
+        public int WriteFailures => Volatile.Read(ref _writeFailures);
+        public bool Write(ReadOnlySpan<byte> data) => Write(0x01, data);
+        public bool Write(byte pipeId, ReadOnlySpan<byte> data)
+        {
+            if (FailWrites)
+            {
+                Interlocked.Increment(ref _writeFailures);
+                return false;
+            }
+            return true;
+        }
         public int Read(Span<byte> buffer, int timeoutMs) => 0;
         public void Dispose() { }
     }

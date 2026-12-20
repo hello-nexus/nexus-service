@@ -267,6 +267,9 @@ public sealed class HydroShift2CurveLcdDriver : IBulkPanelDriver
         Command(pipe, HydroShift2CurveProtocol.CommandClearPng, ReadOnlySpan<byte>.Empty);
     }
 
+    /// <summary>Disconnect reboots the display.</summary>
+    public bool ReopenOnFailingWrites => false;
+
     /// <summary>
     /// Hands the glass back to its own screen, which only a reboot brings back. With Offline Mode on it
     /// sends StopPlay and a SetClock instead, as L-Connect does, since a reboot resets the glass clock.

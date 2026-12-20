@@ -24,6 +24,11 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
 
     private readonly int _connectPollMs;
     private readonly int _presencePollMs;
+    private readonly int _failingReopenBaseMs;
+    private readonly int _failingReopenCapMs;
+
+    /// <summary>Back-to-back sessions ended by failing writes with no successful push; reset by a push or any other session end.</summary>
+    private int _failingReopens;
 
     private readonly IHidEnumerator _hid;
     private readonly IBulkUsbPipeFactory _pipes;
@@ -35,8 +40,11 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
 
     public BulkPanelConnectionWorker(
         IHidEnumerator hid, IBulkUsbPipeFactory pipes, BulkPanelHub hub, DeviceControlGate gate, HardwarePresence presence,
-        int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null)
+        int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null,
+        int failingReopenBaseMs = 5000, int failingReopenCapMs = 300_000)
     {
+        _failingReopenBaseMs = failingReopenBaseMs;
+        _failingReopenCapMs = failingReopenCapMs;
         _holderLookup = holderLookup;
         _connectPollMs = connectPollMs;
         _presencePollMs = presencePollMs;
@@ -88,8 +96,14 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
 
                 sessionOpened = true;
                 _hub.SetOpenFailed(false);
-                var pipeInfo = _hub.PipeDiagnostics;
-                ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}{(pipeInfo.Length > 0 ? $" ({pipeInfo})" : "")}");
+                // Past the first retry a panel whose writes keep failing reopens without logging each cycle.
+                var quiet = _failingReopens >= 2;
+                var writesFailed = false;
+                if (!quiet)
+                {
+                    var pipeInfo = _hub.PipeDiagnostics;
+                    ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}{(pipeInfo.Length > 0 ? $" ({pipeInfo})" : "")}");
+                }
                 try
                 {
                     // The hub never detaches on a failed transfer, so presence, a pipe that knows its
@@ -109,9 +123,22 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                             ServiceLog.Info($"[{driver.HandlerId}] device re-enumerated; reopening");
                             break;
                         }
+                        if (_failingReopens > 0 && _hub.WroteSinceAttach)
+                        {
+                            ServiceLog.Info($"[{driver.HandlerId}] frame writes recovered after {_failingReopens} reopen(s)");
+                            _failingReopens = 0;
+                        }
                         if (_hub.WritesFailing)
                         {
-                            ServiceLog.Warn($"[{driver.HandlerId}] frame writes keep failing (last error {_hub.LastWriteError}); reopening");
+                            writesFailed = true;
+                            if (_failingReopens == 0)
+                            {
+                                ServiceLog.Warn($"[{driver.HandlerId}] frame writes keep failing ({BulkPipeLiveness.DescribeWriteError(_hub.LastWriteError)}); reopening");
+                            }
+                            else if (_failingReopens == 1)
+                            {
+                                ServiceLog.Warn($"[{driver.HandlerId}] frame writes still failing after a reopen ({BulkPipeLiveness.DescribeWriteError(_hub.LastWriteError)}); retrying with backoff, quiet until they recover");
+                            }
                             break;
                         }
                         if (driver.RebootWanted)
@@ -129,7 +156,16 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 finally
                 {
                     _hub.Detach();
-                    ServiceLog.Info($"[{driver.HandlerId}] disconnected");
+                    if (!quiet || !writesFailed)
+                    {
+                        ServiceLog.Info($"[{driver.HandlerId}] disconnected");
+                    }
+                }
+                _failingReopens = writesFailed ? _failingReopens + 1 : 0;
+                var backoffMs = FailingReopenDelayMs(_failingReopens, _failingReopenBaseMs, _failingReopenCapMs);
+                if (backoffMs > 0)
+                {
+                    await Task.Delay(backoffMs, stoppingToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -146,6 +182,10 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
         }
         _hub.Detach();
     }
+
+    /// <summary>Wait before reopening after the given count of back-to-back failing-write sessions: none for the first, then doubling from the base up to the cap.</summary>
+    internal static int FailingReopenDelayMs(int failingReopens, int baseMs, int capMs) =>
+        failingReopens <= 1 ? 0 : (int)Math.Min(capMs, (long)baseMs << Math.Min(failingReopens - 2, 30));
 
     private bool TryOpen(out IBulkUsbPipe? pipe, out IHidDevice? hid)
     {

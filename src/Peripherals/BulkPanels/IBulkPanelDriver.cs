@@ -88,6 +88,9 @@ public interface IBulkPanelDriver
     /// <summary>The handshake can be rerun on the open pipe to recover a panel that keeps refusing frames.</summary>
     bool RenegotiateOnRejectedFrames => false;
 
+    /// <summary>False when <see cref="Disconnect"/> changes state a reopen must not cycle, such as handing cooling back to its defaults.</summary>
+    bool ReopenOnFailingWrites => true;
+
     /// <summary>Re-sends the last frame <see cref="SendFrame"/> pushed. False means the link is gone.</summary>
     bool Resend(IBulkUsbPipe pipe, IHidDevice? hid) => true;
 

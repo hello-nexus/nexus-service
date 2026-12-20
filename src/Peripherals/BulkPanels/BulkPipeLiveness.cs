@@ -14,6 +14,7 @@ internal static class BulkPipeLiveness
     private const int ErrorInvalidHandle = 6;
     private const int ErrorNoSuchDevice = 433;
     private const int ErrorDeviceNotConnected = 1167;
+    internal const int ErrorSemTimeout = 121;
     internal const int MaxTrackedKeys = 256;
 
     private static readonly object EpochLock = new();
@@ -141,6 +142,14 @@ internal static class BulkPipeLiveness
         }
         return false;
     }
+
+    /// <summary>Log text for a pipe's last write error.</summary>
+    public static string DescribeWriteError(int win32Error) => win32Error switch
+    {
+        0 => "no OS error recorded",
+        ErrorSemTimeout => "timed out",
+        _ => $"error {win32Error}",
+    };
 
     /// <summary>True for unambiguous Win32 errors that mean the device handle is gone, never for timeouts or cancellations.</summary>
     public static bool IsDeviceGoneError(int win32Error) =>

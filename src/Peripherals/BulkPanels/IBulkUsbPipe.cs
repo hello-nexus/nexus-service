@@ -49,6 +49,9 @@ public interface IBulkUsbPipe : IDisposable
     /// <summary>True once the transport knows the device behind this pipe is gone; a fast re-enumeration slips between presence scans.</summary>
     bool IsGone => false;
 
+    /// <summary>Write transfers that failed or timed out since open, counted up; 0 on a transport that keeps no count.</summary>
+    int WriteFailures => 0;
+
     /// <summary>The device identity and arrival stamp the transport captured at open, for the connect log; "" when it keeps none.</summary>
     string Diagnostics => "";
 }

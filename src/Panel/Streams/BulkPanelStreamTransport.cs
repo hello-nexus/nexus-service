@@ -468,7 +468,7 @@ public sealed class BulkPanelStreamTransport : IStreamedPanelTransport, IOrienta
             if (!_dropLogged)
             {
                 _dropLogged = true;
-                ServiceLog.Warn($"[{_hub.Driver.HandlerId}] frame rejected: the panel did not take the write (error {_hub.LastWriteError}); retrying");
+                ServiceLog.Warn($"[{_hub.Driver.HandlerId}] frame rejected: the panel did not take the write ({BulkPipeLiveness.DescribeWriteError(_hub.LastWriteError)}); retrying");
             }
             // A panel whose driver opts in and keeps refusing frames gets its handshake run again on the open pipe.
             if (_hub.Driver.RenegotiateOnRejectedFrames && ++_rejectedRun >= RenegotiateAfterRejects && Environment.TickCount64 - _lastRenegotiateMs >= RenegotiateGapMs)

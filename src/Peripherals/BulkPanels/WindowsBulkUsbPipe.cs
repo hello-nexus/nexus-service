@@ -54,13 +54,17 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
 
     public int LastWriteError => Volatile.Read(ref _lastWriteError);
 
+    private int _writeFailures;
+
+    public int WriteFailures => Volatile.Read(ref _writeFailures);
+
+    public string Diagnostics =>
+        $"path={_devicePath} usb={(_usbDeviceInstanceId.Length > 0 ? _usbDeviceInstanceId : "none")} instance={(_instanceId.Length > 0 ? _instanceId : "none")} arrival={_openedArrival}";
+
     /// <summary>
     /// True once the underlying USB device was removed or re-enumerated (PnP removal event,
     /// devnode arrival FILETIME change, or terminal Win32 device-gone error on I/O).
     /// </summary>
-    public string Diagnostics =>
-        $"path={_devicePath} usb={(_usbDeviceInstanceId.Length > 0 ? _usbDeviceInstanceId : "none")} instance={(_instanceId.Length > 0 ? _instanceId : "none")} arrival={_openedArrival}";
-
     public bool IsGone
     {
         get
@@ -180,10 +184,16 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
             }
             // Dispose waits on _ioLock, so the handle outlives the registration.
             using var abort = ct.Register(() => Slv3WinUsbInterop.WinUsb_AbortPipe(_winUsbHandle, pipeId));
+            int moved;
             fixed (byte* p = data)
             {
-                return TransferLocked(pipeId, _ioEvent, (IntPtr)p, data.Length, (uint)Math.Max(1, timeoutMs), write: true, ct);
+                moved = TransferLocked(pipeId, _ioEvent, (IntPtr)p, data.Length, (uint)Math.Max(1, timeoutMs), write: true, ct);
             }
+            if (moved != data.Length && !ct.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref _writeFailures);
+            }
+            return moved;
         }
     }
 
@@ -256,7 +266,9 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
                     int abortErr = settled ? 0 : Marshal.GetLastWin32Error();
                     if (write)
                     {
-                        Volatile.Write(ref _lastWriteError, abortErr);
+                        // A write the abort settled short keeps a timeout code, so its log never reads as error 0.
+                        Volatile.Write(ref _lastWriteError,
+                            settled && moved == (uint)length ? 0 : abortErr != 0 ? abortErr : BulkPipeLiveness.ErrorSemTimeout);
                     }
                     if (!settled && BulkPipeLiveness.IsDeviceGoneError(abortErr))
                     {

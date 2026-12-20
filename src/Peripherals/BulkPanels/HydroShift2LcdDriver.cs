@@ -113,6 +113,9 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     public bool SetBrightness(IBulkUsbPipe pipe, IHidDevice? hid, int percent) =>
         Command(pipe, HydroShift2Protocol.CommandBrightness, stackalloc byte[] { (byte)Math.Clamp(percent, 0, 100) });
 
+    /// <summary>Disconnect hands pump and fans back to their defaults.</summary>
+    public bool ReopenOnFailingWrites => false;
+
     public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
     {
         if (_handBack)
