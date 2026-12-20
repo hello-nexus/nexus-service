@@ -33,6 +33,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(FeatureDisabledResponse))]
 [JsonSerializable(typeof(PingResponse))]
 [JsonSerializable(typeof(PairResponse))]
+[JsonSerializable(typeof(PairUnsupportedClientResponse))]
 
 // System / sensors
 [JsonSerializable(typeof(PerformanceSnapshot))]

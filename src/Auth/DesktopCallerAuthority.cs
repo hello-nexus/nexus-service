@@ -65,6 +65,8 @@ public sealed class DesktopCallerAuthority
     internal Func<string?, bool>? IsOwnBinaryOverride { get; set; }
     internal Func<LoopbackPeerInfo, bool>? IsVerifiedMacOverlayHelperOverride { get; set; }
 
+    private const string UnverifiedClientError = "Caller process is not a verified Nexus desktop client.";
+
     public DesktopCallerAuthority(
         TokenService tokens,
         ILoopbackPeerResolver resolver,
@@ -76,8 +78,13 @@ public sealed class DesktopCallerAuthority
     }
 
     public bool TryPair(HttpContext ctx, out string? token, out string error)
+        => TryPair(ctx, out token, out error, out _);
+
+    /// <param name="unverifiedClient">True when only the caller's executable failed the desktop-client check, such as a browser not on the list.</param>
+    public bool TryPair(HttpContext ctx, out string? token, out string error, out bool unverifiedClient)
     {
         token = null;
+        unverifiedClient = false;
         error = "Pairing denied.";
 
         if (!AuthRequestPolicy.IsLoopbackRemote(ctx) || !AuthRequestPolicy.IsLocalHostHeader(ctx))
@@ -94,6 +101,7 @@ public sealed class DesktopCallerAuthority
 
         if (!TryAuthorizePeer(ctx, peer, out var scope, out var canControlMachine, out error))
         {
+            unverifiedClient = error == UnverifiedClientError && IsUnlistedProgram(peer);
             return false;
         }
 
@@ -211,7 +219,7 @@ public sealed class DesktopCallerAuthority
         // Only our own binaries, WebView2/WKWebView, and standard desktop browsers may pair.
         if (!IsVerifiedDesktopClient(peer))
         {
-            error = "Caller process is not a verified Nexus desktop client.";
+            error = UnverifiedClientError;
             return false;
         }
 
@@ -360,7 +368,16 @@ public sealed class DesktopCallerAuthority
             return false;
 
         var name = ExtractFileName(exe);
-        return Nexus.Service.Platform.DesktopBrowserCatalog.IsKnownDesktopBrowserFileName(name);
+        return Nexus.Service.Platform.DesktopBrowserCatalog.IsKnownDesktopBrowserExecutable(exe, name);
+    }
+
+    /// <summary>True for a readable executable outside temp folders whose name is on no browser list, so naming the supported browsers is accurate advice.</summary>
+    internal bool IsUnlistedProgram(LoopbackPeerInfo peer)
+    {
+        var exe = peer.ExecutablePath;
+        if (string.IsNullOrWhiteSpace(exe) || IsTempOrUntrustedDirectory(exe))
+            return false;
+        return !Nexus.Service.Platform.DesktopBrowserCatalog.IsKnownDesktopBrowserExecutable(exe, ExtractFileName(exe));
     }
 
     internal bool IsOwnBinary(string? executablePath)

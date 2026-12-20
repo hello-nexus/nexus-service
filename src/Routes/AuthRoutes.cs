@@ -24,8 +24,15 @@ public static class AuthRoutes
             // Loopback + local Host + OS-verified interactive caller identity.
             // Never hands out the static settings.json token to arbitrary loopback
             // processes; mints a caller-bound token scoped to the verified user/session.
-            if (!authority.TryPair(ctx, out var token, out var error) || string.IsNullOrEmpty(token))
+            if (!authority.TryPair(ctx, out var token, out var error, out var unverifiedClient) || string.IsNullOrEmpty(token))
             {
+                if (unverifiedClient)
+                {
+                    return Results.Json(
+                        new PairUnsupportedClientResponse { Error = true, Msg = error, SupportedBrowsers = SupportedBrowserNames() },
+                        AppJsonContext.Default.PairUnsupportedClientResponse,
+                        statusCode: 403);
+                }
                 return Results.Json(
                     new ApiResponse { Error = true, Msg = error },
                     AppJsonContext.Default.ApiResponse,
@@ -35,4 +42,9 @@ public static class AuthRoutes
             return Results.Ok(new PairResponse(token));
         }).AllowPublic();
     }
+
+    private static string[] SupportedBrowserNames() =>
+        OperatingSystem.IsWindows() ? Nexus.Service.Platform.DesktopBrowserCatalog.WindowsSupportedBrowserNames
+        : OperatingSystem.IsMacOS() ? Nexus.Service.Platform.DesktopBrowserCatalog.MacSupportedBrowserNames
+        : Nexus.Service.Platform.DesktopBrowserCatalog.LinuxSupportedBrowserNames;
 }

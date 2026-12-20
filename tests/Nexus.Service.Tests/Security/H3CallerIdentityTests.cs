@@ -208,6 +208,8 @@ public sealed class H3CallerIdentityTests
         // 1. Non-interactive Session 0 process belonging to User B -> refused.
         resolver.NextPeer = new LoopbackPeerInfo(200, "S-1-5-21-1002", SessionId: 0, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _, out var session0Unverified));
+        Assert.False(session0Unverified);
 
         // 2. User B in Session 2 (not active console, no verified helper) -> refused.
         resolver.NextPeer = new LoopbackPeerInfo(201, "S-1-5-21-1002", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
@@ -216,8 +218,12 @@ public sealed class H3CallerIdentityTests
         // 3. Unverified process (curl.exe, python.exe, temp-dir spoofed msedge.exe) even on console Session 1 -> refused!
         resolver.NextPeer = new LoopbackPeerInfo(202, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Windows\System32\curl.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _, out var curlUnverified));
+        Assert.True(curlUnverified);
         resolver.NextPeer = new LoopbackPeerInfo(203, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Users\Alice\AppData\Local\Temp\msedge.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _, out var tempUnverified));
+        Assert.False(tempUnverified);
 
         // 4. User A (UAC-filtered admin) in Session 1 via nexus-overlay.exe -> paired with machine control.
         resolver.NextPeer = new LoopbackPeerInfo(100, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Program Files\Nexus\overlay\nexus-overlay.exe");
