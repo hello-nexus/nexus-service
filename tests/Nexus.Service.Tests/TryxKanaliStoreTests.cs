@@ -61,6 +61,20 @@ public sealed class TryxKanaliStoreTests : IDisposable
     }
 
     [Fact]
+    public void Register_tags_a_split_clip_one_to_one_with_its_1120_suffix()
+    {
+        var clip = Clip("2026-12-01_12-22-19-873.mp4");
+
+        TryxKanaliStore.Register(_dir, new TryxKanaliStore.Upload(
+            clip, null, 42, "2026-12-01_12-22-19-873.mp4.h264_1120x1080", "BYZL1", "1:1"));
+
+        var entry = Root().GetProperty("waterBlockScreenCustomMedia")[1];
+        Assert.Equal("1:1", entry.GetProperty("ratio").GetString());
+        Assert.Equal(clip + ".h264_1120x1080", entry.GetProperty("outPath").GetString());
+        Assert.Equal("2026-12-01_12-22-19-873.mp4.h264_1120x1080", entry.GetProperty("fileName")[0][0].GetString());
+    }
+
+    [Fact]
     public void Register_keeps_every_other_key_and_kanalis_tab_indent()
     {
         TryxKanaliStore.Register(_dir, new TryxKanaliStore.Upload(Clip("b.mp4"), null, 42, "b.mp4.h264_2240x1080", "BYZL1"));

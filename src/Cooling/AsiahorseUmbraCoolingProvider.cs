@@ -14,15 +14,18 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
 {
     public const string FanChannelId = "asiahorse-umbra:fan";
     private const string DeviceId = "asiahorse-umbra";
-    private const string DeviceName = "Asiahorse Umbra V2";
 
     private readonly UmbraHub _hub;
     private readonly IConfigStore _store;
+
+    private string DeviceName => _hub.ModelName;
 
     private readonly object _ctrlLock = new();
     private bool _fanSw;
     // Survives a reconnect, which resets the hub snapshot.
     private int _fanDuty = -1;
+    // A duty write leaves the controller on its own PWM output until the fan mode says otherwise.
+    private bool _dutyWritten;
 
     public AsiahorseUmbraCoolingProvider(UmbraHub hub, IConfigStore store)
     {
@@ -33,7 +36,7 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
     public static bool IsUmbraId(string id) =>
         !string.IsNullOrEmpty(id) && id.StartsWith(DeviceId + ":", StringComparison.Ordinal);
 
-    private bool Publishes() => _hub.IsConnected && !_store.Load().Devices.AsiahorseUmbra.FanSyncMb;
+    private bool Publishes() => _hub.IsConnected && _hub.SupportsCooling && !_store.Load().Devices.AsiahorseUmbra.FanSyncMb;
 
     // IFanControlProvider
 
@@ -110,6 +113,21 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
         }
     }
 
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        bool written;
+        lock (_ctrlLock)
+        {
+            written = _dutyWritten;
+            _fanSw = false;
+            _dutyWritten = false;
+        }
+        if (written && _hub.IsConnected && _hub.SupportsCooling && !_hub.SetFanSync(true))
+        {
+            ServiceLog.Warn("[asiahorse-umbra-cooling] shutdown hand-back to the motherboard PWM header failed");
+        }
+    }
+
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
         IReadOnlyList<string> fanIds,
         IProgress<FanCalibrationProgress> progress,
@@ -160,7 +178,7 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
     /// <summary>Writes the persisted fan mode: follow the motherboard PWM header, or run on the controller PWM.</summary>
     public bool ApplyFanSync()
     {
-        if (!_hub.IsConnected)
+        if (!_hub.IsConnected || !_hub.SupportsCooling)
         {
             return false;
         }
@@ -175,6 +193,10 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
     /// <summary>Re-sends the fan mode and, under software control, the last duty; the worker calls it on connect.</summary>
     public void OnConnected()
     {
+        if (!_hub.SupportsCooling)
+        {
+            return;
+        }
         if (!ApplyFanSync())
         {
             ServiceLog.Warn("[asiahorse-umbra-cooling] fan mode write failed on connect");
@@ -211,6 +233,7 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
         lock (_ctrlLock)
         {
             _fanSw = true;
+            _dutyWritten = true;
             _fanDuty = duty;
         }
         if (!_hub.SetFanDuty(duty))

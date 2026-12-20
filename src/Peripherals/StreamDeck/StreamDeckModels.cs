@@ -48,6 +48,9 @@ public sealed class StreamDeckModel
     public StreamDeckProtocolGeneration Protocol { get; }
     public bool Verified { get; }
 
+    /// <summary>False for an input-only model (no key images): its buttons are inputs, so page nav keys must never be substituted for them.</summary>
+    public bool HasKeyDisplays => ImageFormat != StreamDeckImageFormat.None;
+
     public int VendorId { get; private init; } = StreamDeckModels.VendorId;
 
     /// <summary>Key bitmap width; equals <see cref="KeyPixelSize"/> except on Studio.</summary>

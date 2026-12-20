@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 #if WINDOWS
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Platform;
 #endif
 
 namespace Nexus.Service.Update;
@@ -62,7 +63,10 @@ public static class UpdateInstaller
             var prefix = staging.EndsWith(Path.DirectorySeparatorChar)
                 ? staging
                 : staging + Path.DirectorySeparatorChar;
-            return Path.GetFullPath(installerPath).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            return Path.GetFullPath(installerPath).StartsWith(prefix, comparison);
         }
         catch
         {
@@ -145,16 +149,25 @@ public static class UpdateInstaller
 #if WINDOWS
     /// <summary>
     /// Schedules <paramref name="installerPath"/> to run as SYSTEM at HIGHEST
-    /// privilege and triggers it immediately. Returns true when the task was
-    /// created and triggered successfully.
+    /// privilege and triggers it immediately. <see cref="OtaLaunchResult.Deferred"/> means the OS is
+    /// shutting down and nothing was started: the caller leaves the install pending, spends no attempt
+    /// and records no failure.
     /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    public static bool LaunchViaSchtasks(string installerPath, string version)
+    public static OtaLaunchResult LaunchViaSchtasks(string installerPath, string version)
     {
         if (!IsValidVersionTag(version))
         {
             Console.Error.WriteLine($"[ota-install] rejected malformed version tag: {version}");
-            return false;
+            return OtaLaunchResult.Failed;
+        }
+
+        // Last line of defence for every caller: an installer started while the OS is shutting down
+        // fails once the volume and registry go read-only, after it has already replaced files.
+        if (Nexus.Service.Lifecycle.OsShutdownGuard.IsShuttingDown(UpdateDownloader.StagingDir, out var shutdownReason))
+        {
+            ServiceLog.Info($"[ota-install] not launching {version}: {shutdownReason}");
+            return OtaLaunchResult.Deferred;
         }
 
         // The installer runs as SYSTEM, so its path must resolve inside the
@@ -163,7 +176,7 @@ public static class UpdateInstaller
         if (!IsWithinStagingDir(installerPath))
         {
             Console.Error.WriteLine($"[ota-install] rejected installer path outside staging dir: {installerPath}");
-            return false;
+            return OtaLaunchResult.Failed;
         }
 
         // Re-assert the SYSTEM-only ACL before writing the .cmd that runs as
@@ -173,7 +186,7 @@ public static class UpdateInstaller
         if (!File.Exists(installerPath))
         {
             Console.Error.WriteLine($"[ota-install] installer not found: {installerPath}");
-            return false;
+            return OtaLaunchResult.Failed;
         }
 
         // One log per ATTEMPT: two attempts at the same version are routine (a
@@ -199,7 +212,7 @@ public static class UpdateInstaller
         if (!TryDeleteForReplace(cmdPath))
         {
             Console.Error.WriteLine($"[ota-install] could not replace stale launcher: {cmdPath}");
-            return false;
+            return OtaLaunchResult.Failed;
         }
         File.WriteAllText(cmdPath,
             $"@echo off\r\n\"{installerPath}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART \"/LOG={logPath}\"\r\n");
@@ -218,7 +231,7 @@ public static class UpdateInstaller
                       "/F"))
         {
             Console.Error.WriteLine($"[ota-install] schtasks /Create failed for {taskName}");
-            return false;
+            return OtaLaunchResult.Failed;
         }
 
         var ran = Schtasks("/Run", "/TN", taskName);
@@ -241,8 +254,8 @@ public static class UpdateInstaller
             catch (Exception ex) { Console.Error.WriteLine($"[ota-install] suspend failure-actions failed: {ex.Message}"); }
         }
 
-        Console.Error.WriteLine($"[ota-install] scheduled task {taskName} triggered: {ran}");
-        return ran;
+        if (ran) ServiceLog.Info($"[ota-install] scheduled task {taskName} triggered");
+        return ran ? OtaLaunchResult.Launched : OtaLaunchResult.Failed;
     }
 
     /// <summary>
@@ -277,7 +290,7 @@ public static class UpdateInstaller
 
                 if (!IsOwnedTaskName(taskName)) continue;
                 Schtasks("/Delete", "/TN", taskName, "/F");
-                Console.Error.WriteLine($"[ota-install] cleaned orphaned task: {taskName}");
+                ServiceLog.Info($"[ota-install] cleaned orphaned task: {taskName}");
             }
         }
         catch (Exception ex)
@@ -331,4 +344,13 @@ public static class UpdateInstaller
         }
     }
 #endif
+}
+
+/// <summary>Outcome of <see cref="UpdateInstaller.LaunchViaSchtasks"/>.</summary>
+public enum OtaLaunchResult
+{
+    Launched,
+    Failed,
+    /// <summary>Not started because the OS is shutting down.</summary>
+    Deferred,
 }

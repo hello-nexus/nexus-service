@@ -15,8 +15,9 @@ namespace Nexus.Service.Routes;
 
 /// <summary>
 /// Tester-facing diagnostics surface. <c>/diagnostics/open-logs</c> reveals the
-/// Nexus logs folder (nexus-service.log plus the other nexus-*.log files) in the OS
-/// file manager so a tester can attach them to a bug report. <c>/diagnostics/client-mem</c>
+/// Nexus logs folder (on Windows an unpacked support bundle, see
+/// <see cref="Nexus.Service.Diagnostics.LogsFolder"/>) in the OS file manager so a
+/// tester can attach them to a bug report. <c>/diagnostics/client-mem</c>
 /// ingests a renderer/host memory sample and writes it through <see cref="ServiceLog"/>,
 /// so a WebView2 renderer's growth is visible in the same log a tester submits
 /// (the service log otherwise has zero renderer telemetry). Loopback-only: both
@@ -32,7 +33,7 @@ internal static class DiagnosticsRoutes
 
     public static void MapDiagnosticsEndpoints(this WebApplication app)
     {
-        app.MapPost("/diagnostics/open-logs", async (IServiceProvider sp) =>
+        app.MapPost("/diagnostics/open-logs", async (HttpContext ctx, IServiceProvider sp) =>
         {
             try
             {
@@ -43,11 +44,21 @@ internal static class DiagnosticsRoutes
                 // and acks, so a missing helper surfaces as 503 instead of a
                 // silent 200. A late ack is not reported as a failure.
                 var registry = sp.GetService<Nexus.Service.Helper.HelperRegistry>();
+                var caller = PathAuthMiddleware.GetDesktopCaller(ctx);
+                var helper = registry is null ? null : Nexus.Service.Helper.Domains.SystemCommands.ResolveTarget(registry, caller);
+                if (helper is null)
+                {
+                    return NoSignedInUser();
+                }
+                var bundle = await DiagnosticsHealthRoutes.BuildSupportBundleAsync(sp, ctx.RequestAborted);
+                var folder = Nexus.Service.Diagnostics.LogsFolder.ExportForUser(bundle, helper.UserSid, helper.SessionId);
+                // Opened by the same user the files were written for, also when the request named no caller.
                 var outcome = await Nexus.Service.Helper.Domains.FileDialogCommands.TryOpenFolderAsync(
-                    registry, Nexus.Service.Persistence.NexusDataPaths.NexusRoot());
+                    registry, folder, ctx.RequestAborted,
+                    new LoopbackPeerInfo(0, helper.UserSid, helper.SessionId, IsAdmin: false, IsServiceUser: false, ExecutablePath: null));
                 if (Nexus.Service.Helper.OpenFolderOutcomes.IsFailure(outcome))
                 {
-                    return Results.Problem("no interactive user session", statusCode: StatusCodes.Status503ServiceUnavailable);
+                    return NoSignedInUser();
                 }
 #else
                 // macOS (LaunchAgent) / Linux run in the user session already,
@@ -72,6 +83,12 @@ internal static class DiagnosticsRoutes
         }).LocalhostOnly();
     }
 
+#if WINDOWS
+    private static IResult NoSignedInUser() => Results.Problem(
+        "No signed-in Windows user to open the logs folder for. Sign in and try again.",
+        statusCode: StatusCodes.Status503ServiceUnavailable);
+#endif
+
     private static bool IsWarn(ClientMemBody b) =>
         (b.JsHeapMB ?? 0) >= WarnHeapMB
         || (b.TotalWsMB ?? b.LargestWsMB ?? 0) >= WarnWorkingSetMB;
@@ -92,7 +109,8 @@ internal static class DiagnosticsRoutes
         return $"[client-mem] renderer surface={San(b.Surface)} age={b.AgeMin ?? 0}m "
             + $"jsHeap={heap} dom={b.DomNodes ?? 0} reconnects={b.Reconnects ?? 0} "
             + $"transport={San(b.Transport)} connected={((b.Connected ?? false) ? 1 : 0)} "
-            + $"topics={b.Topics ?? 0} listeners={b.Listeners ?? 0}";
+            + $"topics={b.Topics ?? 0} listeners={b.Listeners ?? 0} "
+            + $"viewport={b.ViewportW?.ToString() ?? "?"}x{b.ViewportH?.ToString() ?? "?"}@{b.Dpr?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) ?? "?"}";
     }
 
     // Loopback-only, but a log line is still untrusted text: cap length and
@@ -128,6 +146,9 @@ public sealed class ClientMemBody
     public bool? Connected { get; set; }
     public int? Topics { get; set; }
     public int? Listeners { get; set; }
+    public int? ViewportW { get; set; }
+    public int? ViewportH { get; set; }
+    public double? Dpr { get; set; }
     // Overlay host (WebView2 child working sets).
     public int? TotalWsMB { get; set; }
     public int? LargestWsMB { get; set; }

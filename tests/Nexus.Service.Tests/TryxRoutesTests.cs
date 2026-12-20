@@ -352,4 +352,61 @@ public class TryxRoutesTests
         using var doc = JsonDocument.Parse(json);
         Assert.Equal(90, doc.RootElement.GetProperty("state").GetProperty("rotation").GetInt32());
     }
+
+    [Theory]
+    [InlineData("left", 1)]
+    [InlineData("right", 2)]
+    [InlineData("Left", 0)]
+    [InlineData("", 0)]
+    [InlineData(null, 0)]
+    public void ParseArea_maps_left_and_right_only(string? area, int expected)
+    {
+        Assert.Equal(expected, TryxSplitRoutes.ParseArea(area));
+    }
+
+    [Fact]
+    public void Split_snapshot_round_trips_through_the_source_generated_context()
+    {
+        var snapshot = TryxSplitRoutes.BuildSnapshot(new Nexus.Service.Persistence.TryxSplitSettings
+        {
+            Enabled = true,
+            LeftMedia = "a.mp4.h264_1120x1080",
+            Right = new Nexus.Service.Persistence.TryxSplitAreaSettings
+            {
+                Overlay = new Nexus.Service.Persistence.TryxSplitOverlaySettings
+                {
+                    Items = [new Nexus.Service.Persistence.TryxOverlaySensorItemSettings { Device = "gpu", SensorId = "gpu-temp", Label = "GPU", X = 0.5, Y = 0.25 }],
+                    Align = "right",
+                    Color = "#112233",
+                    Size = 120,
+                    Docked = true,
+                },
+                CpuBadge = true,
+            },
+        });
+
+        var json = JsonSerializer.Serialize(snapshot, AppJsonContext.Default.TryxSplitSnapshot);
+        var back = JsonSerializer.Deserialize(json, AppJsonContext.Default.TryxSplitSnapshot)!;
+
+        Assert.True(back.Enabled);
+        Assert.True(back.WaitingForClips);
+        Assert.Equal("a.mp4.h264_1120x1080", back.LeftMedia);
+        var item = Assert.Single(back.Right.Overlay.Items);
+        Assert.Equal("gpu", item.Device);
+        Assert.Equal("gpu-temp", item.SensorId);
+        Assert.Equal(0.5, item.X);
+        Assert.Equal(0.25, item.Y);
+        Assert.Equal("right", back.Right.Overlay.Align);
+        Assert.Equal("#112233", back.Right.Overlay.Color);
+        Assert.Equal(120, back.Right.Overlay.Size);
+        Assert.True(back.Right.Overlay.Docked);
+        Assert.True(back.Right.CpuBadge);
+    }
+
+    [Fact]
+    public void BuildSlideshowSnapshot_reports_the_held_state()
+    {
+        Assert.False(TryxRoutes.BuildSlideshowSnapshot(new TryxSlideshowConfig { Enabled = true }).Paused);
+        Assert.True(TryxRoutes.BuildSlideshowSnapshot(new TryxSlideshowConfig { Enabled = true }, paused: true).Paused);
+    }
 }

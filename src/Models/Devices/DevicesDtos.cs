@@ -23,6 +23,9 @@ public sealed class DeviceListItem
     public bool RequiresBeta { get; set; }
     /// <summary>Short code for a partial-detection issue (e.g. "usb-disconnected"), or null when there is nothing to flag.</summary>
     public string? Warning { get; set; }
+    /// <summary>"ok" or "missing" for a catalog touch panel: "missing" means its display is attached and its touch digitizer, once seen with that display model on this PC, has stayed absent past the debounce window (Windows only). Omitted when the panel is not attached or its digitizer was never seen with it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? TouchState { get; set; }
     /// <summary>ConflictAppCatalog id of the third-party app that competes with this device (e.g. "icue", "lian-li-l-connect"), or null when none maps. Drives the device page's "close the app first" gate.</summary>
     public string? ConflictAppId { get; set; }
     /// <summary>False when the device's controls live on shared pages (Cooling/Lighting), so the sidebar omits its row rather than linking to an empty page.</summary>
@@ -79,9 +82,31 @@ public sealed class FirmwareStatusItem
     public bool NeedsRecovery { get; set; }
     /// <summary>
     /// "identifying" (reading the device), "ready" (FirmwareType identified, image bundled;
-    /// recover via POST /devices/firmware/recover) or "unsupported"; empty on normal rows.
+    /// recover via POST /devices/firmware/recover), "choose" (the user picks from
+    /// <see cref="RecoveryCandidates"/>; FirmwareType stays empty) or "unsupported"; empty on normal rows.
     /// </summary>
     public string RecoveryState { get; set; } = "";
+    /// <summary>
+    /// Only when <see cref="RecoveryState"/> is "choose": the products the stranded board may be,
+    /// the first one likeliest. Pass the chosen <see cref="RecoveryCandidate.FirmwareType"/> and
+    /// <see cref="RecoveryCandidate.Version"/> to POST /devices/firmware/recover.
+    /// </summary>
+    public List<RecoveryCandidate> RecoveryCandidates { get; set; } = new();
+    /// <summary>
+    /// On the row of the device now running an image the user chose during a recovery: the other
+    /// products it can be flashed back to via POST /devices/firmware/recover-again. Empty otherwise,
+    /// and after a service restart.
+    /// </summary>
+    public List<RecoveryCandidate> RecoverAgain { get; set; } = new();
+}
+
+public sealed class RecoveryCandidate
+{
+    /// <summary>Firmware-catalog key.</summary>
+    public string FirmwareType { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>Latest bundled version.</summary>
+    public string Version { get; set; } = "";
 }
 
 public sealed class FlashableImage
@@ -121,6 +146,11 @@ public sealed class FlashStatusDto
 public sealed class FlashStartResponse : ApiResponse
 {
     public bool Started { get; set; }
+    /// <summary>
+    /// Machine code for a refused recovery (see <see cref="RecoveryRefusal"/>); empty otherwise.
+    /// <see cref="ApiResponse.Msg"/> stays English for logs.
+    /// </summary>
+    public string Reason { get; set; } = "";
 }
 
 // ----- /devices/usb/all - raw USB device list with full details -----
@@ -140,9 +170,6 @@ public sealed class UsbDeviceDetail
 }
 
 // ----- /devices endpoints -----
-
-public class IsDeviceConnectedResponse : ApiResponse { public bool Connected { get; set; } }
-public class FirmwareVersionResponse : ApiResponse { public string Version { get; set; } = ""; }
 
 public class GetCnvsSettingsResponse : ApiResponse
 {
@@ -167,34 +194,11 @@ public class SetCnvsSettingsBody
     public bool PlayWhenPCOff { get; set; }
 }
 
-public class UpdateBody { public string Id { get; set; } = ""; }
-
-public class CheckForUpdateResponse : ApiResponse
-{
-    public bool IsUpdateAvailable { get; set; }
-}
-
-public class UpdateResponse : ApiResponse
-{
-    public bool Success { get; set; }
-    public string Message { get; set; } = "";
-}
-
 public class MoboChannel
 {
     public string Name { get; set; } = "";
     public int Max { get; set; }
     public int Count { get; set; }
-}
-
-public class GetMotherboardLEDsResponse : ApiResponse
-{
-    public List<MoboChannel> Channels { get; set; } = new();
-}
-
-public class SetMotherboardLEDsBody
-{
-    public List<SetChannel> Channels { get; set; } = new();
 }
 
 public class SetChannel
@@ -208,11 +212,6 @@ public class CheckFirmwareFunctionBody
     public string Type { get; set; } = "";
     public string Version { get; set; } = "";
     public string FirmwareFunction { get; set; } = "";
-}
-
-public class CheckFirmwareFunctionResponse : ApiResponse
-{
-    public bool IsFunctionAvailable { get; set; }
 }
 
 // ----- /devices/lighting-devices -----
@@ -251,6 +250,8 @@ public class LightingDevice
     public bool RateCapSupported { get; set; }
     /// <summary>The user's cap in updates per second. Null means no cap.</summary>
     public int? MaxRateHz { get; set; }
+    /// <summary>The cap in updates per second the device runs at until the user picks one. Null means none.</summary>
+    public int? DefaultMaxRateHz { get; set; }
     /// <summary>How the card's LEDs read the canvas: "led" (a small spot, the default), "nearest", "rows" or "columns" (the mean of the LED's nearest-LED cell, the last two with the cells stretched into bands).</summary>
     public string Sampling { get; set; } = Nexus.Service.Lighting.Engine.SamplingModes.Led;
     /// <summary>How the card's LED combines the canvas pixels it reads: "standard" (plain mean, the default), "vivid" (linear-light mean) or "ignore-black" (mean of the non-near-black pixels).</summary>
@@ -307,6 +308,9 @@ public class GetLightingDevicesResponse
     public List<Nexus.Service.Persistence.DeviceGroup> Groups { get; set; } = new();
     /// <summary>Cards stacked on one canvas frame and one selection, riding the list the same way.</summary>
     public List<Nexus.Service.Persistence.DeviceGroup> Stacks { get; set; } = new();
+    /// <summary>The active profile the layouts above were read under, so a response that straddled a profile switch is detectable. Omitted when unset.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActiveProfileId { get; set; }
 }
 
 /// <summary>POST /devices/lighting-devices/max-rate. A null <see cref="MaxRateHz"/> removes the cap.</summary>
@@ -348,7 +352,6 @@ public class SetDeviceStacksBody
     public List<Nexus.Service.Persistence.DeviceGroup> Stacks { get; set; } = new();
 }
 
-public class SetDisabledLedsBody { public List<string> Devices { get; set; } = new(); }
 public class SetLightingDevicePowerBody { public string Id { get; set; } = ""; public bool On { get; set; } }
 public class SetLightingDeviceControlledBody { public string Id { get; set; } = ""; public bool Controlled { get; set; } }
 /// <summary>POST /devices/lighting-devices/save-to-device. <see cref="Id"/> is the owning device id (the card's <c>deviceId</c>).</summary>
@@ -356,8 +359,6 @@ public class SetLightingDeviceSaveToDeviceBody { public string Id { get; set; } 
 /// <summary>Rename one lighting card. An empty name clears the rename and the card falls back to its hardware name.</summary>
 public class SetLightingDeviceNameBody { public string Id { get; set; } = ""; public string Name { get; set; } = ""; }
 public class SetLightingDeviceBrightness { public string Id { get; set; } = ""; public int Brightness { get; set; } }
-public class SetLightingDeviceHue { public string Id { get; set; } = ""; public float Hue { get; set; } }
-public class SetLightingDeviceSaturation { public string Id { get; set; } = ""; public float Saturation { get; set; } }
 public class SetLightingDeviceColor
 {
     public string Id { get; set; } = "";
@@ -641,6 +642,40 @@ public sealed class SetOpenRgbZoneSizeBody
     public string DeviceId { get; set; } = "";
     public int ZoneIndex { get; set; }
     public int LedCount { get; set; }
+}
+
+public sealed class DpiStageDto
+{
+    public int Dpi { get; set; }
+    /// <summary><c>#rrggbb</c>.</summary>
+    public string Color { get; set; } = "#00ffff";
+}
+
+public sealed class SetDpiStagesBody
+{
+    public List<DpiStageDto>? Stages { get; set; }
+}
+
+/// <summary>Host-kept DPI stages of one mouse. See the DPI stages HTTP contract.</summary>
+public sealed class DpiStagesResponse : ApiResponse
+{
+    public string DeviceId { get; set; } = "";
+    /// <summary>The daemon keeps host DPI for this mouse and the mouse has no stages of its own; the UI shows the section only then.</summary>
+    public bool Editable { get; set; }
+    public int MinDpi { get; set; }
+    public int MaxDpi { get; set; }
+    public int StepDpi { get; set; }
+    public int MaxStages { get; set; }
+    /// <summary>Zero-based stage the mouse is on, -1 unknown.</summary>
+    public int CurrentStage { get; set; } = -1;
+    /// <summary>True when a user list is stored.</summary>
+    public bool Custom { get; set; }
+    public List<DpiStageDto> Stages { get; set; } = new();
+    public List<DpiStageDto> Defaults { get; set; } = new();
+    /// <summary>Stages a mouse reports itself; read only, non-empty only when <see cref="Editable"/> is false.</summary>
+    public List<DpiStageDto> OwnStages { get; set; } = new();
+    /// <summary>Set on PUT and reset: false when the daemon did not take the list yet; the service retries on its own.</summary>
+    public bool? Applied { get; set; }
 }
 
 public sealed class QmkDeviceDto

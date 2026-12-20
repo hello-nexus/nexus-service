@@ -18,6 +18,9 @@ public interface IOverlayHost
     void Stop();
     bool IsRunning { get; }
 
+    /// <summary>True while a spawn is in flight and no host process is known yet; <see cref="IsRunning"/> is also true then.</summary>
+    bool IsSpawning => false;
+
     /// <summary>
     /// Display→panel assignments changed; the host should re-reconcile its
     /// kiosk windows. No-op on Windows: nexus-overlay already re-polls on

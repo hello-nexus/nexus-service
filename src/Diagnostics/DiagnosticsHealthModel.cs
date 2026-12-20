@@ -8,6 +8,7 @@ using Nexus.Service.Diagnostics.Memory;
 using Nexus.Service.Diagnostics.Storage;
 using Nexus.Service.Diagnostics.SystemInfo;
 using Nexus.Service.Diagnostics.Temperature;
+using Nexus.Service.Models.Sensors;
 using Nexus.Service.Monitoring.History;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
@@ -78,6 +79,8 @@ internal static class ReasonParams
 /// </summary>
 public sealed class DiagnosticsHealthModel
 {
+    internal const string ThermalGuardComponentId = "cooling:thermal-guard";
+
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan EventWindow = TimeSpan.FromDays(30);
 
@@ -236,15 +239,19 @@ public sealed class DiagnosticsHealthModel
             {
                 return _cached;
             }
+            var knownGpus = _sensors.GetGpus();
+            var gpuSnapshot = GpuHealthMonitor.ShouldProbeNvml(knownGpus)
+                ? _gpu.Snapshot()
+                : GpuHealthSnapshot.Unsupported;
             var result = Compute(
                 smart: _smart.Snapshot(),
                 cooling: _cooling.Snapshot(),
-                gpu: _gpu.Snapshot(),
+                gpu: gpuSnapshot,
                 counts30d: _events.CountsSince(EventWindow),
                 lastMemoryTest: _memDiag.LastResult(),
                 pnp: _pnp.Snapshot(),
                 host: _host.Snapshot(),
-                knownGpuModels: _sensors.GetGpuModels(),
+                knownGpus: knownGpus,
                 windowsSupported: OperatingSystem.IsWindows(),
                 generatedAtUtc: now,
                 diagnostics: diagnostics,
@@ -284,7 +291,7 @@ public sealed class DiagnosticsHealthModel
         IReadOnlyDictionary<string, int> counts30d,
         MemoryTestResult? lastMemoryTest,
         PnpProblemSnapshot pnp,
-        IReadOnlyList<string> knownGpuModels,
+        IReadOnlyList<GpuReadout> knownGpus,
         bool windowsSupported,
         DateTime generatedAtUtc,
         DiagnosticsSettings? diagnostics = null,
@@ -299,15 +306,12 @@ public sealed class DiagnosticsHealthModel
         // on !smart.Supported, so it contributes only where a real source
         // produced data (LHM on Windows, smartctl on Linux).
         AddStorageComponents(components, smart);
-        // GPU off Windows only when a live health source (NVML) reported.
-        // AddGpuComponents' known-models fallback adds an Unknown placeholder
-        // tile whenever a model name exists (system_profiler on every Mac,
-        // lspci on any Linux with a display adapter) - a meaningless tile off
-        // Windows, so require gpu.Supported there and keep the Windows path
-        // (placeholder included) unchanged.
+        // GPU off Windows only when a live health source (NVML) reported, so
+        // an NVIDIA placeholder on Linux without NVML does not flip Supported
+        // true with no real signal.
         if (windowsSupported || gpu.Supported)
         {
-            AddGpuComponents(components, gpu, knownGpuModels);
+            AddGpuComponents(components, gpu, knownGpus);
         }
         // The Windows memory test and pnp scan exist only on Windows and their
         // Add* helpers do not self-guard, so they stay Windows-only.
@@ -360,10 +364,19 @@ public sealed class DiagnosticsHealthModel
             return;
         }
 
+        // A Storage Space whose member disks are listed is assessed through
+        // those members, so the space itself adds no component of its own.
+        var spacesWithMembers = StorageSpaceLayout.SpacesWithMembers(smart.Drives);
+
         foreach (var drive in smart.Drives)
         {
+            if (spacesWithMembers.Contains(drive.Id))
+            {
+                continue;
+            }
+
             var reasons = drive.DetailedReasons
-                .Select(r => new HealthComponentReason(r.Code, MapReasonSeverity(r.Severity), r.Summary, r.Detail))
+                .Select(r => new HealthComponentReason(r.Code, MapReasonSeverity(r.Severity), r.Summary, r.Detail, r.Params))
                 .ToList();
             var status = MapDriveStatus(drive.Status);
             // A drive that reports no SMART (USB bridge, RAID-hidden) explains
@@ -470,7 +483,7 @@ public sealed class DiagnosticsHealthModel
         var summary = $"Thermal guard tripped, peak {trip.PeakC:0} C";
         components.Add(new HealthComponent
         {
-            Id = "cooling:thermal-guard",
+            Id = ThermalGuardComponentId,
             Kind = "cooling",
             Name = "CPU thermal guard",
             Status = severity,
@@ -496,7 +509,7 @@ public sealed class DiagnosticsHealthModel
     private static void AddGpuComponents(
         List<HealthComponent> components,
         GpuHealthSnapshot gpu,
-        IReadOnlyList<string> knownGpuModels)
+        IReadOnlyList<GpuReadout> knownGpus)
     {
         if (gpu.Supported)
         {
@@ -516,14 +529,15 @@ public sealed class DiagnosticsHealthModel
             return;
         }
 
-        // Placeholder only when sensor detection knows a GPU exists; its
-        // unknown-severity reason explains the gap and cannot notify or log.
-        if (knownGpuModels.Count == 0)
+        // Placeholder only when an NVIDIA GPU is present but NVML is unavailable;
+        // non-NVIDIA GPUs have no NVML throttle check and emit no component.
+        var nvidiaGpu = knownGpus.FirstOrDefault(GpuHealthMonitor.IsNvidiaGpu);
+        if (nvidiaGpu is null)
         {
             return;
         }
 
-        var name = knownGpuModels.FirstOrDefault(m => !string.IsNullOrWhiteSpace(m)) ?? "GPU";
+        var name = string.IsNullOrWhiteSpace(nvidiaGpu.Name) ? "GPU" : nvidiaGpu.Name;
         components.Add(new HealthComponent
         {
             Id = "gpu:0",
@@ -582,7 +596,8 @@ public sealed class DiagnosticsHealthModel
         {
             reasons.Add(new HealthComponentReason("system.pnpProblems", HealthStatuses.Watch,
                 $"{pnp.Devices.Count} device(s) reporting a Device Manager problem",
-                "Windows Device Manager reports a fault on at least one device. Devices you disabled yourself are not counted."));
+                "Windows Device Manager reports a fault on at least one device. Devices you disabled yourself are not counted.",
+                new Dictionary<string, string> { ["count"] = ReasonParams.Num(pnp.Devices.Count) }));
         }
 
         components.Add(new HealthComponent

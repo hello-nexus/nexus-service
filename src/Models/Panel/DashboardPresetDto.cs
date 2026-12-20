@@ -5,6 +5,9 @@ namespace Nexus.Service.Models.Panel;
 /// <summary>A named snapshot of the desktop dashboard layout (profile-scoped).</summary>
 public sealed class DashboardPreset
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>Null = the install-default desktop layout, as with a null live layout.</summary>

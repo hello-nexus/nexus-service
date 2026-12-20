@@ -49,8 +49,17 @@ public static class DeckRoutes
                 return Results.Json(ApiResponse.Fail("specify at most one of deck, templateId, copyOfPresetId, fresh"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
             var isDesktopCreate = ServiceTokenRequests.HasServiceToken(ctx, tokens);
+            if (RemoteAssistRequest.IsRepMarked(ctx) && DeckActionPolicy.IntroducesOsTouching(body.Deck, stored: null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
             if (body.TemplateId is not null)
             {
+                if (RemoteAssistRequest.IsRepMarked(ctx) && catalog.Open(body.TemplateId)?.Manifest is { } templateManifest
+                    && DeckActionPolicy.IntroducesOsTouching(templateManifest.Deck, stored: null))
+                {
+                    return RemoteAssistRequest.RefuseOsAction();
+                }
                 return CreateFromTemplate(body.TemplateId, isDesktopCreate, store, hub, catalog, shortcuts, listed.Snapshot());
             }
             if (body.Deck is not null && !isDesktopCreate
@@ -115,6 +124,7 @@ public static class DeckRoutes
                 {
                     deck.Pages.Add(new DeckPage());
                 }
+                DeckPanelPageTargets.ClearDuplicates(deck);
 
                 created = new DeckPreset
                 {
@@ -157,6 +167,10 @@ public static class DeckRoutes
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
             }
+            if (body.Deck is not null && RemoteAssistRequest.IsRepMarked(ctx) && DeckActionPolicy.IntroducesOsTouching(body.Deck, existing.Deck))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
 
             var nameTaken = false;
             DeckPreset? updated = null;
@@ -183,6 +197,7 @@ public static class DeckRoutes
                 if (body.Deck is not null)
                 {
                     p.Deck = DeckConfigNavigation.DeepCopyConfig(body.Deck);
+                    DeckPanelPageTargets.ClearDuplicates(p.Deck);
                 }
                 // A preset must always have at least one page for its editor to add keys to.
                 if (p.Deck.Pages.Count == 0)
@@ -398,6 +413,11 @@ public static class DeckRoutes
             }
             var manifest = read.Manifest!;
 
+            if (RemoteAssistRequest.IsRepMarked(ctx) && DeckActionPolicy.IntroducesOsTouching(manifest.Deck, stored: null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+
             var allowPrivileged = ctx.Request.Query["allowPrivileged"] == "1";
             if (!allowPrivileged && DeckLayoutPolicy.PrivilegedActions(manifest.Deck, listed.Snapshot()).Any())
             {
@@ -412,19 +432,13 @@ public static class DeckRoutes
 
             // Cheap pre-check so a rejected import writes no assets; the Update below re-checks atomically.
             var precheckCapped = false;
-            var precheckNameTaken = false;
             store.Read(s =>
             {
                 precheckCapped = s.StreamDeck.Presets.Count >= PresetCap;
-                precheckNameTaken = s.StreamDeck.Presets.Any(p => string.Equals(p.Name, trimmedName, System.StringComparison.OrdinalIgnoreCase));
             });
             if (precheckCapped)
             {
                 return Results.Json(ApiResponse.Fail("Deck preset cap of 50 reached"), AppJsonContext.Default.ApiResponse, statusCode: 400);
-            }
-            if (precheckNameTaken)
-            {
-                return Results.Json(ApiResponse.Fail("preset_name_taken"), AppJsonContext.Default.ApiResponse, statusCode: 409);
             }
 
             // Assets before the commit: a preset must never be saved while its images are still missing.
@@ -434,7 +448,6 @@ public static class DeckRoutes
             }
 
             var capped = false;
-            var nameTaken = false;
             DeckPreset? created = null;
             var isBundledTemplate = catalog.Open(manifest.Id) is not null;
             store.Update(s =>
@@ -444,17 +457,17 @@ public static class DeckRoutes
                     capped = true;
                     return;
                 }
-                if (s.StreamDeck.Presets.Any(p => string.Equals(p.Name, trimmedName, System.StringComparison.OrdinalIgnoreCase)))
-                {
-                    nameTaken = true;
-                    return;
-                }
+                var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                    trimmedName,
+                    s.StreamDeck.Presets.Select(p => p.Name),
+                    maxLength: 20);
                 var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
                 DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
+                DeckPanelPageTargets.ClearDuplicates(deck);
                 created = new DeckPreset
                 {
                     Id = DeckModesMigration.NewPresetId(),
-                    Name = trimmedName,
+                    Name = uniqueName,
                     Cols = System.Math.Clamp(manifest.Cols, 1, 8),
                     Rows = System.Math.Clamp(manifest.Rows, 1, 8),
                     Deck = deck,
@@ -469,10 +482,6 @@ public static class DeckRoutes
             if (capped)
             {
                 return Results.Json(ApiResponse.Fail("Deck preset cap of 50 reached"), AppJsonContext.Default.ApiResponse, statusCode: 400);
-            }
-            if (nameTaken)
-            {
-                return Results.Json(ApiResponse.Fail("preset_name_taken"), AppJsonContext.Default.ApiResponse, statusCode: 409);
             }
 
             BroadcastPresetsChanged(hub, store);
@@ -534,7 +543,7 @@ public static class DeckRoutes
             {
                 return Results.Json(ApiResponse.Fail("invalid instance id"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
-            if (body.Mode is not null && body.Mode is not ("fixed" or "custom" or "recentApps" or "appAware"))
+            if (body.Mode is not null && body.Mode is not ("fixed" or "custom" or "recentApps" or "appAware" or "pageSwitcher"))
             {
                 return Results.Json(ApiResponse.Fail("invalid mode"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
@@ -544,9 +553,14 @@ public static class DeckRoutes
             // A physical deck is workstation hardware, not a panel's own
             // surface: only the desktop app may retarget one.
             var isDesktop = ServiceTokenRequests.HasServiceToken(ctx, tokens);
-            if (!isDesktop && id.StartsWith("streamdeck:", System.StringComparison.Ordinal))
+            var isPhysical = id.StartsWith("streamdeck:", System.StringComparison.Ordinal);
+            if (!isDesktop && isPhysical)
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
+            }
+            if (isPhysical && (mode == "pageSwitcher" || body.ShowPageNumbers.HasValue))
+            {
+                return Results.Json(ApiResponse.Fail("pageSwitcher mode is only supported on panel Deck widgets"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
 
             if (body.ActivePresetId is not null)
@@ -567,8 +581,7 @@ public static class DeckRoutes
                     return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
                 }
             }
-
-            var result = activator.Activate(id, body.ActivePresetId, mode);
+            var result = activator.Activate(id, body.ActivePresetId, mode, body.ShowPageNumbers);
             return Results.Json(new DeckInstanceResponse { Instance = result }, AppJsonContext.Default.DeckInstanceResponse);
         }).AllowPanel();
 
@@ -623,6 +636,26 @@ public static class DeckRoutes
             await activator.ActivateAsync(entry).ConfigureAwait(false);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         }).AllowPanel();
+
+        // The desktop dashboard's own Deck widget has no panel record to dispatch through, so its press of one of
+        // these ops runs here, in the same executor a physical key uses. Desktop token only: a panel session
+        // reaches the same ops through /panel/deck/dispatch against its stored layout.
+        app.MapPost("/deck/nexus-action", async (DeckNexusAction body, DeckActionExecutor executor, CancellationToken ct) =>
+        {
+            var result = await executor.ExecuteNexusWithResultAsync(body, ct).ConfigureAwait(false);
+            if (result.Failure == DeckDeviceSettingFailure.None)
+            {
+                return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+            }
+            var status = result.Failure switch
+            {
+                DeckDeviceSettingFailure.NotFound => StatusCodes.Status404NotFound,
+                DeckDeviceSettingFailure.Unavailable => StatusCodes.Status503ServiceUnavailable,
+                DeckDeviceSettingFailure.WriteFailed => StatusCodes.Status502BadGateway,
+                _ => StatusCodes.Status400BadRequest,
+            };
+            return Results.Json(ApiResponse.Fail(result.Error ?? "failed"), AppJsonContext.Default.ApiResponse, statusCode: status);
+        });
     }
 
     private static void BroadcastRecentsChanged(MultiplexHub hub, RecentAppsState state)
@@ -848,6 +881,7 @@ public static class DeckRoutes
 
             var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
             DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
+            DeckPanelPageTargets.ClearDuplicates(deck);
             created = new DeckPreset
             {
                 Id = DeckModesMigration.NewPresetId(),

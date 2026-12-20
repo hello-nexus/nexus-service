@@ -134,6 +134,7 @@ public static partial class DevicesRoutes
             // copy cannot rewrite the outgoing preset on the way past.
             preset.DevicePins = DeepCopyPins(s.Lighting.DevicePins);
             preset.DevicePrefs = DeepCopyDevicePrefs(s.Devices.LightingDevicePrefs);
+            RecordKeebBrightness(preset.DevicePrefs, s);
         });
     }
 
@@ -234,6 +235,22 @@ public static partial class DevicesRoutes
         }
         preset.DevicePins = DeepCopyPins(settings.Lighting.DevicePins);
         preset.DevicePrefs = DeepCopyDevicePrefs(settings.Devices.LightingDevicePrefs);
+        RecordKeebBrightness(preset.DevicePrefs, settings);
+    }
+
+    /// <summary>The keeb has one brightness, so a preset records it as every keeb zone's level.</summary>
+    private static void RecordKeebBrightness(
+        Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> prefs,
+        Nexus.Service.Persistence.NexusSettings settings)
+    {
+        var shared = Nexus.Service.Persistence.KeebSharedBrightness.Percent(settings);
+        foreach (var kv in prefs)
+        {
+            if (Nexus.Service.Persistence.KeebSharedBrightness.IsKeebZoneId(kv.Key))
+            {
+                kv.Value.Brightness = shared;
+            }
+        }
     }
 
     private static Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> DeepCopyDevicePrefs(
@@ -290,6 +307,27 @@ public static partial class DevicesRoutes
         return copy;
     }
 
+    /// <summary>
+    /// Builds the list and stamps it with the active profile it was read under. ActiveProfileId
+    /// takes the manager's lock, which SwitchProfile holds from the store swap to the id change,
+    /// so equal reads on both sides of a build mean everything it read belongs to that profile.
+    /// A straddled build is redone; null when none held still.
+    /// </summary>
+    internal static GetLightingDevicesResponse? ReadUnderStableProfile(Func<string> activeProfileId, Func<GetLightingDevicesResponse> build)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var before = activeProfileId();
+            var all = build();
+            if (before == activeProfileId())
+            {
+                all.ActiveProfileId = before;
+                return all;
+            }
+        }
+        return null;
+    }
+
     private static void MapLightingDevicesEndpoints(WebApplication app)
     {
         // Renames are layered on here, not inside the provider, so only what the
@@ -298,34 +336,42 @@ public static partial class DevicesRoutes
         app.MapGet("/devices/lighting-devices/all", (ILightingDeviceProvider ld, Nexus.Service.Persistence.IConfigStore store,
             [Microsoft.AspNetCore.Mvc.FromServices] Nexus.Service.Lighting.LedColorLockTracker locks,
             Nexus.Service.Lighting.Engine.LightingEngine engine,
-            Nexus.Service.Lighting.LightingWriteHealth writeHealth) =>
+            Nexus.Service.Lighting.LightingWriteHealth writeHealth,
+            Nexus.Service.Persistence.ProfileManager profiles) =>
         {
-            var all = ld.GetAll();
-            var lighting = store.Load().Lighting;
-            Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, lighting.DeviceNames);
-            Nexus.Service.Lighting.Engine.DeviceFrameIndex.Apply(all.Devices, engine.Devices);
-            writeHealth.Apply(all.Devices);
-            foreach (var device in all.Devices)
+            var all = ReadUnderStableProfile(() => profiles.ActiveProfileId, () =>
             {
-                device.LedColors = null;
-                device.LedColorStrip = null;
-                if (!locks.TryGet(device.Id, out var leds)) continue;
-                device.LedColors = new List<LedColorEntry>(leds.Length);
-                foreach (var led in leds)
-                    device.LedColors.Add(new LedColorEntry { Index = led.Index, Color = $"#{led.R:x2}{led.G:x2}{led.B:x2}" });
-                Nexus.Service.Lighting.Engine.DeviceFrame? frame = null;
-                foreach (var f in engine.Devices)
+                var all = ld.GetAll();
+                Dictionary<string, string> names = new();
+                store.Read(s => names = Nexus.Service.Lighting.LightingDeviceNames.Merge(s.Lighting.DeviceNames, s.Cooling.FanNames));
+                var lighting = store.Load().Lighting;
+                Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, names);
+                Nexus.Service.Lighting.Engine.DeviceFrameIndex.Apply(all.Devices, engine.Devices);
+                writeHealth.Apply(all.Devices);
+                foreach (var device in all.Devices)
                 {
-                    if (f.Id == device.Id) { frame = f; break; }
+                    device.LedColors = null;
+                    device.LedColorStrip = null;
+                    if (!locks.TryGet(device.Id, out var leds)) continue;
+                    device.LedColors = new List<LedColorEntry>(leds.Length);
+                    foreach (var led in leds)
+                        device.LedColors.Add(new LedColorEntry { Index = led.Index, Color = $"#{led.R:x2}{led.G:x2}{led.B:x2}" });
+                    Nexus.Service.Lighting.Engine.DeviceFrame? frame = null;
+                    foreach (var f in engine.Devices)
+                    {
+                        if (f.Id == device.Id) { frame = f; break; }
+                    }
+                    device.LedColorStrip = Nexus.Service.Lighting.LedColorStrip.Build(
+                        leds, frame?.LedCount ?? device.LedCount, frame?.LedU, frame?.LedV, frame?.LedDisabled);
                 }
-                device.LedColorStrip = Nexus.Service.Lighting.LedColorStrip.Build(
-                    leds, frame?.LedCount ?? device.LedCount, frame?.LedU, frame?.LedV, frame?.LedDisabled);
-            }
-            all.Groups = lighting.DeviceGroups;
-            // Sanitized on the way out too, so a layout word another build
-            // stored reads as the default rather than reaching the page.
-            all.Stacks = Nexus.Service.Common.DeviceGroupList.SanitizeStacks(lighting.DeviceStacks);
-            return all;
+                all.Groups = lighting.DeviceGroups;
+                // Sanitized on the way out too, so a layout word another build
+                // stored reads as the default rather than reaching the page.
+                all.Stacks = Nexus.Service.Common.DeviceGroupList.SanitizeStacks(lighting.DeviceStacks);
+                return all;
+            });
+            // A list that never held still across a switch is refused rather than stamped with either profile.
+            return all is null ? Results.StatusCode(503) : Results.Ok(all);
         }).AllowPanel();
 
         // Whole-list replace: the page owns group order and membership, so a
@@ -363,17 +409,12 @@ public static partial class DevicesRoutes
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Sockets.MultiplexHub hub) =>
         {
-            store.Update(s =>
+            var chain = false;
+            store.Update(s => chain = Nexus.Service.Lighting.LightingDeviceNames.SetName(s, body.Id, body.Name));
+            if (chain)
             {
-                if (string.IsNullOrWhiteSpace(body.Name))
-                {
-                    s.Lighting.DeviceNames.Remove(body.Id);
-                }
-                else
-                {
-                    s.Lighting.DeviceNames[body.Id] = body.Name.Trim();
-                }
-            });
+                Nexus.Service.Sockets.PanelTopics.BroadcastCooling(hub);
+            }
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
         });
@@ -761,6 +802,103 @@ public static partial class DevicesRoutes
             }
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse);
         }).AllowPanel();
+
+        app.MapGet("/devices/lighting-devices/layout-presets/{id}/export", (
+            string id,
+            Nexus.Service.Persistence.IConfigStore store,
+            Nexus.Service.Media.MediaLibrary mediaLibrary) =>
+        {
+            var s = store.Load();
+            var preset = s.Lighting.LayoutPresets.Find(p => p.Id == id);
+            if (preset is null)
+            {
+                return Results.NotFound(ApiResponse.Fail("Layout preset not found"));
+            }
+            var snapshot = preset;
+            if (s.Lighting.ActiveLayoutPresetId == id)
+            {
+                snapshot = new Nexus.Service.Persistence.LayoutPreset
+                {
+                    Id = preset.Id,
+                    Name = preset.Name,
+                    Layouts = DeepCopyLayouts(s.Lighting.DeviceLayouts),
+                    Look = Nexus.Service.Lighting.LightingPresetLooks.Capture(s.Lighting),
+                    SceneView = CopySceneView(s.Lighting.SceneView),
+                };
+                CaptureDeviceSlices(s, snapshot);
+            }
+            var bytes = Nexus.Service.Profiles.PresetPackage.WriteLighting(snapshot, mediaLibrary);
+            var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(snapshot.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/devices/lighting-devices/layout-presets/import", async (
+            HttpContext ctx,
+            Nexus.Service.Persistence.IConfigStore store,
+            Nexus.Service.Media.MediaLibrary mediaLibrary,
+            Nexus.Service.Sockets.MultiplexHub hub,
+            ILightingDeviceProvider lightingProvider,
+            Nexus.Service.Lighting.ILightingProvider lighting,
+            Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
+            Nexus.Service.Lighting.Smart.SmartLightProvider smart,
+            Nexus.Service.Lighting.Engine.LightingEngine engine,
+            FeatureGates gates) =>
+        {
+            if (store.Load().Lighting.LayoutPresets.Count >= 10)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.InvalidFile));
+            }
+            var read = Nexus.Service.Profiles.PresetPackage.Read(body, Nexus.Service.Profiles.PresetPackageKind.Lighting);
+            if (!read.Ok)
+            {
+                return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+            }
+            if (Nexus.Service.Profiles.PresetPackage.RestoreLightingMediaAssets(mediaLibrary, read.LightingMediaAssets))
+            {
+                Nexus.Service.Sockets.PanelTopics.BroadcastMediaLibrary(hub);
+            }
+
+            var capped = false;
+            Nexus.Service.Persistence.LayoutPreset? created = null;
+            store.Update(s =>
+            {
+                if (s.Lighting.LayoutPresets.Count >= 10)
+                {
+                    capped = true;
+                    return;
+                }
+                if (s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId) is { } outgoing)
+                {
+                    CaptureDeviceSlices(s, outgoing);
+                }
+                var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                    read.Manifest!.Name,
+                    s.Lighting.LayoutPresets.Select(p => p.Name),
+                    maxLength: 20);
+                var incoming = read.Manifest.Lighting!;
+                incoming.Id = Guid.NewGuid().ToString("n");
+                incoming.Name = uniqueName;
+                incoming.Apps = null;
+                created = incoming;
+                s.Lighting.LayoutPresets.Add(created);
+            });
+            if (capped || created is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            if (gates.Lighting)
+            {
+                ActivateLayoutPreset(created.Id, store, hub, lightingProvider, lighting, bridge, smart, engine);
+            }
+            return Results.Json(
+                new CreateLayoutPresetResponse { Preset = ToDto(created), ActiveId = store.Load().Lighting.ActiveLayoutPresetId ?? created.Id },
+                Nexus.Service.Serialization.AppJsonContext.Default.CreateLayoutPresetResponse);
+        }).LocalhostOnly();
 
         app.MapPost("/devices/lighting-devices/power", (
             SetLightingDevicePowerBody body,

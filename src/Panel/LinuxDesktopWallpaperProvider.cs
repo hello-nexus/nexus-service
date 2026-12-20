@@ -30,13 +30,16 @@ internal static class LinuxDesktopWallpaperProvider
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(5);
     private static readonly object CacheLock = new();
     private static string? _cachedPath;
-    private static DateTime _cachedAtUtc = DateTime.MinValue;
+    private static TimeSpan? _cachedAt;
+
+    /// <summary>Monotonic, so a host wall-clock step cannot freeze or expire the cache.</summary>
+    private static TimeSpan Now() => Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance);
 
     public static string? TryResolve()
     {
         lock (CacheLock)
         {
-            if (DateTime.UtcNow - _cachedAtUtc < CacheTtl)
+            if (_cachedAt is { } cachedAt && Now() - cachedAt < CacheTtl)
                 return _cachedPath;
         }
 
@@ -48,7 +51,7 @@ internal static class LinuxDesktopWallpaperProvider
         lock (CacheLock)
         {
             _cachedPath = resolved;
-            _cachedAtUtc = DateTime.UtcNow;
+            _cachedAt = Now();
         }
         return resolved;
     }
@@ -61,7 +64,7 @@ internal static class LinuxDesktopWallpaperProvider
     {
         lock (CacheLock)
         {
-            _cachedAtUtc = DateTime.MinValue;
+            _cachedAt = null;
         }
     }
 

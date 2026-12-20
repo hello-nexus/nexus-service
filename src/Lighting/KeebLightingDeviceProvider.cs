@@ -28,13 +28,15 @@ public sealed class KeebLightingDeviceProvider : ILightingDeviceProvider, ILight
     private readonly KeebHub _hub;
     private readonly IConfigStore _store;
     private readonly Np50IdentifyTracker _identify;
+    private readonly KeebSettingsApplier _applier;
     private readonly Dictionary<string, DeviceFrame> _frameCache = new();
 
-    public KeebLightingDeviceProvider(KeebHub hub, IConfigStore store, Np50IdentifyTracker identify)
+    public KeebLightingDeviceProvider(KeebHub hub, IConfigStore store, Np50IdentifyTracker identify, KeebSettingsApplier applier)
     {
         _hub = hub;
         _store = store;
         _identify = identify;
+        _applier = applier;
     }
 
     public bool IsConnected => _hub.IsConnected;
@@ -107,7 +109,7 @@ public sealed class KeebLightingDeviceProvider : ILightingDeviceProvider, ILight
                 Type = "ledstrip",
                 IconType = touchesKeys ? "keyboard" : "strip",
                 LedsOn = isOn,
-                Brightness = pref?.Brightness ?? 100,
+                Brightness = KeebSharedBrightness.Percent(settings),
                 Hue = pref?.Hue ?? 0f,
                 Saturation = pref?.Saturation ?? 1f,
                 LedCount = zone.LedCount,
@@ -154,12 +156,12 @@ public sealed class KeebLightingDeviceProvider : ILightingDeviceProvider, ILight
         var isOn = true;
         for (var i = 0; i < disabled.Count; i++)
         { if (disabled[i] == id) { isOn = false; break; } }
-        var brightness = 100;
+        var brightness = KeebSharedBrightness.Percent(settings);
         var hue = 0f;
         var saturation = 1f;
         if (prefs.TryGetValue(id, out var pref))
         {
-            brightness = pref.Brightness; hue = pref.Hue; saturation = pref.Saturation;
+            hue = pref.Hue; saturation = pref.Saturation;
         }
         var effectiveLedCount = firmwareLedCount;
         if (zoneLedCounts.TryGetValue(id, out var persisted))
@@ -222,12 +224,8 @@ public sealed class KeebLightingDeviceProvider : ILightingDeviceProvider, ILight
         }
     });
 
-    public void SetBrightness(string id, int brightness) => _store.Update(s =>
-    {
-        if (!s.Devices.LightingDevicePrefs.TryGetValue(id, out var pref))
-        { pref = new LightingDevicePreference(); s.Devices.LightingDevicePrefs[id] = pref; }
-        pref.Brightness = Math.Clamp(brightness, 0, 100);
-    });
+    // Every keeb zone shares the one keeb brightness, so a zone card write is the device page write.
+    public void SetBrightness(string id, int brightness) => _applier.SetSharedBrightness(brightness);
 
     public void SetHue(string id, float hue) => _store.Update(s =>
     {

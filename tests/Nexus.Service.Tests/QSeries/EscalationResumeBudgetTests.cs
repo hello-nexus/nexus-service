@@ -8,11 +8,11 @@ namespace Nexus.Service.Tests.QSeries;
 public class EscalationResumeBudgetTests
 {
     private const string Serial = "Q60-1";
-    private static readonly DateTimeOffset Now = new(2026, 10, 18, 12, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan Now = TimeSpan.FromHours(100);
 
     private readonly Dictionary<string, long> _applied = new();
     private readonly Dictionary<string, int> _counts = new();
-    private readonly Dictionary<string, DateTimeOffset> _lastEscalation = new();
+    private readonly Dictionary<string, TimeSpan> _lastEscalation = new();
 
     private bool Permitted() =>
         QSeriesPortWatcher.EscalationRebootPermitted(

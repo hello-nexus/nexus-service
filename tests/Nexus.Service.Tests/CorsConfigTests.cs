@@ -21,13 +21,11 @@ namespace Nexus.Service.Tests;
 /// </summary>
 public class CorsConfigTests
 {
-    // Canonical production allowlist shape: loopback + the hosted web app.
+    // Canonical production allowlist shape: loopback + the hosted web app (my.hellonexus.com).
     private static readonly string[] Origins =
     {
         "http://localhost:9400",
         "http://127.0.0.1:9400",
-        "https://hellonexus.com",
-        "https://www.hellonexus.com",
         "https://my.hellonexus.com",
     };
 
@@ -57,8 +55,6 @@ public class CorsConfigTests
     }
 
     [Theory]
-    [InlineData("https://hellonexus.com")]
-    [InlineData("https://www.hellonexus.com")]
     [InlineData("https://my.hellonexus.com")]
     [InlineData("http://localhost:9400")]
     [InlineData("http://127.0.0.1:9400")]
@@ -68,6 +64,8 @@ public class CorsConfigTests
     }
 
     [Theory]
+    [InlineData("https://hellonexus.com")]               // marketing site origin removed (M6)
+    [InlineData("https://www.hellonexus.com")]           // marketing site www origin removed (M6)
     [InlineData("https://hellonexus.com.attacker.com")] // suffix attack - the ASUS bug
     [InlineData("https://hellonexus.com.evil.com")]
     [InlineData("https://evilhellonexus.com")]          // prefix attack
@@ -102,12 +100,12 @@ public class CorsConfigTests
     }
 
     [Fact]
-    public void BuildAllowedOrigins_IncludesPublicAppAndNeverWildcards()
+    public void BuildAllowedOrigins_ExcludesSiteOriginsIncludesHostedAppAndNeverWildcards()
     {
         var origins = CorsConfig.BuildAllowedOrigins(9400, 9443);
 
-        Assert.Contains("https://hellonexus.com", origins);
-        Assert.Contains("https://www.hellonexus.com", origins);
+        Assert.DoesNotContain("https://hellonexus.com", origins);
+        Assert.DoesNotContain("https://www.hellonexus.com", origins);
         Assert.Contains("https://my.hellonexus.com", origins);
         Assert.Contains("http://localhost:9400", origins);
         Assert.Contains("http://127.0.0.1:9400", origins);

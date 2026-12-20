@@ -54,6 +54,10 @@ public static class SummarySensors
             ? VramUsagePercent(gpuSensors)
             : Pick(cpuSensors, gpuSensors, memorySensors, kind)?.Value;
 
+    /// <summary>The sensor a summary kind resolves to right now (not a clone), for showing which one "Auto" means; null when absent or the kind is computed (VRAM fill).</summary>
+    internal static HardwareSensor? PickFor(IReadOnlyList<HardwareSensor> cpuSensors, IReadOnlyList<HardwareSensor> gpuSensors, IReadOnlyList<HardwareSensor> memorySensors, SummarySensorKind kind)
+        => kind == SummarySensorKind.VramUsage ? null : Pick(cpuSensors, gpuSensors, memorySensors, kind);
+
     /// <summary>The CPU temperature sensor itself (not a clone), so a caller can read its stale flag.</summary>
     internal static HardwareSensor? PickCpuTemp(IReadOnlyList<HardwareSensor> cpuSensors)
         => Pick(cpuSensors, Array.Empty<HardwareSensor>(), Array.Empty<HardwareSensor>(), SummarySensorKind.CpuTemp);
@@ -202,16 +206,23 @@ public static class SummarySensors
     };
 
     private static IReadOnlyList<HardwareSensor> PrimaryGpuSensors(ISensorProvider sensors)
+        => PrimaryGpu(sensors)?.Sensors ?? (IReadOnlyList<HardwareSensor>)Array.Empty<HardwareSensor>();
+
+    /// <summary>The GPU every summary reading and panel badge follows: the first discrete adapter,
+    /// else the first adapter, else null.</summary>
+    internal static GpuReadout? PrimaryGpu(ISensorProvider sensors)
+        => PrimaryGpu(sensors.GetGpus());
+
+    internal static GpuReadout? PrimaryGpu(IReadOnlyList<GpuReadout> gpus)
     {
-        var gpus = sensors.GetGpus();
         for (var i = 0; i < gpus.Count; i++)
         {
             if (!gpus[i].Integrated)
             {
-                return gpus[i].Sensors;
+                return gpus[i];
             }
         }
-        return gpus.Count > 0 ? gpus[0].Sensors : Array.Empty<HardwareSensor>();
+        return gpus.Count > 0 ? gpus[0] : null;
     }
 
     private static HardwareSensor? PreferElseFirst(IReadOnlyList<HardwareSensor> sensors, string type, string nameContains)

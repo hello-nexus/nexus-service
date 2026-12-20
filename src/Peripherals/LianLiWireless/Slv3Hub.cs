@@ -32,6 +32,43 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly object _lock = new();
     private readonly Dictionary<string, Slv3PendingCommand> _pendingCommands = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DeferredUnbind> _deferredUnbinds = new(StringComparer.Ordinal);
+
+    internal const string PendingBinding = "binding";
+    internal const string PendingUnbinding = "unbinding";
+    /// <summary>How long a user bind or unbind is reported as pending before the record speaks for itself; an RX outage can hold one for many seconds.</summary>
+    internal const long PendingOpTimeoutMs = 120_000;
+
+    // A bind or unbind the user asked for, by chain MAC hex, until the chain's record echoes it or the timeout passes.
+    private readonly Dictionary<string, (string Op, long StartedMs)> _userOps = new(StringComparer.Ordinal);
+
+    // USB-connected units the user asked to bind, until unbound or dropped: a bind that echoes late, after the pending timeout, is still saved.
+    private readonly HashSet<string> _userBoundWired = new(StringComparer.Ordinal);
+
+    // Units seen bound to us in this session, so a USB unit that loses its binding to a receiver reset is told apart from one that was never ours.
+    private readonly HashSet<string> _boundSeen = new(StringComparer.Ordinal);
+    // Units whose last observed master was ours; a release elsewhere (no master or another master with no reset to explain it) drops them.
+    private readonly HashSet<string> _lastMasterOurs = new(StringComparer.Ordinal);
+
+    // Per USB unit: whether it was USB-owned at the last poll, and when it last arrived on USB. An arrival (from the
+    // USB side, or a record seen going to USB-owned) is the only reset signal a rebind trusts; a unit unbound from L-Connect over USB shows none.
+    private readonly Dictionary<string, bool> _wiredLast = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _wiredArrivedMs = new(StringComparer.Ordinal);
+    // Rebind starts per unit, newest last, so a unit that keeps losing its binding stops being steered back.
+    private readonly Dictionary<string, List<long>> _rebindStarts = new(StringComparer.Ordinal);
+
+    /// <summary>How long after a USB arrival an unbound report still counts as the reset's doing.</summary>
+    internal const long RebindResetWindowMs = 60_000;
+    internal const int RebindsPerHour = 3;
+    private const long RebindCapWindowMs = 3_600_000;
+
+    // USB units whose automatic rebind ran out of time; cleared when the unit is bound, the user binds or unbinds it, or the hub resets.
+    private readonly HashSet<string> _rebindGaveUp = new(StringComparer.Ordinal);
+
+    // USB-owned units seen not bound to us, so the switch to USB ownership is noted once.
+    private readonly HashSet<string> _wiredNoted = new(StringComparer.Ordinal);
+
+    /// <summary>Raised with a chain's MAC hex when it is unbound, dropped or handed to USB, so an identify flash scheduled for it is cleared. Runs under the hub lock: keep it short and never call back into the hub.</summary>
+    public Action<string>? ChainReleased { get; set; }
     // Last cmd_seq issued per chain MAC hex, so back-to-back commands stay
     // monotonic even before the chain's record echoes the previous one
     // (L-Connect's per-device targe_cmd_seq).
@@ -46,6 +83,8 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly Dictionary<string, Slv3KnownChain> _knownChains = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Slv3BindingLog> _bindingLogs = new(StringComparer.Ordinal);
     internal const long BindingLogIntervalMs = 60_000;
+    internal const long IdentityLogIntervalMs = 60_000;
+    private readonly Dictionary<string, Slv3IdentityLog> _identityLogs = new(StringComparer.Ordinal);
 
     // A validated record can still carry a corrupted MAC, so a new chain is
     // listed only once enough polls within the confirm window repeat it.
@@ -91,6 +130,193 @@ public sealed partial class Slv3Hub : IDisposable
     public Func<string, bool>? WiredOwned { get; set; }
 
     internal const string WiredOwnedError = "connected by USB";
+
+    /// <summary>A USB-connected unit the user asked to bind: reconcile carries the bind on, like any manual bind.</summary>
+    private bool IsManualBindingLocked(string key) =>
+        _intents.TryGetValue(key, out var intent) && !intent.Unbinding && intent.Manual;
+
+    // Logs how each pending user bind or unbind ended: echoed by the chain's record, or still unechoed at the timeout.
+    private void SettleUserOpsLocked()
+    {
+        if (_userOps.Count == 0)
+        {
+            return;
+        }
+        List<string>? done = null;
+        foreach (var (key, op) in _userOps)
+        {
+            var elapsed = _nowMs() - op.StartedMs;
+            var echoed = false;
+            if (TryParseMac(key, out var mac) && TryFindRecordLocked(mac, out var record))
+            {
+                echoed = op.Op == PendingBinding ? IsBoundToUsLocked(record) : !IsBoundToUsLocked(record);
+                if (echoed)
+                {
+                    ServiceLog.Info($"[lianli-wireless] {(op.Op == PendingBinding ? "bind" : "unbind")} of {key} confirmed after {elapsed} ms: {DescribeBinding(record, _masterMac)}");
+                }
+            }
+            if (!echoed && elapsed >= PendingOpTimeoutMs)
+            {
+                ServiceLog.Warn($"[lianli-wireless] {(op.Op == PendingBinding ? "bind" : "unbind")} of {key} not confirmed after {elapsed} ms");
+                echoed = true;
+            }
+            if (echoed)
+            {
+                (done ??= new List<string>()).Add(key);
+            }
+        }
+        if (done is not null)
+        {
+            foreach (var key in done)
+            {
+                _userOps.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>"binding" or "unbinding" while a user bind or unbind is not yet echoed by the chain's record, else empty.</summary>
+    private string PendingOpLocked(Slv3DeviceRecord record)
+    {
+        if (!_userOps.TryGetValue(Convert.ToHexString(record.Mac), out var op) || _nowMs() - op.StartedMs >= PendingOpTimeoutMs)
+        {
+            return "";
+        }
+        var echoed = op.Op == PendingBinding ? IsBoundToUsLocked(record) : !IsBoundToUsLocked(record);
+        return echoed ? "" : op.Op;
+    }
+
+    // An identify flash left running on a chain that leaves the radio would never be ended: drop the pending
+    // select command and let the lighting layer clear its flash, which makes the next frame a plain restore.
+    private void ReleaseIdentifyLocked(string key, string why)
+    {
+        var dropped = _pendingCommands.TryGetValue(key, out var cmd) && cmd.RfCmd == Slv3Protocol.RfSelect && _pendingCommands.Remove(key);
+        try
+        {
+            ChainReleased?.Invoke(key);
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] identify clear for {key} failed: {ex.Message}");
+        }
+        if (dropped)
+        {
+            ServiceLog.Info($"[lianli-wireless] identify of {key} cleared on {why}");
+        }
+    }
+
+    /// <summary>The USB side saw a receiver for this unit arrive (removed and plugged back, or reset): the signal a rebind needs. Safe to call from any thread.</summary>
+    public void NoteWiredArrival(string macHex)
+    {
+        lock (_lock)
+        {
+            _wiredArrivedMs[macHex.ToUpperInvariant()] = _nowMs();
+        }
+    }
+
+    // A unit that turns USB-owned while not bound to us is released from identify once, as an unbind does.
+    private void NoteWiredHandoversLocked()
+    {
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var record in _lastFanRecords)
+        {
+            var key = Convert.ToHexString(record.Mac);
+            present.Add(key);
+            var wired = IsWiredOwned(key);
+            // A record that left the list during a replug is back with no history: a unit we had bound that returns USB-owned is an arrival.
+            var wasWired = _wiredLast.TryGetValue(key, out var last) ? last : !_boundSeen.Contains(key);
+            if (!wasWired && wired)
+            {
+                _wiredArrivedMs[key] = _nowMs();
+            }
+            _wiredLast[key] = wired;
+            if (_userBoundWired.Contains(key) && IsBoundToUsLocked(record) && ValidSlot(record.RxType)
+                && (!_owned.TryGetValue(key, out var savedSlot) || savedSlot != record.RxType))
+            {
+                _owned[key] = record.RxType;
+                _ownedDirty = true;
+            }
+            if (IsBoundToUsLocked(record))
+            {
+                _boundSeen.Add(key);
+                _rebindGaveUp.Remove(key);
+            }
+            if (wired && !IsBoundToUsLocked(record))
+            {
+                if (_wiredNoted.Add(key))
+                {
+                    ReleaseIdentifyLocked(key, "USB ownership");
+                }
+                RebindWiredLocked(key, record);
+            }
+            else
+            {
+                _wiredNoted.Remove(key);
+            }
+            if (IsBoundToUsLocked(record))
+            {
+                _lastMasterOurs.Add(key);
+            }
+            else if (!Slv3Protocol.MacIsZero(record.MasterMac)
+                || !_wiredArrivedMs.TryGetValue(key, out var arrivedMs) || _nowMs() - arrivedMs > RebindResetWindowMs)
+            {
+                _lastMasterOurs.Remove(key);
+            }
+        }
+        // Departed units forget their last state, so a return counts afresh; old arrivals age out.
+        _wiredLast.Keys.Where(k => !present.Contains(k)).ToList().ForEach(k => _wiredLast.Remove(k));
+        var now = _nowMs();
+        _wiredArrivedMs.Where(kv => now - kv.Value > RebindResetWindowMs).Select(kv => kv.Key).ToList().ForEach(k => _wiredArrivedMs.Remove(k));
+    }
+
+    /// <summary>
+    /// A USB unit seen bound to us in this session, that is in the saved list or was bound by the user, and now reports no master is
+    /// bound again like a manual bind (resent at the wired pace, given up at the pending timeout), but only when a reset explains
+    /// it: the unit arrived on USB (reported by the USB side, or seen going USB-owned) within <see cref="RebindResetWindowMs"/>. At most <see cref="RebindsPerHour"/>
+    /// rebinds per unit per hour. A unit reporting another master, one the user or this hub unbound, one never seen bound to us this
+    /// session, and one unbound from L-Connect with no reset (no arrival, no reopen) are left alone. The saved slot is rewritten only when it changed.
+    /// </summary>
+    private void RebindWiredLocked(string key, Slv3DeviceRecord record)
+    {
+        if (!_boundSeen.Contains(key) || !_lastMasterOurs.Contains(key) || !(_owned.ContainsKey(key) || _userBoundWired.Contains(key))
+            || !Slv3Protocol.MacIsZero(record.MasterMac) || _userUnbound.Contains(key) || _unboundHere.Contains(key)
+            || _rebindGaveUp.Contains(key) || _deferredUnbinds.ContainsKey(key)
+            || (_intents.TryGetValue(key, out var pending) && (pending.Unbinding || pending.Manual)))
+        {
+            return;
+        }
+        var nowMs = _nowMs();
+        var resetMs = _wiredArrivedMs.GetValueOrDefault(key);
+        if (resetMs == 0 || nowMs - resetMs > RebindResetWindowMs)
+        {
+            return;
+        }
+        var starts = _rebindStarts.TryGetValue(key, out var list) ? list : _rebindStarts[key] = new List<long>();
+        starts.RemoveAll(t => nowMs - t > RebindCapWindowMs);
+        if (starts.Count >= RebindsPerHour)
+        {
+            _rebindGaveUp.Add(key);
+            ServiceLog.Warn($"[lianli-wireless] not rebinding {key}: it lost its binding {starts.Count} times in the last hour");
+            return;
+        }
+        if (BindCapReachedLocked(key, record) is { } capError)
+        {
+            _rebindGaveUp.Add(key);
+            ServiceLog.Warn($"[lianli-wireless] not rebinding {key} after its USB receiver reset: {capError}");
+            return;
+        }
+        var slot = OwnedSlotOrUnusedLocked(key);
+        if (!ValidSlot(slot))
+        {
+            _rebindGaveUp.Add(key);
+            ServiceLog.Warn($"[lianli-wireless] not rebinding {key} after its USB receiver reset: no free slot");
+            return;
+        }
+        starts.Add(nowMs);
+        _intents[key] = new BindIntent(slot) { Manual = true, StartedMs = nowMs };
+        _userOps[key] = (PendingBinding, nowMs);
+        _userBoundWired.Add(key);
+        ServiceLog.Info($"[lianli-wireless] rebinding {key} to slot {slot}: the USB unit reports no master after a receiver reset ({starts.Count} of {RebindsPerHour} this hour)");
+    }
 
     /// <summary>A wired fan that is being released from the radio: the only thing reconcile does for it.</summary>
     private bool IsReleasingLocked(string key)
@@ -263,19 +489,52 @@ public sealed partial class Slv3Hub : IDisposable
     private long _nextRxRecoveryMs;
 
     // A reply opening with 0 is the RX's "no device list this cycle". It does
-    // this on its own every ~17 s for a few seconds and recovers without help,
-    // so only a busy spell this long is treated as a wedge. A wedge gets a fresh
-    // RX handle, never UsbResetAnother: the reset re-enumerates the RX, a Windows
-    // device sound each time.
+    // this on its own every ~17 s for a few seconds and recovers without help.
+    // Longer spells grow over a session and a fresh RX handle never ended one,
+    // while the TX kept working, so a spell is answered by easing the TX (see
+    // TxThrottled) and the handle is reopened only as a last resort once the
+    // spell has run both this many polls and this long. A reopen is never
+    // UsbResetAnother: the reset re-enumerates the RX, a Windows device sound each time.
     private const int RxBusyPollsBeforeReset = 60;
+    internal const long RxBusyResetAfterMs = 600_000;
+    // A busy spell this long eases the TX: shorter ones are the RX's own periodic gap.
+    internal const long RxBusyThrottleAfterMs = 3_000;
+    // Spells shorter than this are not logged, and the busy-poll count line is at most once per this period.
+    private const long RxBusyLogAfterMs = 10_000;
+    private const long RxBusyCountLogPeriodMs = 60_000;
+    private long _rxBusySinceMs;
+    private bool _rxBusySpellLogged;
+    private int _rxBusyPollsInSpell;
+    private int _rxBusyPollsInPeriod;
+    private long _rxBusyCountPeriodStartMs;
+    private int _rxBusyTx5sAtStart;
+    private int _rxBusyTx30sAtStart;
+    private int _rxBusyUploadsAtStart;
+    private int _rxBusyThrottledUploads;
+
+    /// <summary>Where the busy-spell diagnostics go; tests replace it.</summary>
+    internal Action<string> BusyLog { get; set; } = message => ServiceLog.Info(message);
+    private readonly TxPayloadHistory _txPayloads = new();
     // A chain that matched its target and then reports a mismatch must keep reporting it this many polls before a bind goes out, so a one-poll misread never steers it.
     internal const int BindMismatchPollsBeforeSend = 3;
+    // The polls must also span this long: poll cadence is a few per second, so the poll count alone is under a second and a flip that lasts a few polls after a stall still got bound.
+    internal const long BindMismatchWindowMs = 10_000;
+    // Bumped when a real stall ends: a busy spell of at least RxBusyThrottleAfterMs, or a GetDev failure run past its first failure. An RX reopen resets windows directly. A mismatch window that spans a bump is not persistence, so it restarts.
+    private long _stallEpoch;
+    private const long ImplausibleRecordLogIntervalMs = 60_000;
+    private long _nextImplausibleRecordLogMs;
     // Bind frames sent at poll cadence before resends back off, so a record the chain never corrects cannot be spammed.
     internal const int BindBurstSends = 5;
     private const long BindResendBackoffMs = 1_000;
+    /// <summary>Spacing of the manual bind frames to a USB-connected unit, which is given up on at <see cref="PendingOpTimeoutMs"/>.</summary>
+    internal const long WiredBindResendMs = 3_000;
     private const long BindResendBackoffMaxMs = 15_000;
     private int _rxBusyStreak;
     private byte[]? _firstBusyReply;
+
+    /// <summary>True while the RX has reported busy for long enough that the TX should ease off: window uploads drop their late passes and send fewer header repeats, and the writer defers uploads a chain does not yet need.</summary>
+    internal bool TxThrottled =>
+        Volatile.Read(ref _rxBusyStreak) > 0 && _nowMs() - Volatile.Read(ref _rxBusySinceMs) >= RxBusyThrottleAfterMs;
 
     // L-Connect MasterDevice.ResetTx: consecutive TX failures (a reopen or a
     // connect attempt that gets no master MAC) -> UsbResetAnother written on the
@@ -404,6 +663,8 @@ public sealed partial class Slv3Hub : IDisposable
     // part goes out twice in the upload and again in data-only late passes; a
     // late header would re-pause playback.
     private const int WindowHeaderRepeats = 8;
+    // While the RX reports busy the header goes out as often as a plain animation upload does.
+    private const int WindowHeaderRepeatsThrottled = RgbHeaderRepeats;
     private const int WindowDataPasses = 2;
     private const int WindowLatePasses = 2;
     private const int WindowLateGapMs = 60;
@@ -414,27 +675,104 @@ public sealed partial class Slv3Hub : IDisposable
     // 2026-10-04).
     private const int LatePassAirBudgetPerSecond = 180;
     private const int AirRateWindowMs = 1000;
+    // A late pass over the budget waits this long at most, in steps, for the air to drain. The upload's first passes
+    // have landed the window by then, and it is replaced well after this (the plan keeps at least a second of margin
+    // past the next upload), so a pass still over budget after it is dropped.
+    private const int LatePassDeferMaxMs = 1500;
+    private const int LatePassDeferStepMs = 50;
+
+    // Books the late passes' cost at decision time so a concurrent upload's check already sees it; the passes themselves are not re-counted.
+    private void BookLatePassesLocked(string macHex, int lateCost)
+    {
+        var late = _latePassCounts.GetValueOrDefault(macHex);
+        _latePassCounts[macHex] = (late.Done + 1, late.Skipped);
+        var now = _nowMs();
+        for (var i = 0; i < lateCost; i++)
+        {
+            _airSendsMs.Enqueue(now);
+        }
+    }
+
+    /// <summary>RF payloads handed to the TX per second over the last minute, for the busy-spell diagnostics.</summary>
+    internal sealed class TxPayloadHistory
+    {
+        private const int Buckets = 64;
+        private readonly long[] _second = new long[Buckets];
+        private readonly int[] _count = new int[Buckets];
+
+        public void Add(long nowMs)
+        {
+            var s = nowMs / 1000;
+            var i = (int)(s % Buckets);
+            if (_second[i] != s)
+            {
+                _second[i] = s;
+                _count[i] = 0;
+            }
+            _count[i]++;
+        }
+
+        /// <summary>Payloads in the last <paramref name="seconds"/> whole seconds, this one included.</summary>
+        public int Sum(long nowMs, int seconds)
+        {
+            var now = nowMs / 1000;
+            var total = 0;
+            for (var k = 0; k < seconds && k < Buckets; k++)
+            {
+                var s = now - k;
+                // Clock is uptime: seconds before boot are negative and would index out of range.
+                if (s < 0) break;
+                var i = (int)(s % Buckets);
+                if (_second[i] == s) total += _count[i];
+            }
+            return total;
+        }
+    }
     private readonly Queue<long> _airSendsMs = new();
 
     // Seeded so a restart does not replay the index a chain last reported.
     private byte _effectCounter = (byte)Environment.TickCount64;
 
+    internal Slv3DeviceWatch DeviceWatch { get; } = new();
+
+    // Window uploads that got their late passes or skipped them for the air budget, per chain since the last take.
+    private readonly Dictionary<string, (int Done, int Skipped)> _latePassCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _windowCompressedBytes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Compressed size of the last window prepared for the chain, 0 when none.</summary>
+    internal int WindowCompressedBytes(string macHex)
+    {
+        lock (_lock) return _windowCompressedBytes.GetValueOrDefault(macHex);
+    }
+
+    internal (int Done, int Skipped) TakeLatePassCounts(string macHex)
+    {
+        lock (_lock)
+        {
+            var counts = _latePassCounts.GetValueOrDefault(macHex);
+            _latePassCounts.Remove(macHex);
+            return counts;
+        }
+    }
+
     // Device-list records span more than one page once enough chains are bound
     // (up to MaxSlot, plus non-fan devices), so the poll requests
     // ceil(count/RecordsPerPage) pages. Clamp so a corrupt count can't trigger
     // a runaway read.
-    private const int MaxDeviceListPages = 3;
+    internal const int MaxDeviceListPages = 3;
     private int _lastRecordCount;
 
     public Slv3Hub(
         ISlv3Discovery discovery,
         Func<Slv3PortInfo, ISlv3Transport> transportFactory,
         Func<long>? nowMs = null,
-        Nexus.Service.Lighting.LcdLockState? lockState = null)
+        Nexus.Service.Lighting.LcdLockState? lockState = null,
+        Func<string, string?>? holderLookup = null)
     {
         _discovery = discovery;
         _transportFactory = transportFactory;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
+        _holderLookup = holderLookup;
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
@@ -444,6 +782,14 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     internal Slv3LinkDiag Diag { get; } = new();
+    private readonly Func<string, string?>? _holderLookup;
+    private string? _loggedHolder;
+    private long _holderCheckedMs;
+    private const long HolderRecheckMs = 30_000;
+    private Slv3ReceptionHealth Reception { get; } = new();
+
+    /// <summary>Reception counters since the previous call, on the hub clock the polls were stamped with.</summary>
+    internal Slv3ReceptionHealth.Summary TakeReception() => Reception.Take(_nowMs());
 
     private readonly Nexus.Service.Lighting.LcdLockState? _diagLockState;
 
@@ -586,13 +932,29 @@ public sealed partial class Slv3Hub : IDisposable
             }
             catch (Exception ex)
             {
-                State.LinkStatus = ex is Slv3OpenException { IsInUseByAnotherApp: true }
-                    ? Slv3LinkStatus.Busy
-                    : Slv3LinkStatus.OpenFailed;
+                var busy = ex is Slv3OpenException { IsInUseByAnotherApp: true };
+                var now = _nowMs();
+                // The lookup lists every process under the hub lock, so a busy spell re-checks it only on an interval.
+                if (busy && (State.LinkStatus != Slv3LinkStatus.Busy || now - _holderCheckedMs >= HolderRecheckMs))
+                {
+                    _holderCheckedMs = now;
+                    var holderId = _holderLookup?.Invoke("lianli-wireless");
+                    State.BusyHolder = holderId is null ? null : Nexus.Service.Conflicts.ConflictWatcher.FindById(holderId)?.DisplayName ?? holderId;
+                }
+                State.LinkStatus = busy ? Slv3LinkStatus.Busy : Slv3LinkStatus.OpenFailed;
                 ServiceLog.Error($"[lianli-wireless] open failed: {ex.GetType().Name}: {ex.Message}");
+                if (!string.Equals(_loggedHolder, State.BusyHolder, StringComparison.Ordinal))
+                {
+                    _loggedHolder = State.BusyHolder;
+                    if (_loggedHolder is not null)
+                    {
+                        ServiceLog.Info($"[lianli-wireless] open denied while {_loggedHolder} is running; it is the likely holder");
+                    }
+                }
                 DisconnectLocked();
                 return false;
             }
+            _loggedHolder = null;
 
             if (!MasterInitLocked(out var anyWritten))
             {
@@ -659,8 +1021,10 @@ public sealed partial class Slv3Hub : IDisposable
         _lastFanRecords = new List<Slv3DeviceRecord>();
         _anyAioBound = false;
         _knownChains.Clear();
+        DeviceWatch.Clear(_nowMs(), ServiceLog.Info);
         _unconfirmedChains.Clear();
         _bindingLogs.Clear();
+        _identityLogs.Clear();
         _intents.Clear();
         _unboundHere.Clear();
         _pollRecords = new List<Slv3DeviceRecord>();
@@ -670,6 +1034,15 @@ public sealed partial class Slv3Hub : IDisposable
         _ownedSlotSightings.Clear();
         _pendingCommands.Clear();
         _deferredUnbinds.Clear();
+        _userOps.Clear();
+        _userBoundWired.Clear();
+        _boundSeen.Clear();
+        _lastMasterOurs.Clear();
+        _wiredLast.Clear();
+        _wiredArrivedMs.Clear();
+        _rebindStarts.Clear();
+        _rebindGaveUp.Clear();
+        _wiredNoted.Clear();
         _lastIssuedSeq.Clear();
         _rxAbsentSinceMs = 0;
         _txAbsentSinceMs = 0;
@@ -686,7 +1059,7 @@ public sealed partial class Slv3Hub : IDisposable
             control.SwitchSeq = 0;
         }
         _rxFailStreak = 0;
-        _rxBusyStreak = 0;
+        EndRxBusySpellLocked();
         _rxRecoveries = 0;
         _nextRxRecoveryMs = 0;
         _txMissedProbes = 0;
@@ -1128,6 +1501,23 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
+    // BoundAioKeys, but gives up after wait when the hub lock is busy (null).
+    private List<string>? BoundAioKeysWithin(IReadOnlyDictionary<string, Slv3AioScreen>? screens, TimeSpan wait)
+    {
+        if (!Monitor.TryEnter(_lock, wait))
+        {
+            return null;
+        }
+        try
+        {
+            return BoundAioKeys(screens);
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
+        }
+    }
+
     // The AIOs SyncAioLocked drives: bound to us, with pump control or a saved screen.
     private List<string> BoundAioKeys(IReadOnlyDictionary<string, Slv3AioScreen>? screens)
     {
@@ -1386,6 +1776,8 @@ public sealed partial class Slv3Hub : IDisposable
     // With the lock off no chain is steered back; only an operation started here (manual Bind, Unbind, slot-conflict unbind, or a channel-only move of a chain already ours) is carried on.
     private void ReconcileLocked()
     {
+        SettleUserOpsLocked();
+        NoteWiredHandoversLocked();
         if (Slv3Protocol.MacIsZero(_masterMac))
         {
             return;
@@ -1393,7 +1785,7 @@ public sealed partial class Slv3Hub : IDisposable
         var merged = new Dictionary<string, Slv3DeviceRecord>(StringComparer.Ordinal);
         foreach (var record in _lastFanRecords)
         {
-            if (!IsWiredOwned(Convert.ToHexString(record.Mac)) || (IsBoundToUsLocked(record) && !_userUnbound.Contains(Convert.ToHexString(record.Mac))) || IsReleasingLocked(Convert.ToHexString(record.Mac)))
+            if (!IsWiredOwned(Convert.ToHexString(record.Mac)) || (IsBoundToUsLocked(record) && !_userUnbound.Contains(Convert.ToHexString(record.Mac))) || IsReleasingLocked(Convert.ToHexString(record.Mac)) || IsManualBindingLocked(Convert.ToHexString(record.Mac)))
             {
                 merged[Convert.ToHexString(record.Mac)] = record;
             }
@@ -1401,7 +1793,7 @@ public sealed partial class Slv3Hub : IDisposable
         foreach (var record in _pollRecords)
         {
             var key = Convert.ToHexString(record.Mac);
-            if ((!IsWiredOwned(key) || (IsBoundToUsLocked(record) && !_userUnbound.Contains(key)) || IsReleasingLocked(key)) && (merged.ContainsKey(key) || _intents.ContainsKey(key) || _owned.ContainsKey(key)))
+            if ((!IsWiredOwned(key) || (IsBoundToUsLocked(record) && !_userUnbound.Contains(key)) || IsReleasingLocked(key) || IsManualBindingLocked(key)) && (merged.ContainsKey(key) || _intents.ContainsKey(key) || _owned.ContainsKey(key)))
             {
                 merged[key] = record;
             }
@@ -1553,6 +1945,19 @@ public sealed partial class Slv3Hub : IDisposable
 
     private static bool ValidSlot(int slot) => Slv3Protocol.IsBoundSlot(slot);
 
+    private static string ReportedRecord(Slv3DeviceRecord record) => $"{Convert.ToHexString(record.MasterMac)}/{record.RxType}/{record.Channel}";
+
+    private void NoteHeardLocked(BindIntent intent) => intent.LastHeardEpoch = _stallEpoch;
+
+    private static void ResetMismatchLocked(BindIntent intent)
+    {
+        intent.MismatchPolls = 0;
+        intent.MismatchSinceMs = 0;
+        intent.MismatchRecord = null;
+        intent.DifferingStreak = 0;
+        intent.MatchStreak = 0;
+    }
+
     // The slot a chain last held when it is free, else L-Connect's GetRxUnused.
     private byte OwnedSlotOrUnusedLocked(string key)
     {
@@ -1578,14 +1983,27 @@ public sealed partial class Slv3Hub : IDisposable
     {
         if (!NeedsBind(intent, record))
         {
+            // One matching poll does not end an in-progress window; a run of them does.
+            if (_knownChains.TryGetValue(key, out var matched) && matched.Poll == _devicePolls && intent.MatchCountedPoll != _devicePolls)
+            {
+                intent.MatchCountedPoll = _devicePolls;
+                NoteHeardLocked(intent);
+                if (++intent.MatchStreak >= BindMismatchPollsBeforeSend)
+                {
+                    intent.MismatchPolls = 0;
+                    intent.MismatchSinceMs = 0;
+                    intent.MismatchRecord = null;
+                    intent.DifferingStreak = 0;
+                }
+            }
             if (intent.Sends > 0 && !intent.Manual)
             {
                 _bindSaveArmed = true;
             }
             intent.Sends = 0;
-            intent.MismatchPolls = 0;
             intent.NextSendMs = 0;
             intent.Confirmed = true;
+            intent.GatedReported = null;
             intent.Manual = false;
             if (!_lockBound)
             {
@@ -1595,6 +2013,26 @@ public sealed partial class Slv3Hub : IDisposable
         }
         if (!intent.Manual)
         {
+            if (!intent.Confirmed && intent.GatedReported is not null)
+            {
+                // A resend goes out only from a poll that heard the chain still reporting the record that passed the gate. A differing poll pauses it; a run of them as long as the gate's own sends the chain back through the gate.
+                if (!_knownChains.TryGetValue(key, out var resendHeard) || resendHeard.Poll != _devicePolls || intent.CountedPoll == _devicePolls)
+                {
+                    return;
+                }
+                intent.CountedPoll = _devicePolls;
+                if (ReportedRecord(record) != intent.GatedReported)
+                {
+                    if (++intent.DifferingStreak >= BindMismatchPollsBeforeSend)
+                    {
+                        intent.Confirmed = true;
+                        intent.GatedReported = null;
+                        ResetMismatchLocked(intent);
+                    }
+                    return;
+                }
+                intent.DifferingStreak = 0;
+            }
             if (intent.Confirmed)
             {
                 // A busy or missed poll leaves the last record in place and the poll counter unmoved, so a poll counts once and only when the chain was heard in it.
@@ -1602,8 +2040,45 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     return;
                 }
+                if (!RecordPlausibleLocked(record))
+                {
+                    NoteImplausibleRecordLocked(key, record);
+                }
                 intent.CountedPoll = _devicePolls;
-                if (++intent.MismatchPolls < BindMismatchPollsBeforeSend)
+                intent.MatchStreak = 0;
+                if (intent.MismatchRecord is not null && intent.LastHeardEpoch != _stallEpoch)
+                {
+                    ResetMismatchLocked(intent);
+                }
+                NoteHeardLocked(intent);
+                // A chain stuck on a garbled pipe repeats one record, a misread differs each poll. The earliest sighting of the repeated record keeps its start time, a lone odd poll does not restart it, and a different record only replaces it after it has differed for a run of polls.
+                var reported = ReportedRecord(record);
+                if (intent.MismatchRecord is null)
+                {
+                    intent.MismatchRecord = reported;
+                    intent.MismatchPolls = 1;
+                    intent.MismatchSinceMs = _nowMs();
+                }
+                else if (reported == intent.MismatchRecord)
+                {
+                    intent.MismatchPolls++;
+                    intent.DifferingStreak = 0;
+                }
+                else if (++intent.DifferingStreak >= BindMismatchPollsBeforeSend)
+                {
+                    intent.MismatchRecord = reported;
+                    intent.MismatchPolls = 1;
+                    intent.MismatchSinceMs = _nowMs();
+                    intent.DifferingStreak = 0;
+                }
+                // The send uses this poll's record, so only a poll that reported the repeated record may send.
+                if (reported != intent.MismatchRecord)
+                {
+                    return;
+                }
+                // A factory-reset record (no master, no slot or a bind slot, our channel) is unambiguous and skips the window.
+                var cleanReset = Slv3Protocol.MacIsZero(record.MasterMac) && (record.RxType == 0 || ValidSlot(record.RxType)) && record.Channel == _channel;
+                if (intent.MismatchPolls < BindMismatchPollsBeforeSend || (!cleanReset && _nowMs() - intent.MismatchSinceMs < BindMismatchWindowMs))
                 {
                     return;
                 }
@@ -1612,6 +2087,21 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return;
             }
+        }
+        if (intent.Manual && IsWiredOwned(key))
+        {
+            if (_nowMs() - intent.StartedMs >= PendingOpTimeoutMs)
+            {
+                _intents.Remove(key);
+                _rebindGaveUp.Add(key);
+                ServiceLog.Warn($"[lianli-wireless] bind of {key} not confirmed, giving up (the USB-connected unit never took our master)");
+                return;
+            }
+            if (_nowMs() < intent.NextSendMs)
+            {
+                return;
+            }
+            intent.NextSendMs = _nowMs() + WiredBindResendMs;
         }
         // Unlocked, only a manual Bind or a channel-only move of a chain already ours is carried on, never against a live foreign master.
         if (!_lockBound && (IsLiveMasterLocked(record.MasterMac)
@@ -1636,11 +2126,35 @@ public sealed partial class Slv3Hub : IDisposable
         intent.NoSlotLogged = false;
         SendBindFrameLocked(record, intent.TargetRx, unbind: false);
         NoteSendLocked(key, intent, "bind", record);
+        if (!intent.Manual)
+        {
+            intent.GatedReported ??= ReportedRecord(record);
+        }
         intent.Confirmed = false;
+        intent.MismatchPolls = 0;
+        intent.MismatchRecord = null;
+        intent.DifferingStreak = 0;
         if (!intent.Manual && intent.Sends >= BindBurstSends)
         {
             intent.NextSendMs = _nowMs() + Math.Min(BindResendBackoffMs << Math.Min(intent.Sends - BindBurstSends, 4), BindResendBackoffMaxMs);
         }
+    }
+
+    // A record field outside what the protocol can hold marks a likely misread, not a move: slot 0 or a bind slot, a channel the dongle can be set to, and our master, no master, or one heard live.
+    private bool RecordPlausibleLocked(Slv3DeviceRecord record) =>
+        (record.RxType == 0 || ValidSlot(record.RxType))
+        && record.Channel >= 1 && record.Channel <= Slv3Protocol.MaxChannel
+        && (Slv3Protocol.MacIsZero(record.MasterMac) || Slv3Protocol.MacEquals(record.MasterMac, _masterMac) || IsLiveMasterLocked(record.MasterMac));
+
+    private void NoteImplausibleRecordLocked(string key, Slv3DeviceRecord record)
+    {
+        var now = _nowMs();
+        if (now < _nextImplausibleRecordLogMs)
+        {
+            return;
+        }
+        _nextImplausibleRecordLogMs = now + ImplausibleRecordLogIntervalMs;
+        ServiceLog.Info($"[lianli-wireless] implausible record for {key}, bound only if it repeats for the whole window: master {Convert.ToHexString(record.MasterMac)} slot {record.RxType} ch {record.Channel}");
     }
 
     private bool NeedsBind(BindIntent intent, Slv3DeviceRecord record) =>
@@ -1902,7 +2416,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 continue;
             }
-            if (record.IsHydroShift && !HydroShiftFanSendDue(key, pwm))
+            if (record.IsHydroShift && !_stopFlush && !HydroShiftFanSendDue(key, pwm))
             {
                 continue;
             }
@@ -1914,7 +2428,7 @@ public sealed partial class Slv3Hub : IDisposable
             else
             {
                 var nowMs = _nowMs();
-                if (_unconfirmedPwm.TryGetValue(key, out var sent) && sent.Pwm.AsSpan().SequenceEqual(pwm)
+                if (!_stopFlush && _unconfirmedPwm.TryGetValue(key, out var sent) && sent.Pwm.AsSpan().SequenceEqual(pwm)
                     && nowMs - sent.SentMs < UnconfirmedPwmResendMs)
                 {
                     continue;
@@ -2399,13 +2913,17 @@ public sealed partial class Slv3Hub : IDisposable
         var startedAt = Stopwatch.GetTimestamp();
         if (!_rx.RfSend(Slv3Protocol.BuildGetDev(pageCount)))
         {
-            Diag.OnReply(_nowMs(), default, ElapsedMs(startedAt), Slv3ReplyKind.SendFail, 0);
+            Diag.OnReply(_nowMs(), default, Math.Max(0, ElapsedMs(startedAt) - (int)_rx.LastSendDrainMs), Slv3ReplyKind.SendFail, 0);
             // A failed write counts toward the same streak as an unreadable reply.
             return HandleGetDevFailureLocked();
         }
+        // Draining stale packets before the write is not part of the poll's reply latency.
+        var drainMs = (int)_rx.LastSendDrainMs;
         var reply = _rx.RfRead(Slv3Protocol.PageLength * pageCount);
         var replyRecords = Slv3Protocol.RecordCount(reply);
-        Diag.OnReply(_nowMs(), reply, ElapsedMs(startedAt), ClassifyReply(reply, replyRecords), replyRecords);
+        var replyKind = ClassifyReply(reply, replyRecords);
+        Diag.OnReply(_nowMs(), reply, Math.Max(0, ElapsedMs(startedAt) - drainMs), replyKind, replyRecords);
+        Reception.OnReply(_nowMs(), replyKind);
         // A missing/invalid GetDev echo with a healthy handle is a wedged RX
         // MCU (streak -> 0x15 reset); a valid reply listing zero devices is an
         // RF sampling gap and takes the normal merge path.
@@ -2418,7 +2936,7 @@ public sealed partial class Slv3Hub : IDisposable
             return HandleGetDevFailureLocked();
         }
         _rxFailStreak = 0;
-        _rxBusyStreak = 0;
+        EndRxBusySpellLocked(replay: true);
         _rxRecoveries = 0;
         _nextRxRecoveryMs = 0;
         if (State.LinkStatus == Slv3LinkStatus.Recovering && _tx is { IsOpen: true })
@@ -2470,6 +2988,7 @@ public sealed partial class Slv3Hub : IDisposable
                     _unconfirmedChains.Remove(key);
                     var what = record.IsStrimer ? $"Strimer dev_type {record.DevType}"
                         : record.IsHydroShift ? $"HydroShift II dev_type {record.DevType}, {record.FanCount} fan(s)"
+                        : record.IsLancool217 ? $"LANCOOL 217 dev_type {record.DevType}, {record.FanCount} fan(s)"
                         : $"{record.FanCount} fan(s), {record.Family}";
                     ServiceLog.Info($"[lianli-wireless] chain {key} appeared ({what}, {DescribeBinding(record, _masterMac)})");
                     Nexus.Service.Diagnostics.DeviceIncidentLog.Shared.Note(Slv3LightingDeviceProvider.DeviceIdFor(key), "lianli-wireless", Nexus.Service.Diagnostics.DeviceEventKind.Connect);
@@ -2486,7 +3005,13 @@ public sealed partial class Slv3Hub : IDisposable
                     }
                 }
                 _knownChains[key] = new Slv3KnownChain(record, nowMs, _devicePolls, _blindTotalMs);
+                if (TraceIdentityLocked(key, record, nowMs) is { } identityLine)
+                {
+                    ServiceLog.Info(identityLine);
+                }
                 Diag.OnSeen(key, nowMs, reply.AsSpan(offset, Slv3Protocol.RecordLength), record.RxType, record.Channel);
+                Reception.OnChainHeard(key);
+                DeviceWatch.NoteReported(key, Convert.ToHexString(record.EffectIndex), nowMs, ServiceLog.Info);
             }
         }
         _pollRecords = pollRecords;
@@ -2494,6 +3019,7 @@ public sealed partial class Slv3Hub : IDisposable
 
         Diag.EndPoll(nowMs, gotList: true);
         ExpireChainsLocked(nowMs);
+        DeviceWatch.Check(nowMs, key => _knownChains.TryGetValue(key, out var k) && IsBoundToUsLocked(k.Record), ServiceLog.Info);
 
         // Page estimate follows the larger of the reply's count and the tracked
         // set, so a partial report can't shrink the next read below the full list.
@@ -2580,12 +3106,17 @@ public sealed partial class Slv3Hub : IDisposable
                 Diag.OnDropped(key, nowMs);
                 var dropId = Slv3LightingDeviceProvider.DeviceIdFor(key);
                 Nexus.Service.Diagnostics.DeviceIncidentLog.Shared.Disconnect(dropId, "chain dropped");
+                ReleaseIdentifyLocked(key, "chain drop");
+                _userOps.Remove(key);
+                _userBoundWired.Remove(key);
+                DeviceWatch.Remove(key, nowMs, ServiceLog.Info);
                 _knownChains.Remove(key);
                 _intents.Remove(key);
                 _unboundHere.Remove(key);
                 _conflictCounts.Remove(key);
                 _ownedSlotSightings.Remove(key);
                 _bindingLogs.Remove(key);
+                _identityLogs.Remove(key);
                 _unconfirmedPwm.Remove(key);
                 _hydroShiftFansDriven.Remove(key);
                 _hydroShiftFanSends.Remove(key);
@@ -2663,20 +3194,86 @@ public sealed partial class Slv3Hub : IDisposable
         return keys;
     }
 
-    // The RX answered but has no list: keep the last-known one.
+    // The RX answered but has no list: keep the last-known one. A spell eases the TX
+    // (TxThrottled) and reopens the RX only after it has run RxBusyResetAfterMs.
     private bool HandleRxBusyLocked(byte[] reply)
     {
-        AgeChainsLocked(_nowMs());
-        if (++_rxBusyStreak == 1)
+        var nowMs = _nowMs();
+        AgeChainsLocked(nowMs);
+        if (_rxBusyStreak == 0)
         {
-            _firstBusyReply = reply;
+            BeginRxBusySpellLocked(nowMs, reply);
         }
-        if (_rxBusyStreak < RxBusyPollsBeforeReset)
+        _rxBusyStreak++;
+        _rxBusyPollsInSpell++;
+        _rxBusyPollsInPeriod++;
+        LogRxBusyProgressLocked(nowMs);
+        if (_rxBusyStreak < RxBusyPollsBeforeReset || nowMs - _rxBusySinceMs < RxBusyResetAfterMs)
         {
             return true;
         }
         var first = _firstBusyReply is { } b ? Convert.ToHexString(b, 0, Math.Min(b.Length, Slv3Protocol.UsbPacketSize)) : "";
-        return BeginRxRecoveryLocked($"{RxBusyPollsBeforeReset} consecutive busy GetDev replies (first {first})", resetViaTx: false);
+        return BeginRxRecoveryLocked($"busy GetDev replies for {nowMs - _rxBusySinceMs} ms (first {first})", resetViaTx: false);
+    }
+
+    private void BeginRxBusySpellLocked(long nowMs, byte[] reply)
+    {
+        _firstBusyReply = reply;
+        Volatile.Write(ref _rxBusySinceMs, nowMs);
+        _rxBusySpellLogged = false;
+        _rxBusyPollsInSpell = 0;
+        _rxBusyThrottledUploads = 0;
+        _rxBusyTx5sAtStart = _txPayloads.Sum(nowMs, 5);
+        _rxBusyTx30sAtStart = _txPayloads.Sum(nowMs, 30);
+        _rxBusyUploadsAtStart = _uploadsInFlight;
+        if (_rxBusyCountPeriodStartMs == 0)
+        {
+            _rxBusyCountPeriodStartMs = nowMs;
+        }
+    }
+
+    // The start line waits until the spell outlasts the RX's own periodic gap, and the poll count goes out at most once per period, so a bundle stays readable.
+    private void LogRxBusyProgressLocked(long nowMs)
+    {
+        if (!_rxBusySpellLogged && nowMs - _rxBusySinceMs >= RxBusyLogAfterMs)
+        {
+            _rxBusySpellLogged = true;
+            BusyLog($"[lianli-wireless] rx busy spell start: began {nowMs - _rxBusySinceMs} ms ago, polls={_rxBusyPollsInSpell}, tx payloads in the 5 s / 30 s before it={_rxBusyTx5sAtStart} / {_rxBusyTx30sAtStart}, uploads in flight at start={_rxBusyUploadsAtStart}, now={_uploadsInFlight}");
+        }
+        if (nowMs - _rxBusyCountPeriodStartMs >= RxBusyCountLogPeriodMs)
+        {
+            BusyLog($"[lianli-wireless] rx busy polls={_rxBusyPollsInPeriod} in {nowMs - _rxBusyCountPeriodStartMs} ms, spell ms={nowMs - _rxBusySinceMs}, tx payloads 5 s / 30 s={_txPayloads.Sum(nowMs, 5)} / {_txPayloads.Sum(nowMs, 30)}, uploads in flight={_uploadsInFlight}, throttled uploads={_rxBusyThrottledUploads}");
+            _rxBusyPollsInPeriod = 0;
+            _rxBusyCountPeriodStartMs = nowMs;
+        }
+    }
+
+    // A good reply ends the spell; a spell that was logged at its start gets its end line.
+    private void EndRxBusySpellLocked(bool replay = false)
+    {
+        if (_rxBusyStreak == 0)
+        {
+            return;
+        }
+        var nowMs = _nowMs();
+        // A short spell is the RX's own periodic gap; only one long enough to ease the TX interrupts a mismatch window.
+        if (nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
+        {
+            _stallEpoch++;
+        }
+        // Reverts during a spell are invisible, so a spell long enough to ease the TX ends with every window re-uploaded.
+        if (replay && nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
+        {
+            DeviceWatch.RequestResendAll(nowMs, ServiceLog.Info);
+        }
+        if (_rxBusySpellLogged)
+        {
+            BusyLog($"[lianli-wireless] rx busy spell end: lasted {nowMs - _rxBusySinceMs} ms, polls={_rxBusyPollsInSpell}, tx payloads 5 s / 30 s={_txPayloads.Sum(nowMs, 5)} / {_txPayloads.Sum(nowMs, 30)}, uploads in flight={_uploadsInFlight}, throttled uploads={_rxBusyThrottledUploads}");
+        }
+        _rxBusyStreak = 0;
+        _rxBusySpellLogged = false;
+        _rxBusyCountPeriodStartMs = 0;
+        _rxBusyPollsInPeriod = 0;
     }
 
     // Only a good reply clears the busy and failure streaks, so an RX that
@@ -2685,6 +3282,11 @@ public sealed partial class Slv3Hub : IDisposable
     {
         AgeChainsLocked(_nowMs());
         _rxFailStreak++;
+        // A lone failure is below the reset streak and does not interrupt a window; a run does.
+        if (_rxFailStreak >= 2)
+        {
+            _stallEpoch++;
+        }
         if (_rxFailStreak < RxFailStreakForReset)
         {
             // Transient: keep the last-known list and let the next tick retry.
@@ -2704,7 +3306,12 @@ public sealed partial class Slv3Hub : IDisposable
             return true;
         }
         _rxFailStreak = 0;
-        _rxBusyStreak = 0;
+        EndRxBusySpellLocked();
+        // A mismatch seen across a stall is not persistence, so every chain's window restarts after the reopen.
+        foreach (var intent in _intents.Values)
+        {
+            ResetMismatchLocked(intent);
+        }
         _rxRecoveries++;
         _nextRxRecoveryMs = nowMs + RecoveryBackoffFor(_rxRecoveries);
         State.LinkStatus = Slv3LinkStatus.Recovering;
@@ -2809,6 +3416,42 @@ public sealed partial class Slv3Hub : IDisposable
         return line;
     }
 
+    // Rate limited because a starving beacon flaps these fields.
+    internal string? TraceIdentityLocked(string key, Slv3DeviceRecord record, long nowMs)
+    {
+        if (!_identityLogs.TryGetValue(key, out var log))
+        {
+            _identityLogs[key] = new Slv3IdentityLog(nowMs, record, record, 0);
+            return $"[lianli-wireless] chain {key} identity {DescribeIdentity(record)}";
+        }
+        var suppressed = log.Suppressed + (IdentityFieldsEqual(log.Seen, record) ? 0 : 1);
+        if (IdentityFieldsEqual(log.Logged, record) || nowMs - log.LastMs < IdentityLogIntervalMs)
+        {
+            _identityLogs[key] = log with { Seen = record, Suppressed = suppressed };
+            return null;
+        }
+        var after = suppressed > 1 ? $" after {suppressed - 1} suppressed change(s)" : "";
+        _identityLogs[key] = new Slv3IdentityLog(nowMs, record, record, 0);
+        return $"[lianli-wireless] chain {key} identity {DescribeIdentity(record)}{after}";
+    }
+
+    // The fields DescribeIdentity prints; everything else it shows derives from these.
+    private static bool IdentityFieldsEqual(Slv3DeviceRecord a, Slv3DeviceRecord b) =>
+        a.RxType == b.RxType && a.DevType == b.DevType && a.FanCount == b.FanCount
+        && a.FansType.AsSpan().SequenceEqual(b.FansType);
+
+    internal static string DescribeIdentity(Slv3DeviceRecord record)
+    {
+        var leds = record.IsStrimer
+            ? Slv3LightingDeviceProvider.StrimerLedCountFor(record.DevType).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : record.IsHydroShift
+                ? "n/a"
+                : record.IsLancool217
+                    ? $"{Slv3Protocol.Lancool217Leds} (fixed case ring)"
+                    : $"{record.FanCount * Slv3Protocol.LedsPerFanFor(record.Family)} ({Slv3Protocol.LedsPerFanFor(record.Family)} per fan{(record.Family == Slv3FanFamily.Unknown ? ", default for an unrecognized type" : "")})";
+        return $"slot {record.RxType} dev_type {record.DevType} fans_type {Convert.ToHexString(record.FansType)} effective {record.EffectiveFanType} family {record.Family} fans {record.FanCount} leds {leds}";
+    }
+
     internal static bool BindingChanged(Slv3DeviceRecord before, Slv3DeviceRecord after) =>
         !Slv3Protocol.MacEquals(before.MasterMac, after.MasterMac)
         || before.RxType != after.RxType
@@ -2836,6 +3479,7 @@ public sealed partial class Slv3Hub : IDisposable
             || (IsWiredOwned(Convert.ToHexString(record.Mac)) && !IsBoundToUsLocked(record)),
         UsbPresent = record.IsHydroShift && !IsBoundToUsLocked(record) && _soleUnboundHydroShift && _usbAioMac is null && _usbAioPresent,
         WiredOwned = IsWiredOwned(Convert.ToHexString(record.Mac)) && !IsBoundToUsLocked(record),
+        Pending = PendingOpLocked(record),
         RadioDrivesUsb = IsWiredOwned(Convert.ToHexString(record.Mac)) && IsBoundToUsLocked(record),
         CoolantTempC = record.CoolantTempC,
         FirmwareVersion = record.RfVersion,
@@ -2985,12 +3629,19 @@ public sealed partial class Slv3Hub : IDisposable
     /// </summary>
     public bool Bind(string macHex, out string error)
     {
-        error = "";
-        if (IsWiredOwned(macHex))
+        var ok = BindCore(macHex, out error);
+        if (!ok)
         {
-            error = WiredOwnedError;
-            return false;
+            ServiceLog.Warn($"[lianli-wireless] bind of {macHex} refused: {error}");
         }
+        return ok;
+    }
+
+    // A USB-connected unit that no master holds is bound like any other: the receiver takes the RF bind frame
+    // while USB-attached, and the wired handler hands it to the radio once it reports our master.
+    private bool BindCore(string macHex, out string error)
+    {
+        error = "";
         if (_lockBound)
         {
             error = LockedError;
@@ -3037,14 +3688,25 @@ public sealed partial class Slv3Hub : IDisposable
             _userUnbound.Remove(key);
             _unboundHere.Remove(key);
             _deferredUnbinds.Remove(key);
-            _intents[key] = new BindIntent(slot) { Manual = true };
+            _rebindGaveUp.Remove(key);
+            var wired = IsWiredOwned(key);
+            _intents[key] = new BindIntent(slot) { Manual = true, StartedMs = _nowMs(), NextSendMs = wired ? _nowMs() + WiredBindResendMs : 0 };
             if (alreadyBound)
             {
                 return true;
             }
-            ServiceLog.Info($"[lianli-wireless] bind requested for {key} on slot {slot}");
-            _owned[key] = slot;
-            _ownedDirty = true;
+            _userOps[key] = (PendingBinding, _nowMs());
+            ServiceLog.Info($"[lianli-wireless] bind requested for {key} on slot {slot}{(IsWiredOwned(key) ? " (unit is connected by USB)" : "")}");
+            if (wired)
+            {
+                _userBoundWired.Add(key);
+            }
+            else
+            {
+                // A USB-connected unit joins the saved list only once its record echoes the bind.
+                _owned[key] = slot;
+                _ownedDirty = true;
+            }
             _lastBindMs = _nowMs();
             SendBindFrameLocked(existing, slot, unbind: false);
         }
@@ -3087,6 +3749,16 @@ public sealed partial class Slv3Hub : IDisposable
     /// holds. Refused with <see cref="LockedError"/> while the lock is on. Otherwise the fan is dropped from the owned list and never retaken.
     /// </summary>
     public bool Unbind(string macHex, out string error)
+    {
+        var ok = UnbindCore(macHex, out error);
+        if (!ok)
+        {
+            ServiceLog.Warn($"[lianli-wireless] unbind of {macHex} refused: {error}");
+        }
+        return ok;
+    }
+
+    private bool UnbindCore(string macHex, out string error)
     {
         error = "";
         if (_lockBound)
@@ -3131,6 +3803,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 // The screens go back to USB content first; the release frame follows their acknowledgement or the hold.
                 _deferredUnbinds[key] = new DeferredUnbind(_nowMs() + FlexLcdUnbindHoldMs, macHex);
+                _userOps[key] = (PendingUnbinding, _nowMs());
                 ServiceLog.Info($"[lianli-wireless] unbind of {key} waits for its wireless theme switch to clear");
                 return true;
             }
@@ -3142,6 +3815,12 @@ public sealed partial class Slv3Hub : IDisposable
 
     private void PerformUnbindLocked(string key, string macHex, Slv3DeviceRecord? existing)
     {
+        _userBoundWired.Remove(key);
+        _boundSeen.Remove(key);
+        _lastMasterOurs.Remove(key);
+        _rebindGaveUp.Remove(key);
+        _userOps[key] = (PendingUnbinding, _userOps.TryGetValue(key, out var begun) && begun.Op == PendingUnbinding ? begun.StartedMs : _nowMs());
+        ReleaseIdentifyLocked(key, "unbind");
         _userUnbound.Add(key);
         _unboundHere.Add(key);
         if (_owned.Remove(key))
@@ -3373,19 +4052,19 @@ public sealed partial class Slv3Hub : IDisposable
     /// device-list echo to detect a dropped push.
     /// </summary>
     public bool SendRgbFrame(
-        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalMs, out string effectIndexHex) =>
-        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalMs, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame);
+        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalTicks, out string effectIndexHex) =>
+        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalTicks, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame);
 
     /// <summary>
     /// <see cref="SendRgbFrame"/> for a looping animation of
     /// <paramref name="frameCount"/> frames (R,G,B per LED, frame-major) that
-    /// the chain plays on its own at <paramref name="intervalMs"/> per frame;
+    /// the chain plays on its own at <paramref name="intervalTicks"/> firmware ticks per frame;
     /// each data packet goes out twice.
     /// </summary>
     public bool SendRgbAnimation(
-        string macHex, ReadOnlySpan<byte> frames, int ledCount, int frameCount, double intervalMs,
+        string macHex, ReadOnlySpan<byte> frames, int ledCount, int frameCount, int intervalTicks,
         int brightnessPercent, out string effectIndexHex) =>
-        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent), ledCount, frameCount, intervalMs, dataPasses: WindowDataPasses, out effectIndexHex, Slv3UploadKind.Animation);
+        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent), ledCount, frameCount, intervalTicks, dataPasses: WindowDataPasses, out effectIndexHex, Slv3UploadKind.Animation);
 
     /// <summary>
     /// <see cref="SendRgbAnimation"/> for one rolling playback window, re-sent
@@ -3393,7 +4072,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// the window profile and a chain-safe effect index.
     /// </summary>
     public async Task<bool> SendRgbWindowAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1) =>
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1) =>
         await SendRgbWindowResultAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, windowId).ConfigureAwait(false) == WindowUploadResult.Sent;
 
     /// <summary>Why a window upload did or did not go out; <see cref="TooLarge"/> is refused before any radio traffic.</summary>
@@ -3405,20 +4084,24 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
         var result = WindowUploadResult.Failed;
         try
         {
-            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome).ConfigureAwait(false);
+            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses).ConfigureAwait(false);
             return result;
         }
         finally
         {
             var ok = result == WindowUploadResult.Sent;
-            Diag.OnUpload(macHex, _nowMs(), Slv3UploadKind.Window, ok, ElapsedMs(startedAt), windowId, ok ? Slv3UploadReason.Ok : outcome.Reason);
+            // A size refusal happens before any radio traffic and is the ladder working, not an upload failure.
+            if (result != WindowUploadResult.TooLarge)
+            {
+                Diag.OnUpload(macHex, _nowMs(), Slv3UploadKind.Window, ok, ElapsedMs(startedAt), windowId, ok ? Slv3UploadReason.Ok : outcome.Reason);
+            }
         }
     }
 
@@ -3432,13 +4115,18 @@ public sealed partial class Slv3Hub : IDisposable
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, UploadOutcome outcome)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
-        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out _, out var tooLarge))
+        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
         {
             return tooLarge ? WindowUploadResult.TooLarge : WindowUploadResult.Failed;
         }
+        var firstPassesWritten = false;
+        var uploadCounted = true;
+        // Read once, so one upload is eased or not as a whole.
+        var throttled = TxThrottled;
+        var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
         BeginUpload();
         try
         {
@@ -3449,7 +4137,7 @@ public sealed partial class Slv3Hub : IDisposable
                     outcome.Reason = SendFailReasonLocked();
                     return WindowUploadResult.Failed;
                 }
-                for (var i = 0; i < WindowHeaderRepeats; i++)
+                for (var i = 0; i < headerRepeats; i++)
                 {
                     if (!SendRfPayloadLocked(channel, rxType, packets[0]))
                     {
@@ -3469,22 +4157,102 @@ public sealed partial class Slv3Hub : IDisposable
                     }
                 }
                 NoteConfigChangedLocked();
+                firstPassesWritten = true;
+                DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
             }
-            // The late passes' cost is booked at decision time so a concurrent
-            // upload's check already sees it; the passes themselves are not re-counted.
             var lateCost = WindowLatePasses * (packets.Length - 1);
             var latePasses = 0;
+            string lateState;
+            var needDefer = false;
             lock (_lock)
             {
-                if (RecentAirSendsLocked() + lateCost <= LatePassAirBudgetPerSecond)
+                var late = _latePassCounts.GetValueOrDefault(macHex);
+                if (throttled)
                 {
+                    _rxBusyThrottledUploads++;
+                    _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                    lateState = "skipped-throttled";
+                }
+                else if (priorityLatePasses || RecentAirSendsLocked() + lateCost <= LatePassAirBudgetPerSecond)
+                {
+                    lateState = priorityLatePasses ? "done-priority" : "done";
+                    BookLatePassesLocked(macHex, lateCost);
                     latePasses = WindowLatePasses;
-                    var now = _nowMs();
-                    for (var i = 0; i < lateCost; i++)
+                }
+                else
+                {
+                    lateState = "";
+                    needDefer = true;
+                }
+            }
+            if (needDefer)
+            {
+                // The first passes are still on the air, so the late ones wait for it to drain under the budget
+                // instead of being dropped; only a window about to be replaced anyway gives up. The wait is not an
+                // upload in flight (a bind save must not be starved by it); the count is taken again before any late pass goes out.
+                var waitedMs = 0;
+                var startMs = _nowMs();
+                long? saveAtStart;
+                lock (_lock)
+                {
+                    saveAtStart = _lastSaveSentMs;
+                    _uploadsInFlight--;
+                    uploadCounted = false;
+                }
+                while (true)
+                {
+                    await Task.Delay(LatePassDeferStepMs).ConfigureAwait(false);
+                    waitedMs += LatePassDeferStepMs;
+                    var finished = true;
+                    lock (_lock)
                     {
-                        _airSendsMs.Enqueue(now);
+                        var late = _latePassCounts.GetValueOrDefault(macHex);
+                        if (TxThrottled)
+                        {
+                            _rxBusyThrottledUploads++;
+                            _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                            lateState = "skipped-throttled";
+                        }
+                        else if (_lastSaveSentMs != saveAtStart)
+                        {
+                            // A save went out meanwhile; data parts after it would split the upload from its save.
+                            _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                            lateState = "skipped-save";
+                        }
+                        else if (RecentAirSendsLocked() + lateCost <= LatePassAirBudgetPerSecond)
+                        {
+                            lateState = $"done-deferred {Math.Max(waitedMs, (int)(_nowMs() - startMs))}";
+                            BookLatePassesLocked(macHex, lateCost);
+                            latePasses = WindowLatePasses;
+                        }
+                        else if (waitedMs >= LatePassDeferMaxMs || _nowMs() - startMs >= LatePassDeferMaxMs)
+                        {
+                            // Both the clock and the count of waits bound it, so a stopped clock cannot hold the upload.
+                            _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                            lateState = "skipped-budget";
+                        }
+                        else
+                        {
+                            finished = false;
+                            lateState = "";
+                        }
+                        if (finished)
+                        {
+                            _uploadsInFlight++;
+                            uploadCounted = true;
+                        }
+                    }
+                    if (finished)
+                    {
+                        break;
                     }
                 }
+            }
+            var windowIdxHex = Convert.ToHexString(windowIndex);
+            DeviceWatch.NoteWindowDetail(macHex, windowIdxHex, packets.Length, lateState);
+            if (priorityLatePasses)
+            {
+                DeviceWatch.NoteForcedStart(macHex, windowIdxHex, packets.Length, lateState, _nowMs(), ServiceLog.Info);
             }
             // Late passes release the lock between packets so the device-list poll keeps running.
             for (var pass = 0; pass < latePasses; pass++)
@@ -3506,7 +4274,14 @@ public sealed partial class Slv3Hub : IDisposable
         }
         finally
         {
-            EndUpload();
+            if (!firstPassesWritten)
+            {
+                DeviceWatch.NoteSendFailed(macHex);
+            }
+            if (uploadCounted)
+            {
+                EndUpload();
+            }
         }
     }
 
@@ -3531,7 +4306,7 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     private bool TryPrepareUpload(
-        string macHex, byte[] raw, int ledCount, int frameCount, double intervalMs, bool window,
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, bool window,
         out byte channel, out byte rxType, out byte[][] packets, out byte[] effectIndex, out bool tooLarge)
     {
         tooLarge = false;
@@ -3557,23 +4332,36 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return false;
             }
+        }
 
-            byte[] compressed;
-            try
+        // Compression is the long step and raw is a private copy, so it runs outside the send lock.
+        byte[] compressed;
+        try
+        {
+            compressed = TinyUz.Compress(raw);
+        }
+        catch (InvalidOperationException)
+        {
+            tooLarge = true;
+            return false;
+        }
+
+        lock (_lock)
+        {
+            if (_tx is null || !TryFindRecordLocked(mac, out var record) || !IsBoundToUsLocked(record))
             {
-                compressed = TinyUz.Compress(raw);
-            }
-            catch (InvalidOperationException)
-            {
-                tooLarge = true;
                 return false;
             }
 
+            if (window)
+            {
+                _windowCompressedBytes[macHex] = compressed.Length;
+            }
             effectIndex = window
                 ? NextSafeEffectIndexLocked(record)
                 : Slv3RgbFrame.BuildEffectIndex(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             packets = Slv3RgbFrame.BuildPackets(
-                record.Mac, _masterMac, effectIndex, compressed, ledCount, frameCount, intervalMs);
+                record.Mac, _masterMac, effectIndex, compressed, ledCount, frameCount, intervalTicks);
             channel = record.Channel;
             rxType = record.RxType;
         }
@@ -3583,20 +4371,20 @@ public sealed partial class Slv3Hub : IDisposable
 
     // A lost data packet fails the whole upload and multi-frame loops run to dozens of packets, so animations send each part twice.
     private bool SendRgbData(
-        string macHex, byte[] raw, int ledCount, int frameCount, double intervalMs, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
-        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalMs, dataPasses, out effectIndexHex, outcome);
+        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome);
         Diag.OnUpload(macHex, _nowMs(), kind, ok, ElapsedMs(startedAt), -1, ok ? Slv3UploadReason.Ok : outcome.Reason);
         return ok;
     }
 
     private bool SendRgbDataCore(
-        string macHex, byte[] raw, int ledCount, int frameCount, double intervalMs, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
     {
         effectIndexHex = "";
-        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalMs, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
+        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
         {
             return false;
         }
@@ -3604,11 +4392,24 @@ public sealed partial class Slv3Hub : IDisposable
         BeginUpload();
         try
         {
-            return SendRgbDataParts(channel, rxType, packets, effectIndex, dataPasses, out effectIndexHex, outcome);
+            var sent = SendRgbDataParts(macHex, channel, rxType, packets, effectIndex, dataPasses, out effectIndexHex, outcome);
+            if (!sent)
+            {
+                DeviceWatch.NoteSendFailed(macHex);
+            }
+            return sent;
         }
         finally
         {
             EndUpload();
+        }
+    }
+
+    internal int UploadsInFlight
+    {
+        get
+        {
+            lock (_lock) return _uploadsInFlight;
         }
     }
 
@@ -3628,7 +4429,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    private bool SendRgbDataParts(byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+    private bool SendRgbDataParts(string macHex, byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
     {
         effectIndexHex = "";
         // The header gaps run with _lock RELEASED so the device-list poll keeps
@@ -3667,6 +4468,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
             }
             NoteConfigChangedLocked();
+            DeviceWatch.NoteSent(macHex, Convert.ToHexString(effectIndex), _nowMs(), ServiceLog.Info, live: true);
         }
 
         effectIndexHex = Convert.ToHexString(effectIndex);
@@ -3698,7 +4500,12 @@ public sealed partial class Slv3Hub : IDisposable
     {
         RecentAirSendsLocked();
         _airSendsMs.Enqueue(_nowMs());
-        return WriteRfPayloadLocked(channel, rxType, payload);
+        var sent = WriteRfPayloadLocked(channel, rxType, payload);
+        if (_stopFlush && !sent)
+        {
+            _stopFailed++;
+        }
+        return sent;
     }
 
     // L-Connect SendRfData attempts every chunk whatever an earlier one returned. A write that
@@ -3709,6 +4516,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return false;
         }
+        _txPayloads.Add(_nowMs());
         var sent = true;
         foreach (var frame in Slv3Protocol.BuildUsbSendRf(channel, rxType, payload))
         {
@@ -3809,6 +4617,84 @@ public sealed partial class Slv3Hub : IDisposable
         return true;
     }
 
+    /// <summary>True while Nexus holds a duty on this HydroShift II's pump.</summary>
+    public bool IsPumpDriven(string macHex)
+    {
+        if (!TryParseMac(macHex, out var mac))
+        {
+            return false;
+        }
+        lock (_lock)
+        {
+            return _aioControl.TryGetValue(Convert.ToHexString(mac), out var held) && held.Percent is not null;
+        }
+    }
+
+    // The stop write: set under _lock for the length of one duty-only pass.
+    private bool _stopFlush;
+    private int _stopFailed;
+
+    /// <summary>
+    /// Service stop, where no tick follows: sends the pending port and pump duties once, on the caller's thread,
+    /// without the rest of a tick (LCD, heartbeat, save-config, poll) and without the send throttles that would
+    /// silently skip an unchanged tuple (the HydroShift II fan retry window, the unconfirmed-resend window).
+    /// Takes the hub lock for the pass, waiting at most <c>wait</c>, so it runs between two ticks, never inside one.
+    /// <paramref name="setTargets"/> runs inside that one hold, so the target updates it makes (each also takes the lock) are
+    /// bounded by the same wait; it returns whether anything was driven, and false skips the pass. False when the lock stayed
+    /// busy (the targets are then still stored, late, for the next tick), the transmitter is closed or any frame failed to go out; a chain whose duty already matches what it reports sends nothing and counts as done.
+    /// </summary>
+    public bool FlushDutiesNow(TimeSpan wait, Func<bool>? setTargets = null)
+    {
+        var started = Environment.TickCount64;
+        var aio = _anyAioControlled || _anyAioBound;
+        var aioSensors = aio ? ReadAioSensors() : default;
+        var aioScreens = aio ? ReadAioScreens() : null;
+        // The bound AIO list is read under the hub lock, so it waits no longer than the pass itself does.
+        var boundKeys = aio ? BoundAioKeysWithin(aioScreens, wait) : null;
+        var aioScaled = boundKeys is null ? null : ScaleAios(boundKeys, aioScreens);
+        // Bounded: a tick that is stuck in a transmit timeout holds the lock, and the stop must not wait on it for good.
+        var left = wait - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+        if (!Monitor.TryEnter(_lock, left > TimeSpan.Zero ? left : TimeSpan.Zero))
+        {
+            // The pass is lost, but the targets are not: stored late (this thread may wait on the lock, the caller's deadline does not)
+            // so the next tick before the process exits still sends them.
+            ServiceLog.Warn("[lianli-wireless] hub busy at stop; storing the safe duties for the next tick");
+            setTargets?.Invoke();
+            return false;
+        }
+        try
+        {
+            // The target setters take this lock again on this thread (it is reentrant), so they are bounded by the same wait.
+            if (setTargets is not null && !setTargets())
+            {
+                return true;
+            }
+            if (_tx is not { IsOpen: true })
+            {
+                return false;
+            }
+            _stopFlush = true;
+            _stopFailed = 0;
+            try
+            {
+                return RunPassLocked(() =>
+                {
+                    SyncPwmLocked();
+                    SyncAioLocked(aioSensors, aioScreens, aioScaled);
+                    return _stopFailed == 0;
+                });
+            }
+            finally
+            {
+                _stopFlush = false;
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
+        }
+    }
+
     /// <summary>
     /// Sets one duty for every radiator fan slot of a HydroShift II under a single lock, so a
     /// poll never sees a partial tuple. Null follows the header. False for a malformed MAC.
@@ -3853,7 +4739,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Sets our operating channel; must be the default or an odd value (firmware rejects even). Every device bound to us is retargeted at once.</summary>
     public bool SetChannel(int channel)
     {
-        if (channel != Slv3Protocol.DefaultChannel && (channel < 1 || channel > 39 || channel % 2 == 0))
+        if (channel != Slv3Protocol.DefaultChannel && (channel < 1 || channel > Slv3Protocol.MaxChannel || channel % 2 == 0))
         {
             return false;
         }
@@ -4013,7 +4899,16 @@ public sealed partial class Slv3Hub : IDisposable
         public int MismatchPolls;
         public bool Confirmed;
         public long CountedPoll = -1;
+        public long MismatchSinceMs;
+        public string? MismatchRecord;
+        public int DifferingStreak;
+        public int MatchStreak;
+        public long MatchCountedPoll = -1;
+        public long LastHeardEpoch;
+        // The reported record that passed the gate for a bind in flight; resends go out only from a poll that still reports it.
+        public string? GatedReported;
         public long NextSendMs;
+        public long StartedMs;
     }
 
     // An unbind waiting for the chain's wireless theme switch to clear; ClearedAtMs is when the bits were seen cleared and the config save went out.
@@ -4034,6 +4929,8 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly record struct Slv3Unconfirmed(long FirstPoll, long LastPoll, int Sightings);
 
     private readonly record struct Slv3BindingLog(long LastMs, int Unlogged);
+
+    private readonly record struct Slv3IdentityLog(long LastMs, Slv3DeviceRecord Logged, Slv3DeviceRecord Seen, int Suppressed);
 
     // SwitchSeq is the cmdSeq of the last RF_AioSwitchWireless sent; 0 = none in flight.
     private sealed class Slv3AioControl

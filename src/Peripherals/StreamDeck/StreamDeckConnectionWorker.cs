@@ -1947,7 +1947,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 continue;
             }
             var config = DeckInstanceResolver.ResolveFittedConfig(
-                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical);
+                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays);
             var page = ClampCurrentPageLocked(surface.Serial, config);
             var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? fp : new List<int>();
             var view = DeckConfigNavigation.ResolveView(config, page, folderPath);
@@ -2169,7 +2169,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 continue;
             }
             var config = DeckInstanceResolver.ResolveFittedConfig(
-                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical);
+                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays);
             var page = ClampCurrentPageLocked(surface.Serial, config);
             var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? fp : new List<int>();
             var view = DeckConfigNavigation.ResolveView(config, page, folderPath);
@@ -2706,7 +2706,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var wholeNumbers = snapshot.Units.MonitoringWholeNumbers == true;
         settings.Decks.TryGetValue(surface.Serial, out var deck);
         var config = DeckInstanceResolver.ResolveFittedConfig(
-            settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical);
+            settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays);
         EvictOrphanedMonitoringEntriesForSerial(surface.Serial, config);
         var page = ClampCurrentPageLocked(surface.Serial, config);
 
@@ -2948,19 +2948,27 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     private DeckConfig LoadConfig(string serial)
     {
         var settings = _store.Load().StreamDeck;
-        var (cols, rows) = ResolveGridLocked(serial);
-        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical);
+        var model = ResolveModelLocked(serial);
+        var (cols, rows) = model is null ? (5, 3) : (model.Columns, model.Rows);
+        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true);
     }
 
     /// <summary>Caller must hold _lock.</summary>
     private (int Cols, int Rows) ResolveGridLocked(string serial)
+    {
+        var model = ResolveModelLocked(serial);
+        return model is null ? (5, 3) : (model.Columns, model.Rows);
+    }
+
+    /// <summary>The live surface's model, else the persisted ProductId's. Caller must hold _lock.</summary>
+    private StreamDeckModel? ResolveModelLocked(string serial)
     {
         var model = FindBySerialLocked(serial)?.Model;
         if (model is null && _store.Load().StreamDeck.Decks.TryGetValue(serial, out var deck))
         {
             model = StreamDeckModels.ByProductId(deck.ProductId);
         }
-        return model is null ? (5, 3) : (model.Columns, model.Rows);
+        return model;
     }
 
     /// <summary>The page count of the current Recent Apps view (RecentAppsPagesLocked), matching PushRecentAppsView's own layout so SetNav clamps against pages that actually exist instead of the custom preset's. Caller must hold _lock.</summary>

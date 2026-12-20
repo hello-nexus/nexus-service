@@ -343,6 +343,17 @@ internal sealed unsafe class AdlxGpuFan
         }
     }
 
+    /// <summary>
+    /// Service stop, for a card whose <see cref="Release"/> did not land: the retry that would finish it dies with the
+    /// process, so the curve is set to <paramref name="duty"/> rather than left on a lower one. True when the card was already released or the write landed; false when the lock stayed busy for <paramref name="wait"/> or the write was refused.
+    /// </summary>
+    public bool TryHoldSafeDuty(int duty, TimeSpan wait)
+    {
+        if (!Monitor.TryEnter(AdlxGpuFans.Sync, wait)) return false;
+        try { return !_takenOver || SetDuty(duty); }
+        finally { Monitor.Exit(AdlxGpuFans.Sync); }
+    }
+
     /// <summary><see cref="Release"/> that gives up after <paramref name="wait"/> when another ADLX call holds the lock, leaving it to <see cref="RetryPending"/>.</summary>
     public bool TryRelease(TimeSpan wait)
     {

@@ -215,7 +215,11 @@ public sealed class DBusConnection : IDisposable
         {
             lock (_signalWaiters)
             {
-                _signalWaiters.Remove(key);
+                // A newer waiter may hold the key by now; only this waiter's own entry goes.
+                if (_signalWaiters.TryGetValue(key, out var current) && ReferenceEquals(current, tcs))
+                {
+                    _signalWaiters.Remove(key);
+                }
             }
             tcs.TrySetException(new TimeoutException($"signal {member} on {path} timed out"));
         });

@@ -346,7 +346,7 @@ echo "[ffmpeg] stripping..."
 case "$TARGET" in
   win)   x86_64-w64-mingw32-strip ffmpeg.exe || true ;;
   linux) strip ffmpeg ;;
-  mac)   strip -S ffmpeg ;;
+  mac)   strip ffmpeg ;;
 esac
 
 cp "${BIN_NAME}" "${OUT_DIR}/${BIN_NAME}"

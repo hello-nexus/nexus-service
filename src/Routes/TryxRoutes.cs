@@ -12,6 +12,7 @@ using Nexus.Service.Peripherals.Tryx.Panorama;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
+using Nexus.Service.Auth;
 namespace Nexus.Service.Routes;
 
 /// <summary>One overlay item: a live sensor identity plus its normalized (0..1)
@@ -43,6 +44,8 @@ public sealed class TryxSlideshowSnapshot
     public int IntervalSec { get; set; } = TryxSlideshowConfig.DefaultIntervalSec;
     public bool Shuffle { get; set; }
     public bool FinishVideos { get; set; } = true;
+    /// <summary>Status only: the host slideshow is held while the panel plays Loop/Shuffle or split is on; ignored in a request.</summary>
+    public bool Paused { get; set; }
 }
 
 public sealed class TryxStatusResponse
@@ -60,6 +63,9 @@ public sealed class TryxStatusResponse
     public bool SleepWhenLocked { get; set; }
     // The signed-in user's resolved 12h clock, which the overlay "system" time format follows.
     public bool SystemClock12h { get; set; }
+    public TryxSplitSnapshot? Split { get; set; }
+    /// <summary>"single", "loop" or "shuffle": the full-screen play mode the panel runs itself.</summary>
+    public string PlayMode { get; set; } = "single";
 }
 
 public sealed class TryxMediaImportResponse
@@ -90,6 +96,8 @@ public sealed class TryxMediaItem
     /// <summary>Human display name for media Nexus did not upload (from Kanali's library),
     /// or null; the web shows this instead of the raw device filename.</summary>
     public string? Label { get; set; }
+    /// <summary>Split gallery only: "left" or "right" when the clip belongs to one area's section, null for both.</summary>
+    public string? Area { get; set; }
 }
 
 public sealed class TryxMediaListResponse
@@ -125,6 +133,11 @@ public sealed class TryxCloudInstallRequest
 public sealed class TryxEnableRequest
 {
     public bool Enable { get; set; }
+}
+
+public sealed class TryxPlayModeRequest
+{
+    public string Mode { get; set; } = "";
 }
 
 public sealed class TryxBrightnessRequest
@@ -169,20 +182,6 @@ public sealed class TryxOverlayRequest
 /// </summary>
 public static class TryxRoutes
 {
-    // The Panorama's factory wallpapers: Kanali's RK PresetDefaultSet nameEn values
-    // for the 2240x1080 panel. Kanali ships a second PresetDefaultSet with 21
-    // "default_NN.mp4.h264_640x480" entries (Sally, Lazybara, ...) - that is a
-    // different product's screen; those names do not apply to the Panorama.
-    private static readonly (string Id, string Name)[] KnownPresets =
-    {
-        ("default_01", "Cooling delivery"),
-        ("default_02", "Migration"),
-        ("default_03", "Exo-Ecologie"),
-        ("default_04", "Cyber Bunker"),
-        ("default_05", "Edge of Dream"),
-        ("default_06", "Thermal Energy - Prohibited"),
-    };
-
     public static void MapTryxEndpoints(this WebApplication app)
     {
         app.MapGet("/tryx/status", (TryxPanoramaHub hub) =>
@@ -204,9 +203,11 @@ public static class TryxRoutes
                     Align = ov.Align,
                     Docked = ov.Docked,
                 },
-                Slideshow = BuildSlideshowSnapshot(hub.Slideshow),
+                Slideshow = BuildSlideshowSnapshot(hub.Slideshow, hub.PlayMode != "single" || hub.Split.Enabled),
                 SleepWhenLocked = hub.SleepWhenLocked,
                 SystemClock12h = TryxUserClockFormat.SystemUses12Hour(),
+                Split = TryxSplitRoutes.BuildSnapshot(hub.Split),
+                PlayMode = hub.PlayMode,
             };
             return Results.Json(resp, AppJsonContext.Default.TryxStatusResponse);
         });
@@ -221,6 +222,17 @@ public static class TryxRoutes
                 FinishVideos = body.FinishVideos,
             });
             return Results.Json(new TryxAckResponse { Ok = true }, AppJsonContext.Default.TryxAckResponse);
+        });
+
+        app.MapPost("/tryx/play-mode", (TryxPlayModeRequest body, TryxPanoramaHub hub) =>
+        {
+            if (body.Mode is not ("single" or "loop" or "shuffle"))
+            {
+                return Results.Json(
+                    new TryxAckResponse { Ok = false, Msg = "mode must be single, loop or shuffle" },
+                    AppJsonContext.Default.TryxAckResponse);
+            }
+            return Results.Json(new TryxAckResponse { Ok = hub.SetPlayMode(body.Mode) }, AppJsonContext.Default.TryxAckResponse);
         });
 
         app.MapPost("/tryx/enable", (TryxEnableRequest body, TryxPanoramaHub hub) =>
@@ -301,7 +313,7 @@ public static class TryxRoutes
             {
                 return Results.NotFound();
             }
-        });
+        }).AllowQueryToken();
 
         app.MapPost("/tryx/cloud/install", async (TryxCloudInstallRequest body, TryxPanoramaHub hub, CancellationToken ct) =>
         {
@@ -448,7 +460,7 @@ public static class TryxRoutes
             {
                 return Results.NotFound();
             }
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().AllowQueryToken();
 
         app.MapPost("/tryx/media", async (HttpContext ctx, TryxPanoramaHub hub) =>
         {
@@ -507,6 +519,8 @@ public static class TryxRoutes
                 try { File.Delete(tempInput); } catch { /* best effort */ }
             }
         }).DisableAntiforgery();
+
+        app.MapTryxSplitEndpoints();
     }
 
     private static readonly HashSet<string> ValidOverlayAligns = new(StringComparer.Ordinal) { "left", "center", "right" };
@@ -547,12 +561,13 @@ public static class TryxRoutes
         };
     }
 
-    internal static TryxSlideshowSnapshot BuildSlideshowSnapshot(TryxSlideshowConfig slideshow) => new()
+    internal static TryxSlideshowSnapshot BuildSlideshowSnapshot(TryxSlideshowConfig slideshow, bool paused = false) => new()
     {
         Enabled = slideshow.Enabled,
         IntervalSec = slideshow.IntervalSec,
         Shuffle = slideshow.Shuffle,
         FinishVideos = slideshow.FinishVideos,
+        Paused = paused,
     };
 
     internal static TryxOverlayItem[] BuildOverlayItems(TryxOverlayConfig overlay)
@@ -576,7 +591,7 @@ public static class TryxRoutes
     /// <summary>Screen rotation is a quarter turn: 0, 90, 180 or 270 degrees.</summary>
     public static bool IsValidRotation(int degrees) => degrees is 0 or 90 or 180 or 270;
 
-    private static TryxVideoCrop? ParseCrop(string raw)
+    internal static TryxVideoCrop? ParseCrop(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var parts = raw.Split(',');
@@ -600,51 +615,10 @@ public static class TryxRoutes
     private static int ParseInt(string raw, int fallback)
         => int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : fallback;
 
-    // The RK panel's stored-media list arrives asynchronously (pushed on connect,
-    // parsed by the transport's drain loop); before it arrives, or on a transport
-    // that never reports one, fall back to the panel's minimum factory set so the
-    // picker is never empty and never offers a cloud-only preset the panel lacks.
-    private const int FallbackPresetCount = 6;
-
     internal static List<TryxPresetItem> ResolveAvailablePresets(IReadOnlyList<string> availableMediaIds)
-    {
-        var items = new List<TryxPresetItem>();
-        if (availableMediaIds.Count == 0)
-        {
-            for (var i = 0; i < KnownPresets.Length && i < FallbackPresetCount; i++)
-            {
-                var (id, name) = KnownPresets[i];
-                items.Add(new TryxPresetItem { Id = id, Name = name, Thumb = TryxPresetThumbs.DataUrl(id) });
-            }
-            return items;
-        }
-
-        var available = new HashSet<string>(availableMediaIds, StringComparer.Ordinal);
-        foreach (var (id, name) in KnownPresets)
-        {
-            if (available.Remove(id))
-            {
-                items.Add(new TryxPresetItem { Id = id, Name = name, Thumb = TryxPresetThumbs.DataUrl(id) });
-            }
-        }
-        // A panel-reported default_NN without a catalog name (added by a firmware or
-        // cloud update) stays selectable under its raw id rather than disappearing;
-        // non-wallpaper entries (start, screensaver) stay hidden.
-        var unnamed = new List<string>();
-        foreach (var id in available)
-        {
-            if (id.StartsWith("default_", StringComparison.Ordinal))
-            {
-                unnamed.Add(id);
-            }
-        }
-        unnamed.Sort(StringComparer.Ordinal);
-        foreach (var id in unnamed)
-        {
-            items.Add(new TryxPresetItem { Id = id, Name = id, Thumb = TryxPresetThumbs.DataUrl(id) });
-        }
-        return items;
-    }
+        => TryxPresetCatalog.Resolve(availableMediaIds)
+            .Select(p => new TryxPresetItem { Id = p.Id, Name = p.Name, Thumb = TryxPresetThumbs.DataUrl(p.Id) })
+            .ToList();
 
     private static List<string> ListMediaFiles(TryxPanoramaHub hub)
     {

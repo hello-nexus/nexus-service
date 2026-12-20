@@ -428,6 +428,9 @@ public class PanelRotationMigrationEquivalenceTests : IDisposable
         copy.Diagnostics.BuiltInSensorsVersion = 0;
         copy.Diagnostics.HealthChecksVersion = 0;
         copy.SchemaVersion = 0;
+        // The v34 Lian Li migration's own writes on a document with no stored build.
+        copy.Devices.NexusControlDisabled.Remove("lianli-edge-hub-adv");
+        copy.Devices.LianLiAvailableNotice = false;
         return JsonSerializer.Serialize(copy, PersistenceJsonContext.Default.NexusSettings);
     }
 

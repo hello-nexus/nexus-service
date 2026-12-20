@@ -199,7 +199,7 @@ public sealed class SteamProvider : ISteamProvider
         {
             if (OperatingSystem.IsMacOS())
             {
-                Process.Start(new ProcessStartInfo("open")
+                Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("open")
                 {
                     UseShellExecute = false,
                     ArgumentList = { url },
@@ -207,7 +207,7 @@ public sealed class SteamProvider : ISteamProvider
             }
             else
             {
-                Process.Start(new ProcessStartInfo(url)
+                Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo(url)
                 {
                     UseShellExecute = true,
                 });

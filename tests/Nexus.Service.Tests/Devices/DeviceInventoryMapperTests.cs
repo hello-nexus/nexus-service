@@ -1,9 +1,11 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Models.Peripherals;
 using System.Text.Json;
 using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Peripherals.CorsairLink;
 using Nexus.Service.Peripherals.JpegPanels;
@@ -85,6 +87,16 @@ public class DeviceInventoryMapperTests
         Assert.Equal("cooler", row.Category);
         Assert.Null(row.Count);
         Assert.Null(row.CountSource);
+    }
+
+    [Fact]
+    public void Wireless_lancool217_is_one_lighting_row_despite_its_fan_count()
+    {
+        var row = Assert.Single(DeviceInventoryMapper.FromWireless(new Slv3State { Fans = new[] { Chain("AA", 1, 2, 65) } }));
+
+        Assert.Equal("lianli-wl:lancool-217", row.ModelKey);
+        Assert.Equal("LANCOOL 217", row.Model);
+        Assert.Equal("lighting", row.Category);
     }
 
     [Theory]
@@ -354,6 +366,17 @@ public class DeviceInventoryMapperTests
     }
 
     [Fact]
+    public void Ryujin_white_edition_is_its_own_model_under_the_same_handler_key()
+    {
+        var row = DeviceInventoryMapper.FromRyujinExtreme(true, "365E32673432", 0x1ADA)!;
+        Assert.Equal("asus:ryujin-3-white-lcd", row.ModelKey);
+        Assert.Equal("ROG Ryujin III White Edition", row.Model);
+        Assert.Equal("asus-ryujin-extreme:365E32673432", row.Key);
+        Assert.Equal(0x1ADA, row.Pid);
+        Assert.Equal("asus-ryujin-extreme:1ada", DeviceInventoryMapper.FromRyujinExtreme(true, null, 0x1ADA)!.Key);
+    }
+
+    [Fact]
     public void Response_serializes_camel_case_and_omits_unknown_fields()
     {
         var json = JsonSerializer.Serialize(
@@ -430,6 +453,36 @@ public class DeviceInventoryMapperTests
         Assert.Equal("hyte:keeb-tkl", row.ModelKey);
         Assert.Equal("keyboard", row.Category);
         Assert.Equal("usb:3402:0300", row.Key);
+    }
+
+    [Fact]
+    public void Usb_device_node_seen_after_its_interface_node_names_the_interface_key_as_previous()
+    {
+        var catalog = new[] { Cat("HYTE", "Keeb TKL", "keyboard", 0x3402, 0x0300, "nexus") };
+        var entries = new List<UsbDeviceEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300&MI_00\8&2a1b3c4d&0&0000", "Keeb TKL", "", "", "", "", "");
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300\KB0123", "Keeb TKL", "", "", "", "", "");
+
+        var row = Assert.Single(DeviceInventoryMapper.FromUsb(entries, new Nexus.Service.Devices.IDeviceHandler[0], new HashSet<string>(), new HashSet<(int, int)>(), catalog));
+
+        Assert.Equal("usb:3402:0300:KB0123", row.Key);
+        Assert.Equal("usb:3402:0300:8&2a1b3c4d&0&0000", row.PreviousKey);
+    }
+
+    [Fact]
+    public void Usb_device_node_seen_first_has_no_previous_key()
+    {
+        var catalog = new[] { Cat("HYTE", "Keeb TKL", "keyboard", 0x3402, 0x0300, "nexus") };
+        var entries = new List<UsbDeviceEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300\KB0123", "Keeb TKL", "", "", "", "", "");
+        UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_3402&PID_0300&MI_00\8&2a1b3c4d&0&0000", "Keeb TKL", "", "", "", "", "");
+
+        var row = Assert.Single(DeviceInventoryMapper.FromUsb(entries, new Nexus.Service.Devices.IDeviceHandler[0], new HashSet<string>(), new HashSet<(int, int)>(), catalog));
+
+        Assert.Equal("usb:3402:0300:KB0123", row.Key);
+        Assert.Null(row.PreviousKey);
     }
 
     [Theory]

@@ -55,6 +55,7 @@ public static class OpenRgbProtocol
         RgbControllerSignalUpdate = 1150,
         SetCustomMode = 1100,
         RgbControllerUpdateMode = 1101,
+        RgbControllerSaveMode = 1102,
         RgbControllerUpdateLeds = 1050,
         RgbControllerUpdateZoneLeds = 1051,
         RgbControllerResizeZone = 1000,
@@ -62,7 +63,18 @@ public static class OpenRgbProtocol
         NexusCoolingGetStatus = 40000,
         NexusCoolingSetDuties = 40001,
         NexusWriteHealth = 40002,
+        NexusGracefulExit = 40003,
+        NexusDpiGetInfo = 40004,
+        NexusDpiSetStages = 40005,
+        NexusAuth = 40006,
     }
+
+    /// <summary>
+    /// Flags word at offset 4 of the graceful-exit body, after the drain budget. Bit 0 mirrors the fork's
+    /// NEXUS_GRACEFUL_EXIT_FLAG_RELEASE_CONTROLLERS; other bits are reserved and sent as 0. A body without the word,
+    /// or without the bit, is the drain-only exit, and older daemons ignore the flags.
+    /// </summary>
+    internal const uint GracefulExitFlagRelease = 0x00000001u;
 
     /// <summary>
     /// Write the 16-byte header into the start of <paramref name="buffer"/>.
@@ -104,6 +116,9 @@ public static class OpenRgbProtocol
         var dataSize = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(12, 4));
         return (deviceIndex, packetId, dataSize);
     }
+
+    /// <summary>NEXUS_AUTH body: raw UTF-8 bytes of the per-launch secret (no NUL terminator).</summary>
+    public static byte[] BuildAuthBody(string token) => Encoding.UTF8.GetBytes(token);
 
     /// <summary>
     /// SET_CLIENT_NAME body: raw UTF-8 bytes + a trailing NUL terminator.

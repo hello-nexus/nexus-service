@@ -16,8 +16,11 @@ namespace Nexus.Service.Lifecycle;
 ///
 /// Zero - the default - leaves startup timing unchanged.
 /// </summary>
-internal static class StartupDelayGate
+internal sealed class StartupDelayGate
 {
+    /// <summary>The process-wide gate production arms and waits on; tests build their own.</summary>
+    public static StartupDelayGate Default { get; } = new();
+
     public const int MaxSeconds = 60;
 
     /// <summary>
@@ -27,20 +30,20 @@ internal static class StartupDelayGate
     /// </summary>
     private static readonly TimeSpan BootStartWindow = TimeSpan.FromMinutes(3);
 
-    private static volatile Task _elapsed = Task.CompletedTask;
+    private volatile Task _elapsed = Task.CompletedTask;
 
     /// <summary>Configured window, <see cref="TimeSpan.Zero"/> when disabled.</summary>
-    public static TimeSpan Configured { get; private set; }
+    public TimeSpan Configured { get; private set; }
 
     /// <summary>
     /// Starts the window when this process is a boot-time start. Call once,
     /// before any enumeration begins - the deadline runs from this call, not
     /// from the first wait.
     /// </summary>
-    public static void ArmForBootStart(int seconds) =>
+    public void ArmForBootStart(int seconds) =>
         ArmForBootStart(seconds, TimeSpan.FromMilliseconds(Environment.TickCount64));
 
-    internal static void ArmForBootStart(int seconds, TimeSpan sinceBoot)
+    internal void ArmForBootStart(int seconds, TimeSpan sinceBoot)
     {
         var clamped = Math.Clamp(seconds, 0, MaxSeconds);
         Configured = TimeSpan.Zero;
@@ -62,5 +65,5 @@ internal static class StartupDelayGate
     }
 
     /// <summary>Completes when the window has elapsed. Never throws.</summary>
-    public static Task WaitAsync() => _elapsed;
+    public Task WaitAsync() => _elapsed;
 }

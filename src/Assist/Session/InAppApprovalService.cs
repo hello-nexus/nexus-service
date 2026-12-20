@@ -1,0 +1,77 @@
+using System;
+using System.Threading;
+using Nexus.Service.Assist.Envelope;
+
+namespace Nexus.Service.Assist.Session;
+
+/// <summary>A customer approval prompt waiting for Allow or Deny in the Nexus dashboard.</summary>
+public sealed record PendingAssistApproval(
+    string Kind,
+    string ApprovalId,
+    string SessionId,
+    string BrandName,
+    string RepDisplayName,
+    string RepId,
+    int ExtensionMinutes);
+
+/// <summary>
+/// Holds the pending approval for the dashboard's in-app prompt on every platform. The
+/// coordinator owns approval_id validity, single use and the default-deny timeout; this
+/// only exposes what to show and forgets it once decided or cancelled.
+/// </summary>
+public sealed class InAppApprovalService : IApprovalService
+{
+    public const string KindIdentity = "identity";
+    public const string KindExtension = "extension";
+
+    private readonly object _gate = new();
+    private PendingAssistApproval? _identity;
+    private PendingAssistApproval? _extension;
+
+    public PendingAssistApproval? Current
+    {
+        get { lock (_gate) return _identity ?? _extension; }
+    }
+
+    public void ShowIdentityPrompt(IdentityPromptRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var pending = new PendingAssistApproval(
+            KindIdentity,
+            request.ApprovalId,
+            request.SessionId,
+            StrictJsonReader.SanitizeDisplayText(request.BrandName ?? string.Empty, 64),
+            StrictJsonReader.SanitizeDisplayText(request.RepDisplayName ?? string.Empty, 64),
+            StrictJsonReader.SanitizeDisplayText(request.RepId ?? string.Empty, 128),
+            0);
+        lock (_gate) _identity = pending;
+    }
+
+    public bool ShowExtensionPrompt(ExtensionPromptRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var pending = new PendingAssistApproval(
+            KindExtension,
+            request.ApprovalId,
+            request.SessionId,
+            StrictJsonReader.SanitizeDisplayText(request.BrandName ?? string.Empty, 64),
+            StrictJsonReader.SanitizeDisplayText(request.RepDisplayName ?? string.Empty, 64),
+            StrictJsonReader.SanitizeDisplayText(request.RepId ?? string.Empty, 128),
+            request.ExtensionMinutes);
+        lock (_gate) _extension = pending;
+        return true;
+    }
+
+    public void CancelPrompt(string approvalId, string reason) => Clear(approvalId);
+
+    public void Clear(string approvalId)
+    {
+        lock (_gate)
+        {
+            if (_identity is not null && string.Equals(_identity.ApprovalId, approvalId, StringComparison.Ordinal))
+                _identity = null;
+            if (_extension is not null && string.Equals(_extension.ApprovalId, approvalId, StringComparison.Ordinal))
+                _extension = null;
+        }
+    }
+}

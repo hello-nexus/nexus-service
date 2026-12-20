@@ -375,6 +375,8 @@ public sealed class UsbMonitorPanelTests : IDisposable
         public bool IsAppRunning(string appId) => Running.Contains(appId);
         public IReadOnlyList<DetectedConflict> GetConflicts() =>
             Running.Select(id => new DetectedConflict { Id = id, DisplayName = id }).ToList();
+        public IReadOnlyList<DetectedConflict> GetAllRunning() => GetConflicts();
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
     }
 

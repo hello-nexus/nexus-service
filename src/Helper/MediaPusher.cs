@@ -168,6 +168,9 @@ public sealed class MediaPusher : IDisposable
         return positionMs;
     }
 
+    /// <summary>Pushes the current sessions now, for a service that dropped them while another helper was routed.</summary>
+    public void PushNow() => SchedulePush();
+
     /// <summary>
     /// Coalesces bursts of GSMTC events (a single track change fires
     /// several) into one outbound push. Atomic CAS gate; the first event
@@ -272,7 +275,7 @@ public sealed class MediaPusher : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"[media-pusher] session {session.Id} skipped: {ex.Message}");
+                    Console.Error.WriteLine($"[media-pusher] session {Nexus.Service.Platform.ServiceLog.Redactable("app", session.Id)} skipped: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
                     freshPushed[session.Id] = null;
                     if (key is not null) { freshMap.Remove(key); result.Remove(key); }
                 }
@@ -324,7 +327,7 @@ public sealed class MediaPusher : IDisposable
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[media] seek on {source} failed: {ex.Message}");
+                Console.Error.WriteLine($"[media] seek on {Nexus.Service.Platform.ServiceLog.Redactable("app", source)} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
             }
         }
     }

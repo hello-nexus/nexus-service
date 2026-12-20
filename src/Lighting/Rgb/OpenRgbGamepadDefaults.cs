@@ -40,6 +40,7 @@ public static class OpenRgbGamepadDefaults
         new("Corsair Katar Pro", "Corsair", 0x1B1C, 0x1B93, MouseType),
         new("Corsair Katar Pro V2", "Corsair", 0x1B1C, 0x1BBA, MouseType),
         new("Corsair Katar Pro XT", "Corsair", 0x1B1C, 0x1BAC, MouseType),
+        new("Corsair Dark Core RGB Pro (Wired)", "Corsair", 0x1B1C, 0x1B80, MouseType),
         new("Corsair M55 RGB PRO", "Corsair", 0x1B1C, 0x1B70, MouseType),
         new("Corsair M65 RGB Ultra Wired", "Corsair", 0x1B1C, 0x1B9E, MouseType),
         new("Corsair Scimitar PRO RGB", "Corsair", 0x1B1C, 0x1B3E, MouseType),

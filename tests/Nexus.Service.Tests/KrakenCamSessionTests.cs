@@ -1064,4 +1064,36 @@ public class KrakenCamSessionTests
         public Factory(IKrakenLcdTransport lcd) { _lcd = lcd; }
         public IKrakenLcdTransport? Open(string? serial) => _lcd;
     }
+
+    [Fact]
+    public void HandBackForShutdown_puts_a_flat_safe_curve_on_each_channel_that_was_driven()
+    {
+        var rig = new Rig(0x300E);
+        var cooling = new KrakenCoolingProvider(rig.Hub);
+        rig.Device.Writes.Clear();
+        Assert.True(rig.Hub.SetPumpDuty(ShutdownHandBack.SafePumpDuty));
+        Assert.True(rig.Hub.SetFanDuty(ShutdownHandBack.SafeFanDuty));
+        var expected = rig.Device.Writes.Select(w => w.ToArray()).ToArray();
+        cooling.SetFanSpeed("nzxt-kraken:pump", 30);
+        cooling.SetFanSpeed("nzxt-kraken:fan", 20);
+        cooling.ReleaseAll();
+        rig.Device.Writes.Clear();
+
+        cooling.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(expected.Length, rig.Device.Writes.Count);
+        Assert.Equal(expected, rig.Device.Writes.Select(w => w.ToArray()).ToArray());
+    }
+
+    [Fact]
+    public void HandBackForShutdown_writes_nothing_when_no_duty_was_ever_sent()
+    {
+        var rig = new Rig(0x300E);
+        var cooling = new KrakenCoolingProvider(rig.Hub);
+        rig.Device.Writes.Clear();
+
+        cooling.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(rig.Device.Writes);
+    }
 }

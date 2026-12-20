@@ -32,7 +32,8 @@ public class DeviceMaxRateTests : IDisposable
         var settings = new NexusSettings();
         var card = Assert.Single(OpenRgbZoneSupport.BuildCards(new[] { Gpu() }, settings, isInit: true).Devices);
         Assert.True(card.RateCapSupported);
-        Assert.Null(card.MaxRateHz);
+        Assert.Equal(RgbDevice.I2cBusDefaultCapHz, card.MaxRateHz);
+        Assert.Equal(RgbDevice.I2cBusDefaultCapHz, card.DefaultMaxRateHz);
 
         settings.Devices.LightingMaxRates[card.Id] = 10;
         var capped = Assert.Single(OpenRgbZoneSupport.BuildCards(new[] { Gpu() }, settings, isInit: true).Devices);

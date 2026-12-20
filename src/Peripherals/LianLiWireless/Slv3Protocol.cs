@@ -66,6 +66,9 @@ public static class Slv3Protocol
     /// <summary>Default RF channel; user channels are odd (firmware rejects even).</summary>
     public const byte DefaultChannel = 8;
 
+    /// <summary>Highest channel the dongle can run on: the top of <see cref="ChannelScanOrder"/> and the SetChannel range.</summary>
+    public const byte MaxChannel = 39;
+
     /// <summary>rx_type slot ids a master hands out to bound fans (L-Connect GetRxUnused allocates 1..13).</summary>
     public const int MinSlot = 1;
     public const int MaxSlot = 13;
@@ -145,6 +148,14 @@ public static class Slv3Protocol
     /// temperature rather than a fan subtype, so it takes no fan PWM.
     /// </summary>
     public static bool IsHydroShiftDevType(byte devType) => devType is 10 or 11;
+
+    public const byte DevTypeLancool217 = 65;
+
+    /// <summary>The LANCOOL 217 wireless case: lighting is one fixed ring regardless of the record's fan count.</summary>
+    public static bool IsLancool217DevType(byte devType) => devType == DevTypeLancool217;
+
+    /// <summary>Wire LED count of a LANCOOL 217: the front run then the rear run.</summary>
+    public const int Lancool217Leds = 96;
 
     /// <summary>The square-headed HydroShift II LCD-S.</summary>
     public static bool IsHydroShiftSquare(byte devType) => devType == 11;
@@ -458,7 +469,7 @@ public static class Slv3Protocol
                 order.Add(ch);
             }
         }
-        for (byte ch = 1; ch <= 39; ch += 2)
+        for (byte ch = 1; ch <= MaxChannel; ch += 2)
         {
             order.Add(ch);
         }
@@ -832,6 +843,9 @@ public readonly record struct Slv3DeviceRecord(
 
     /// <summary>A Strimer Wireless cable: no fan ports, RGB only.</summary>
     public bool IsStrimer => Slv3Protocol.IsStrimerDevType(DevType);
+
+    /// <summary>A LANCOOL 217 case; its fan fields still drive cooling.</summary>
+    public bool IsLancool217 => Slv3Protocol.IsLancool217DevType(DevType);
 
     /// <summary>A HydroShift II wireless AIO: its pump shares the PWM tuple, so it is never driven as a fan chain.</summary>
     public bool IsHydroShift => Slv3Protocol.IsHydroShiftDevType(DevType);

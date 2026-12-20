@@ -170,13 +170,34 @@ if ((OperatingSystem.IsMacOS() || OperatingSystem.IsLinux()) && !testHost && IsN
     while (IsNexusServing(servicePort));
 }
 
+// Repair or initialize the Windows data root ACL (%ProgramData%\Nexus) before
+// ServiceLog or any store creates files under it. Idempotent and non-fatal:
+// errors are buffered and logged once ServiceLog opens, never aborting startup.
+List<string>? startupAclWarnings = null;
+if (OperatingSystem.IsWindows()
+    && !testHost
+    && (Nexus.Service.Platform.WindowsDirectorySecurity.IsLocalSystem()
+        || Nexus.Service.Platform.ProcessElevation.GetCurrent().IsElevated))
+{
+    Nexus.Service.Platform.WindowsDirectorySecurity.RepairPrivateDataRoot(
+        Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+        msg => (startupAclWarnings ??= new List<string>()).Add(msg));
+}
+
 // Capture stdout / stderr to a rotating nexus-service.log file before anything else
 // writes to the console. Doesn't change Console behaviour - just tees output.
 // Skipped under the test host: the tee is process-global and outlives the
 // fixture, so every later Console write in the suite pays a locked, flushed
 // file write.
 if (!testHost)
+{
     Nexus.Service.Platform.ServiceLog.Initialize();
+    if (startupAclWarnings is not null)
+    {
+        foreach (var warn in startupAclWarnings)
+            Nexus.Service.Platform.ServiceLog.Warn(warn);
+    }
+}
 Nexus.Service.Lifecycle.BootTimer.Mark("after ServiceLog.Initialize");
 
 // Single-instance guard - if another nexus-service is already running,
@@ -335,36 +356,11 @@ var phoneTunnelPorts = new Nexus.Service.Panel.PhoneTunnelPorts(
 // Set content root to the exe's directory so wwwroot/ is found
 // regardless of which directory the user double-clicks from.
 var exeDir = AppContext.BaseDirectory;
-// Dev override: if `<CommonAppData>/Nexus/wwwroot-dev/index.html` exists,
-// serve from there instead of the installed wwwroot. Lets us replace the
-// SPA bundle on a running install without elevating into Program Files
-// (which on the Q60 bench rig triggers a USB perturbation that degrades
-// the device's WebView GPU state). The override is a sibling of the
-// installer payload, not a merge - it fully shadows the bundled wwwroot
-// when present, so the dev push must contain a full SPA build.
-static string ResolveWebRoot(string exeDir)
-{
-    var defaultRoot = Path.Combine(exeDir, "wwwroot");
-    if (!OperatingSystem.IsWindows()) return defaultRoot;
-    try
-    {
-        var commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-        if (string.IsNullOrEmpty(commonAppData)) return defaultRoot;
-        var dev = Path.Combine(commonAppData, "Nexus", "wwwroot-dev");
-        if (File.Exists(Path.Combine(dev, "index.html")))
-        {
-            Console.Error.WriteLine($"[nexus-service] wwwroot dev override active: {dev}");
-            return dev;
-        }
-    }
-    catch { /* fall through to default */ }
-    return defaultRoot;
-}
 var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
 {
     Args = args,
     ContentRootPath = exeDir,
-    WebRootPath = ResolveWebRoot(exeDir),
+    WebRootPath = Nexus.Service.Security.WebRootResolver.Resolve(exeDir),
 });
 Nexus.Service.Lifecycle.BootTimer.Mark("after WebApplication.CreateSlimBuilder");
 #if LINUX
@@ -382,6 +378,7 @@ builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(o => o.Shut
 // entry. It is replaced with ServiceLog output so ILogger lines match the rest of the file; the other
 // registered provider, ErrorLoggerProvider, is kept.
 Nexus.Service.Platform.ServiceLogLoggerProvider.ReplaceConsoleProvider(builder.Logging);
+builder.Logging.AddProvider(new Nexus.Service.Lifecycle.HostFaultTracker.Provider(Nexus.Service.Lifecycle.HostFaultTracker.Shared));
 builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
 builder.Logging.AddFilter("System", LogLevel.Warning);
 builder.Logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Information);
@@ -479,6 +476,7 @@ builder.Services.AddNexusCors(allowedOrigins, debugLoopbackWildcard: false);
 #endif
 
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton(new Nexus.Service.Security.LocalHttpsCertificateHolder(localHttpsCertificate));
 Nexus.Service.Lifecycle.BootTimer.Mark("after Kestrel + JSON + CORS + AddHttpClient");
 
 // All DI registrations live in per-domain extension methods under
@@ -540,6 +538,10 @@ Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusMcp");
 builder.Services.AddNexusAssistant();
 Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusAssistant");
 #endif
+#if OFFICIAL_BUILD || DEV_TOOLS
+builder.Services.AddNexusAssist();
+Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusAssist");
+#endif
 
 // mDNS / Bonjour advertiser for the iOS companion app's Wi-Fi discovery.
 // Reads HttpsPort + SpkiFingerprint + MachineName off PanelPhonePairingService
@@ -562,11 +564,19 @@ if (emitOpenApiPath is not null)
 var app = builder.Build();
 Nexus.Service.Lifecycle.BootTimer.Mark("after builder.Build()");
 
+// The user-facing text the service renders itself follows the saved UI language, read on every use.
+// A test host keeps the English default so parallel tests never see another test's language.
+if (!testHost)
+{
+    var languageStore = app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+    Nexus.Service.Localization.ServiceText.UseLanguageSource(() => languageStore.Load().Theme.Language);
+}
+
 // Arm before hosted services start - LhmWarmupService constructs LhmComputer
 // (and with it the SuperIO/SPD enumeration) as soon as the pipeline runs.
 if (!testHost)
 {
-    Nexus.Service.Lifecycle.StartupDelayGate.ArmForBootStart(
+    Nexus.Service.Lifecycle.StartupDelayGate.Default.ArmForBootStart(
         app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()
             .Load().StartupDelaySeconds);
 }
@@ -576,11 +586,29 @@ if (!testHost)
 {
     Nexus.Service.Deck.DeckDefaultPresets.SeedOnce(
         app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+#if WINDOWS
+    if (serviceMode && singleInstance is not null)
+    {
+        // Upgrade existing installs whose firewall rules do not match the
+        // persisted AllowPublicNetworkLocalSubnet setting (default true).
+        // Runs only in the primary Windows Service instance after acquiring
+        // Global\NexusServiceMutex.
+        var allowPublicLocalSubnet = app.Services
+            .GetRequiredService<Nexus.Service.Persistence.IConfigStore>()
+            .Load().Auth?.AllowPublicNetworkLocalSubnet ?? true;
+        Nexus.Service.Lifecycle.WindowsServiceInstaller.RepairFirewallRuleIfNeeded(
+            allowPublicLocalSubnet,
+            Environment.ProcessPath,
+            msg => Nexus.Service.Platform.ServiceLog.Warn($"[firewall] {msg}"));
+    }
+#endif
 }
 
 if (!testHost)
 {
     _ = app.Services.GetRequiredService<Nexus.Service.Deck.ListedAppIds>();
+    // Before InitializeProfiles, which can load a different profile's cooling.
+    _ = app.Services.GetRequiredService<Nexus.Service.Cooling.CoolingChangeLog>();
 }
 
 // Before the fan screens' workers start, so a folded half turn is never shown as the old rotation first.
@@ -648,8 +676,25 @@ app.Use(async (ctx, next) =>
     await next(ctx);
 });
 
+// Host header allowlist (DNS-rebinding defense). Skips in-process relay
+// dispatches (no socket Host header); allows localhost, IP literals (including
+// LAN IPs and Android PanelLoopbackProxy's 127.0.0.1:9400), MachineName,
+// single-label mDNS *.local hostnames, and DNS names that resolve only to this
+// machine's own addresses.
+app.Use(async (ctx, next) =>
+{
+    if (!Nexus.Service.Auth.PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _)
+        && !await Nexus.Service.Auth.AuthRequestPolicy.IsAllowedHostHeaderAsync(ctx))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    await next(ctx);
+});
+
 // Unhandled request exceptions never reach ILogger under every host, so observe them here (report, then rethrow).
 Nexus.Service.Telemetry.ErrorCaptureMiddleware.UseErrorCapture(app, app.Services.GetRequiredService<Nexus.Service.Telemetry.ErrorReporter>());
+Nexus.Service.Cloud.LibraryDecisionMiddleware.UseLibraryDecisionMapping(app);
 
 var wsOptions = new WebSocketOptions();
 // Real PING/PONG keepalive. KeepAliveTimeout must be set: without it the
@@ -660,17 +705,29 @@ var wsOptions = new WebSocketOptions();
 // aborted instead of lingering.
 wsOptions.KeepAliveInterval = TimeSpan.FromSeconds(30);
 wsOptions.KeepAliveTimeout = TimeSpan.FromSeconds(60);
-#if !DEBUG
-// Release/AOT: pin WS to the service's own origins.
-foreach (var origin in allowedOrigins)
+// In Debug the WS handshake accepts any origin (matches the loose HTTP CORS
+// above); Release pins it right after UseWebSockets. Token-based auth on the
+// query string still gates authenticated endpoints.
+if (panelTunnelMonitor.IsActive)
 {
-    wsOptions.AllowedOrigins.Add(origin);
+    app.Use((ctx, next) => Nexus.Service.Panel.TunnelRequestMiddleware.InvokeAsync(ctx, next, panelTunnelMonitor));
 }
-// In Debug we leave AllowedOrigins empty so the WS handshake accepts any
-// loopback origin (matches the loose HTTP CORS above). Token-based auth on
-// the query string still gates authenticated endpoints.
-#endif
 app.UseWebSockets(wsOptions);
+#if !DEBUG
+// Release/AOT: a WS handshake must come from one of the service's own origins, or from the page's own origin
+// when its Host passes the Host allowlist (so a panel opened by a router or Tailscale name gets live updates).
+var wsListedOrigins = new HashSet<string>(allowedOrigins, StringComparer.OrdinalIgnoreCase);
+app.Use(async (ctx, next) =>
+{
+    if (ctx.WebSockets.IsWebSocketRequest
+        && !await Nexus.Service.Auth.AuthRequestPolicy.IsAllowedWebSocketOriginAsync(ctx, wsListedOrigins))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    await next(ctx);
+});
+#endif
 
 app.UseNexusSecurityHeaders();
 
@@ -711,7 +768,7 @@ app.UseStaticFiles(new StaticFileOptions
 app.UseRouting();
 
 // Private Network Access: Chrome gates a request from a public page
-// (https://hellonexus.com) to a loopback address (http://localhost:9400) behind
+// (https://my.hellonexus.com) to a loopback address (http://localhost:9400) behind
 // a preflight that must be answered with Access-Control-Allow-Private-Network.
 // ASP.NET's CORS middleware doesn't emit it, so echo it for our allowlisted
 // origins - this is what lets the hosted web app detect and drive a local Nexus
@@ -735,6 +792,21 @@ app.Use(async (ctx, next) =>
 app.UseCors();
 
 app.UseNexusPathAuth();
+app.Use((HttpContext ctx, RequestDelegate next) => Nexus.Service.Auth.RemoteAssistRequest.RunGuardedAsync(ctx, next));
+
+// After path auth, which marks a support rep's requests; an inner scope names a more specific cause.
+app.Use(async (ctx, next) =>
+{
+    if (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method) || HttpMethods.IsOptions(ctx.Request.Method))
+    {
+        await next(ctx);
+        return;
+    }
+    using var cause = Nexus.Service.Cooling.CoolingChangeCause.Begin(Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx)
+        ? Nexus.Service.Cooling.CoolingChangeCause.SupportRep
+        : Nexus.Service.Cooling.CoolingChangeCause.User);
+    await next(ctx);
+});
 Nexus.Service.Lifecycle.BootTimer.Mark("after middleware wire");
 
 // ── Map all routes ──
@@ -782,13 +854,16 @@ app.MapMediaLibraryEndpoints();
 app.MapPanelBgEndpoints();
 app.MapGalleryEndpoints();
 app.MapTransferEndpoints();
+app.MapClipboardHistoryEndpoints();
 app.MapProfileEndpoints();
+app.MapLoadProblemEndpoints();
 app.MapDashboardPresetEndpoints();
 app.MapPanelEndpoints();
 app.MapSentryEndpoints();
 app.MapPanelDeckEndpoints();
 app.MapStreamedPanelEndpoints();
 app.MapOverlayEndpoints();
+app.MapPerfOverlayEndpoints();
 app.MapWeatherEndpoints();
 app.MapCalendarEndpoints();
 app.MapReminderEndpoints();
@@ -811,6 +886,9 @@ app.MapDevSimEndpoints();
 #endif
 app.MapWebSocketEndpoints();
 app.MapRtcEndpoints();
+#if OFFICIAL_BUILD || DEV_TOOLS
+app.MapAssistEndpoints();
+#endif
 Nexus.Service.Lifecycle.BootTimer.Mark("after route mapping");
 
 #if DEBUG
@@ -857,6 +935,8 @@ app.MapFallbackToFile("store/{**appId}", "index.html");
 // dot (SDK app:<id> pages, device/<key>); real /system/* endpoints are Order-0
 // routes matched before this catch-all at Order int.MaxValue.
 app.MapFallbackToFile("system/{**rest}", "index.html");
+// Phone QR and pairing shells open without an Authorization header or Accept: text/html.
+app.MapFallbackToFile("panel/phone", "index.html").AllowPublic();
 app.MapFallbackToFile("index.html");
 Nexus.Service.Lifecycle.BootTimer.Mark("after MapFallbackToFile");
 
@@ -888,6 +968,8 @@ if (!testHost)
     Nexus.Service.Lifecycle.BootTimer.Mark("after PanelOverlayHostLauncher.CleanupOrphans");
     Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.CleanupOrphans();
     Nexus.Service.Lifecycle.BootTimer.Mark("after OpenRgbProcessManager.CleanupOrphans");
+    // An uninstall that kept the data leaves its release marker behind; it must never reach a later stop.
+    Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.Discard();
 
     // Lock the SDK-app roots so a non-admin user can't plant a widget the
     // service serves (prod / LocalSystem only; no-op for an interactive dev run).
@@ -948,9 +1030,11 @@ if (serviceMode)
     {
         // Shutdown is process exit, not a graceful unwind. Start the host, wait
         // for the SCM stop signal, persist the few things the OS won't, then
-        // return so WindowsServiceHost reports STOPPED and Environment.Exits.
+        // return so WindowsServiceHost reports STOPPED and Environment.Exits
+        // (a faulted host exits non-zero without STOPPED, so the SCM restarts it).
         // The OS reclaims sockets/serial/HID/GPU/file handles; the
         // KILL_ON_JOB_CLOSE child job reaps OpenRGB/ffmpeg.
+        Nexus.Service.Lifecycle.HostFaultTracker.Shared.LatchOnStopping(app.Lifetime);
         await app.StartAsync(CancellationToken.None).ConfigureAwait(false);
         // Wake on either the SCM stop control (ct) or an in-process
         // StopApplication. /service/stop, the tray "Shut down", factory-reset,
@@ -962,8 +1046,32 @@ if (serviceMode)
             try { await Task.Delay(System.Threading.Timeout.Infinite, linked.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
         }
+        // The SCM stop path does not fire ApplicationStopping; latch before teardown starts.
+        Nexus.Service.Lifecycle.HostFaultTracker.Shared.BeginStopping();
+        var exitCode = Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode;
+        // A flash must finish before the process dies. No flash: returns at once.
+        var flashGate = app.Services.GetService<Nexus.Service.Devices.Firmware.FlashGate>();
+        if (flashGate is not null)
+        {
+            await Nexus.Service.Lifecycle.FlashShutdownWait.WaitAsync(
+                flashGate,
+                Nexus.Service.Lifecycle.HostShutdown.FlashWaitBudget,
+                Nexus.Service.Lifecycle.FlashShutdownWait.PendingInterval,
+                msg => Nexus.Service.Platform.ServiceLog.Info($"[shutdown] {msg}"),
+                () => Nexus.Service.Lifecycle.WindowsServiceHost.ReportStopPending(
+                    Nexus.Service.Lifecycle.HostShutdown.StopPendingWaitHint)).ConfigureAwait(false);
+        }
+        // Backstop for a teardown step that wedges ahead of the capped set; armed only
+        // now, so a running flash is never cut by it.
+        using var stopWatchdog = Nexus.Service.Lifecycle.StopWatchdog.Arm(
+            Nexus.Service.Lifecycle.StopWatchdog.Deadline(Nexus.Service.Lifecycle.HostShutdown.IsOsShutdown),
+            () =>
+            {
+                Nexus.Service.Platform.ServiceLog.Warn("[shutdown] teardown outlived its deadline; exiting");
+                Nexus.Service.Lifecycle.WindowsServiceHost.ReportStoppedAndExit(exitCode);
+            });
         FastServiceShutdown(app);
-        return 0;
+        return exitCode;
     });
 }
 #endif
@@ -987,16 +1095,18 @@ return 0;
 #if WINDOWS
 // Do only what the OS won't do on process exit, concurrently under one hard cap
 // (higher when the OS itself is going down - see HostShutdown): persist
-// debounced settings + dirty profile, release fans (the hubs hold the last
-// commanded PWM with no failsafe), blank the Q-series panel and fade lighting
+// debounced settings + dirty profile, hand every fan and pump back (the hubs
+// without a failsafe hold the last commanded PWM; the SmartHub's watchdog reloads
+// its flash default once the fan writes stop), blank the Q-series panel and fade lighting
 // out when the machine itself is going down (RGB RAM keeps its bus in S5 on a
 // board without ErP, so it holds its last frame), reset any connected Stream Deck
 // (it holds its last-pushed frame with no failsafe either), kill the external
 // driver tools (plain Process.Start children, so no kill-job holds them), and
 // reap the cross-session UI the kill-job can't hold (overlay host + tray
 // helper). A wedged hub, deck, or disconnected helper can't push the exit past
-// the cap; everything else - the sockets, serial, remaining HID, GPU, OpenRGB -
-// dies with the process.
+// the cap, and OpenRGB is asked to finish its pending device writes and exit
+// (the kill-job is the backstop); everything else - the sockets, serial,
+// remaining HID, GPU - dies with the process.
 static void FastServiceShutdown(WebApplication app)
 {
     var sp = app.Services;
@@ -1021,6 +1131,25 @@ static void FastServiceShutdown(WebApplication app)
     {
         try { sp.GetService<Nexus.Service.Cloud.CloudAccountService>()?.QuiesceForShutdown(); } catch { }
     });
+    // Every source writes its hand-back synchronously and in parallel under one deadline (see ShutdownHandBack), before the daemon is asked to exit and refuses a Commander Core one.
+    var fanRelease = Task.Run(() =>
+    {
+        try
+        {
+            // Cooling off (or undecided) forbids any fan write, shutdown included, except the one release a switch-off queued.
+            if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
+            {
+                sp.GetService<IFanControlProvider>()?.HandBackForShutdown(Nexus.Service.Cooling.ShutdownHandBack.FastTeardownBudget(osShutdown));
+            }
+            else
+            {
+                sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
+                // The release a switch-off queued only reaches a Commander Core once flushed, and not after the daemon refuses it.
+                sp.GetService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()?.FlushPendingAsync(Nexus.Service.Cooling.ShutdownHandBack.WriteWait(Nexus.Service.Cooling.ShutdownHandBack.FastTeardownBudget(osShutdown))).GetAwaiter().GetResult();
+            }
+        }
+        catch { }
+    });
     var done = Task.WaitAll(new[]
     {
         // The longest single item in the set: the panel-side `input keyevent`
@@ -1039,6 +1168,21 @@ static void FastServiceShutdown(WebApplication app)
             catch { }
         }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Telemetry.UsageTelemetrySink>()?.PersistForShutdown(sp.GetRequiredService<IConfigStore>(), sp.GetRequiredService<Nexus.Service.Telemetry.TelemetryClient>()); } catch { } }),
+#if OFFICIAL_BUILD || DEV_TOOLS
+        Task.Run(() =>
+        {
+            try
+            {
+                var assist = sp.GetService<Nexus.Service.Assist.Session.AssistSessionCoordinator>();
+                if (assist is not null)
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    assist.StopAsync(cts.Token).GetAwaiter().GetResult();
+                }
+            }
+            catch { }
+        }),
+#endif
         Task.Run(() =>
         {
             // The fast teardown skips the hubs' disconnect, so the remembered picture is written before the flush.
@@ -1053,26 +1197,29 @@ static void FastServiceShutdown(WebApplication app)
             try { sp.GetService<IConfigStore>()?.FlushNow(); } catch { }
             try { sp.GetService<ProfileManager>()?.SaveActiveProfile(); } catch { }
         }),
-        Task.Run(() =>
+        fanRelease,
+        lightsOff,
+        // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
+        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land, and the fan hand-back, which it would refuse.
+        Task.Run(async () =>
         {
             try
             {
-                // Cooling off (or undecided) forbids any fan write, shutdown included, except the one release a switch-off queued.
-                if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
+                await lightsOff.ConfigureAwait(false);
+                await fanRelease.ConfigureAwait(false);
+                var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+                if (rgb is not null)
                 {
-                    sp.GetService<IFanControlProvider>()?.ReleaseAllKeepingDrivenPorts();
-                }
-                else
-                {
-                    sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
+                    await rgb.StopDaemonForShutdownAsync(osShutdown, sw.Elapsed).ConfigureAwait(false);
                 }
             }
             catch { }
         }),
-        lightsOff,
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()?.ResetConnectedSurfacesForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.Nollie.NollieConnectionWorker>()?.ReleaseAllForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>()?.ReleaseForShutdown(); } catch { } }),
+        // Parallel with the daemon stop on purpose: the SMBus mutex is taken per transaction, not across pages, so the
+        // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
         Task.Run(() => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200)); } catch { } }),
         Task.Run(() => { try { ReleaseUniversalScreen88(sp); } catch { } }),
         Task.Run(() => { try { ReleaseCorsairLinkLcd(sp); } catch { } }),
@@ -1204,6 +1351,11 @@ static void OpenExistingServiceWindow(int servicePort)
             return;
         }
 
+        // macOS: the running instance owns the native flush window; a Chrome --app window is
+        // a titled browser window, so it is only the fallback when nothing answers.
+        if (OperatingSystem.IsMacOS() && ServiceLaunchIntent.TryOpenWindowViaRunningService(servicePort))
+            return;
+
         OpenInAppMode(ServiceLaunchIntent.LocalDashboardUrl(servicePort));
     }
     catch (Exception ex)
@@ -1221,14 +1373,7 @@ static void OpenInAppMode(string url)
     {
         string? browser = null;
         string[] candidates = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
-            ? new[]
-            {
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-                "/Applications/Chromium.app/Contents/MacOS/Chromium",
-                "/Applications/Arc.app/Contents/MacOS/Arc",
-                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            }
+            ? Nexus.Service.Platform.DesktopBrowserCatalog.MacAppModeBrowserPaths
             : Array.Empty<string>();
 
         foreach (var path in candidates)
@@ -1247,12 +1392,12 @@ static void OpenInAppMode(string url)
             };
             psi.ArgumentList.Add($"--app={url}");
             psi.ArgumentList.Add($"--user-data-dir={dataDir}");
-            System.Diagnostics.Process.Start(psi);
+            Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             return;
         }
 
         // Fallback: open in default browser
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = url,
             UseShellExecute = true,

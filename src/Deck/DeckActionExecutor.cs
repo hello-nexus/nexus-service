@@ -48,6 +48,9 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private readonly Lazy<IDeckSurfaceControl> _deckSurface;
     private readonly AudioFilePlayer _audioPlayer;
     private readonly MediaLibrary _mediaLibrary;
+    private readonly Nexus.Service.Panel.PanelDeviceRegistry _panels;
+    private readonly Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? _tryx;
+    private readonly Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService? _deviceSettings;
     // The three ActivateLayoutPreset needs beyond what this class already
     // holds. RgbBridge is registered on the desktop platforms only, so it is
     // nullable here exactly as it is at the route and in AppPresetSwitcher.
@@ -65,6 +68,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private enum DispatchOutcome { Ok, Unknown }
 
     private readonly FeatureGates _gates;
+    private readonly Nexus.Service.Soundpad.SoundpadService _soundpad;
 
     public DeckActionExecutor(
         SystemActions system,
@@ -82,8 +86,14 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
         Nexus.Service.Lighting.Smart.SmartLightProvider smart,
         Nexus.Service.Lighting.Engine.LightingEngine engine,
-        FeatureGates? gates = null)
+        Nexus.Service.Panel.PanelDeviceRegistry panels,
+        FeatureGates? gates = null,
+        Nexus.Service.Soundpad.SoundpadService? soundpad = null,
+        Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? tryx = null,
+        Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService? deviceSettings = null)
     {
+        _tryx = tryx;
+        _deviceSettings = deviceSettings;
         _system = system;
         _lightingDevices = lightingDevices;
         _lighting = lighting;
@@ -99,7 +109,9 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         _bridge = bridge;
         _smart = smart;
         _engine = engine;
+        _panels = panels;
         _gates = gates ?? FeatureGates.AllEnabled;
+        _soundpad = soundpad ?? new Nexus.Service.Soundpad.SoundpadService(null);
     }
 
     /// <summary>Test seam: the most recent dispatch's outcome ("ok" | "unknown" | "failed") and, for a failure, its error text - mirrors the [streamdeck] dispatch log line without needing a console-capture harness.</summary>
@@ -200,7 +212,11 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return DispatchOutcome.Ok;
             case "nexus":
-                if (action.NexusAction is not null)
+                if (action.NexusAction is { Op: "deviceSetting" } setting)
+                {
+                    await DispatchDeviceSettingAsync(setting, ct).ConfigureAwait(false);
+                }
+                else if (action.NexusAction is not null)
                 {
                     DispatchNexus(action.NexusAction);
                 }
@@ -210,6 +226,9 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 return DispatchOutcome.Ok;
             case "toggle":
                 return await DispatchToggleAsync(action, serial, latchKey, ct).ConfigureAwait(false);
+            case "panelPage":
+                DispatchPanelPage(action, serial);
+                return DispatchOutcome.Ok;
             case "deckBrightness":
                 DispatchDeckBrightness(action, serial);
                 return DispatchOutcome.Ok;
@@ -230,6 +249,17 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "playAudio":
                 _audioPlayer.Play(action.Path, action.Volume);
                 return DispatchOutcome.Ok;
+            case "soundpad":
+            {
+                var result = action.Op == "stop"
+                    ? await _soundpad.StopAsync(ct).ConfigureAwait(false)
+                    : await _soundpad.PlayAsync(action.SoundIndex ?? 0, action.Path, ct).ConfigureAwait(false);
+                if (result != "ok")
+                {
+                    throw new InvalidOperationException($"soundpad {result}");
+                }
+                return DispatchOutcome.Ok;
+            }
             default:
                 // "page" is worker-handled (StreamDeckConnectionWorker
                 // intercepts it before ever reaching the executor) and
@@ -280,6 +310,23 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         if (response.Error)
         {
             ServiceLog.Warn($"[streamdeck] launchApp could not open target: {response.Msg}");
+        }
+    }
+
+    private void DispatchPanelPage(DeckAction action, string serial)
+    {
+        var deviceId = action.DeviceId;
+        if (string.IsNullOrEmpty(deviceId) && serial.StartsWith("panel:", StringComparison.Ordinal))
+        {
+            deviceId = serial["panel:".Length..];
+        }
+        if (string.IsNullOrEmpty(deviceId))
+        {
+            return;
+        }
+        if (_panels.SetActivePage(deviceId, action.Op, action.PageId))
+        {
+            PanelTopics.BroadcastPanelDevice(_hub, deviceId);
         }
     }
 
@@ -505,6 +552,40 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         }
     }
 
+    private async Task DispatchDeviceSettingAsync(DeckNexusAction na, CancellationToken ct)
+    {
+        var result = await ExecuteNexusWithResultAsync(na, ct).ConfigureAwait(false);
+        if (result.Error is not null)
+        {
+            ServiceLog.Warn($"[streamdeck] device setting {na.DeviceId}/{na.SettingId}: {result.Error}");
+        }
+    }
+
+    /// <summary>
+    /// Runs a device setting or Tryx source press and reports how it ended, for the dashboard route that has to
+    /// answer the caller. The physical key and panel dispatch path use the same call and only log the failure.
+    /// </summary>
+    internal async Task<DeckDeviceSettingResult> ExecuteNexusWithResultAsync(DeckNexusAction na, CancellationToken ct)
+    {
+        switch (na.Op)
+        {
+            case "deviceSetting":
+                return _deviceSettings is null
+                    ? new(DeckDeviceSettingFailure.Unavailable, "Device settings are not available.")
+                    : await DeckDeviceSetting.RunWithResultAsync(_deviceSettings, na, ct).ConfigureAwait(false);
+            case "tryxSource":
+                if (_tryx is not { IsConnected: true })
+                {
+                    return new(DeckDeviceSettingFailure.Unavailable, "No Tryx Panorama is connected.");
+                }
+                return _tryx.ApplyDeckSource(na.Mode, na.Item)
+                    ? new(DeckDeviceSettingFailure.None, null)
+                    : new(DeckDeviceSettingFailure.WriteFailed, "The panel did not switch source: the library is empty or the panel refused it.");
+            default:
+                return new(DeckDeviceSettingFailure.Rejected, "op not supported here");
+        }
+    }
+
     private void DispatchNexus(DeckNexusAction na)
     {
         switch (na.Op)
@@ -530,6 +611,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "fanProfile":
                 if (_gates.Cooling && !string.IsNullOrEmpty(na.Profile))
                 {
+                    using var cause = CoolingChangeCause.Begin(CoolingChangeCause.UserKey);
                     FanProfiles.Apply(na.Profile, _fans, _store);
                     PanelTopics.BroadcastCooling(_hub);
                 }
@@ -537,6 +619,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "coolingPreset":
                 if (_gates.Cooling && !string.IsNullOrEmpty(na.PresetId))
                 {
+                    using var cause = CoolingChangeCause.Begin(CoolingChangeCause.UserKey);
                     if (CoolingPresets.Activate(na.PresetId, _store, _fans))
                     {
                         PanelTopics.BroadcastCooling(_hub);
@@ -544,6 +627,20 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                     else
                     {
                         ServiceLog.Warn($"[streamdeck] cooling preset not found: {na.PresetId}");
+                    }
+                }
+                return;
+            case "displayPreset":
+                if (!string.IsNullOrEmpty(na.DeviceId) && !string.IsNullOrEmpty(na.PresetId))
+                {
+                    // Same call as POST /panel/devices/{id}/presets/{presetId}/activate.
+                    if (_panels.ActivatePreset(na.DeviceId, na.PresetId) is not null)
+                    {
+                        PanelTopics.BroadcastPanelDevice(_hub, na.DeviceId);
+                    }
+                    else
+                    {
+                        ServiceLog.Warn($"[streamdeck] display preset not found: {na.DeviceId}/{na.PresetId}");
                     }
                 }
                 return;
@@ -561,6 +658,18 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 {
                     StepGlobalBrightness(na.Value ?? 0);
                 }
+                return;
+            case "perfOverlayToggle":
+                _store.Update(s => s.PerfOverlay = Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(s.PerfOverlay));
+                // An open Settings page refetches on prefs, so its selector follows a hotkey press.
+                PanelTopics.BroadcastPrefs(_hub);
+                return;
+            case "perfOverlayNextPreset":
+                _store.Update(s => s.PerfOverlay = Nexus.Service.Routes.PerfOverlayRoutes.NextPreset(s.PerfOverlay));
+                PanelTopics.BroadcastPrefs(_hub);
+                return;
+            case "tryxSource":
+                _tryx?.ApplyDeckSource(na.Mode, na.Item);
                 return;
             case "y70Power":
                 _y70.SetToggle(!(na.On ?? true));

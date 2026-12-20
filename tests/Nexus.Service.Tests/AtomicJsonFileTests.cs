@@ -1,4 +1,5 @@
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Persistence;
 using Xunit;
@@ -136,5 +137,102 @@ public class AtomicJsonFileTests : IDisposable
         File.WriteAllText(AtomicJsonFile.TempPathFor(path), new string('x', 500));
         AtomicJsonFile.Write(path, "short");
         Assert.Equal("short", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Write_by_rename_replaces_the_target_and_consumes_the_tmp()
+    {
+        var path = Path.Combine(_tempDir, "k.json");
+        AtomicJsonFile.Write(path, "v1", renameOver: true);
+        AtomicJsonFile.Write(path, "v2", renameOver: true);
+        Assert.Equal("v2", File.ReadAllText(path));
+        Assert.False(File.Exists(AtomicJsonFile.TempPathFor(path)));
+    }
+
+    // Only Windows can fail this: File.Replace is a plain rename elsewhere.
+    [Fact]
+    public async Task Write_by_rename_never_leaves_the_target_missing()
+    {
+        var path = Path.Combine(_tempDir, "l.json");
+        File.WriteAllText(path, "v0");
+        var done = false;
+        var missing = 0;
+        var watcher = Task.Run(() =>
+        {
+            while (!Volatile.Read(ref done))
+            {
+                if (!File.Exists(path)) missing++;
+            }
+        });
+
+        for (var i = 0; i < 300; i++)
+        {
+            AtomicJsonFile.Write(path, "v" + i, flushToDisk: false, renameOver: true);
+        }
+        Volatile.Write(ref done, true);
+        await watcher;
+
+        Assert.Equal(0, missing);
+    }
+
+    [Fact]
+    public void Write_by_rename_replaces_a_target_held_open_with_delete_sharing()
+    {
+        var path = Path.Combine(_tempDir, "held.json");
+        File.WriteAllText(path, "old");
+
+        // Scanners and indexers open files this way; on Windows only a POSIX rename gets past them.
+        using (var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            AtomicJsonFile.Write(path, "new", renameOver: true);
+
+            using var reader = new StreamReader(holder);
+            Assert.Equal("old", reader.ReadToEnd());
+        }
+
+        Assert.Equal("new", File.ReadAllText(path));
+        Assert.False(File.Exists(AtomicJsonFile.TempPathFor(path)));
+    }
+
+    /// <summary>Runs the Windows rename order with recording steps; <paramref name="move"/> stands in for MoveFileEx.</summary>
+    private string RenameSteps(bool posix, Action move, bool keepTmp = true)
+    {
+        var path = Path.Combine(_tempDir, "steps.json");
+        var tmp = AtomicJsonFile.TempPathFor(path);
+        File.WriteAllText(path, "old");
+        if (keepTmp) File.WriteAllText(tmp, "new"); else File.Delete(tmp);
+        var steps = "";
+        try
+        {
+            AtomicJsonFile.RenameOverOnWindows(tmp, path,
+                (_, _) => { steps += "posix "; return posix; },
+                (_, _) => { steps += "move "; move(); },
+                (_, _) => steps += "replace ");
+        }
+        catch (Exception ex)
+        {
+            steps += ex.GetType().Name;
+        }
+        return steps.Trim();
+    }
+
+    [Fact]
+    public void The_windows_rename_stops_at_a_posix_rename_that_worked()
+    {
+        Assert.Equal("posix", RenameSteps(posix: true, move: () => { }));
+    }
+
+    [Fact]
+    public void The_windows_rename_falls_back_to_MoveFileEx_without_posix_semantics()
+    {
+        Assert.Equal("posix move", RenameSteps(posix: false, move: () => { }));
+    }
+
+    [Fact]
+    public void The_windows_rename_uses_File_Replace_only_when_MoveFileEx_is_refused_with_both_files_present()
+    {
+        Assert.Equal("posix move replace", RenameSteps(posix: false, move: () => throw new UnauthorizedAccessException()));
+        Assert.Equal("posix move UnauthorizedAccessException", RenameSteps(posix: false, move: () => throw new UnauthorizedAccessException(), keepTmp: false));
+        Assert.Equal("posix move IOException", RenameSteps(posix: false, move: () => throw new IOException()));
     }
 }

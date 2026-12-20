@@ -55,7 +55,9 @@ public static class LightingPresetLooks
         {
             return;
         }
-        preset.Look = Capture(settings.Lighting);
+        var captured = Capture(settings.Lighting);
+        captured.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(preset.Look?.ExtensionData);
+        preset.Look = captured;
     }
 
     /// <summary>Restore a captured selection. The caller engages the engine after.</summary>
@@ -121,6 +123,7 @@ public static class LightingPresetLooks
             Reactive = pp.Reactive,
             Reactivity = Finite(pp.Reactivity, InstallDefaults.Lighting.PostProcess.Reactivity),
             Intensity = Finite(pp.Intensity, InstallDefaults.Lighting.PostProcess.Intensity),
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(pp.ExtensionData),
         };
     }
 
@@ -206,6 +209,7 @@ public static class LightingPresetLooks
                 ? new Dictionary<string, float>()
                 : new Dictionary<string, float>(state.Params),
             Sensors = SensorBinding.CopyMap(state.Sensors),
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(state.ExtensionData),
         };
     }
 }

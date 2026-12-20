@@ -53,15 +53,25 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public const string KeepaliveReason = "keepalive";
 
+    internal Action<string> Debug { get; set; } = ServiceLog.Debug;
     internal Action<string> Info { get; set; } = ServiceLog.Info;
     internal Action<string> Warn { get; set; } = ServiceLog.Warn;
 
     /// <summary>Released when a duty is waiting to be written, so the worker sends it at once.</summary>
     public SemaphoreSlim Wake { get; } = new(0);
 
+    // One conversation with the device at a time: a poll, an upload or a flush holds it from first write to last read.
+    private readonly object _io = new();
+
+    /// <summary>Held by the worker across each exchange that writes and reads the device outside Poll and Send: uploads and the White's display commands. It is re-entered on the same thread.</summary>
+    internal object Io => _io;
+
     internal Func<long> NowMs { get; set; } = () => Environment.TickCount64;
 
     public bool IsConnected => _connected;
+
+    /// <summary>What the last failed <see cref="Flush"/> or <see cref="Poll"/> could not do, with the device write error when there is one.</summary>
+    public string LastFailure { get; private set; } = "";
 
     /// <summary>True once a write has moved the pump off the duty the cooler held, so a release knows to restore it.</summary>
     public bool PumpMoved { get { lock (_stateLock) { return _pumpMoved; } } }
@@ -117,22 +127,154 @@ public sealed class RyujinCoolingHub : IDisposable
     {
         get
         {
-            var snap = _snapshot;
+            RyujinSnapshot snap;
             long at;
+            bool held;
             lock (_stateLock)
             {
+                snap = _snapshot;
                 at = _statusAtMs;
+                held = _statusHeld;
             }
-            return snap.StatusFresh && NowMs() - at < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs;
+            return snap.StatusFresh && (held || NowMs() - at < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs);
         }
     }
 
-    public void Attach(IHidDevice device)
+    private bool _statusHeld;
+
+    private volatile bool _stopping;
+
+    /// <summary>Set by the service stop's hand-back so an upload holding <see cref="Io"/> ends within a read slice and the safe duty can be written.</summary>
+    internal bool Stopping => _stopping;
+
+    internal void RequestStop() => _stopping = true;
+
+    /// <summary>
+    /// Holds a reading that is live when the hold begins through a stretch of expected HID silence (a transfer),
+    /// so it is not dropped as stale meanwhile. The reading keeps its own timestamp: when the hold ends its age
+    /// is its real age, and the next poll replaces it.
+    /// </summary>
+    internal void HoldStatus(bool hold)
+    {
+        lock (_stateLock)
+        {
+            _statusHeld = hold && _snapshot.StatusFresh && NowMs() - _statusAtMs < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs;
+        }
+    }
+
+    private int _brightnessRequested;
+
+    /// <summary>A user asked for a brightness; the worker writes it once and the request is spent.</summary>
+    public void NoteBrightnessRequest() => Volatile.Write(ref _brightnessRequested, 1);
+
+    internal bool TakeBrightnessRequest()
+    {
+        return Interlocked.Exchange(ref _brightnessRequested, 0) == 1;
+    }
+
+    private int _rotationRequested;
+
+    /// <summary>A user asked for a rotation on a stored-display cooler; the worker writes it once and the request is spent.</summary>
+    public void NoteRotationRequest() => Volatile.Write(ref _rotationRequested, 1);
+
+    internal bool TakeRotationRequest()
+    {
+        return Interlocked.Exchange(ref _rotationRequested, 0) == 1;
+    }
+
+    private int _resumePending;
+
+    /// <summary>
+    /// Host resumed from sleep: for non-cooling profiles (which skip periodic HID polls), wake the worker so it
+    /// reopens a fresh HID handle and re-asserts stored media. No-op when disconnected or for cooling-capable Ryujin models.
+    /// </summary>
+    public void OnSystemResumed()
+    {
+        if (!_connected || RyujinDisplayProfile.For(_productId).HasCooling)
+        {
+            return;
+        }
+        Volatile.Write(ref _resumePending, 1);
+        Wake.Release();
+    }
+
+    internal bool TakeResumeRequest() => Interlocked.Exchange(ref _resumePending, 0) == 1;
+
+    private int _readBackBrightness = -1;
+
+    /// <summary>The brightness the screen last reported this session; null before it has reported one.</summary>
+    public int? ReadBackBrightness
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _readBackBrightness < 0 ? null : _readBackBrightness;
+            }
+        }
+        set
+        {
+            lock (_stateLock)
+            {
+                _readBackBrightness = value ?? -1;
+            }
+        }
+    }
+
+    private int _readBackRotation = -1;
+
+    /// <summary>The rotation the screen last reported this session; null before it has reported one.</summary>
+    public int? ReadBackRotation
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _readBackRotation < 0 ? null : _readBackRotation;
+            }
+        }
+        set
+        {
+            lock (_stateLock)
+            {
+                _readBackRotation = value ?? -1;
+            }
+        }
+    }
+
+    private volatile int _productId = RyujinCoolingProtocol.ProductId;
+    private volatile string _firmware = "";
+
+    /// <summary>Firmware string the cooler reported this session; empty when it has not given one.</summary>
+    public string Firmware => _firmware;
+
+    internal void SetFirmware(string firmware) => _firmware = firmware;
+
+    /// <summary>USB product id of the attached cooler; the Extreme's while none has attached.</summary>
+    public int ProductId => _productId;
+
+    public void Attach(IHidDevice device, int productId = RyujinCoolingProtocol.ProductId)
     {
         lock (_stateLock)
         {
             _device?.Dispose();
             _device = device;
+            if (_productId != productId)
+            {
+                // A result for the other model says nothing about this one.
+                _upload = RyujinUploadState.Idle;
+            }
+            _productId = productId;
+            if (RyujinDisplayProfile.For(productId).HasCooling)
+            {
+                Volatile.Write(ref _brightnessRequested, 0);
+                Volatile.Write(ref _rotationRequested, 0);
+            }
+            Volatile.Write(ref _resumePending, 0);
+            _firmware = "";
+            _readBackBrightness = -1;
+            _readBackRotation = -1;
+            _statusHeld = false;
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
             ResetSession();
@@ -157,6 +299,7 @@ public sealed class RyujinCoolingHub : IDisposable
         lock (_stateLock)
         {
             _connected = false;
+            _firmware = "";
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
             ResetSession();
@@ -197,11 +340,41 @@ public sealed class RyujinCoolingHub : IDisposable
     /// <summary>
     /// Writes the wanted duty if one is waiting and both channels are known. A channel nobody is
     /// driving and the cooler has not reported waits for its first duty reply; the safe duty is
-    /// never written for it. Worker thread only.
+    /// never written for it. Worker thread; the stop thread uses <see cref="FlushForShutdown"/>.
     /// </summary>
     public bool Flush()
     {
+        lock (_io)
+        {
+            return FlushCore();
+        }
+    }
+
+    /// <summary>
+    /// Service stop: <see cref="Flush"/> from a thread other than the worker. The device is single-conversation, so it
+    /// takes the same lock as a poll or an upload and never writes between a request and its reply; false when the
+    /// worker still holds it after <paramref name="wait"/> (a long upload), and the duty is then not written.
+    /// </summary>
+    public bool FlushForShutdown(TimeSpan wait)
+    {
+        if (!Monitor.TryEnter(_io, wait))
+        {
+            return false;
+        }
+        try
+        {
+            return FlushCore();
+        }
+        finally
+        {
+            Monitor.Exit(_io);
+        }
+    }
+
+    private bool FlushCore()
+    {
         IHidDevice? device;
+        int productId;
         int pump;
         int fan;
         int? oldPump;
@@ -211,6 +384,7 @@ public sealed class RyujinCoolingHub : IDisposable
         {
             if (_device is null)
             {
+                LastFailure = "no device attached";
                 return false;
             }
             if (_wantPump is null && _wantFan is null)
@@ -230,12 +404,14 @@ public sealed class RyujinCoolingHub : IDisposable
             oldFan = snap.FanDuty >= 0 ? snap.FanDuty : null;
             reason = _wantReason ?? KeepaliveReason;
             device = _device;
+            productId = _productId;
             _wantPump = null;
             _wantFan = null;
             _wantReason = null;
         }
-        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan)))
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan, productId)))
         {
+            LastFailure = $"duty write failed (write error {device.LastWriteError})";
             lock (_stateLock)
             {
                 _wantPump ??= pump;
@@ -254,15 +430,27 @@ public sealed class RyujinCoolingHub : IDisposable
         {
             Info($"[asus-ryujin-cooling] duty pump {Show(oldPump)} -> {pump}, fan {Show(oldFan)} -> {fan} ({reason})");
         }
+        else if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
+        {
+            Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pump}% fan={fan}% ({reason})");
+        }
         return true;
     }
 
     /// <summary>
     /// One status request and one duty request, each with its reply read outside any lock.
     /// False only when a write fails or the device reads as gone; a silent device is not a failure.
-    /// Worker thread only.
+    /// Worker thread, or the stop thread through <see cref="FlushForShutdown"/> alone.
     /// </summary>
     public bool Poll(Func<IReadOnlyList<byte[]>>? sensorFrames = null)
+    {
+        lock (_io)
+        {
+            return PollCore(sensorFrames);
+        }
+    }
+
+    private bool PollCore(Func<IReadOnlyList<byte[]>>? sensorFrames)
     {
         IHidDevice? device;
         lock (_stateLock)
@@ -271,14 +459,32 @@ public sealed class RyujinCoolingHub : IDisposable
         }
         if (device is null)
         {
+            LastFailure = "no device attached";
             return false;
         }
-        if (!WriteGated(device, RyujinCoolingProtocol.EncodeStatusRequest())
-            || !ReadReplies(device, status: true)
-            || !SendAll(device, sensorFrames?.Invoke())
-            || !WriteGated(device, RyujinCoolingProtocol.EncodeDutyRequest())
-            || !ReadReplies(device, status: false))
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeStatusRequest()))
         {
+            LastFailure = $"status request write failed (write error {device.LastWriteError})";
+            return false;
+        }
+        if (!ReadReplies(device, status: true))
+        {
+            LastFailure = "status reply read failed";
+            return false;
+        }
+        if (!SendAll(device, sensorFrames?.Invoke()))
+        {
+            LastFailure = $"sensor frame write failed (write error {device.LastWriteError})";
+            return false;
+        }
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeDutyRequest()))
+        {
+            LastFailure = $"duty request write failed (write error {device.LastWriteError})";
+            return false;
+        }
+        if (!ReadReplies(device, status: false))
+        {
+            LastFailure = "duty reply read failed";
             return false;
         }
         lock (_stateLock)
@@ -297,6 +503,14 @@ public sealed class RyujinCoolingHub : IDisposable
     /// device answered so a stale reply cannot be mistaken for the next poll's. Worker thread only.
     /// </summary>
     public bool Send(IReadOnlyList<byte[]> frames)
+    {
+        lock (_io)
+        {
+            return SendCore(frames);
+        }
+    }
+
+    private bool SendCore(IReadOnlyList<byte[]> frames)
     {
         IHidDevice? device;
         lock (_stateLock)
@@ -361,7 +575,7 @@ public sealed class RyujinCoolingHub : IDisposable
                 }
                 continue;
             }
-            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan))
+            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan, _productId))
             {
                 bool first;
                 lock (_stateLock)

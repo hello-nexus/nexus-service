@@ -12,14 +12,17 @@ public static class PanelSurfaces
 {
     public const string Y70 = "y70";
     public const string Q60 = "q60";
+
+    /// <summary>Response header naming the asking panel's surface on a 404 served over the Q-series tunnel listener.</summary>
+    public const string SurfaceHeader = "X-Nexus-Panel-Surface";
     public const string Phone = "phone";
     public const string Desktop = "desktop";
     /// <summary>A user-promoted OS monitor hosting a fullscreen panel kiosk.</summary>
     public const string Monitor = "monitor";
 
     /// <summary>
-    /// The surface Kraken records keep persisted, so builds from before the Kraken folded into
-    /// <see cref="LcdRound"/> still find them. Read it as <see cref="LcdRound"/> via <see cref="Canonical"/>.
+    /// Persisted surface for round Krakens (0x300E uses <see cref="LcdSquare"/>) so builds predating
+    /// <see cref="LcdRound"/> still find them; normalize through <see cref="Canonical"/>.
     /// </summary>
     public const string LegacyKraken = "kraken";
 

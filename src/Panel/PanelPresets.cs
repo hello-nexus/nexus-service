@@ -62,6 +62,11 @@ public static class PanelPresets
             to.PortraitWidgetSize = from.PortraitWidgetSize;
             to.PortraitGridSlots = from.PortraitGridSlots;
         }
+        if (toLive)
+        {
+            PanelLayoutSlots.KeepOnlyDeckDocked(to.Layout);
+            PanelLayoutSlots.KeepOnlyDeckDocked(to.PortraitLayout);
+        }
         to.ThemeMode = from.ThemeMode;
         to.AccentColor = from.AccentColor;
         to.BackgroundColor = from.BackgroundColor;
@@ -82,10 +87,11 @@ public static class PanelPresets
         to.BackgroundMediaOrder = from.BackgroundMediaOrder is null ? null : new List<string>(from.BackgroundMediaOrder);
         to.BackgroundFrostLevel = from.BackgroundFrostLevel;
         to.ImmersiveBackdrop = from.ImmersiveBackdrop;
-        to.GaugeGradient = from.GaugeGradient?.Select(s => new PanelGaugeGradientStop { At = s.At, Color = s.Color }).ToList();
+        to.GaugeGradient = from.GaugeGradient?.Select(s => new PanelGaugeGradientStop { At = s.At, Color = s.Color, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(s.ExtensionData) }).ToList();
         to.WidgetOpacity = from.WidgetOpacity;
         to.WidgetLabels = from.WidgetLabels;
         to.WidgetPadding = from.WidgetPadding;
+        to.FitToSpace = from.FitToSpace;
         to.TextColorMode = from.TextColorMode;
         to.TextColor = from.TextColor;
         to.Font = from.Font;
@@ -93,6 +99,11 @@ public static class PanelPresets
         to.SkinOverrides = PanelSkinOverrides.Clone(from.SkinOverrides);
         to.ThemeSyncWithDesktop = from.ThemeSyncWithDesktop;
         to.AccentSyncWithDesktop = from.AccentSyncWithDesktop;
+        // A preset is a look and carries its own unknown fields. A record's are not looks: they may be hardware-bound, and a look reaches profile files and other panels.
+        if (from is PanelPreset && to is PanelPreset)
+        {
+            to.ExtensionData = Nexus.Service.Persistence.UnknownFields.Merge(to.ExtensionData, from.ExtensionData);
+        }
     }
 
     /// <summary>

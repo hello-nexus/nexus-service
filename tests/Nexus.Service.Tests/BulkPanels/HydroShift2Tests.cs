@@ -340,6 +340,33 @@ public class HydroShift2Tests
     }
 
     [Fact]
+    public void A_stop_sends_the_default_pump_and_fan_hand_back_at_once_to_a_driven_unit()
+    {
+        var (aio, pipe) = Attached();
+        aio.SetPumpDuty(50);
+        aio.SetFanDuty(0, 20);
+        aio.Tick(10_000);
+        var before = pipe.SyncPumpFans.Count;
+
+        aio.HandBackForShutdown();
+
+        Assert.Equal(before + 1, pipe.SyncPumpFans.Count);
+        Assert.Equal(HydroShift2Protocol.PumpTimer(2080), pipe.SyncPumpFans[^1].Timer);
+        Assert.Equal(new byte[] { 80, 80, 80 }, pipe.SyncPumpFans[^1].Fans);
+    }
+
+    [Fact]
+    public void A_stop_sends_nothing_to_a_unit_that_was_never_driven()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+
+        aio.HandBackForShutdown();
+
+        Assert.Empty(pipe.SyncPumpFans);
+    }
+
+    [Fact]
     public void A_driven_round_head_pump_uses_its_own_range_and_table()
     {
         var (aio, pipe) = Attached(productId: HydroShift2Protocol.ProductIdCircle);
@@ -399,6 +426,33 @@ public class HydroShift2Tests
 
         aio.Tick(12_000);
         Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
+    public void A_fast_reconnect_between_ticks_resets_state_and_resends_pump_and_ring_on_the_new_pipe()
+    {
+        var driver = new HydroShift2LcdDriver();
+        var hub = new BulkPanelHub(driver);
+        var firstPipe = new FirmwarePipe();
+        Assert.True(hub.Attach(firstPipe, null));
+
+        var aio = new HydroShift2Aio(hub, driver, _ => false);
+        aio.SetPumpDuty(60);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_000);
+        Assert.Single(firstPipe.SyncPumpFans);
+        Assert.Contains(HydroShift2Protocol.CommandPushRgb, firstPipe.Commands);
+
+        // Detach and re-attach on a fresh pipe before the next AIO tick (no tick sees !IsConnected).
+        hub.Detach();
+        var secondPipe = new FirmwarePipe();
+        Assert.True(hub.Attach(secondPipe, null));
+        Assert.Equal(2, hub.AttachGeneration);
+
+        // Next tick still resends pump/fan and ring to the new pipe.
+        aio.Tick(10_250);
+        Assert.Single(secondPipe.SyncPumpFans);
+        Assert.Contains(HydroShift2Protocol.CommandPushRgb, secondPipe.Commands);
     }
 
     [Fact]

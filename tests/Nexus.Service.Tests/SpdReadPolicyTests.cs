@@ -10,23 +10,42 @@ namespace Nexus.Service.Tests;
 public class SpdReadPolicyTests
 {
     [Fact]
-    public void ReadRamTemperatures_DefaultsTrue() => Assert.True(new NexusSettings().ReadRamTemperatures);
+    public void ReadRamTemperatures_DefaultsFalse() => Assert.False(new NexusSettings().ReadRamTemperatures);
 
     [Fact]
-    public void ReadRamTemperatures_MissingFromOldSettingsFile_IsTrue()
+    public void ReadRamTemperatures_PreferencesDefaultsFalse() => Assert.False(new Preferences().ReadRamTemperatures);
+
+    [Fact]
+    public void ReadRamTemperatures_MissingFromRawJson_DeserializesFalse()
     {
         var parsed = System.Text.Json.JsonSerializer.Deserialize(
             "{\"startupDelaySeconds\":7}", Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
         Assert.NotNull(parsed);
-        Assert.True(parsed!.ReadRamTemperatures);
+        Assert.False(parsed!.ReadRamTemperatures);
         Assert.Equal(7, parsed.StartupDelaySeconds);
     }
 
     [Fact]
     public void ReadRamTemperatures_RoundTripsAsCamelCase()
     {
-        var json = System.Text.Json.JsonSerializer.Serialize(
+        var jsonFalse = System.Text.Json.JsonSerializer.Serialize(
             new NexusSettings { ReadRamTemperatures = false }, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
+        Assert.Matches("\"readRamTemperatures\":\\s*false", jsonFalse);
+        var jsonTrue = System.Text.Json.JsonSerializer.Serialize(
+            new NexusSettings { ReadRamTemperatures = true }, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
+        Assert.Matches("\"readRamTemperatures\":\\s*true", jsonTrue);
+        var back = System.Text.Json.JsonSerializer.Deserialize(jsonTrue, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
+        Assert.True(back!.ReadRamTemperatures);
+    }
+
+    [Fact]
+    public void ReadRamTemperatures_PatchRoundTripsThroughWireContext()
+    {
+        var patch = System.Text.Json.JsonSerializer.Deserialize(
+            "{\"readRamTemperatures\":true}", Nexus.Service.Serialization.AppJsonContext.Default.PreferencesPatch);
+        Assert.True(patch!.ReadRamTemperatures);
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            new Preferences { ReadRamTemperatures = false }, Nexus.Service.Serialization.AppJsonContext.Default.Preferences);
         Assert.Matches("\"readRamTemperatures\":\\s*false", json);
     }
 

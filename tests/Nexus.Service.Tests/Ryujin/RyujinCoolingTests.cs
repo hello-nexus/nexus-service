@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Linq;
 using Nexus.Service.Cooling;
 using Nexus.Service.Models.Cooling;
@@ -9,9 +10,10 @@ namespace Nexus.Service.Tests.Ryujin;
 
 internal sealed class RyujinDeviceFake : IHidDevice
 {
-    private readonly Queue<byte[]> _replies = new();
+    private readonly ConcurrentQueue<byte[]> _replies = new();
 
-    public List<byte[]> Writes { get; } = new();
+    // Written on the worker thread while tests poll ToArray() from SpinWait.
+    public ConcurrentQueue<byte[]> Writes { get; } = new();
     public Action<byte[]>? OnWrite { get; set; }
     public bool WriteResult { get; set; } = true;
     public int ReadResultWhenEmpty { get; set; }
@@ -28,18 +30,17 @@ internal sealed class RyujinDeviceFake : IHidDevice
     public bool Write(ReadOnlySpan<byte> report)
     {
         var copy = report.ToArray();
-        Writes.Add(copy);
+        Writes.Enqueue(copy);
         OnWrite?.Invoke(copy);
         return WriteResult;
     }
 
     public int Read(Span<byte> buffer, int timeoutMs)
     {
-        if (_replies.Count == 0)
+        if (!_replies.TryDequeue(out var reply))
         {
             return ReadResultWhenEmpty;
         }
-        var reply = _replies.Dequeue();
         reply.AsSpan(0, Math.Min(reply.Length, buffer.Length)).CopyTo(buffer);
         return Math.Min(reply.Length, buffer.Length);
     }
@@ -108,7 +109,7 @@ public class RyujinCoolingTests
     [InlineData(100, 100, 0x64, 0x64)]
     public void Duty_report_matches_the_armoury_crate_capture(int pump, int fan, byte pumpByte, byte fanByte)
     {
-        var report = RyujinCoolingProtocol.EncodeSetDuty(pump, fan);
+        var report = RyujinCoolingProtocol.EncodeSetDuty(pump, fan, RyujinCoolingProtocol.ProductId);
 
         Assert.Equal(65, report.Length);
         Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, pumpByte, fanByte }, report[0..5]);
@@ -133,7 +134,7 @@ public class RyujinCoolingTests
     [InlineData(-5, 20)]
     public void Pump_duty_is_clamped_to_the_floor_and_a_hundred(int request, int expected)
     {
-        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(request, 50)[3]);
+        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(request, 50, RyujinCoolingProtocol.ProductId)[3]);
         Assert.Equal(expected, RyujinCoolingProtocol.ClampPump(request));
     }
 
@@ -143,7 +144,7 @@ public class RyujinCoolingTests
     [InlineData(-1, 0)]
     public void Fan_duty_is_clamped_to_zero_through_a_hundred(int request, int expected)
     {
-        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(50, request)[4]);
+        Assert.Equal(expected, RyujinCoolingProtocol.EncodeSetDuty(50, request, RyujinCoolingProtocol.ProductId)[4]);
     }
 
     // ---- response parsing (liquidctl offsets for the III family) ----
@@ -151,7 +152,7 @@ public class RyujinCoolingTests
     [Fact]
     public void Status_reply_parses_temperature_and_both_speeds()
     {
-        var ok = RyujinCoolingProtocol.TryParseStatus(StatusReply(32, 7, 0x0A8C, 0x04B0), out var temp, out var pump, out var fan);
+        var ok = RyujinCoolingProtocol.TryParseStatus(StatusReply(32, 7, 0x0A8C, 0x04B0), out var temp, out var pump, out var fan, RyujinCoolingProtocol.ProductId);
 
         Assert.True(ok);
         Assert.Equal(32.7, temp, 3);
@@ -172,8 +173,8 @@ public class RyujinCoolingTests
     {
         var wrongHeader = StatusReply(30, 0, 1000, 1000);
         wrongHeader[1] = 0x1A;
-        Assert.False(RyujinCoolingProtocol.TryParseStatus(wrongHeader, out _, out _, out _));
-        Assert.False(RyujinCoolingProtocol.TryParseStatus(new byte[8], out _, out _, out _));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(wrongHeader, out _, out _, out _, RyujinCoolingProtocol.ProductId));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(new byte[8], out _, out _, out _, RyujinCoolingProtocol.ProductId));
         Assert.False(RyujinCoolingProtocol.TryParseDuty(DutyReply(101, 40), out _, out _));
         Assert.False(RyujinCoolingProtocol.TryParseDuty(new byte[4], out _, out _));
     }
@@ -187,9 +188,10 @@ public class RyujinCoolingTests
 
         Assert.True(hub.Poll());
 
-        Assert.Equal(2, fake.Writes.Count);
-        Assert.Equal(0x99, fake.Writes[0][1]);
-        Assert.Equal(0x9A, fake.Writes[1][1]);
+        var writes = fake.Writes.ToArray();
+        Assert.Equal(2, writes.Length);
+        Assert.Equal(0x99, writes[0][1]);
+        Assert.Equal(0x9A, writes[1][1]);
         var snap = hub.Snapshot;
         Assert.True(snap.StatusFresh);
         Assert.Equal(31.5, snap.LiquidTempC, 3);
@@ -302,7 +304,7 @@ public class RyujinCoolingTests
         provider.SetFanSpeed("asus-ryujin-lcd:fan", 40);
         hub.Flush();
 
-        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 64, 40 }, fake.Writes[0][0..5]);
+        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 64, 40 }, Assert.Single(fake.Writes)[0..5]);
     }
 
     [Fact]
@@ -366,6 +368,38 @@ public class RyujinCoolingTests
         Assert.NotEmpty(DutyWrites(fake));
         Assert.All(DutyWrites(fake), w => Assert.NotEqual((byte)100, w[3]));
         Assert.All(DutyWrites(fake), w => Assert.Equal((byte)30, w[4]));
+    }
+
+    [Fact]
+    public void A_cooler_still_on_usb_keeps_its_session_through_a_short_run_of_failures()
+    {
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000, onUsb: true));
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000 + 600, onUsb: true));
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000 + RyujinCoolingWorker.SessionLossMs - 1, onUsb: true));
+        Assert.Contains("no successful exchange", RyujinCoolingWorker.SessionLost(1000, 1000 + RyujinCoolingWorker.SessionLossMs, onUsb: true));
+    }
+
+    [Fact]
+    public void A_cooler_that_left_usb_ends_its_session_at_once()
+    {
+        Assert.Contains("left the USB bus", RyujinCoolingWorker.SessionLost(1000, 1000, onUsb: false));
+    }
+
+    [Fact]
+    public void A_failed_poll_names_the_step_and_the_write_error()
+    {
+        var hub = new RyujinCoolingHub();
+        var fake = new RyujinDeviceFake { WriteResult = false };
+        hub.Attach(fake, 0x1BCB);
+        try
+        {
+            Assert.False(hub.Poll());
+            Assert.StartsWith("status request write failed", hub.LastFailure);
+        }
+        finally
+        {
+            hub.Detach();
+        }
     }
 
     [Fact]
@@ -592,8 +626,8 @@ public class RyujinCoolingTests
     [Fact]
     public void Implausible_liquid_temperature_is_rejected()
     {
-        Assert.False(RyujinCoolingProtocol.TryParseStatus(StatusReply(101, 0, 1000, 1000), out _, out _, out _));
-        Assert.True(RyujinCoolingProtocol.TryParseStatus(StatusReply(100, 0, 1000, 1000), out _, out _, out _));
+        Assert.False(RyujinCoolingProtocol.TryParseStatus(StatusReply(101, 0, 1000, 1000), out _, out _, out _, RyujinCoolingProtocol.ProductId));
+        Assert.True(RyujinCoolingProtocol.TryParseStatus(StatusReply(100, 0, 1000, 1000), out _, out _, out _, RyujinCoolingProtocol.ProductId));
     }
 
     [Fact]
@@ -795,5 +829,41 @@ public class RyujinCoolingTests
         public bool Write(byte pipeId, ReadOnlySpan<byte> data) => Write(data);
         public int Read(Span<byte> buffer, int timeoutMs) => 0;
         public void Dispose() { }
+    }
+
+    [Fact]
+    public void Shutdown_hand_back_writes_the_safe_pump_duty_and_the_safe_fan_duty_at_once()
+    {
+        var (hub, provider, fake) = ConnectedWithDuty(60, 30);
+        provider.DriveFanSpeed("asus-ryujin-lcd:pump", 40);
+        provider.DriveFanSpeed("asus-ryujin-lcd:fan", 25);
+        hub.Flush();
+        fake.Writes.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(
+            new byte[] { 0xEC, 0x1A, 0x01, (byte)ShutdownHandBack.SafePumpDuty, (byte)ShutdownHandBack.SafeFanDuty },
+            Assert.Single(fake.Writes)[0..5]);
+    }
+
+    [Fact]
+    public void Shutdown_hand_back_marks_the_hub_stopping_so_an_upload_ends_at_its_next_chunk()
+    {
+        var (hub, provider, _) = ConnectedWithDuty();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.True(hub.Stopping);
+    }
+
+    [Fact]
+    public void Shutdown_hand_back_writes_nothing_when_nothing_was_driven()
+    {
+        var (_, provider, fake) = ConnectedWithDuty();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(fake.Writes);
     }
 }

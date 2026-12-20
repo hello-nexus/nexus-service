@@ -298,4 +298,113 @@ public class UmbraProviderTests
         Assert.Empty(_fake.Writes);
         Assert.Equal(FanModes.Auto, cooling.GetFanChannels().Single().Mode);
     }
+
+    [Fact]
+    public void HandBackForShutdown_returns_a_driven_controller_to_the_motherboard_header()
+    {
+        Connect();
+        var cooling = new AsiahorseUmbraCoolingProvider(_hub, _store);
+        cooling.SetFanSpeed("asiahorse-umbra:fan", 20);
+        cooling.ReleaseAll();
+        _fake.Writes.Clear();
+
+        cooling.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(new byte[] { 0x08, 0x00 }, _fake.Writes.Single()[4..6]);
+    }
+
+    [Fact]
+    public void HandBackForShutdown_writes_nothing_when_no_duty_was_ever_sent()
+    {
+        Connect();
+        var cooling = new AsiahorseUmbraCoolingProvider(_hub, _store);
+        _fake.Writes.Clear();
+
+        cooling.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(_fake.Writes);
+    }
+
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2")]
+    [InlineData(UmbraProtocol.ProductIdV1, "Asiahorse Umbra V1")]
+    public void Handler_lighting_and_cooling_show_the_connected_model_name_and_device_key(int productId, string expectedModelName)
+    {
+        var hub = new UmbraHub();
+        var handler = new Nexus.Service.Devices.Handlers.AsiahorseUmbraHandler(hub);
+        Assert.Equal("Asiahorse Umbra", handler.Name);
+        Assert.Contains(new Nexus.Service.Devices.UsbId(UmbraProtocol.VendorId, productId), handler.Identifiers);
+        Assert.True(handler.IsConnected(new[]
+        {
+            new Nexus.Service.Devices.UsbDeviceEntry { VendorId = UmbraProtocol.VendorId, ProductId = productId },
+        }));
+
+        var fake = new UmbraDeviceFake(productId: productId);
+        fake.Ports[0][0] = 8;
+        hub.Attach(fake);
+        Assert.True(hub.Connect());
+        using (hub)
+        {
+            Assert.Equal(expectedModelName, handler.Name);
+
+            var lighting = new AsiahorseUmbraLightingDeviceProvider(hub, _store);
+            var card = Assert.Single(lighting.GetAll().Devices);
+            Assert.Equal($"{expectedModelName} Port 1", card.Name);
+            Assert.Equal(
+                Nexus.Service.Lighting.Mappings.DeviceKeyComputer.ForFirstParty(UmbraProtocol.VendorId, productId, "port1"),
+                card.DeviceKey);
+
+            var cooling = new AsiahorseUmbraCoolingProvider(hub, _store);
+            Assert.Equal(expectedModelName, Assert.Single(cooling.GetFanChannels()).DeviceName);
+            Assert.Equal(expectedModelName, Assert.Single(cooling.GetAll()).Name);
+        }
+    }
+
+    [Fact]
+    public void Fe05_cooling_provider_drives_continuous_duty_and_mb_sync_identical_to_v2()
+    {
+        using var v1Hub = new UmbraHub();
+        var v1Fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1);
+        v1Hub.Attach(v1Fake);
+        Assert.True(v1Hub.Connect());
+        v1Fake.Writes.Clear();
+
+        var v1Cooling = new AsiahorseUmbraCoolingProvider(v1Hub, _store);
+        var channel = Assert.Single(v1Cooling.GetFanChannels());
+        Assert.Equal("asiahorse-umbra:fan", channel.Id);
+        Assert.Equal("Asiahorse Umbra V1", channel.DeviceName);
+        Assert.True(channel.RpmUnavailable);
+
+        Assert.True(v1Cooling.ApplyFanSync());
+        v1Cooling.DriveFanSpeed("asiahorse-umbra:fan", 68);
+        Assert.Equal(68, v1Cooling.Duty);
+
+        _store.Update(s => s.Devices.AsiahorseUmbra.FanSyncMb = true);
+        Assert.True(v1Cooling.ApplyFanSync());
+        Assert.Empty(v1Cooling.GetFanChannels());
+
+        Assert.Equal(3, v1Fake.Writes.Count);
+        Assert.Equal(new byte[] { 0x52, 0x42, 0x07, 0x00, 0x08, 0x01, 0xA4 }, v1Fake.Writes[0][..7]);
+        Assert.Equal(new byte[] { 0x52, 0x42, 0x07, 0x00, 0xFB, 0x44, 0xDA }, v1Fake.Writes[1][..7]);
+        Assert.Equal(new byte[] { 0x52, 0x42, 0x07, 0x00, 0x08, 0x00, 0xA3 }, v1Fake.Writes[2][..7]);
+
+        var v2Store = new InMemoryConfigStore();
+        using var v2Hub = new UmbraHub();
+        var v2Fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV2);
+        v2Hub.Attach(v2Fake);
+        Assert.True(v2Hub.Connect());
+        v2Fake.Writes.Clear();
+
+        var v2Cooling = new AsiahorseUmbraCoolingProvider(v2Hub, v2Store);
+        Assert.True(v2Cooling.ApplyFanSync());
+        v2Cooling.DriveFanSpeed("asiahorse-umbra:fan", 68);
+        v2Store.Update(s => s.Devices.AsiahorseUmbra.FanSyncMb = true);
+        Assert.True(v2Cooling.ApplyFanSync());
+
+        Assert.Equal(v2Fake.Writes.Count, v1Fake.Writes.Count);
+        for (var i = 0; i < v2Fake.Writes.Count; i++)
+        {
+            Assert.Equal(v2Fake.Writes[i], v1Fake.Writes[i]);
+        }
+    }
 }

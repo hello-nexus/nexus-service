@@ -116,7 +116,7 @@ public static class AppRoutes
 
         app.MapGet("/apps-api/installed/{id}/asset/{**path}",
             (string id, string? path, HttpContext ctx, AppRegistry registry) =>
-            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel();
+            ServeAsset(id, path, ctx, registry, requireImage: true)).AllowPanel().AllowQueryToken();
 
         app.MapGet("/apps-api/available", (AppInstaller installer) =>
         {
@@ -186,7 +186,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.bytes, media.Value.contentType);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
 #if DEV_TOOLS
         // Serves store/ files of an installed app for the local listing preview.
@@ -208,7 +208,7 @@ public static class AppRoutes
                 ApplySvgDocumentGuards(http.Response);
             }
             return Results.Bytes(media.Value.Bytes, media.Value.ContentType);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 #endif
 
         // Install one version from the asset CDN. Distinct path from the
@@ -369,6 +369,11 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is not registered" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 404);
             }
+            if (actions.IsOsTouching(body.Action) && Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = "assist_rep_os_action" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
             if (!limiter.TryAcquire(body.AppId))
@@ -402,6 +407,14 @@ public static class AppRoutes
         app.MapPost("/apps-api/proxy",
             async (AppProxyRequest body, AppProxyService proxy, HttpContext ctx) =>
         {
+            // A write to a third-party service is an action outside Nexus; reads stay available to app widgets.
+            if (Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx)
+                && !string.IsNullOrEmpty(body.Method)
+                && !string.Equals(body.Method, "GET", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(body.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
+            {
+                return Nexus.Service.Auth.RemoteAssistRequest.RefuseOsAction();
+            }
             var result = await proxy.ExecuteAsync(body, ctx.RequestAborted);
             return Results.Json(result, AppJsonContext.Default.AppProxyResponse);
         }).AllowPanel();
@@ -421,21 +434,45 @@ public static class AppRoutes
         // Generic per-(app,key) persistent JSON document store. Gated by the
         // manifest's capabilities.appData flag, same shape check as dispatch's
         // capabilities.dispatch allowlist.
-        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore) =>
+        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore, Nexus.Service.Persistence.IConfigStore settings) =>
         {
             var gate = CheckAppDataAccess(appId, key, registry);
             if (gate is not null) return gate;
 
+            // Another account's app data is not served, and neither is an empty stand-in: a widget would start over on it
+            // and, once the question is answered, save its new start over the data it hid. The SDK retries this status.
+            if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings))
+            {
+                return Results.Json(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+            }
+
             var profileId = appDataStore.ActiveProfileId;
-            var (revision, updatedAt, data) = appDataStore.Get(profileId, appId, key);
+            int revision;
+            string updatedAt;
+            System.Text.Json.JsonElement? data;
+            try
+            {
+                (revision, updatedAt, data) = appDataStore.Get(profileId, appId, key);
+            }
+            catch (AppDataUnreadableException)
+            {
+                // Never an empty document: a widget would start over and write it over the save.
+                return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
+            }
             return Results.Json(new AppDataDocumentDto { ProfileId = profileId, Revision = revision, UpdatedAt = updatedAt, Data = data },
                 AppJsonContext.Default.AppDataDocumentDto);
         }).AllowPanel();
 
         app.MapPut("/apps-api/data/{appId}/{key}",
             (string appId, string key, AppDataPutRequest body, AppRegistry registry, AppDataStore appDataStore,
-             AppDataWriteRateLimiter limiter) =>
+             AppDataWriteRateLimiter limiter, Nexus.Service.Persistence.IConfigStore settings) =>
         {
+            // App data belongs to the profile, so it takes no writes while the library awaits its owner's decision.
+            if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings))
+            {
+                return Results.Json(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+            }
+
             var gate = CheckAppDataAccess(appId, key, registry);
             if (gate is not null) return gate;
 
@@ -462,7 +499,7 @@ public static class AppRoutes
             {
                 result = appDataStore.Put(profileId, appId, key, body.BaseRevision, body.Data);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
             }
@@ -535,7 +572,7 @@ public static class AppRoutes
         app.MapGet("/apps-api/code/{sessionId}/{**path}",
             (string sessionId, string? path, HttpContext ctx,
              AppCodeSessionService sessions, AppRegistry registry) =>
-            ServeCodeFile(sessionId, path, ctx, sessions, registry));
+            ServeCodeFile(sessionId, path, ctx, sessions, registry)).AllowPublic();
     }
 
     private static IResult ServeCodeFile(

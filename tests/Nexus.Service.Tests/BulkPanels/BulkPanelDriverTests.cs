@@ -258,6 +258,32 @@ public class BulkPanelDriverTests
         Assert.True(driver.SendFrame(pipe, null, Frame(1280, 440)));
     }
 
+    [Fact]
+    public void ZMatrices_arc_matches_its_own_vid_and_streams_the_glacier_geometry()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Arc);
+        var pipe = new FakeBulkPipe();
+
+        Assert.Equal((1120, 540), driver.Connect(pipe, null));
+        Assert.Equal("arc", driver.HandlerId);
+        Assert.Equal(0x3402, driver.VendorId);
+        Assert.Equal(new[] { 0x0C08 }, driver.ProductIds);
+        Assert.Equal("cooler", driver.Category);
+        Assert.False(driver.HasTouch);
+        Assert.Equal(30, driver.Fps);
+        Assert.Equal(ZMatricesProtocol.CommandPipe, Assert.Single(pipe.PipeWrites).Item1);
+        Assert.True(driver.SendFrame(pipe, null, Frame(1120, 540)));
+    }
+
+    [Fact]
+    public void ZMatrices_arc_defaults_to_nexus_control_on()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Arc);
+
+        Assert.True(DeviceControlPolicy.DefaultOn(driver.HandlerId));
+        Assert.False(DeviceControlPolicy.IsExperimental(driver.HandlerId));
+    }
+
     [Theory]
     [InlineData(false, 44)]
     [InlineData(true, 60)]
@@ -390,19 +416,18 @@ public class BulkPanelDriverTests
     // ── policy ──
 
     [Fact]
-    public void Every_bulk_driver_defaults_to_nexus_control_off_and_only_lianli_reads_as_experimental()
+    public void Every_bulk_driver_defaults_to_nexus_control_off_and_none_reads_as_experimental()
     {
         IBulkPanelDriver[] drivers =
         {
-            new ThermalrightPanelDriver(), new RyujinPanelDriver(), new UniversalScreen88Driver(),
+            new ThermalrightPanelDriver(), new TrofeoVisionPanelDriver(), new RyujinPanelDriver(), new UniversalScreen88Driver(),
             new ZMatricesPanelDriver(), new ZMatricesPanelDriver(ZMatricesModel.MaxE87), new HydroShift2LcdDriver(), new HydroShift2CurveLcdDriver(),
         };
 
         Assert.All(drivers, d =>
         {
-            var isLianLi = d is UniversalScreen88Driver or HydroShift2LcdDriver or HydroShift2CurveLcdDriver;
             Assert.False(DeviceControlPolicy.DefaultOn(d.HandlerId));
-            Assert.Equal(isLianLi, DeviceControlPolicy.IsExperimental(d.HandlerId));
+            Assert.False(DeviceControlPolicy.IsExperimental(d.HandlerId));
             Assert.NotEmpty(d.ProductIds);
             Assert.NotEqual(0, d.WritePipeId);
         });

@@ -16,6 +16,8 @@ public static class PanelTopics
     /// <summary>Revision ping when GET /monitoring/smart-poll's <c>active</c> flips; subscribers refetch it.</summary>
     public const string SmartPoll = "smart-poll";
     public const string Lighting = "lighting";
+    /// <summary>Revision ping when the keeb's one brightness changes; the device page refetches GET /keeb/settings.</summary>
+    public const string Keeb = "keeb";
     public const string Cooling = "cooling";
     public const string Volume = "volume";
     /// <summary>
@@ -77,6 +79,12 @@ public static class PanelTopics
     /// refetch.
     /// </summary>
     public const string Transfer = "transfer";
+
+    /// <summary>
+    /// Clipboard history changed (item added, re-copied, removed, cleared, paused). Carries
+    /// the same payload GET /clipboard/history returns, inline; snapshot on subscribe.
+    /// </summary>
+    public const string ClipboardHistory = "clipboard-history";
 
     /// <summary>
     /// OTA update status changed (an update became available or finished
@@ -153,6 +161,18 @@ public static class PanelTopics
         _ = hub.BroadcastTopicAsync(SensorAlerts, env);
     }
 
+    /// <summary>A settings, profile or profile-list file did not read in full, or the user dismissed the notice; subscribers refetch GET /system/load-problems.</summary>
+    public const string LoadProblems = "system/load-problems";
+
+    public static void BroadcastLoadProblems(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(LoadProblems))
+            return;
+        var frame = new Persistence.LoadProblemsChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(LoadProblems, frame, AppJsonContext.Default.LoadProblemsChangedFrame);
+        _ = hub.BroadcastTopicAsync(LoadProblems, env);
+    }
+
     public static void BroadcastCloudAccounts(MultiplexHub hub)
     {
         if (!hub.TopicHasSubscribers(CloudAccounts))
@@ -196,6 +216,15 @@ public static class PanelTopics
         var frame = new PrefsChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(Prefs, frame, AppJsonContext.Default.PrefsChangedFrame);
         _ = hub.BroadcastTopicAsync(Prefs, env);
+    }
+
+    public static void BroadcastKeeb(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Keeb))
+            return;
+        var frame = new PrefsChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Keeb, frame, AppJsonContext.Default.PrefsChangedFrame);
+        _ = hub.BroadcastTopicAsync(Keeb, env);
     }
 
     public static void BroadcastLighting(MultiplexHub hub)

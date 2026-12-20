@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Nexus.Service.Monitoring.History.Binary;
 using Xunit;
 
@@ -104,19 +105,17 @@ public class TempBucketStoreTests : IDisposable
     }
 
     [Fact]
-    public void Ring_WrapsPastBucketCapacity_OldBucketReadsAsAbsent()
+    public void Store_KeepsBucketsBeyondTheLegacyCapacity_UntilPruned()
     {
         using var store = CreateStore(bucketCapacity: 5);
         var width = TempBucketTier.SecondsPerBucket;
         store.RebuildBucket("cpu", "cpu", "Test CPU", 0, Agg(sum: 10, cnt: 1, max: 10));
-        store.RebuildBucket("cpu", "cpu", "Test CPU", width * 5, Agg(sum: 20, cnt: 1, max: 20)); // bucket index 5 == index 0, mod 5
+        store.RebuildBucket("cpu", "cpu", "Test CPU", width * 5, Agg(sum: 20, cnt: 1, max: 20));
 
         var rows = store.Query(0, width * 5);
 
-        Assert.DoesNotContain(rows, r => r.BucketUtcMs == 0);
-        var survivor = Assert.Single(rows);
-        Assert.Equal(width * 5 * 1000L, survivor.BucketUtcMs);
-        Assert.Equal(20, survivor.AvgC);
+        Assert.Equal(new[] { 0L, width * 5 * 1000L }, rows.Select(r => r.BucketUtcMs).ToArray());
+        Assert.Equal(20, rows[1].AvgC);
     }
 
     [Fact]

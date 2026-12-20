@@ -36,6 +36,9 @@ public static class DiagnosticsAlertRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail("Built-in sensors cannot be created."));
             }
+            // A client does not set the fields kept for a newer build.
+            body.ExtensionData = null;
+            body.Sensor.ExtensionData = null;
             SensorAlertRules.Normalize(body);
             if (SensorAlertRules.Validate(body) is { } error)
             {
@@ -87,6 +90,9 @@ public static class DiagnosticsAlertRoutes
             }
             body.Id = id;
             body.Source = null;
+            // A client does not set the fields kept for a newer build; the stored rule's are carried over below.
+            body.ExtensionData = null;
+            body.Sensor.ExtensionData = null;
             if (BuiltInSensorRules.IsBuiltInId(id))
             {
                 // Identity and sensor come from the stored rule, never the client; only a detected device has one.
@@ -134,6 +140,8 @@ public static class DiagnosticsAlertRoutes
                         return;
                     }
                 }
+                body.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(list[index].ExtensionData);
+                body.Sensor.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(list[index].Sensor?.ExtensionData);
                 list[index] = body.Clone();
                 found = true;
                 if (body.BuiltIn == BuiltInSensorRules.FanSpeed && engine.BuiltInDevices().FirstOrDefault(d => BuiltInSensorRules.RuleId(d.SeriesId) == id) is { } fan)
@@ -291,7 +299,7 @@ public static class DiagnosticsAlertRoutes
                 }
                 return Results.Ok(new MetricsHistoryResponse
                 {
-                    RetentionDays = MetricsHistory.TempRetentionDays,
+                    RetentionDays = MetricsHistory.LongRetentionDays,
                     StepSeconds = step,
                     Series = series,
                 });

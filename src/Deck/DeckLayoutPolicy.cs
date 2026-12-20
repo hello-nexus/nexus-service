@@ -24,6 +24,10 @@ public static class DeckLayoutPolicy
         "openFile", "openFolder", "hotkey", "hotkeySwitch", "text", "playAudio",
     };
 
+    // A nexus action is privileged by its op, not its type: writing a device's own settings has no panel-safe route.
+    private static bool IsPrivilegedNexusOp(DeckAction action) =>
+        action.Type == "nexus" && action.NexusAction?.Op == "deviceSetting";
+
     private static bool IsPrivilegedLaunchApp(DeckAction action, Func<string, bool>? isListed) =>
         action.Type == "launchApp" &&
         Nexus.Service.Activity.ShortcutTargets.IsDirectTarget(action.AppId) &&
@@ -48,6 +52,21 @@ public static class DeckLayoutPolicy
         {
             return null;
         }
+    }
+
+    /// <summary>True for a deck widget whose stored config is present but does not read as a deck.</summary>
+    public static bool HasUnreadableDeckConfig(PanelWidgetDto widget, out string raw)
+    {
+        raw = "";
+        if (!string.Equals(widget.Type, DeckWidgetType, StringComparison.Ordinal)
+            || widget.Config is null || !widget.Config.TryGetValue(DeckConfigKey, out var config)
+            || config.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+            || ReadDeckConfig(widget) is not null)
+        {
+            return false;
+        }
+        raw = config.GetRawText();
+        return true;
     }
 
     /// <summary>
@@ -79,14 +98,11 @@ public static class DeckLayoutPolicy
         {
             yield break;
         }
-        foreach (var page in layout.Pages)
+        foreach (var widget in layout.AllWidgets())
         {
-            foreach (var widget in page.Widgets)
+            foreach (var action in PrivilegedActions(ReadDeckConfig(widget), isListed))
             {
-                foreach (var action in PrivilegedActions(ReadDeckConfig(widget), isListed))
-                {
-                    yield return action;
-                }
+                yield return action;
             }
         }
     }
@@ -167,7 +183,7 @@ public static class DeckLayoutPolicy
         {
             yield break;
         }
-        if (PrivilegedTypes.Contains(action.Type) || IsPrivilegedLaunchApp(action, isListed))
+        if (PrivilegedTypes.Contains(action.Type) || IsPrivilegedNexusOp(action) || IsPrivilegedLaunchApp(action, isListed))
         {
             yield return action;
             yield break;

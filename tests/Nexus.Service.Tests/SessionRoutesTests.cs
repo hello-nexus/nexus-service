@@ -45,6 +45,10 @@ public class SessionRoutesTests
     }
 
     [Fact]
+    public void ToStored_MovesTheOldDevicesPagePath()
+        => Assert.Equal("/system/hardware/displays", SessionRoutes.ToStored(new LastRouteDto { Path = "/system/devices/displays" }).Path);
+
+    [Fact]
     public void ToStored_KeepsFullscreenWithItsRoute()
     {
         var stored = SessionRoutes.ToStored(new LastRouteDto { Path = " /system/monitoring ", Fullscreen = true });

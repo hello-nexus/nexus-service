@@ -13,6 +13,59 @@ namespace Nexus.Service.Routes;
 
 public static class PanelRoutes
 {
+    /// <summary>User-facing error text shown by shipped mobile apps when Wi-Fi pairing is not armed.</summary>
+    internal const string PairingNotArmedUserMessage =
+        "Open Pair remote in Nexus on your PC, then tap to connect again.";
+
+    /// <summary>The not-armed text per web app locale; each names the dashboard's own "Pair remote" label (phonePair.title).</summary>
+    private static readonly Dictionary<string, string> PairingNotArmedMessages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["en"] = PairingNotArmedUserMessage,
+        ["cs"] = "Na PC otevřete v Nexusu „Spárovat ovládání“ a pak znovu klepněte na připojení.",
+        ["de"] = "Öffnen Sie „Fernbedienung koppeln“ in Nexus auf Ihrem PC und tippen Sie dann erneut auf Verbinden.",
+        ["es"] = "Abre «Emparejar remoto» en Nexus en tu PC y vuelve a tocar para conectar.",
+        ["fr"] = "Ouvrez « Associer la télécommande » dans Nexus sur votre PC, puis touchez à nouveau pour vous connecter.",
+        ["fur"] = "Vierç «Associe il telecomant» in Nexus sul to PC, po tocje di gnûf par coneti.",
+        ["it"] = "Apri «Associa remoto» in Nexus sul PC, poi tocca di nuovo per connetterti.",
+        ["ja"] = "PC の Nexus で「リモコンをペアリング」を開いてから、もう一度タップして接続してください。",
+        ["ko"] = "PC의 Nexus에서 '리모컨 페어링'을 연 다음 다시 탭하여 연결하세요.",
+        ["nl"] = "Open 'Afstandsbediening koppelen' in Nexus op je pc en tik daarna opnieuw om te verbinden.",
+        ["pl"] = "Otwórz „Sparuj pilota” w Nexusie na komputerze, a potem dotknij ponownie, aby się połączyć.",
+        ["pt-BR"] = "Abra \"Parear remoto\" no Nexus no seu PC e toque novamente para conectar.",
+        ["pt"] = "Abre \"Emparelhar remoto\" no Nexus no PC e toca novamente para ligar.",
+        ["ru"] = "Откройте «Сопряжение пульта» в Nexus на ПК, затем снова нажмите, чтобы подключиться.",
+        ["tr"] = "PC'nizde Nexus'ta \"Kumandayı eşleştir\" seçeneğini açın, ardından bağlanmak için yeniden dokunun.",
+        ["zh-CN"] = "请在电脑上的 Nexus 中打开“配对遥控器”，然后再次轻点以连接。",
+        ["zh-TW"] = "請在電腦上的 Nexus 中開啟「配對遙控器」，然後再次輕觸以連線。",
+    };
+
+    /// <summary>Picks the not-armed text for the first Accept-Language entry (by q) that matches a shipped locale; English otherwise.</summary>
+    internal static string PairingNotArmedMessageFor(string? acceptLanguage)
+    {
+        if (string.IsNullOrWhiteSpace(acceptLanguage)
+            || !Microsoft.Net.Http.Headers.StringWithQualityHeaderValue.TryParseList(acceptLanguage.Split(','), out var ranges))
+            return PairingNotArmedUserMessage;
+        foreach (var range in ranges.Where(r => r.Quality is not 0).OrderByDescending(r => r.Quality ?? 1))
+        {
+            var tag = range.Value.Value ?? "";
+            if (PairingNotArmedMessages.TryGetValue(tag, out var exact))
+                return exact;
+            var parts = tag.Split('-');
+            var lang = parts[0];
+            if (lang.Equals("zh", StringComparison.OrdinalIgnoreCase))
+            {
+                // zh-Hant and the regions that write it use Traditional; every other zh tag gets Simplified.
+                var traditional = parts.Skip(1).Any(p => p.Equals("Hant", StringComparison.OrdinalIgnoreCase)
+                    || p.Equals("TW", StringComparison.OrdinalIgnoreCase) || p.Equals("HK", StringComparison.OrdinalIgnoreCase)
+                    || p.Equals("MO", StringComparison.OrdinalIgnoreCase));
+                return PairingNotArmedMessages[traditional ? "zh-TW" : "zh-CN"];
+            }
+            if (PairingNotArmedMessages.TryGetValue(lang, out var byLanguage))
+                return byLanguage;
+        }
+        return PairingNotArmedUserMessage;
+    }
+
     /// <summary>
     /// Stamps displayAttached on display-bound records. The virtual monitor a USB device owns reads as
     /// detached, so a leftover panel record on it never gets a sidebar entry next to the device's own.
@@ -42,8 +95,8 @@ public static class PanelRoutes
             };
         }).AllowPanel();
 
-        app.MapGet("/panel/phone/pair-qr", (PanelPhonePairingService pairing) =>
-            pairing.CreatePairQr());
+        app.MapGet("/panel/phone/pair-qr", (string? hold, PanelPhonePairingService pairing) =>
+            pairing.CreatePairQr(hold));
 
         app.MapPost("/panel/phone/claim", (HttpContext ctx, PanelPhoneClaimBody body, PanelPhonePairingService pairing) =>
         {
@@ -68,7 +121,7 @@ public static class PanelRoutes
                 return Results.Ok(result);
             }
             return Results.BadRequest(result);
-        });
+        }).AllowPublic();
 
         app.MapGet("/panel/phone/service-info", (PanelPhonePairingService pairing) =>
             Results.Json(
@@ -123,6 +176,16 @@ public static class PanelRoutes
                 : Results.NotFound(ApiResponse.Fail("session not found"));
         });
 
+        app.MapPost("/panel/phone/sessions/{id}/permissions", (string id, PanelPhoneSessionPermissionsBody body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            return pairing.SetSessionPermissions(id, body.AllowPower, body.AllowScreenCapture)
+                ? Results.Ok(ApiResponse.Ok("updated"))
+                : Results.NotFound(ApiResponse.Fail("session not found"));
+        });
+
         app.MapDelete("/panel/phone/sessions/{id}", async (string id, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
@@ -144,7 +207,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RemoteControlStateResponse { Enabled = pairing.GetRemoteControlEnabled() },
                 AppJsonContext.Default.RemoteControlStateResponse);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/remote-control", async (RemoteControlToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -168,7 +231,7 @@ public static class PanelRoutes
             return Results.Json(
                 new RelayStateResponse { Enabled = pairing.GetRelayEnabled() },
                 AppJsonContext.Default.RelayStateResponse);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/relay", (RelayToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -181,6 +244,43 @@ public static class PanelRoutes
                 AppJsonContext.Default.RelayStateResponse);
         });
 
+        // Windows Public-network firewall toggle (LocalSubnet-scoped when on,
+        // blocked on Public when off; Private and Domain always stay allowed).
+        // Loopback + desktop-token only; POST also requires machine control
+        // (.RequireAdmin()) so non-admin secondary sessions cannot mutate host
+        // firewall rules.
+        app.MapGet("/panel/phone/public-network", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            return Results.Json(
+                new PublicNetworkStateResponse
+                {
+                    Enabled = pairing.GetPublicNetworkAllowed(),
+                    Supported = OperatingSystem.IsWindows(),
+                    Applied = true,
+                },
+                AppJsonContext.Default.PublicNetworkStateResponse);
+        }).LocalhostOnly();
+
+        app.MapPost("/panel/phone/public-network", (PublicNetworkToggleRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            var result = pairing.UpdatePublicNetworkAllowed(body.Enabled);
+            var statusCode = result.Applied
+                ? StatusCodes.Status200OK
+                : string.Equals(result.Error, "unsupported", StringComparison.Ordinal)
+                    ? StatusCodes.Status404NotFound
+                    : StatusCodes.Status500InternalServerError;
+            return Results.Json(
+                result,
+                AppJsonContext.Default.PublicNetworkStateResponse,
+                statusCode: statusCode);
+        }).LocalhostOnly().RequireAdmin();
+
         // Wi-Fi (mDNS) discoverability preference. Public read; desktop-token write.
         app.MapGet("/panel/phone/pair-broadcast", (PanelPhonePairingService pairing) =>
         {
@@ -188,7 +288,7 @@ public static class PanelRoutes
             return Results.Json(
                 new PairBroadcastStateResponse { Mode = mode, UntilUnixSeconds = until },
                 AppJsonContext.Default.PairBroadcastStateResponse);
-        });
+        }).AllowPublic(requireLoopbackOrHttps: true);
 
         app.MapPost("/panel/phone/pair-broadcast", (PairBroadcastSetRequest body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -202,28 +302,65 @@ public static class PanelRoutes
                 AppJsonContext.Default.PairBroadcastStateResponse);
         });
 
-        // iOS Wi-Fi discovery → tap → initiate. Same SAS-comparison handshake as
-        // /pair-code/submit but with no 6-digit code - phone discovered us over
-        // Bonjour, user's Allow click on the desktop is the OOB authentication.
-        // Public (auth-bypassed in PathAuthMiddleware) and rate-limited inside
-        // the service (per-IP lockout shared with the code flow).
+        // Explicit pairing arm/disarm endpoints for the desktop UI. Opening QR
+        // or manual code pairing already arms Wi-Fi pairing automatically; these
+        // allow explicit arming or immediate disarm on modal close.
+        app.MapPost("/panel/phone/pair-arm", (PanelPhonePairArmBody? body, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            var state = pairing.ArmWifiPairing(body?.TtlSeconds);
+            return Results.Json(state, AppJsonContext.Default.PanelPhonePairArmResponse);
+        });
+
+        // With ?hold=<id> only that dialog's window ends; without it every window ends.
+        app.MapDelete("/panel/phone/pair-arm", (string? hold, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        {
+            if (!HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+
+            if (hold is null)
+                pairing.DisarmWifiPairing();
+            else
+                pairing.ReleaseWifiPairingHold(hold);
+            return Results.Json(new PanelPhonePairArmResponse { Armed = pairing.IsWifiPairingArmed(), ExpiresAt = 0 }, AppJsonContext.Default.PanelPhonePairArmResponse);
+        });
+
+        // iOS/Android Wi-Fi discovery -> tap -> initiate. Requires pairing to be
+        // actively armed on the PC so LAN hosts cannot raise unsolicited prompts.
         app.MapPost("/panel/phone/pair-wifi/initiate", (HttpContext ctx, PairWifiInitiateRequest body, PanelPhonePairingService pairing) =>
         {
             var result = pairing.InitiatePairWifi(body?.DeviceName ?? "", ctx);
-            return result.Accepted
-                ? Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse)
-                : Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: result.Error == "rate-limited" ? 429 : 400);
-        });
+            if (result.Accepted)
+                return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse);
+            var statusCode = result.Error switch
+            {
+                "rate-limited" => 429,
+                "pairing-not-armed" => 403,
+                _ => 400,
+            };
+            if (result.Error == "pairing-not-armed")
+            {
+                result = new PanelPhonePairCodeSubmitResponse
+                {
+                    Accepted = false,
+                    Error = PairingNotArmedMessageFor(ctx.Request.Headers.AcceptLanguage.ToString()),
+                    ErrorCode = "pairing-not-armed",
+                };
+            }
+            return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: statusCode);
+        }).AllowPublic();
 
         // Manual pair-code flow. /start + /host-decision require the desktop
         // token (only a user at the PC can mint / approve a code). /submit
         // and /confirm are public so the phone (no session yet) can drive its
         // half; the auth bypass is added to the middleware list in Program.cs.
-        app.MapPost("/panel/phone/pair-code/start", (HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
+        app.MapPost("/panel/phone/pair-code/start", (string? hold, HttpContext ctx, PanelPhonePairingService pairing, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
-            return Results.Json(pairing.StartPairCode(), AppJsonContext.Default.PanelPhonePairCodeStartResponse);
+            return Results.Json(pairing.StartPairCode(hold), AppJsonContext.Default.PanelPhonePairCodeStartResponse);
         });
 
         app.MapPost("/panel/phone/pair-code/submit", (HttpContext ctx, PanelPhonePairCodeSubmitBody body, PanelPhonePairingService pairing) =>
@@ -232,7 +369,7 @@ public static class PanelRoutes
             return result.Accepted
                 ? Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse)
                 : Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeSubmitResponse, statusCode: result.Error == "rate-limited" ? 429 : 400);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/pair-code/confirm", (HttpContext ctx, PanelPhonePairCodeConfirmBody body, PanelPhonePairingService pairing) =>
         {
@@ -252,7 +389,7 @@ public static class PanelRoutes
                     });
             }
             return Results.Json(result, AppJsonContext.Default.PanelPhonePairCodeConfirmResponse);
-        });
+        }).AllowPublic();
 
         app.MapPost("/panel/phone/pair-code/host-decision", (HttpContext ctx, PanelPhonePairCodeHostDecisionBody body, PanelPhonePairingService pairing, TokenService tokens) =>
         {
@@ -284,7 +421,7 @@ public static class PanelRoutes
             }
             ctx.Response.Headers.CacheControl = "no-cache";
             return Results.File(stream, WallpaperContentTypeFor(path), lastModified: File.GetLastWriteTimeUtc(path));
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         app.MapGet("/panel/devices", (
             PanelDeviceRegistry registry,
@@ -325,9 +462,10 @@ public static class PanelRoutes
                 AppJsonContext.Default.PanelDeviceListResponse);
         }).AllowPanel();
 
-        app.MapPost("/panel/devices", (PanelDeviceCreateBody? body, PanelDeviceRegistry registry, MultiplexHub hub) =>
+        app.MapPost("/panel/devices", (PanelDeviceCreateBody? body, HttpContext ctx, IServiceProvider sp, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
             var record = registry.Allocate(body?.DisplayName, body?.Capabilities);
+            Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordServed(ctx, sp);
             BroadcastDeviceChanged(hub, record.Id);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
         }).AllowPanel();
@@ -337,7 +475,10 @@ public static class PanelRoutes
             var record = registry.Get(id);
             if (record is null)
             {
-                Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id);
+                if (Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id))
+                {
+                    ctx.Response.Headers[PanelSurfaces.SurfaceHeader] = PanelSurfaces.Q60;
+                }
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             }
             // Persisted layout if present, else the surface-specific
@@ -352,6 +493,7 @@ public static class PanelRoutes
                     record.Id);
             }
             registry.Touch(id);
+            Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordServed(ctx, sp);
             if (streams.SecondaryMonitorStates().TryGetValue(id, out var monitorState))
                 ApplyMonitorState(record, monitorState, streams);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
@@ -385,6 +527,13 @@ public static class PanelRoutes
                     listed.Snapshot()))
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
+            }
+            if (body.Layout is not null && RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(
+                    body.Layout,
+                    body.Rotation.HasValue || body.Flip180.HasValue || body.Portrait.HasValue ? null : registry.Get(id)?.Layout))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
             }
             if (body.RestrictedMode.HasValue && !HasServiceToken(ctx, tokens))
                 return Results.Json(ApiResponse.Fail("restricted_mode_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
@@ -453,6 +602,18 @@ public static class PanelRoutes
             return Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
         }).AllowPanel();
 
+        // Atomic active-page switch (used by cross-panel Deck "Panel page" keys).
+        app.MapPost("/panel/devices/{id}/page", (string id, PanelPageSwitchBody body, PanelDeviceRegistry registry, MultiplexHub hub) =>
+        {
+            if (registry.Get(id) is null)
+                return Results.NotFound(ApiResponse.Fail("device not found"));
+            if (body.Op is not ("goto" or "next" or "prev"))
+                return Results.BadRequest(ApiResponse.Fail("invalid op"));
+            if (registry.SetActivePage(id, body.Op, body.PageId))
+                BroadcastDeviceChanged(hub, id);
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        }).AllowPanel();
+
         // Named personalization snapshots per panel. Dashboard-only, like the
         // lighting preset routes; PanelPresetSwitcher loads them on app focus.
         app.MapGet("/panel/devices/{id}/presets", (string id, PanelDeviceRegistry registry) =>
@@ -505,6 +666,53 @@ public static class PanelRoutes
             BroadcastDeviceChanged(hub, id);
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
+
+        app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary) =>
+        {
+            var preset = registry.GetPresetForExport(id, presetId, out var surface);
+            if (preset is null)
+                return Results.NotFound(ApiResponse.Fail("preset not found"));
+            var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(preset, id, surface, bgLibrary);
+            var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub) =>
+        {
+            var record = registry.Get(id);
+            if (record is null)
+                return Results.NotFound(ApiResponse.Fail("device not found"));
+
+            var existing = registry.ListPresets(id);
+            if (existing is not null && existing.Presets.Count >= PanelPresets.Cap)
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+
+            using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.InvalidFile));
+
+            var read = Nexus.Service.Profiles.PresetPackage.Read(body, Nexus.Service.Profiles.PresetPackageKind.Panel, record.Capabilities?.Surface);
+            if (!read.Ok)
+                return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && (Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Panel!.Layout, stored: null)
+                    || Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest.Panel.PortraitLayout, stored: null)))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+
+            Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets);
+
+            var result = registry.ImportPreset(id, read.Manifest!.Panel!, read.Manifest.Name, out var capped);
+            if (capped)
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            if (result is null)
+                return Results.NotFound(ApiResponse.Fail("device not found"));
+
+            BroadcastDeviceChanged(hub, id);
+            return Results.Json(result, AppJsonContext.Default.PanelPresetsResponse);
+        }).LocalhostOnly();
 
         // Mirrors PUT /devices/lighting-devices/layout-presets/{id}/apps, scoped
         // to one panel: the same app may also drive a lighting preset, a deck

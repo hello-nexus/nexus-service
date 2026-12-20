@@ -26,10 +26,14 @@ public static class DeckDials
         }
     }
 
-    /// <summary>The key actions a custom dial action runs.</summary>
+    /// <summary>The key actions a custom dial action runs, and the press of a monitoring dial that opens Task Manager.</summary>
     public static IEnumerable<DeckAction> CustomActions(DeckDial dial)
     {
         var action = dial.Action;
+        if (action is { Type: "monitoring", Press: "taskManager" })
+        {
+            yield return new DeckAction { Type = "monitoring", Press = action.Press };
+        }
         if (action is null || action.Type != "custom")
         {
             yield break;

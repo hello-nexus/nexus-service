@@ -18,6 +18,8 @@ public sealed class StagedInstallMarker
     [JsonPropertyName("version")] public string Version { get; set; } = "";
     [JsonPropertyName("installer_path")] public string InstallerPath { get; set; } = "";
     [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
+    [JsonPropertyName("asset_name")] public string? AssetName { get; set; }
+    [JsonPropertyName("signature")] public string? Signature { get; set; }
     /// <summary>"pending" = downloaded+verified, not yet launched. "attempted" = installer was launched.</summary>
     [JsonPropertyName("state")] public string State { get; set; } = "pending";
     /// <summary>When true, the new instance opens the dashboard after confirming the version advanced.</summary>
@@ -94,6 +96,19 @@ public static class StagedInstallMarkerStore
             return false;
         }
     }
+
+    /// <summary>The same install, not yet launched: what a launch that was deferred (OS shutting down) leaves behind, so the next normal start applies it.</summary>
+    public static StagedInstallMarker AsPending(StagedInstallMarker marker) => new()
+    {
+        Version = marker.Version,
+        InstallerPath = marker.InstallerPath,
+        Sha256 = marker.Sha256,
+        AssetName = marker.AssetName,
+        Signature = marker.Signature,
+        State = StatePending,
+        ReopenDashboard = marker.ReopenDashboard,
+        ExactVersion = marker.ExactVersion,
+    };
 
     public static void Write(StagedInstallMarker marker)
     {

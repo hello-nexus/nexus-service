@@ -57,8 +57,9 @@ public class PowerEventListenerTests
             galleon: () => order.Add("galleon"),
             galleonDials: () => order.Add("galleonDials"),
             curve: () => order.Add("curve"),
-            aio: () => order.Add("aio"));
+            aio: () => order.Add("aio"),
+            ryujin: () => order.Add("ryujin"));
 
-        Assert.Equal(new[] { "curve", "aio", "galleon", "galleonDials" }, order);
+        Assert.Equal(new[] { "curve", "aio", "ryujin", "galleon", "galleonDials" }, order);
     }
 }

@@ -30,6 +30,8 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
     private readonly object _ctrlLock = new();
     private readonly bool[] _softwareControlled = new bool[NzxtFanControllerProtocol.FanChannelCount];
     private readonly int[] _commanded = new int[NzxtFanControllerProtocol.FanChannelCount];
+    // The controller holds the last duty after a release, so every header ever written gets a safe duty at stop.
+    private readonly bool[] _written = new bool[NzxtFanControllerProtocol.FanChannelCount];
     private readonly int[] _offTarget = new int[NzxtFanControllerProtocol.FanChannelCount];
     private readonly int[] _resends = new int[NzxtFanControllerProtocol.FanChannelCount];
     private readonly bool[] _capLogged = new bool[NzxtFanControllerProtocol.FanChannelCount];
@@ -105,6 +107,23 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
     public void ReleaseAll()
     {
         lock (_ctrlLock) Array.Clear(_softwareControlled);
+    }
+
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        bool[] written;
+        lock (_ctrlLock) written = (bool[])_written.Clone();
+        if (!_hub.IsConnected)
+        {
+            return;
+        }
+        for (int i = 0; i < written.Length; i++)
+        {
+            if (written[i] && !_hub.SetFanDuty(i, ShutdownHandBack.SafeFanDuty))
+            {
+                ServiceLog.Warn($"[nzxt-fan-controller-cooling] shutdown hand-back of fan {i} failed");
+            }
+        }
     }
 
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
@@ -227,6 +246,7 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
         lock (_ctrlLock)
         {
             _softwareControlled[channel] = true;
+            _written[channel] = true;
             _commanded[channel] = dutyPercent;
             _offTarget[channel] = 0;
             _resends[channel] = 0;

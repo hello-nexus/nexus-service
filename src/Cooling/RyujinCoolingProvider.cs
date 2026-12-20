@@ -15,7 +15,7 @@ namespace Nexus.Service.Cooling;
 public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvider
 {
     public const string DeviceId = RyujinCoolingProtocol.HandlerId;
-    public const string DeviceName = "ASUS ROG Ryujin III Extreme";
+    private string DeviceName => "ASUS " + RyujinCoolingProtocol.ModelName(_hub.ProductId);
 
     private const string PumpChannelId = RyujinCoolingProtocol.ChannelPrefix + ":pump";
     private const string FanChannelId = RyujinCoolingProtocol.ChannelPrefix + ":fan";
@@ -28,8 +28,10 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
     private bool _pumpSw;
     private bool _pumpWritten;
     private bool _fanSw;
+    private bool _fanWritten;
     private int _pumpCommanded = RyujinCoolingProtocol.PumpDutyFloor;
     private int _fanCommanded;
+    private bool _noCoolingLogged;
 
     public RyujinCoolingProvider(RyujinCoolingHub hub)
     {
@@ -41,7 +43,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
 
     public IReadOnlyList<FanChannel> GetFanChannels()
     {
-        if (!_hub.IsConnected)
+        if (!_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return Array.Empty<FanChannel>();
         }
@@ -58,12 +60,13 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             pumpWant = _pumpCommanded;
             fanWant = _fanCommanded;
         }
+        string channelPrefix = _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2 ? "Ryujin II" : "Ryujin III";
         return new[]
         {
             new FanChannel
             {
                 Id = PumpChannelId,
-                Name = "Ryujin III Pump",
+                Name = $"{channelPrefix} Pump",
                 DutyPercent = snap.PumpDuty >= 0 ? snap.PumpDuty : pumpSw ? pumpWant : 0,
                 Rpm = fresh ? snap.PumpRpm : 0,
                 RpmUnavailable = !fresh,
@@ -77,7 +80,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             new FanChannel
             {
                 Id = FanChannelId,
-                Name = "Ryujin III Fan",
+                Name = $"{channelPrefix} Fan",
                 DutyPercent = snap.FanDuty >= 0 ? snap.FanDuty : fanSw ? fanWant : 0,
                 Rpm = fresh ? snap.FanRpm : 0,
                 RpmUnavailable = !fresh,
@@ -113,7 +116,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
 
     public float? ReadTemperature(string sensorId)
     {
-        if (sensorId != LiquidSensorId || !_hub.IsConnected)
+        if (sensorId != LiquidSensorId || !_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return null;
         }
@@ -127,6 +130,11 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
 
     private int Write(string channelId, int dutyPercent, string reason)
     {
+        if (_hub.IsConnected && !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
+        {
+            LogNoCoolingOnce();
+            return dutyPercent;
+        }
         if (channelId == PumpChannelId)
         {
             int clamped = RyujinCoolingProtocol.ClampPump(dutyPercent);
@@ -173,11 +181,40 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             _pumpSw = false;
             _fanSw = false;
         }
-        if (!pumpWritten || !_hub.IsConnected)
+        if (!pumpWritten || !_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return;
         }
         _hub.Request(RyujinCoolingProtocol.SafeDuty, null, "disconnect");
+    }
+
+    /// <summary>
+    /// Service stop, where the worker's own disconnect path never runs: the pump goes to the safe duty and a
+    /// fan Nexus wrote to goes to the safe fan duty, written now rather than queued for a tick that never comes.
+    /// </summary>
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        _hub.RequestStop();
+        bool pump;
+        bool fan;
+        lock (_ctrlLock)
+        {
+            pump = _pumpWritten || _hub.PumpMoved;
+            fan = _fanWritten;
+            _pumpWritten = false;
+            _fanWritten = false;
+            _pumpSw = false;
+            _fanSw = false;
+        }
+        if ((!pump && !fan) || !_hub.IsConnected || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
+        {
+            return;
+        }
+        _hub.Request(pump ? RyujinCoolingProtocol.SafeDuty : null, fan ? ShutdownHandBack.SafeFanDuty : null, "shutdown");
+        if (!_hub.FlushForShutdown(budget))
+        {
+            ServiceLog.Warn("[asus-ryujin-cooling] shutdown hand-back write failed or the cooler stayed busy");
+        }
     }
 
     // A ramp to 0% would stall the pump, so neither channel is calibrated.
@@ -212,10 +249,10 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
         };
     }
 
-    /// <summary>Resends the commanded duties; the worker calls it once per keepalive cycle.</summary>
+    /// <summary>Resends the commanded duties; the worker calls it once per keepalive cycle. Skipped for Ryujin II (writes on change only).</summary>
     public void ReassertControl()
     {
-        if (!_hub.IsConnected)
+        if (!_hub.IsConnected || _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2 || !RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
         {
             return;
         }
@@ -240,10 +277,22 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             ServiceLog.Warn("[asus-ryujin-cooling] duty write dropped: cooler not connected");
             return;
         }
+        if (!RyujinDisplayProfile.For(_hub.ProductId).HasCooling)
+        {
+            LogNoCoolingOnce();
+            return;
+        }
+        bool isRyujin2 = _hub.ProductId == RyujinCoolingProtocol.ProductIdRyujin2;
         int? pumpOut;
         int? fanOut;
         lock (_ctrlLock)
         {
+            if (isRyujin2
+                && (pump is null || (_pumpSw && _pumpCommanded == pump))
+                && (fan is null || (_fanSw && _fanCommanded == fan)))
+            {
+                return;
+            }
             if (pump is { } p)
             {
                 _pumpSw = true;
@@ -253,12 +302,27 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             if (fan is { } f)
             {
                 _fanSw = true;
+                _fanWritten = true;
                 _fanCommanded = f;
             }
             pumpOut = _pumpSw ? _pumpCommanded : null;
             fanOut = _fanSw ? _fanCommanded : null;
         }
         _hub.Request(pumpOut, fanOut, reason);
+    }
+
+    private void LogNoCoolingOnce()
+    {
+        bool log;
+        lock (_ctrlLock)
+        {
+            log = !_noCoolingLogged;
+            _noCoolingLogged = true;
+        }
+        if (log)
+        {
+            ServiceLog.Warn($"[asus-ryujin-cooling] duty write ignored: {RyujinCoolingProtocol.ModelName(_hub.ProductId)} has no USB cooling");
+        }
     }
 
     private void Release(bool pump, bool fan)

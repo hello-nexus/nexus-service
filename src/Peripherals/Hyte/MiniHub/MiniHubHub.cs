@@ -90,6 +90,7 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     {
         if (_disposed) return false;
         if (IsConnected) return true;
+        if (Closer.IsPending) return false;
         lock (_lock)
         {
             if (IsConnected) return true;
@@ -121,12 +122,32 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
         }
     }
 
-    public void Disconnect()
+    /// <summary>Increments on every transport drop so the heartbeat re-asserts software modes even when another caller reconnected first.</summary>
+    public int ConnectionEpoch => Volatile.Read(ref _connectionEpoch);
+
+    /// <summary>Drops the pre-sleep transport and forces rediscovery: the tty it holds is stale after resume.</summary>
+    public void OnSystemResumed()
     {
+        ServiceLog.Info("[minihub] system resumed - dropping transport to rediscover");
+        _lastDiscoveredPortCount = -1;
+        Disconnect();
+    }
+
+    public void Disconnect() => Drop(null, onlyIfCurrent: false, wait: true);
+
+    /// <summary>Drops only if <paramref name="expected"/> is still current, so a late failure from a swapped-out transport cannot tear down its replacement.</summary>
+    internal void Disconnect(INp50Transport expected) => Drop(expected, onlyIfCurrent: true, wait: false);
+
+    private void Drop(INp50Transport? expected, bool onlyIfCurrent, bool wait)
+    {
+        INp50Transport? old;
         lock (_lock)
         {
-            try { _transport?.Dispose(); } catch { /* best effort */ }
+            if (onlyIfCurrent && !ReferenceEquals(_transport, expected)) return;
+            old = _transport;
             _transport = null;
+            if (old is not null) Closer.Reserve();
+            Interlocked.Increment(ref _connectionEpoch);
         }
         _port1Tach.Reset();
         _port2Tach.Reset();
@@ -134,18 +155,20 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
         State.Port1Rpm = 0;
         State.Port2RpmValid = false;
         State.Port2Rpm = 0;
+        Closer.Close(old, wait);
     }
 
     public bool PollFirmwareVersion()
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             if (!SendRequest(transport, "fw-version", MiniHubProtocol.BuildGetFirmwareVersion())) return false;
             var buf = new byte[7];
             var n = transport.Read(buf, 300);
-            if (n < 7) return FailPoll("fw-version", $"short read ({n} bytes)");
+            if (n < 7) return FailPoll(transport, "fw-version", $"short read ({n} bytes)");
             var v = MiniHubProtocol.ParseFirmwareVersion(buf.AsSpan(0, n));
             if (!string.IsNullOrEmpty(v)) State.FirmwareVersion = v;
             _pollFailures.Reset();
@@ -157,7 +180,7 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
         }
         catch (Exception ex)
         {
-            return FailPoll("fw-version", $"{ex.GetType().Name}: {ex.Message}");
+            return FailPoll(transport, "fw-version", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -198,13 +221,14 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     public bool PollFanSpeeds()
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             if (!SendRequest(transport, "fan-speed", MiniHubProtocol.BuildGetFanSpeed())) return false;
             var buf = new byte[MiniHubProtocol.GetFanSpeedResponseLength];
             var n = transport.Read(buf, 300);
-            if (n < MiniHubProtocol.GetFanSpeedResponseLength) return FailPoll("fan-speed", $"short read ({n} bytes)");
+            if (n < MiniHubProtocol.GetFanSpeedResponseLength) return FailPoll(transport, "fan-speed", $"short read ({n} bytes)");
             if (!MiniHubProtocol.TryParseFanSpeeds(buf.AsSpan(0, n), out var rpm1, out var rpm2)) return false;
             State.Port1RawRpm = rpm1;
             State.Port2RawRpm = rpm2;
@@ -229,7 +253,7 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
         }
         catch (Exception ex)
         {
-            return FailPoll("fan-speed", $"{ex.GetType().Name}: {ex.Message}");
+            return FailPoll(transport, "fan-speed", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -243,7 +267,8 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     private bool SendOnly(byte[] request)
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             transport.Write(request);
@@ -268,7 +293,7 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
             {
                 Console.Error.WriteLine($"[minihub] {n} consecutive write failures - dropping transport so next tick rediscovers");
                 _consecutiveWriteFailures = 0;
-                Disconnect();
+                Disconnect(transport);
             }
             return false;
         }
@@ -295,16 +320,16 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
         catch (Exception ex)
         {
             ServiceLog.Warn($"[minihub] {operation} request failed: {ex.GetType().Name}: {ex.Message}");
-            Disconnect();
+            Disconnect(transport);
             return false;
         }
     }
 
-    private bool FailPoll(string operation, string detail)
+    private bool FailPoll(INp50Transport transport, string operation, string detail)
     {
         if (_pollFailures.ShouldDisconnect(operation, detail))
         {
-            Disconnect();
+            Disconnect(transport);
         }
         return false;
     }
@@ -313,5 +338,7 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     private readonly MiniHubTachConsensus _port1Tach = new();
     private readonly MiniHubTachConsensus _port2Tach = new();
     private int _consecutiveWriteFailures;
+    private int _connectionEpoch;
+    internal HubTransportCloser Closer { get; set; } = new("minihub");
     private const int ConsecutiveWriteFailureThreshold = 5;
 }

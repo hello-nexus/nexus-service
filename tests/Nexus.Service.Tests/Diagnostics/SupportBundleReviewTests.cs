@@ -182,6 +182,20 @@ public class SupportBundleReviewTests : IDisposable
     }
 
     [Fact]
+    public void Profile_assignments_lose_the_sid_and_account_name()
+    {
+        var s = new NexusSettings();
+        s.ProfileAssignments.Add(new ProfileAssignment { UserId = "S-1-5-21-1-1001", ProfileId = "p1", DisplayName = "ann" });
+
+        var copy = SupportBundleBuilder.Redact(s);
+
+        var a = Assert.Single(copy.ProfileAssignments);
+        Assert.Equal("<redacted>", a.UserId);
+        Assert.Equal("<redacted>", a.DisplayName);
+        Assert.Equal("p1", a.ProfileId);
+    }
+
+    [Fact]
     public void Angle_bracket_unescape_leaves_an_escaped_backslash_before_u003C_alone()
     {
         Assert.Equal("a<b>c", SupportBundleBuilder.UnescapeAngleBrackets(@"a\u003Cb\u003Ec"));
@@ -341,6 +355,20 @@ public class SupportBundleReviewTests : IDisposable
         Assert.Equal("<redacted>", copy.Auth!.PanelPhoneSessions[0].Name);
         Assert.Equal("iPhone", copy.Auth!.PanelPhoneSessions[0].DeviceType);
         Assert.Equal("Alice's rig", s.HostDisplayName);
+    }
+
+    [Fact]
+    public void Settings_copy_never_carries_the_raw_library_owner_account_id()
+    {
+        var s = new NexusSettings();
+        s.Auth!.CloudAccounts.Add(new CloudAccountRecord { AccountId = "uuid-1" });
+        s.Auth!.ActiveCloudAccountId = "uuid-1";
+        s.Auth!.LibraryOwnerAccountId = "uuid-1";
+        var aliased = SupportBundleBuilder.Redact(s);
+        Assert.Equal("account-1", aliased.Auth!.LibraryOwnerAccountId);
+
+        s.Auth!.LibraryOwnerAccountId = "uuid-gone";
+        Assert.Equal("<redacted>", SupportBundleBuilder.Redact(s).Auth!.LibraryOwnerAccountId);
     }
 
     private DeviceIncidentLog NewLog(Func<long> now) => new(() => _root, now);

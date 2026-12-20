@@ -125,6 +125,7 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
     private static partial uint WTSGetActiveConsoleSessionId();
 
     private const uint NoSession = 0xFFFFFFFF;
+    private const uint WtsSessionLogoff = 0x6;
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -138,17 +139,20 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
         using var loggingOff = new AutoResetEvent(false);
         using var hivesChanged = new AutoResetEvent(false);
         var state = new DynamicLightingWatchState();
-        void OnSession()
+        // Only logon and console connect clear the logoff latch; a lock or disconnect must not reopen keys in a hive that is unloading.
+        void OnSessionEvent(uint eventType, int session)
         {
-            state.OnConsoleChanged();
-            sessionChanged.Set();
+            if (eventType is ConsoleLockTracker.SessionLogon or ConsoleLockTracker.ConsoleConnect)
+            {
+                state.OnConsoleChanged();
+                sessionChanged.Set();
+            }
+            else if (eventType == WtsSessionLogoff && session >= 0)
+            {
+                if (state.OnLogoff((uint)session)) loggingOff.Set();
+            }
         }
-        void OnLogoff(uint session)
-        {
-            if (state.OnLogoff(session)) loggingOff.Set();
-        }
-        WindowsServiceHost.ConsoleSessionChanged += OnSession;
-        WindowsServiceHost.SessionLogoff += OnLogoff;
+        WindowsServiceHost.SessionEventReceived += OnSessionEvent;
         try
         {
             var tracker = new DynamicLightingReleaseTracker();
@@ -176,8 +180,7 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
         }
         finally
         {
-            WindowsServiceHost.ConsoleSessionChanged -= OnSession;
-            WindowsServiceHost.SessionLogoff -= OnLogoff;
+            WindowsServiceHost.SessionEventReceived -= OnSessionEvent;
         }
     }
 

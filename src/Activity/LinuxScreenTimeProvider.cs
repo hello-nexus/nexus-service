@@ -78,8 +78,8 @@ public sealed class LinuxScreenTimeProvider : IScreenTimeProvider, IFocusDetails
             var scriptPath = EnsureKWinScript();
             if (scriptPath is null)
             {
-                // The script dir hangs off the session user's home, so pre-login
-                // this is "not yet", not "never" - let a later adopt retry.
+                // A non-root run needs the user's home, so pre-login this is
+                // "not yet", not "never" - let a later adopt retry.
                 Console.Error.WriteLine("[screentime] KWin script dir unavailable; disabled");
                 Volatile.Write(ref _starting, 0);
                 return;
@@ -369,19 +369,7 @@ public sealed class LinuxScreenTimeProvider : IScreenTimeProvider, IFocusDetails
     {
         try
         {
-            var home = Environment.GetEnvironmentVariable("HOME");
-            if (string.IsNullOrEmpty(home))
-            {
-                return null;
-            }
-            var baseDir = Path.Combine(home, ".local", "share", "kwin", "scripts", KWinPluginName);
-            var codeDir = Path.Combine(baseDir, "contents", "code");
-            Directory.CreateDirectory(codeDir);
-
-            AtomicJsonFile.Write(Path.Combine(baseDir, "metadata.json"), MetadataJson);
-            AtomicJsonFile.Write(Path.Combine(codeDir, "main.js"), KWinScript);
-
-            return Path.Combine(codeDir, "main.js");
+            return Platform.Linux.KWinScriptInstall.Install(KWinPluginName, MetadataJson, KWinScript);
         }
         catch (Exception ex)
         {
@@ -400,19 +388,22 @@ public sealed class LinuxScreenTimeProvider : IScreenTimeProvider, IFocusDetails
         Days = ts.Days,
     };
 
-    private const string MetadataJson = """
+    // Plasma 6 reads the package type from KPackageStructure and rejects the Plasma 5
+    // KPlugin.ServiceTypes form; the script is plain JavaScript, not QML.
+    internal const string MetadataJson = """
 {
+  "KPackageStructure": "KWin/Script",
   "KPlugin": {
     "Authors": [{"Name": "Nexus"}],
     "Category": "Window Management",
     "Description": "Reports focused window changes to the Nexus service via D-Bus",
     "Id": "nexus-focus",
     "Name": "Nexus Focus Tracker",
-    "ServiceTypes": ["KWin/Script"],
     "Version": "1.0",
     "EnabledByDefault": true
   },
-  "X-Plasma-API": "declarativescript"
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
 }
 """;
 

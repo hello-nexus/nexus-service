@@ -31,6 +31,15 @@ public sealed class Slv3State
     /// has run yet or one stopped being made (control gate off, teardown).
     /// </summary>
     public string LinkStatus { get; set; } = Slv3LinkStatus.Unknown;
+
+    private volatile string? _busyHolder;
+
+    /// <summary>Display name of the vendor app likely holding the dongle; null unless <see cref="LinkStatus"/> is busy.</summary>
+    public string? BusyHolder
+    {
+        get => LinkStatus == Slv3LinkStatus.Busy ? _busyHolder : null;
+        set => _busyHolder = value;
+    }
 }
 
 /// <summary>
@@ -88,6 +97,8 @@ public sealed class Slv3FanInfo
     public bool UsbPresent { get; set; }
     /// <summary>The fan is plugged in over USB and driven by its own handler, so the radio only lists it: no Bind, steering, lighting or PWM.</summary>
     public bool WiredOwned { get; set; }
+    /// <summary>"binding" or "unbinding" from the user's request until the chain's record echoes it (or the pending timeout passes); empty otherwise.</summary>
+    public string Pending { get; set; } = "";
     /// <summary>The fan is plugged in over USB and bound to this PC's radio: the radio drives its lighting and fan speed.</summary>
     public bool RadioDrivesUsb { get; set; }
     /// <summary>HydroShift II coolant temperature in °C; null for other devices or when not reported.</summary>

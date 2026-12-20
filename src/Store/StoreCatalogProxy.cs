@@ -130,7 +130,7 @@ public sealed class StoreCatalogProxy
     /// <summary>Version the catalog checks release minimums against; the dashboard sends none, and an empty one passes every minimum.</summary>
     internal static string ClientVersion(string? requested) => ClientVersion(requested, BuildInfo.Version);
 
-    /// <summary>A local or dev-tools build reports no version: its number is a placeholder that sits below every real release.</summary>
+    /// <summary>A local or dev-tools build reports no version: its number is a placeholder, not a release, so the catalog is sent none.</summary>
     internal static string ClientVersion(string? requested, string buildVersion)
     {
         if (!string.IsNullOrWhiteSpace(requested)) return requested;

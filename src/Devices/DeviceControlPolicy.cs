@@ -42,9 +42,9 @@ public static class DeviceControlPolicy
         ["steelseries-apex-oled"] = "steelseries-gg",
     };
 
-    // Lian Li (incl. Strimer) and Corsair handlers drive the hardware whose
-    // support is experimental (surfaced with a badge in the UI); no other is.
-    private static readonly string[] ExperimentalHandlerPrefixes = { "lianli", "strimer", "corsair" };
+    // Strimer and Corsair handlers drive the hardware whose support is
+    // experimental (surfaced with a badge in the UI); no other is.
+    private static readonly string[] ExperimentalHandlerPrefixes = { "strimer", "corsair" };
 
     /// <summary>
     /// Handlers that default off for a reason other than a competing app: hardware whose
@@ -57,7 +57,7 @@ public static class DeviceControlPolicy
         "lianli-galahad2-lcd",
         "corsair-xc7-lcd", "corsair-capellix-lcd", "corsair-nautilus-lcd", "idcooling-fx-lcd",
         "asrock-lcd", "asus-slc4-lcd", "corsair-link-lcd",
-        "thermalright-lcd", "asus-ryujin-lcd", "asus-ryujin-extreme", "lianli-screen88", "asus-glacial-lcd",
+        "thermalright-lcd", "thermalright-trofeo-vision", "asus-ryujin-lcd", "asus-ryujin-extreme", "lianli-screen88", "asus-glacial-lcd",
         "deepcool-mystique", "steelseries-apex-oled",
     };
 
@@ -145,7 +145,7 @@ public static class DeviceControlPolicy
         => BusByHandler.TryGetValue(handlerId, out var bus) ? bus : "usb";
 
     /// <summary>
-    /// True for Lian Li and Corsair handlers, whose support is experimental.
+    /// True for Strimer and Corsair handlers, whose support is experimental.
     /// Drives the "Experimental" badge in the UI.
     /// </summary>
     public static bool IsExperimental(string handlerId) =>

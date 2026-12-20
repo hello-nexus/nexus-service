@@ -10,6 +10,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Lighting;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -20,7 +21,7 @@ public static class LightingSceneRoutes
     private const long MaxImportBodyBytes = SceneValidation.MaxModelBytes / 3 * 4 + 4 * 1024 * 1024;
 
     // Every read-modify-write of the scene (an editor save racing a Build import) runs under this.
-    private static readonly object SceneWriteLock = new();
+    internal static readonly object SceneWriteLock = new();
 
     public static void MapLightingSceneEndpoints(this WebApplication app)
     {
@@ -156,6 +157,7 @@ public static class LightingSceneRoutes
                 {
                     Enabled = body.Enabled ?? current.Enabled,
                     Camera = body.Camera ?? current.Camera,
+                    ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(current.ExtensionData),
                 };
             });
             // A commit that changes nothing still ends the drag that drafted it.

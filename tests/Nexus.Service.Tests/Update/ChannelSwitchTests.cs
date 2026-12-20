@@ -188,8 +188,8 @@ public sealed class ChannelSwitchTests
 
     // Switch refusals
 
-    private static UpdateManifest Manifest(string version = "v3.1.0-beta.1", string? sha = Hash64) =>
-        new() { Version = version, Sha256 = sha, AssetUrl = "http://127.0.0.1/x" };
+    private static UpdateManifest Manifest(string version = "v3.1.0-beta.1", string? sha = Hash64, string? signature = "sig") =>
+        new() { Version = version, Sha256 = sha, AssetUrl = "http://127.0.0.1/x", Signature = signature };
 
     [Theory]
     [InlineData("stable", true)]
@@ -214,6 +214,17 @@ public sealed class ChannelSwitchTests
     public void CheckSwitchTarget_accepts_a_downgrade()
     {
         Assert.Null(UpdateService.CheckSwitchTarget("beta", "v3.1.0-beta.1", Manifest(), "v3.1.0", true));
+    }
+
+    [Fact]
+    public void CheckSwitchTarget_requires_a_signature_only_on_linux()
+    {
+        var refusal = UpdateService.CheckSwitchTarget("beta", "v3.1.0-beta.1", Manifest(signature: null), "v3.1.0", true);
+#if LINUX
+        Assert.Contains("signature is missing", refusal);
+#else
+        Assert.Null(refusal);
+#endif
     }
 
     [Theory]

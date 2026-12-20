@@ -13,6 +13,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Reminders.ReminderStoreFile))]
 [JsonSerializable(typeof(CoolingSettings))]
 [JsonSerializable(typeof(TryxSettings))]
+[JsonSerializable(typeof(TryxSplitSettings))]
+[JsonSerializable(typeof(TryxSplitAreaSettings))]
+[JsonSerializable(typeof(TryxSplitOverlaySettings))]
 [JsonSerializable(typeof(TryxOverlaySensorItemSettings))]
 [JsonSerializable(typeof(List<TryxOverlaySensorItemSettings>))]
 [JsonSerializable(typeof(LianLiSettings))]
@@ -66,6 +69,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(OpenRgbManualDevices))]
 [JsonSerializable(typeof(QmkOpenRgbDeviceEntry))]
 [JsonSerializable(typeof(E131DeviceEntry))]
+[JsonSerializable(typeof(MouseDpiStageEntry))]
+[JsonSerializable(typeof(List<MouseDpiStageEntry>))]
+[JsonSerializable(typeof(Dictionary<string, List<MouseDpiStageEntry>>))]
 [JsonSerializable(typeof(Dictionary<string, OpenRgbDetectorExclusion>))]
 // Zones model - device partitions and segment-local LED overrides.
 [JsonSerializable(typeof(ZoneDef))]
@@ -86,6 +92,11 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(HubCompositionSettings))]
 [JsonSerializable(typeof(Dictionary<string, HubCompositionSettings>))]
 [JsonSerializable(typeof(ProfileManifest))]
+[JsonSerializable(typeof(HeldOwnerSnapshot))]
+[JsonSerializable(typeof(System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>>>))]
+[JsonSerializable(typeof(ProfileEntry))]
+[JsonSerializable(typeof(ProfileAssignment))]
+[JsonSerializable(typeof(List<ProfileAssignment>))]
 [JsonSerializable(typeof(ProfileExport))]
 [JsonSerializable(typeof(AppDataFile))]
 [JsonSerializable(typeof(Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>))]
@@ -217,11 +228,25 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(DeckDialAction))]
 [JsonSerializable(typeof(DeckDialHotkeyTags))]
 [JsonSerializable(typeof(List<DeckSequenceStep>))]
+[JsonSerializable(typeof(Nexus.Service.Profiles.PresetPackageManifest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.DashboardPreset))]
+[JsonSerializable(typeof(LayoutPreset))]
+[JsonSerializable(typeof(CoolingPreset))]
+[JsonSerializable(typeof(CurveDocument))]
+[JsonSerializable(typeof(List<CurveDocument>))]
+[JsonSerializable(typeof(LogitechEqPreset))]
 // Metadata-only for the same reason as AppJsonContext: settings writes are
 // rare, so the generated fast-path writer is pure AOT size.
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = true,
+    Converters =
+    [
+        typeof(TolerantSByteConverter), typeof(TolerantByteConverter),
+        typeof(TolerantInt16Converter), typeof(TolerantUInt16Converter),
+        typeof(TolerantInt32Converter), typeof(TolerantUInt32Converter),
+        typeof(TolerantInt64Converter), typeof(TolerantUInt64Converter),
+    ],
     GenerationMode = JsonSourceGenerationMode.Metadata)]
 public partial class PersistenceJsonContext : JsonSerializerContext;

@@ -4,12 +4,15 @@ using System.Buffers.Binary;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>
-/// ZMatrices LCDs on WinUSB (VID 38C1, PIDs in <see cref="ZMatricesModel"/>). Commands go to EP 0x04, pictures to EP 0x02.
+/// ZMatrices LCDs on WinUSB (VID/PID per <see cref="ZMatricesModel"/>). Commands go to EP 0x04, pictures to EP 0x02.
 /// A picture is a 4:2:0 JPEG in 505-byte chunks, each behind a 7-byte "Trans" header so it
 /// fills one 512-byte packet, framed by a 16-byte "Start" header and a "DCLdfinish" trailer.
 /// </summary>
 public static class ZMatricesProtocol
 {
+    /// <summary>ZMatrices' own VID; OEM glass such as Arc enumerates under the brand's.</summary>
+    public const int VendorId = 0x38C1;
+
     public const byte CommandPipe = 0x04;
     public const byte PicturePipe = 0x02;
 

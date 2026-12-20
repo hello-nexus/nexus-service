@@ -92,7 +92,7 @@ public static partial class Slv3FanEffects
         {
             level[i] /= peak;
         }
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 16.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 16), (buf, f) =>
         {
             var color = Slv3WirelessEffectMath.Scale(ctx.Colors[0], 0.1 + 0.9 * level[f]);
             for (var fan = 0; fan < ctx.FanCount; fan++)
@@ -110,7 +110,7 @@ public static partial class Slv3FanEffects
     {
         const int frameCount = 40;
         var half = ctx.RingLen / 2.0;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 12.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 12), (buf, f) =>
         {
             var opened = Slv3WirelessEffectMath.BounceTravel((double)f / frameCount) * half;
             for (var fan = 0; fan < ctx.FanCount; fan++)
@@ -132,7 +132,7 @@ public static partial class Slv3FanEffects
     {
         const int frameCount = 40;
         var arcLen = Math.Max(2, ctx.RingLen / 3);
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var head = (double)f / frameCount * ctx.RingLen;
             for (var fan = 0; fan < ctx.FanCount; fan++)
@@ -155,7 +155,7 @@ public static partial class Slv3FanEffects
     private static RawAnimation TlPaint(FanEffectContext ctx)
     {
         const int frameCount = 32;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var filled = (double)f / frameCount * ctx.RingLen;
             for (var fan = 0; fan < ctx.FanCount; fan++)
@@ -176,7 +176,7 @@ public static partial class Slv3FanEffects
     {
         const int framesPerColor = 8;
         const int frameCount = framesPerColor * 6;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var slot = f / framesPerColor;
             var idx = ctx.Direction != 0 ? 5 - slot : slot;
@@ -195,7 +195,7 @@ public static partial class Slv3FanEffects
     private static RawAnimation TlWave(FanEffectContext ctx)
     {
         const int frameCount = 40;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var fan = 0; fan < ctx.FanCount; fan++)
             {
@@ -214,7 +214,7 @@ public static partial class Slv3FanEffects
     private static RawAnimation TlRacing(FanEffectContext ctx)
     {
         const int frameCount = 48;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var t = (double)f / frameCount;
             var leadPos = (t * 1.5 * ctx.RingLen) % ctx.RingLen;
@@ -232,7 +232,7 @@ public static partial class Slv3FanEffects
     {
         const int frameCount = 40;
         var rng = new DeterministicRandom(0x107E5701UL);
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var settleFrac = (double)f / (frameCount - 1);
             for (var fan = 0; fan < ctx.FanCount; fan++)
@@ -251,7 +251,7 @@ public static partial class Slv3FanEffects
     private static RawAnimation TlIntertwine(FanEffectContext ctx)
     {
         const int frameCount = 24;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var fan = 0; fan < ctx.FanCount; fan++)
             {
@@ -273,7 +273,7 @@ public static partial class Slv3FanEffects
     {
         const int frameCount = 40;
         const int trailCount = 3;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var fan = 0; fan < ctx.FanCount; fan++)
             {
@@ -300,7 +300,7 @@ public static partial class Slv3FanEffects
     private static RawAnimation TlKaleidoscope(FanEffectContext ctx)
     {
         const int frameCount = 48;
-        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return RingLoop(frameCount, ctx, Slv3StrimerEffects.ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var rotate = (ctx.Direction != 0 ? -1.0 : 1.0) * f / frameCount;
             for (var fan = 0; fan < ctx.FanCount; fan++)

@@ -43,10 +43,12 @@ internal static class WindowsServiceInstaller
     public const string ServiceDescription = "Nexus hardware monitoring and control";
     public const string InstallDirName = "Nexus";
     public const string BinaryName = "Nexus.exe";
-    public const string FirewallRuleName = "NexusService";
+    public const string FirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.RuleName;
+    public const string PublicFirewallRuleName = Nexus.Service.Security.FirewallRulePolicy.PublicRuleName;
     public const string UninstallRegKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Nexus";
     public const int DefaultPort = 9400;
     public const int DefaultHttpsPort = 9443;
+    internal const string FirewallProfiles = Nexus.Service.Security.FirewallRulePolicy.PrivateDomainProfiles;
     public const int DefaultMcpPort = AiIntegrationSettings.DefaultPort;
 
     /// <summary>
@@ -170,6 +172,7 @@ internal static class WindowsServiceInstaller
             RunSc("failure", ServiceName,
                 "reset=", "86400",
                 "actions=", "restart/5000/restart/5000/restart/5000");
+            ConfigurePreshutdownTimeout();
 
             // 3. Grant SERVICE_START to Authenticated Users (no UAC needed for
             // failsafe path - manual stop + double-click recovers without prompt).
@@ -198,24 +201,32 @@ internal static class WindowsServiceInstaller
                 Log("PawnIO skipped: driver is x64 only and this OS is ARM64");
             }
 
-            // 5. Firewall rule for LAN access (phone pairing on any network).
-            // Opens the plain-HTTP port (browser fallback), the HTTPS port the
-            // iOS app uses, and the MCP port (reachable only when the user opts
-            // into remote MCP connections). `public` is included because
-            // home Wi-Fi often auto-classifies as Public on Windows, and
-            // pairing is still protected by SPKI pinning + pair tokens.
-            // Rule name has no spaces and the program path has no embedded
+            // 5. Firewall rules for LAN access.
+            // Opens the HTTPS port (SPKI-pinned iOS/Android apps), the plain-HTTP
+            // port (LAN browser web remote fallback, which cannot trust the
+            // self-signed cert), and the MCP port (loopback-only unless the user
+            // explicitly opts into remote MCP).
+            // Two rules: Private+Domain keep unrestricted inbound reachability
+            // (matching existing installs), while Public is scoped to
+            // remoteip=localsubnet so home Wi-Fi misclassified as Public keeps
+            // working without exposing ports to routed/off-subnet peers.
+            // Rule names have no spaces and the program path has no embedded
             // quotes - netsh is even pickier than sc.exe about ArgumentList
             // tokenization.
-            Log("configuring firewall rule");
-            // netsh has no upsert, so an existing rule is removed before the add
-            // or the two stack up. On a first install there is nothing to remove,
+            Log("configuring firewall rules");
+            // netsh has no upsert, so existing rules are removed before the add
+            // or they stack up. On a first install there is nothing to remove,
             // and issuing the delete anyway is a wasted process whose command
             // line reads as firewall-rule tampering.
-            if (FirewallRuleExists())
+            if (FirewallRuleExists(FirewallRuleName))
             {
                 RunNetsh("advfirewall", "firewall", "delete", "rule",
                     $"name={FirewallRuleName}");
+            }
+            if (FirewallRuleExists(PublicFirewallRuleName))
+            {
+                RunNetsh("advfirewall", "firewall", "delete", "rule",
+                    $"name={PublicFirewallRuleName}");
             }
             RunNetsh("advfirewall", "firewall", "add", "rule",
                 $"name={FirewallRuleName}",
@@ -223,7 +234,18 @@ internal static class WindowsServiceInstaller
                 $"program={installedExe}",
                 "protocol=TCP",
                 $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
-                "profile=private,domain,public");
+                $"profile={FirewallProfiles}");
+            if (ReadAllowPublicNetworkSetting())
+            {
+                RunNetsh("advfirewall", "firewall", "add", "rule",
+                    $"name={PublicFirewallRuleName}",
+                    "dir=in", "action=allow",
+                    $"program={installedExe}",
+                    "protocol=TCP",
+                    $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
+                    $"profile={Nexus.Service.Security.FirewallRulePolicy.PublicProfile}",
+                    $"remoteip={Nexus.Service.Security.FirewallRulePolicy.PublicRemoteIp}");
+            }
 
             // 6. Add/Remove Programs registration is owned by Inno Setup
             // (the {AppId}_is1 key). We used to write our own HKLM\...\Nexus
@@ -244,6 +266,22 @@ internal static class WindowsServiceInstaller
             // as SYSTEM, so an install-time Registry.CurrentUser write lands in
             // SYSTEM's hive (S-1-5-18), never the user's. The helper writes it
             // in user context instead - see WindowsStartupProvider.SyncHelperAutostart.
+
+            // 7b. Lock %ProgramData%\Nexus (SYSTEM + Administrators full, no Users
+            // read/write) so fresh installs and upgrades from older versions do not
+            // expose settings.json or the local HTTPS private key to non-admin users.
+            // Idempotent and non-fatal: log any ACL error and continue.
+            try
+            {
+                Log("securing Nexus data directory ACL");
+                Platform.WindowsDirectorySecurity.RepairPrivateDataRoot(
+                    NexusDataPaths.NexusRoot(),
+                    msg => Log($"WARN {msg}"));
+            }
+            catch (Exception ex)
+            {
+                Log($"WARN data directory ACL repair failed (continuing): {ex.Message}");
+            }
 
             // 8. Start the service.
             Log("starting NexusService");
@@ -289,9 +327,16 @@ internal static class WindowsServiceInstaller
         var serviceExe = OwnNexusExe.RegisteredServiceExe();
         var ownExes = OwnNexusExe.Known(serviceExe);
 
+        // Covers a direct --uninstall run. Only while a service is there to consume it: after the Inno uninstaller's own
+        // stop there is none, and a marker written then would sit in the data root.
+        if (ServiceIsLive())
+        {
+            try
+            { File.WriteAllText(Lighting.Rgb.DaemonReleaseMarker.PathFor(Persistence.NexusDataPaths.NexusRoot()), "1"); }
+            catch (Exception ex) { Log($"WARN release marker write failed: {ex.Message}"); }
+        }
         Log("stopping NexusService");
-        RunSc("stop", ServiceName);
-        WaitForServiceStop(TimeSpan.FromSeconds(10));
+        StopServiceKeepingFlash();
 
         // Kill sibling Nexus / sidecar processes so sc delete can complete
         // synchronously instead of being deferred until handles release.
@@ -310,9 +355,16 @@ internal static class WindowsServiceInstaller
         try { new WindowsStartupProvider().SetEnabled(false, serviceExe ?? string.Empty, string.Empty); }
         catch (Exception ex) { Log($"WARN HKCU\\Run\\HelloNexus delete failed: {ex.Message}"); }
 
-        Log("removing firewall rule");
+        // Other accounts' Run values: loaded hives directly, the rest through a temporary load.
+        Log("removing autostart for other users");
+        try { UserRunKeyCleanup.RemoveForAllUsers(Log); }
+        catch (Exception ex) { Log($"WARN per-user autostart cleanup failed: {ex.Message}"); }
+
+        Log("removing firewall rules");
         RunNetsh("advfirewall", "firewall", "delete", "rule",
-            $"name=\"{FirewallRuleName}\"");
+            $"name={FirewallRuleName}", "dir=in");
+        RunNetsh("advfirewall", "firewall", "delete", "rule",
+            $"name={PublicFirewallRuleName}", "dir=in");
 
         // Machine-wide policy TouchMappingGuard sets while a touch panel is
         // attached; without this it outlives the product.
@@ -397,7 +449,7 @@ internal static class WindowsServiceInstaller
         };
         try
         {
-            var p = Process.Start(psi);
+            var p = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             if (p is null) return 101;
             p.WaitForExit();
             return p.ExitCode;
@@ -413,8 +465,7 @@ internal static class WindowsServiceInstaller
     {
         if (RunScSilent("query", ServiceName))
         {
-            RunSc("stop", ServiceName);
-            WaitForServiceStop(TimeSpan.FromSeconds(8));
+            StopServiceKeepingFlash();
             // Kill any lingering Nexus.exe (other than this --install process)
             // so the service handle releases and sc delete completes instead of
             // being deferred. Mirrors the uninstall path.
@@ -423,6 +474,59 @@ internal static class WindowsServiceInstaller
             WaitForServiceDeleted(TimeSpan.FromSeconds(15));
         }
     }
+
+    // The SCM's default preshutdown window is far shorter than a firmware flash;
+    // without this a reboot mid-flash kills the service while the device sits in its bootloader.
+    private static void ConfigurePreshutdownTimeout()
+    {
+        var hScm = OpenSCManager(null, null, SC_MANAGER_CONNECT);
+        if (hScm == IntPtr.Zero)
+        {
+            Log($"WARN OpenSCManager failed ({Marshal.GetLastWin32Error()}); preshutdown timeout not set");
+            return;
+        }
+        try
+        {
+            var hSvc = OpenService(hScm, ServiceName, SERVICE_CHANGE_CONFIG);
+            if (hSvc == IntPtr.Zero)
+            {
+                Log($"WARN OpenService failed ({Marshal.GetLastWin32Error()}); preshutdown timeout not set");
+                return;
+            }
+            try
+            {
+                var info = new SERVICE_PRESHUTDOWN_INFO { dwPreshutdownTimeout = (uint)HostShutdown.PreshutdownTimeout.TotalMilliseconds };
+                if (ChangeServiceConfig2(hSvc, SERVICE_CONFIG_PRESHUTDOWN_INFO, ref info))
+                {
+                    Log($"set preshutdown timeout to {info.dwPreshutdownTimeout} ms");
+                }
+                else
+                {
+                    Log($"WARN setting preshutdown timeout failed ({Marshal.GetLastWin32Error()})");
+                }
+            }
+            finally
+            {
+                CloseServiceHandle(hSvc);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(hScm);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SERVICE_PRESHUTDOWN_INFO
+    {
+        public uint dwPreshutdownTimeout;
+    }
+
+    private const uint SERVICE_CHANGE_CONFIG = 0x0002;
+    private const uint SERVICE_CONFIG_PRESHUTDOWN_INFO = 7;
+
+    [DllImport("advapi32.dll", EntryPoint = "ChangeServiceConfig2W", SetLastError = true)]
+    private static extern bool ChangeServiceConfig2(IntPtr hService, uint dwInfoLevel, ref SERVICE_PRESHUTDOWN_INFO lpInfo);
 
     private static void ExtendServiceDaclWithAuthUsersStart()
     {
@@ -590,6 +694,8 @@ internal static class WindowsServiceInstaller
 
     // SERVICE_STATUS_PROCESS.dwCurrentState values (locale-neutral numeric codes from QueryServiceStatusEx).
     private const uint SERVICE_STOPPED = 1;
+    private const uint SERVICE_STOP_PENDING = 3;
+    private const uint SERVICE_RUNNING = 4;
 
     private const uint SC_MANAGER_CONNECT = 0x0001;
     private const uint SERVICE_QUERY_STATUS = 0x0004;
@@ -691,6 +797,49 @@ internal static class WindowsServiceInstaller
         }
     }
 
+    // Returns the live PID of the Windows service from SCM (works for standard
+    // non-admin interactive callers because SERVICE_QUERY_STATUS is granted to
+    // Authenticated Users by default).
+    internal static bool TryQueryServiceProcessId(string serviceName, out uint pid)
+    {
+        pid = 0;
+        var hScm = OpenSCManager(null, null, SC_MANAGER_CONNECT);
+        if (hScm == IntPtr.Zero)
+        {
+            return false;
+        }
+        try
+        {
+            var hSvc = OpenService(hScm, serviceName, SERVICE_QUERY_STATUS);
+            if (hSvc == IntPtr.Zero)
+            {
+                return false;
+            }
+            try
+            {
+                if (!QueryServiceStatusEx(hSvc, SC_STATUS_PROCESS_INFO, out var status,
+                    (uint)Marshal.SizeOf<SERVICE_STATUS_PROCESS>(), out _))
+                {
+                    return false;
+                }
+                if (status.dwProcessId == 0)
+                {
+                    return false;
+                }
+                pid = status.dwProcessId;
+                return true;
+            }
+            finally
+            {
+                CloseServiceHandle(hSvc);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(hScm);
+        }
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool MoveFileEx(string lpExistingFileName, string? lpNewFileName, uint dwFlags);
     private const uint MOVEFILE_DELAY_UNTIL_REBOOT = 0x4;
@@ -743,18 +892,73 @@ internal static class WindowsServiceInstaller
         return false;
     }
 
-    private static void WaitForServiceStop(TimeSpan timeout)
+    // The kill that follows a stop would cut a running firmware flash off, so the
+    // flash is waited out before the stop. After the stop the service holds at
+    // most the flash budget and then exits by itself, so the SCM state alone
+    // decides when the kill fallback may run.
+    private static void StopServiceKeepingFlash()
     {
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
+        WaitForFlashToEnd();
+        RunSc("stop", ServiceName);
+        if (!ServiceStopWait.WaitUntilStopped(ServiceIsLive, HostShutdown.StopWaitBound, StopPollInterval))
         {
-            var state = QueryCurrentServiceState(ServiceName);
-            // state == 0: handle can't be opened (service deleted); treat as stopped.
-            if (state == 0 || state == SERVICE_STOPPED)
+            Log("WARN service still live after the stop bound; killing");
+        }
+    }
+
+    // The service listens on its default port: the installed service is always
+    // registered with a bare --service argument, so no other port is possible.
+    private const int ServicePort = 9400;
+    private static readonly TimeSpan FlashProbeTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan FlashProbeInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan StopPollInterval = TimeSpan.FromMilliseconds(500);
+
+    // A stopped service has nothing to probe: a closed loopback port is not
+    // refused at once on Windows, so the probe would cost its full timeout.
+    private static bool ServiceIsLive()
+    {
+        var state = QueryCurrentServiceState(ServiceName);
+        return state == SERVICE_RUNNING || state == SERVICE_STOP_PENDING;
+    }
+
+    private static FlashProbe ProbeFlash(System.Net.Http.HttpClient http)
+    {
+        try
+        {
+            var body = http.GetStringAsync($"http://127.0.0.1:{ServicePort}/service/flash-active").GetAwaiter().GetResult();
+            return body.Contains("\"active\":true", StringComparison.Ordinal) ? FlashProbe.Active : FlashProbe.Idle;
+        }
+        catch
+        {
+            return FlashProbe.NoAnswer;
+        }
+    }
+
+    // Polls the loopback flash flag while the service is running or stopping, until
+    // it clears or the flash budget (wall clock) runs out; FlashProbeRule decides
+    // how each answer is read.
+    private static void WaitForFlashToEnd()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var http = new System.Net.Http.HttpClient { Timeout = FlashProbeTimeout };
+        var sawActive = false;
+        var logged = false;
+        while (ServiceIsLive() && clock.Elapsed < HostShutdown.FlashWaitBudget)
+        {
+            if (!FlashProbeRule.KeepWaiting(ProbeFlash(http), ref sawActive))
             {
                 return;
             }
-            Thread.Sleep(500);
+            if (!logged)
+            {
+                Log("firmware flash active; waiting for it to finish before stopping the service");
+                logged = true;
+            }
+            Thread.Sleep(FlashProbeInterval);
+        }
+        if (sawActive && clock.Elapsed >= HostShutdown.FlashWaitBudget)
+        {
+            Log("WARN firmware flash still active after the wait budget; continuing");
         }
     }
 
@@ -803,7 +1007,186 @@ internal static class WindowsServiceInstaller
     /// pipe-delimited rule string carrying a Name= field.
     /// A false negative only costs a duplicate allow rule, never connectivity.
     /// </summary>
-    private static bool FirewallRuleExists()
+    private static readonly object FirewallLock = new();
+
+    private static List<string>? ReadFirewallRuleValues(Action<string>? log)
+    {
+        var rules = new List<string>();
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(FirewallRulesKey);
+            if (key is null) return null;
+            foreach (var name in key.GetValueNames())
+            {
+                if (key.GetValue(name) is string rule)
+                    rules.Add(rule);
+            }
+            return rules;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"WARN could not read firewall rule store: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Upgrades an existing install's firewall rules in place when they do not
+    /// match <paramref name="allowPublicLocalSubnet"/>. Reads the registry store
+    /// directly so normal boots where the rules already match spawn zero
+    /// <c>netsh.exe</c> processes.
+    /// </summary>
+    public static bool RepairFirewallRuleIfNeeded(
+        bool allowPublicLocalSubnet,
+        string? exePath = null,
+        Action<string>? log = null)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        lock (FirewallLock)
+        {
+            var rules = ReadFirewallRuleValues(log);
+            if (rules is null || !Nexus.Service.Security.FirewallRulePolicy.NeedsRepair(rules, allowPublicLocalSubnet))
+                return false;
+
+            log?.Invoke(allowPublicLocalSubnet
+                ? "repairing firewall rules: Private+Domain unrestricted, Public scoped to LocalSubnet"
+                : "repairing firewall rules: Private+Domain unrestricted, Public blocked");
+            return ApplyPublicNetworkSettingLocked(allowPublicLocalSubnet, exePath, rules, log);
+        }
+    }
+
+    /// <summary>
+    /// Immediately updates the Windows Firewall rules to match the user's
+    /// Public-network toggle without requiring a reinstall. Private and Domain
+    /// stay untouched when already compliant; Public is either scoped to
+    /// <c>LocalSubnet</c> on <see cref="PublicFirewallRuleName"/> or removed
+    /// completely. Fails closed if any <c>netsh</c> delete or add fails.
+    /// </summary>
+    public static bool ApplyPublicNetworkSetting(
+        bool allowPublicLocalSubnet,
+        string? exePath = null,
+        Action<string>? log = null)
+    {
+        if (!OperatingSystem.IsWindows())
+            return true;
+
+        lock (FirewallLock)
+        {
+            var rules = ReadFirewallRuleValues(log);
+            return ApplyPublicNetworkSettingLocked(allowPublicLocalSubnet, exePath, rules, log);
+        }
+    }
+
+    private static bool ApplyPublicNetworkSettingLocked(
+        bool allowPublicLocalSubnet,
+        string? exePath,
+        List<string>? existingRules,
+        Action<string>? log)
+    {
+        var program = string.IsNullOrWhiteSpace(exePath) ? Environment.ProcessPath : exePath;
+        if (string.IsNullOrWhiteSpace(program))
+            return false;
+
+        // Only recreate NexusService (private,domain) when it is missing or
+        // non-compliant so toggling Public never disturbs a healthy Private/Domain rule.
+        var needsMain = existingRules is null
+            || Nexus.Service.Security.FirewallRulePolicy.NeedsMainRuleRepair(existingRules);
+        if (needsMain)
+        {
+            if (FirewallRuleExists(FirewallRuleName))
+            {
+                if (!RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={FirewallRuleName}", "dir=in"))
+                {
+                    log?.Invoke("WARN failed to delete legacy NexusService firewall rule");
+                    return false;
+                }
+            }
+            if (!RunNetsh("advfirewall", "firewall", "add", "rule",
+                $"name={FirewallRuleName}",
+                "dir=in", "action=allow",
+                $"program={program}",
+                "protocol=TCP",
+                $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
+                $"profile={FirewallProfiles}"))
+            {
+                log?.Invoke("WARN failed to add Private+Domain NexusService firewall rule");
+                return false;
+            }
+        }
+
+        if (FirewallRuleExists(PublicFirewallRuleName))
+        {
+            if (!RunNetsh("advfirewall", "firewall", "delete", "rule", $"name={PublicFirewallRuleName}", "dir=in"))
+            {
+                log?.Invoke("WARN failed to delete NexusServicePublic firewall rule");
+                return false;
+            }
+        }
+
+        if (allowPublicLocalSubnet)
+        {
+            if (!RunNetsh("advfirewall", "firewall", "add", "rule",
+                $"name={PublicFirewallRuleName}",
+                "dir=in", "action=allow",
+                $"program={program}",
+                "protocol=TCP",
+                $"localport={DefaultPort},{DefaultHttpsPort},{DefaultMcpPort}",
+                $"profile={Nexus.Service.Security.FirewallRulePolicy.PublicProfile}",
+                $"remoteip={Nexus.Service.Security.FirewallRulePolicy.PublicRemoteIp}"))
+            {
+                log?.Invoke("WARN failed to add LocalSubnet NexusServicePublic firewall rule");
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ReadAllowPublicNetworkSetting()
+    {
+        try
+        {
+            var path = Path.Combine(NexusDataPaths.NexusRoot(), "settings.json");
+            if (!File.Exists(path))
+                return true;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            if (TryGetPropertyIgnoreCase(doc.RootElement, "auth", out var auth)
+                && TryGetPropertyIgnoreCase(auth, "allowPublicNetworkLocalSubnet", out var val)
+                && val.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
+            {
+                return val.GetBoolean();
+            }
+        }
+        catch
+        {
+            // Default ON if settings cannot be read during install.
+        }
+        return true;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(
+        System.Text.Json.JsonElement obj,
+        string propertyName,
+        out System.Text.Json.JsonElement value)
+    {
+        if (obj.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (prop.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static bool FirewallRuleExists(string ruleName)
     {
         try
         {
@@ -812,7 +1195,7 @@ internal static class WindowsServiceInstaller
             foreach (var name in key.GetValueNames())
             {
                 if (key.GetValue(name) is string rule &&
-                    rule.Contains($"|Name={FirewallRuleName}|", StringComparison.OrdinalIgnoreCase))
+                    Nexus.Service.Security.FirewallRulePolicy.IsNexusRule(rule, ruleName))
                 {
                     return true;
                 }
@@ -872,7 +1255,13 @@ internal static class WindowsServiceInstaller
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEnd();
         var stderr = p.StandardError.ReadToEnd();
-        p.WaitForExit(15000);
+        if (!p.WaitForExit(15000))
+        {
+            try { p.Kill(entireProcessTree: true); } catch { /* best-effort */ }
+            if (!suppressOutput)
+                Log($"{Path.GetFileNameWithoutExtension(exe)} {string.Join(' ', args)} -> timeout");
+            return (-1, stdout + stderr);
+        }
         if (!suppressOutput)
         {
             Log($"{Path.GetFileNameWithoutExtension(exe)} {string.Join(' ', args)} -> {p.ExitCode}");

@@ -143,6 +143,8 @@ public sealed class HydroShift2CoolingProvider : IFanControlProvider, ICoolingPr
         }
     }
 
+    public void HandBackForShutdown(TimeSpan budget) => _aio.HandBackForShutdown();
+
     public void ReleaseAll()
     {
         _aio.SetPumpDuty(null);
