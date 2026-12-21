@@ -20,12 +20,20 @@ namespace Nexus.Service.Platform.Displays;
 /// of these ids to count as a match. Null/empty means VID/PID alone is
 /// sufficient (the Y70's digitizer has no descriptor-identical sibling
 /// panel). See TouchMapDigitizerInfo.CompanionHardwareIds.
+///
+/// IgnoredByRecovery leaves the panel's display and digitizer out of the
+/// missing-digitizer check, so a healthy one never masks a missing Y70 digitizer.
+/// DigitizerUnconfirmed marks a model whose DigitizerIds are not confirmed on
+/// hardware: what Windows reports for its touch goes to the service log, and a
+/// digitizer no entry knows may be this panel's.
 /// </summary>
 public sealed record TouchPanelCatalogEntry(
     string Family,
     IReadOnlyList<string> DisplayHardwareIdFragments,
     IReadOnlyList<UsbId> DigitizerIds,
-    IReadOnlyList<UsbId>? CompanionUsbIds = null)
+    IReadOnlyList<UsbId>? CompanionUsbIds = null,
+    bool IgnoredByRecovery = false,
+    bool DigitizerUnconfirmed = false)
 {
     public bool IsCompanionScoped => CompanionUsbIds is { Count: > 0 };
 }
@@ -47,16 +55,20 @@ public static class TouchPanelCatalog
 
     private static readonly UsbId[] HorizonDigitizerIds = { new(0xA108, 0xAD11) };
 
+    private static readonly UsbId[] MeridianDigitizerIds = { new(0x3402, 0x0C09) };
+
     private static readonly TouchPanelCatalogEntry[] Entries =
     {
         new("y70", Y70DisplayProtocol.DdcPanelHardwareNames, Y70Handler.TouchDigitizers),
         new(KnownPanelDisplays.XeneonEdgeFamily, new[] { "CRXED00" }, XeneonEdgeDigitizerIds, XeneonEdgeCompanionUsbIds),
         // The EDID id is generic; the digitizer id is what scopes it to this panel.
-        new(KnownPanelDisplays.HorizonFamily, new[] { "IPA0100" }, HorizonDigitizerIds),
+        new(KnownPanelDisplays.HorizonFamily, new[] { "IPA0100" }, HorizonDigitizerIds, IgnoredByRecovery: true),
+        new(KnownPanelDisplays.MeridianFamily, new[] { "DELD0E6" }, MeridianDigitizerIds, IgnoredByRecovery: true, DigitizerUnconfirmed: true),
     };
 
-    public static TouchPanelCatalogEntry? ForFamily(string family) =>
-        Array.Find(Entries, e => e.Family == family);
+    /// <summary>True when the digitizer belongs to an entry the missing-digitizer recovery leaves out.</summary>
+    public static bool IsIgnoredByRecovery(string digitizerInterfacePath) =>
+        Array.Exists(Entries, e => e.IgnoredByRecovery && MatchesDigitizer(e, digitizerInterfacePath));
 
     /// <summary>VID/PIDs of every companion-scoped entry's hub sibling (e.g. the Edge's control endpoint).</summary>
     public static IEnumerable<UsbId> CompanionUsbIds()

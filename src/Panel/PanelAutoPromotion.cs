@@ -47,6 +47,8 @@ public sealed class PanelAutoPromotion
 #else
         false;
 #endif
+    // Last logged facts per display id; guarded by _reconcileLock.
+    private readonly Dictionary<string, string> _lastFacts = new(StringComparer.Ordinal);
     private Task _rotationTask = Task.CompletedTask;
     internal Task RotationsIdle => _rotationTask;
     // The helper's read loop starts just after Connected fires, so the first
@@ -142,6 +144,7 @@ public sealed class PanelAutoPromotion
                 var known = KnownPanelDisplays.Match(
                     display.Manufacturer, display.Model, display.Name, display.Resolution?.Width, display.Resolution?.Height);
                 if (known is null) continue;
+                if (known.LogFacts) LogFacts(known, display);
                 var identity = ModelIdentity(display);
                 if (seen.Contains(identity)) continue;
 
@@ -196,6 +199,22 @@ public sealed class PanelAutoPromotion
             });
         }
         return result;
+    }
+
+    /// <summary>Logs, once per change, what the OS reports for a panel not yet confirmed on hardware.</summary>
+    private void LogFacts(KnownPanelDisplay known, DisplayTopologyEntryDto display)
+    {
+        var facts = DescribeFacts(known, display);
+        if (_lastFacts.TryGetValue(display.Id, out var last) && last == facts) return;
+        _lastFacts[display.Id] = facts;
+        ServiceLog.Info($"[panel-auto-promote] {facts}");
+    }
+
+    internal static string DescribeFacts(KnownPanelDisplay known, DisplayTopologyEntryDto display)
+    {
+        var edidDensity = display.Dpi is { } measured ? $"{measured} dpi" : "missing or implausible";
+        var orientation = string.IsNullOrEmpty(display.Orientation) ? "not reported" : display.Orientation;
+        return $"{known.Family} display '{display.Id}': mode {display.Resolution?.Width ?? 0}x{display.Resolution?.Height ?? 0}, orientation {orientation}, scale {display.ScaleFactor}, EDID size {edidDensity}, digitizer associated by the OS={display.IsTouch}";
     }
 
     private static bool IsLandscape(DisplayTopologyEntryDto display)

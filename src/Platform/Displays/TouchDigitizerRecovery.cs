@@ -42,11 +42,11 @@ public static class TouchDigitizerRecoveryGate
     private const int ProblemFailedStart = 10;
 
     /// <summary>
-    /// The decision outcome judged over everything except the Horizon panel, so a healthy
-    /// Horizon cannot mask a missing Y70 digitizer. The snapshot is returned unchanged
-    /// (and the given outcome kept) when it carries no Horizon display or digitizer.
+    /// The decision outcome judged over everything except the panels the catalog marks
+    /// IgnoredByRecovery, so a healthy one cannot mask a missing Y70 digitizer. The given
+    /// outcome is kept when the snapshot carries no such display or digitizer.
     /// </summary>
-    private static TouchMappingOutcome OutcomeWithoutHorizon(TouchMapSnapshot snapshot, TouchMappingOutcome outcome)
+    private static TouchMappingOutcome OutcomeWithoutIgnoredPanels(TouchMapSnapshot snapshot, TouchMappingOutcome outcome)
     {
         var scoped = new TouchMapSnapshot
         {
@@ -55,16 +55,26 @@ public static class TouchDigitizerRecoveryGate
             UnnamedTouchPointers = snapshot.UnnamedTouchPointers,
         };
         var dropped = false;
+        var unconfirmed = false;
         foreach (var display in snapshot.Displays)
         {
             var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
-            if (entry?.Family == KnownPanelDisplays.HorizonFamily) { dropped = true; continue; }
+            if (entry is { IgnoredByRecovery: true })
+            {
+                dropped = true;
+                unconfirmed |= entry.DigitizerUnconfirmed;
+                continue;
+            }
             scoped.Displays.Add(display);
         }
-        var horizon = TouchPanelCatalog.ForFamily(KnownPanelDisplays.HorizonFamily);
         foreach (var digitizer in snapshot.Digitizers)
         {
-            if (horizon is not null && TouchPanelCatalog.MatchesDigitizer(horizon, digitizer.InterfacePath)) { dropped = true; continue; }
+            if (TouchPanelCatalog.IsIgnoredByRecovery(digitizer.InterfacePath)
+                || (unconfirmed && !TouchPanelCatalog.IsKnownDigitizer(digitizer.InterfacePath)))
+            {
+                dropped = true;
+                continue;
+            }
             scoped.Digitizers.Add(digitizer);
         }
         return dropped ? TouchMappingDecision.Decide(scoped).Outcome : outcome;
@@ -76,7 +86,7 @@ public static class TouchDigitizerRecoveryGate
         Func<int, int, IReadOnlyList<HidDeviceInfo>> findHid,
         Func<string, int?> readProblemCode)
     {
-        outcome = OutcomeWithoutHorizon(snapshot, outcome);
+        outcome = OutcomeWithoutIgnoredPanels(snapshot, outcome);
         if (outcome is TouchMappingOutcome.AlreadyCorrect or TouchMappingOutcome.NeedsRepair)
             return (DigitizerHealth.Healthy, null);
         if (outcome != TouchMappingOutcome.NoDigitizer) return (DigitizerHealth.Unknown, null);

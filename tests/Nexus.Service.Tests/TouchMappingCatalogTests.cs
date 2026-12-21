@@ -60,6 +60,83 @@ public sealed class TouchMappingCatalogTests
         Assert.Null(TouchPanelCatalog.MatchDisplay(@"\\?\DISPLAY#IPA0100#5&00000000&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}", width, height));
     }
 
+    private const string MeridianMonitorPath =
+        @"\\?\DISPLAY#DELD0E6#5&00000000&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+    private const string MeridianDigitizerPath =
+        @"\\?\HID#VID_3402&PID_0C09&Col01#a&00000000&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(1920, 440)]
+    [InlineData(440, 1920)]
+    public void MatchDisplay_finds_meridian_at_any_size_and_scopes_it_to_its_digitizer(int? width, int? height)
+    {
+        var entry = TouchPanelCatalog.MatchDisplay(MeridianMonitorPath, width, height);
+
+        Assert.Equal("meridian", entry!.Family);
+        Assert.True(TouchPanelCatalog.MatchesDigitizer(entry, MeridianDigitizerPath));
+        Assert.False(TouchPanelCatalog.MatchesDigitizer(entry, Y70DigitizerPath));
+        Assert.False(TouchPanelCatalog.MatchesDigitizer(entry, MeridianDigitizerPath.Replace("PID_0C09", "PID_0C08")));
+    }
+
+    [Theory]
+    [InlineData("DELD0E5")]
+    [InlineData("DELD0E7")]
+    [InlineData("DEMD0E6")]
+    public void MatchDisplay_ignores_an_id_similar_to_meridian(string pnpId)
+    {
+        Assert.Null(TouchPanelCatalog.MatchDisplay(MeridianMonitorPath.Replace("DELD0E6", pnpId), 1920, 440));
+    }
+
+    [Fact]
+    public void No_other_panel_claims_the_meridian_display_or_digitizer()
+    {
+        Assert.False(DisplayTopologyService.IsY70Display(MeridianMonitorPath));
+        foreach (var path in new[] { Y70MonitorPath, @"\\?\DISPLAY#CRXED00#1#{x}", @"\\?\DISPLAY#IPA0100#1#{x}" })
+            Assert.False(TouchPanelCatalog.MatchesDigitizer(TouchPanelCatalog.MatchDisplay(path, 1920, 440)!, MeridianDigitizerPath));
+    }
+
+    [Theory]
+    [InlineData(1920, 440, "VID_3402&PID_0C09", TouchMappingTier.Catalog)]
+    [InlineData(440, 1920, "VID_3402&PID_0C09", TouchMappingTier.Catalog)]
+    [InlineData(1920, 440, "VID_1234&PID_5678", TouchMappingTier.Generic)]
+    public void Decide_maps_the_meridian_digitizer_onto_its_panel(int width, int height, string usbId, TouchMappingTier tier)
+    {
+        var snapshot = new TouchMapSnapshot
+        {
+            Displays =
+            {
+                new TouchMapDisplayInfo { Id = "main", MonitorInterfacePath = OtherMonitorPath, Manufacturer = "DEL", Model = "41B7" },
+                new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Manufacturer = "DEL", Model = "D0E6", Width = width, Height = height },
+            },
+            Digitizers = { new TouchMapDigitizerInfo { InterfacePath = MeridianDigitizerPath.Replace("VID_3402&PID_0C09", usbId), AssociatedDisplayId = "main", IsUsbAttached = true } },
+        };
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.NeedsRepair, outcome);
+        var plan = Assert.Single(plans);
+        Assert.Equal(("panel", tier), (plan.PanelDisplayId, plan.Tier));
+    }
+
+    [Fact]
+    public void Unconfirmed_panel_facts_list_every_digitizer_and_are_empty_for_other_panels()
+    {
+        var snapshot = new TouchMapSnapshot
+        {
+            PointerQueryOk = true,
+            Displays = { new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Width = 1920, Height = 440 } },
+            Digitizers = { new TouchMapDigitizerInfo { InterfacePath = ThirdPartyDigitizerPath, AssociatedDisplayId = "main", IsUsbAttached = true } },
+        };
+
+        var facts = TouchMappingGuard.DescribeUnconfirmedPanels(snapshot, TouchMappingOutcome.NoDigitizer);
+        Assert.Contains("meridian touch: display 'panel' 1920x440, outcome NoDigitizer, expected digitizer NOT FOUND", facts);
+        Assert.Contains(ThirdPartyDigitizerPath, facts);
+
+        snapshot.Displays[0].MonitorInterfacePath = Y70MonitorPath;
+        Assert.Equal("", TouchMappingGuard.DescribeUnconfirmedPanels(snapshot, TouchMappingOutcome.NoDigitizer));
+    }
+
     [Fact]
     public void MatchDisplay_returns_null_for_an_unknown_display()
     {

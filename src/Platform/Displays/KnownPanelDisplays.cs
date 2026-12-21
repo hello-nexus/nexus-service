@@ -10,8 +10,10 @@ namespace Nexus.Service.Platform.Displays;
 /// <see cref="Match"/>), so its promoted panel is interactive.
 /// <see cref="DefaultOrientation"/> is the orientation applied once when the
 /// model is first auto-promoted from a different one (null = leave as is).
+/// <see cref="LogFacts"/> writes what the OS reports for the panel to the
+/// service log, for a model not yet confirmed on hardware.
 /// </summary>
-public sealed record KnownPanelDisplay(string Family, double? Dpi, bool Touch, string? DefaultOrientation = null);
+public sealed record KnownPanelDisplay(string Family, double? Dpi, bool Touch, string? DefaultOrientation = null, bool LogFacts = false);
 
 /// <summary>
 /// Curated displays commonly promoted to Nexus panels, matched by the EDID
@@ -65,6 +67,15 @@ public static class KnownPanelDisplays
         (width == HorizonNativeWidth && height == HorizonNativeHeight)
         || (width == HorizonNativeHeight && height == HorizonNativeWidth);
 
+    public const string MeridianFamily = "meridian";
+
+    private const string MeridianEdidManufacturer = "DEL";
+    private const string MeridianEdidModel = "D0E6";
+
+    // Meridian: 10.1" touch bar with Horizon's resolution, used in landscape as the OS reports it, so never rotated.
+    // sqrt(1920^2 + 440^2) / 10.1 = 195 px/inch. Its EDID id is its own, so no resolution gate.
+    private static readonly KnownPanelDisplay Meridian = new(MeridianFamily, 195, Touch: true, LogFacts: true);
+
     private const int Y60NativeWidth = 1920;
     private const int Y60NativeHeight = 515;
 
@@ -91,6 +102,8 @@ public static class KnownPanelDisplays
         }
         if (IsHorizonResolution(width, height) && EqualsIgnoreCase(manufacturer, HorizonEdidManufacturer) && EqualsIgnoreCase(model, HorizonEdidModel))
             return Horizon;
+        if (EqualsIgnoreCase(manufacturer, MeridianEdidManufacturer) && EqualsIgnoreCase(model, MeridianEdidModel))
+            return Meridian;
         // Corsair EISA id "CRX", Xeneon Edge product code 0xED00.
         if (EqualsIgnoreCase(manufacturer, "CRX") && EqualsIgnoreCase(model, "ED00"))
             return XeneonEdge;

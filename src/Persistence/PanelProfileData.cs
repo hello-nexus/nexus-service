@@ -279,6 +279,8 @@ public static class PanelProfileData
         var shape = Shape(layout);
         var seed = PanelLayoutDefaults.StripSeedFor(record);
         return (seed is not null && shape == Shape(seed))
+            || (record.Capabilities is { Family: Platform.Displays.KnownPanelDisplays.MeridianFamily, Surface: { } surface }
+                && PanelLayoutDefaults.MeridianSeeds(surface).Any(s => shape == Shape(s)))
             || shape == Shape(PanelLayoutDefaults.ForSurface(record.Capabilities?.Surface ?? PanelSurfaces.Y70));
     }
 
