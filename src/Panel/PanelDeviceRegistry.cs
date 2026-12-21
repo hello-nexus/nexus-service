@@ -278,6 +278,7 @@ public sealed class PanelDeviceRegistry
         {
             var now = ClockMs();
             var next = new Dictionary<string, (string Target, long FirstSeenMs)>(StringComparer.Ordinal);
+            var unconfirmed = 0;
             foreach (var move in precheck.Moves)
             {
                 if (!move.Weak)
@@ -288,22 +289,23 @@ public sealed class PanelDeviceRegistry
                 if (_pendingWeak.TryGetValue(move.RecordId, out var seen)
                     && string.Equals(seen.Target, move.NewDisplayId, StringComparison.Ordinal))
                 {
+                    // A confirmed move stays tracked: if the apply drops it (half a swap), its clock keeps running.
                     if (now - seen.FirstSeenMs >= WeakRelinkConfirmMs) allowed.Add((move.RecordId, move.NewDisplayId));
-                    else next[move.RecordId] = seen;
+                    else unconfirmed++;
+                    next[move.RecordId] = seen;
                 }
                 else
                 {
                     next[move.RecordId] = (move.NewDisplayId, now);
+                    unconfirmed++;
                 }
             }
             _pendingWeak = next;
-            pending = next.Count > 0;
+            _unappliedMoves = precheck.Moves.Select(m => m.RecordId).ToHashSet(StringComparer.Ordinal);
+            pending = unconfirmed > 0;
         }
         if (precheck.Backfills.Count == 0 && precheck.SiblingUpdates.Count == 0 && allowed.Count == 0)
-        {
-            lock (_pendingLock) _unappliedMoves = precheck.Moves.Select(m => m.RecordId).ToHashSet(StringComparer.Ordinal);
             return (Array.Empty<(string, string, string)>(), pending);
-        }
 
         var applied = new List<(string RecordId, string OldDisplayId, string NewDisplayId)>();
         var fingerprinted = new List<string>();
@@ -338,10 +340,12 @@ public sealed class PanelDeviceRegistry
                     + $"(fingerprint {move.Fingerprint.Manufacturer}:{move.Fingerprint.Product} serial {move.Fingerprint.Serial})");
             }
         });
-        lock (_pendingLock)
+        if (applied.Count > 0)
         {
-            _unappliedMoves = precheck.Moves.Select(m => m.RecordId)
-                .Where(id => !applied.Any(a => a.RecordId == id)).ToHashSet(StringComparer.Ordinal);
+            lock (_pendingLock)
+            {
+                _unappliedMoves = _unappliedMoves.Where(id => !applied.Any(a => a.RecordId == id)).ToHashSet(StringComparer.Ordinal);
+            }
         }
         if (applied.Count > 0) _store.FlushNow();
         if (fingerprinted.Count > 0) FingerprintsChanged?.Invoke(fingerprinted);
