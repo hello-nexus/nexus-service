@@ -46,6 +46,11 @@ internal sealed class Slv3DeviceWatch
         public int EpisodesInWindow, Suppressed, SendFailed, FailSinceConfirm;
         public long StuckSinceMs;
         public int Sent, Confirmed, Unconfirmed, Reports, IdxChanges, StuckEvents;
+        // Echoes of window uploads only; a live frame's echo does not end a revert recovery. The window sends
+        // keep their own slots so the live frames a reverted chain streams cannot evict them from the ring.
+        public int WindowEchoes;
+        public readonly string[] WindowSent = { "", "", "" };
+        public int WindowSentNext;
         public long LatencySum, LatencyMax;
         public string OldestIdx = "";
         public bool GapOpen;
@@ -105,6 +110,11 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.Sent++;
+            if (!live)
+            {
+                c.WindowSent[c.WindowSentNext] = idxHex;
+                c.WindowSentNext = (c.WindowSentNext + 1) % c.WindowSent.Length;
+            }
             if (!live && c.ForcedIdx.Length > 0 && !string.Equals(c.ForcedIdx, idxHex, StringComparison.OrdinalIgnoreCase))
             {
                 ResolveForced(c, mac, "not echoed before the next upload", nowMs, log);
@@ -236,6 +246,33 @@ internal sealed class Slv3DeviceWatch
         }
     }
 
+    /// <summary>The chain's last reported idx and ms since its last confirmed echo (-1 when none), without resetting any counter.</summary>
+    internal (string Reported, long SinceConfirmMs) Peek(string mac, long nowMs)
+    {
+        lock (_gate)
+        {
+            return _chains.TryGetValue(mac, out var c) ? (c.Reported, c.LastConfirmMs == 0 ? -1 : nowMs - c.LastConfirmMs) : ("", -1);
+        }
+    }
+
+    /// <summary>Whether the chain still has a record; false once it left the device list or the link went down.</summary>
+    internal bool Knows(string mac)
+    {
+        lock (_gate)
+        {
+            return _chains.ContainsKey(mac);
+        }
+    }
+
+    /// <summary>Count of window uploads the chain has echoed; a rise means the chain plays a window again.</summary>
+    internal int WindowEchoCount(string mac)
+    {
+        lock (_gate)
+        {
+            return _chains.TryGetValue(mac, out var c) ? c.WindowEchoes : 0;
+        }
+    }
+
     /// <summary>An upload to the chain failed before it was fully written.</summary>
     internal void NoteSendFailed(string mac)
     {
@@ -303,6 +340,20 @@ internal sealed class Slv3DeviceWatch
                     {
                         log($"[slv3-resend] chain {mac} window re-upload requested after revert to {idxHex}");
                     }
+                }
+            }
+            for (var i = 0; i < c.WindowSent.Length; i++)
+            {
+                if (c.WindowSent[i].Length > 0 && string.Equals(c.WindowSent[i], idxHex, StringComparison.OrdinalIgnoreCase))
+                {
+                    c.WindowEchoes++;
+                    c.WindowSent[i] = "";
+                    if (c.ResendPriority)
+                    {
+                        c.ResendPending = false;
+                        c.ResendPriority = false;
+                    }
+                    break;
                 }
             }
             var slot = -1;

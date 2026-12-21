@@ -135,6 +135,23 @@ public class Slv3DeviceWatchTests
     }
 
     [Fact]
+    public void A_stall_end_replay_survives_a_window_echo_while_a_revert_resend_is_cleared()
+    {
+        var watch = new Slv3DeviceWatch();
+        var log = new List<string>();
+        watch.NoteSent(Mac, "02080801", 1_000, log.Add);
+        watch.RequestResendAll(2_000, log.Add);
+        watch.NoteReported(Mac, "02080801", 2_100, log.Add);
+        Assert.True(watch.TakeResend(Mac, out var replayPriority));
+        Assert.False(replayPriority);
+
+        watch.NoteSent(Mac, "02080802", 10_000, log.Add);
+        watch.NoteReported(Mac, "00000000", 10_100, log.Add);
+        watch.NoteReported(Mac, "02080802", 10_200, log.Add);
+        Assert.False(watch.TakeResend(Mac));
+    }
+
+    [Fact]
     public void A_live_frame_does_not_resolve_a_pending_forced_upload()
     {
         var watch = new Slv3DeviceWatch();

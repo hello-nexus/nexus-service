@@ -510,6 +510,18 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public bool ForceResend;
         // Set with ForceResend by a revert only; a stall-end replay reorders the turn but queues for the air as a regular upload.
         public bool ForcePriority;
+        // A revert put the chain in recovery: a Recovery-priority window goes up each window until DeviceWatch sees one echoed.
+        public bool Recovering;
+        public double RecoveryStartMs;
+        public int RecoveryWindows;
+        public int RecoveryEchoBase;
+        public double RecoverySentMs;
+        // Sent recovery windows since entry; an echo ends recovery, so this only counts unechoed ones.
+        public int RecoverySent;
+        public int RecoveryLoggedSent;
+        public double RecoveryLoggedMs;
+        public long RecoveryWindowId;
+        public int RecoveryIntentGen;
         // Carried by the upload started for a forced resend, so it queues for the TX budget ahead of regular uploads.
         public Slv3UploadPriority UploadPriority;
         public double ProbeAtMs;
@@ -1123,6 +1135,133 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _nextWindowRequestMs = 0;
     }
 
+    /// <summary>Takes a pending revert resend, enters recovery on a revert, and keeps a recovering chain going.</summary>
+    internal void TickRecovery(string macHex, ChainRolling st, double nowMs)
+    {
+        if (st.Recovering)
+        {
+            CheckRecoveryExit(macHex, st, nowMs);
+        }
+        if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority))
+        {
+            if (st.Recovering)
+            {
+                // Recovery owns pacing; on a revert, drop window coverage so live frames replace the firmware default.
+                if (resendPriority) st.WindowFirstFrame = long.MinValue;
+            }
+            else
+            {
+                var prior = st.UploadedWindowId;
+                RequestResend(st, nowMs, resendPriority);
+                if (resendPriority)
+                {
+                    st.RecoveryIntentGen = st.IntentGen;
+                    st.Recovering = true;
+                    st.RecoveryStartMs = nowMs;
+                    st.RecoveryWindows = 0;
+                    st.RecoverySentMs = 0;
+                    st.RecoverySent = 0;
+                    st.RecoveryLoggedSent = 0;
+                    st.RecoveryLoggedMs = nowMs;
+                    st.RecoveryWindowId = prior;
+                    st.RecoveryEchoBase = _hub.DeviceWatch.WindowEchoCount(macHex);
+                    ServiceLog.Info($"[slv3-recovery] chain {macHex} entered recovery after revert {RecoveryState(macHex, st)}");
+                }
+            }
+        }
+        if (st.Recovering)
+        {
+            ContinueRecovery(macHex, st, nowMs);
+        }
+    }
+
+    private bool CheckRecoveryExit(string macHex, ChainRolling st, double nowMs)
+    {
+        var watch = _hub.DeviceWatch;
+        if (!watch.Knows(macHex))
+        {
+            LeaveRecovery(macHex, st, nowMs, "chain no longer listed");
+            return true;
+        }
+        var echoes = watch.WindowEchoCount(macHex);
+        // The watch's counter restarts when it forgets the chain.
+        if (echoes < st.RecoveryEchoBase) st.RecoveryEchoBase = echoes;
+        if (echoes > st.RecoveryEchoBase)
+        {
+            LeaveRecovery(macHex, st, nowMs, "echoed");
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Keeps a reverted chain on Recovery-priority windows until one of its windows is echoed. One window is in
+    /// flight at a time and a sent one gets the resend interval to echo before a fresh one replaces it. A window not
+    /// admitted by the budget is replaced at once, and nothing starts while the RX is busy, since no echo can arrive.
+    /// </summary>
+    internal void ContinueRecovery(string macHex, ChainRolling st, double nowMs)
+    {
+        if (CheckRecoveryExit(macHex, st, nowMs))
+        {
+            return;
+        }
+        if (_hub.TxThrottled || st.Upload is not null || st.ForceResend)
+        {
+            return;
+        }
+        if (st.RecoverySentMs > 0 && nowMs - st.RecoverySentMs < RecoveryIntervalMs(st.RecoverySent))
+        {
+            return;
+        }
+        st.ForceResend = true;
+        st.ForcePriority = true;
+        st.UploadedWindowId = long.MinValue;
+    }
+
+    // Three windows at the resend interval, then 4, 8, 16 s and 30 s until an echo, so a chain that ignores windows is not hammered.
+    internal static double RecoveryIntervalMs(int sentUnechoed) => sentUnechoed switch
+    {
+        <= 3 => Slv3DeviceWatch.ResendMinIntervalMs,
+        4 => 4_000,
+        5 => 8_000,
+        6 => 16_000,
+        _ => 30_000,
+    };
+
+    // Every fifth sent window, else at most once per period, so a chain whose uploads fail or are not admitted cannot flood the log.
+    internal bool MaybeLogRecovery(string macHex, ChainRolling st, double nowMs)
+    {
+        var fifth = st.RecoverySent > 0 && st.RecoverySent % 5 == 0 && st.RecoverySent != st.RecoveryLoggedSent;
+        if (!fifth && nowMs - st.RecoveryLoggedMs < RecoveryLogPeriodMs)
+        {
+            return false;
+        }
+        st.RecoveryLoggedSent = st.RecoverySent;
+        st.RecoveryLoggedMs = nowMs;
+        ServiceLog.Info($"[slv3-recovery] chain {macHex} still recovering {RecoveryState(macHex, st)}");
+        return true;
+    }
+
+    private const double RecoveryLogPeriodMs = 30_000;
+
+    private string RecoveryState(string macHex, ChainRolling st) =>
+        $"windows={st.RecoveryWindows} sent={st.RecoverySent} backoffMs={(long)RecoveryIntervalMs(st.RecoverySent)} {_hub.DescribeChain(macHex)}";
+
+    private void LeaveRecovery(string macHex, ChainRolling st, double nowMs, string reason)
+    {
+        st.Recovering = false;
+        if (st.ForceResend)
+        {
+            // A re-armed window that never started is not needed, and re-uploading would pause the window just echoed.
+            st.ForceResend = false;
+            st.ForcePriority = false;
+            st.UploadedWindowId = st.RecoveryWindowId;
+            // Only the intent the revert itself raised; a later effect or setting change stays pending.
+            if (st.IntentGen == st.RecoveryIntentGen) st.IntentPending = false;
+        }
+        ServiceLog.Info($"[slv3-recovery] chain {macHex} left recovery ({reason}) after {(long)(nowMs - st.RecoveryStartMs)} ms, windows sent={st.RecoveryWindows}");
+    }
+
     internal void CollectUpload(string macHex, ChainRolling st)
     {
         if (st.Upload is not { IsCompleted: true } upload) return;
@@ -1141,6 +1280,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 st.UploadedWindowId = long.MinValue;
             }
             return;
+        }
+        if (st.Recovering && st.UploadPriority == Slv3UploadPriority.Recovery && result == Slv3Hub.WindowUploadResult.Sent)
+        {
+            st.RecoverySentMs = UtcNowMs();
+            st.RecoverySent++;
         }
         if (result == Slv3Hub.WindowUploadResult.TooLarge)
         {
@@ -1247,10 +1391,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         st.Visited = true;
         CollectUpload(macHex, st);
-        if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority))
-        {
-            RequestResend(st, nowMs, resendPriority);
-        }
+        TickRecovery(macHex, st, nowMs);
         var ids = new List<string>(zones.Count);
         foreach (var z in zones)
         {
@@ -1304,7 +1445,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // One chain per render, longest-waiting first, spreads a round's uploads
         // over the air. A chain joining late skips a window that is mostly played already.
         var loopStart = LatestLoopStart(_windowFirstFrame, Frames);
-        if (st.Joinable && st.UploadedWindowId != _windowId && _windowStartedId != _windowId
+        if (st.Joinable && (!st.Recovering || st.ForceResend) && st.UploadedWindowId != _windowId && _windowStartedId != _windowId
             && TryCurrentFrame(nowMs, out var joinFrame)
             && joinFrame >= loopStart + WindowStartSafetyFrames
             && joinFrame < _windowFirstFrame + Frames / 2
@@ -1317,8 +1458,14 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _windowStartedId = _windowId;
             st.UploadIntentGen = st.IntentGen;
             st.LastUploadStartMs = nowMs;
-            st.UploadPriority = st.ForcePriority ? Slv3UploadPriority.Recovery : Slv3UploadPriority.Regular;
+            st.UploadPriority = st.ForcePriority || st.Recovering ? Slv3UploadPriority.Recovery : Slv3UploadPriority.Regular;
             LastStartForced = st.ForceResend;
+            if (st.Recovering && st.UploadPriority == Slv3UploadPriority.Recovery)
+            {
+                st.RecoveryWindows++;
+                st.RecoveryWindowId = _windowId;
+                MaybeLogRecovery(macHex, st, nowMs);
+            }
             st.ForceResend = false;
             st.ForcePriority = false;
             if (ComposeWindow(macHex, structure, zones, disabled, uncontrolled, prefs, globalBrightness, nowTicks, out var payload, out var ledCount))
@@ -1421,7 +1568,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         return true;
     }
 
-    private bool IsHeldForBusy(ChainRolling st) => _hub.TxThrottled && !st.IntentPending;
+    private bool IsHeldForBusy(ChainRolling st) => _hub.TxThrottled && (!st.IntentPending || st.Recovering);
 
     /// <summary>Whether the previous upload start went to a forced resend; the next one then goes to the normal order.</summary>
     internal bool LastStartForced;
@@ -1463,7 +1610,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     // A chain waiting out an oversize refusal, deferring while the RX is busy, or mid-upload cannot take the turn, so it must not hold it.
     // A chain held for a busy spell cannot start either, so it must not win the forced turn or the order over chains that can.
     private bool IsWaiting(ChainRolling other, double nowMs) =>
-        other.Joinable && !other.BusyDeferred && !IsHeldForBusy(other) && nowMs >= other.RetryAtMs && other.Upload is not { IsCompleted: false };
+        other.Joinable && (!other.Recovering || other.ForceResend) && !other.BusyDeferred && !IsHeldForBusy(other) && nowMs >= other.RetryAtMs && other.Upload is not { IsCompleted: false };
 
     private void FreezeRollingChains()
     {
