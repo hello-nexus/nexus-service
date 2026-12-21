@@ -226,6 +226,38 @@ public class PanelDisplayRelinkTests
     }
 
     [Fact]
+    public void A_meridian_and_an_lmk100_monitor_swapped_between_ports_each_follow_their_record()
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var meridian = new DisplayNativeFacts { Width = 1920, Height = 440 };
+        var lmk100 = new DisplayNativeFacts { Width = 1280, Height = 440 };
+        var plan = PanelDisplayRelink.Plan(
+            new[]
+            {
+                new RelinkRecord("m", "A", fp, new[] { "B" }, KnownPanelDisplays.MeridianFamily),
+                new RelinkRecord("l", "B", fp, new[] { "A" }),
+            },
+            new[] { new RelinkDisplay("A", fp, false, 1280, 720, lmk100), new RelinkDisplay("B", fp, false, 1920, 1080, meridian) });
+
+        Assert.Equal(new[] { ("m", "A", "B"), ("l", "B", "A") }, plan.Moves.Select(m => (m.RecordId, m.OldDisplayId, m.NewDisplayId)));
+        Assert.Empty(plan.Backfills);
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void A_record_leaves_its_display_only_when_the_native_facts_tell_the_kind(bool sizeKnown, int moves)
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var native = sizeKnown ? new DisplayNativeFacts { Width = 1280, Height = 440 } : new DisplayNativeFacts();
+        var plan = PanelDisplayRelink.Plan(
+            new[] { new RelinkRecord("m", "A", fp, Family: KnownPanelDisplays.MeridianFamily) },
+            new[] { new RelinkDisplay("A", fp, false, 1920, 1080, native), new RelinkDisplay("C", fp, false, 1920, 1080, new() { Width = 1920, Height = 440 }) });
+
+        Assert.Equal(moves, plan.Moves.Count(m => m.NewDisplayId == "C"));
+    }
+
+    [Fact]
     public void Registry_applies_backfill_then_relink_and_keeps_layout()
     {
         var store = new InMemoryConfigStore();

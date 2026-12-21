@@ -1,4 +1,5 @@
 using System;
+using Nexus.Service.Models.Displays;
 
 namespace Nexus.Service.Platform.Displays;
 
@@ -94,6 +95,17 @@ public static class KnownPanelDisplays
             && !ContainsIgnoreCase(name, Lmk100NameFragment)
             && !ContainsIgnoreCase(native.ProductName, Lmk100NameFragment);
     }
+
+    /// <summary>The display has the Meridian's EDID id and its native facts say it is not the kind the record was made for; false when they cannot tell.</summary>
+    internal static bool IsOtherMeridianKind(DisplayFingerprint? fingerprint, DisplayNativeFacts? native, bool recordIsMeridian)
+    {
+        if (fingerprint is null || !HasMeridianEdidId(fingerprint.Manufacturer, fingerprint.Product)) return false;
+        return MeridianKindKnown(native) && IsMeridianPanel(native) != recordIsMeridian;
+    }
+
+    /// <summary>The native facts tell a Meridian from an LMK100 monitor.</summary>
+    internal static bool MeridianKindKnown(DisplayNativeFacts? native) =>
+        native is not null && (native.HasSize || native.MeridianTouchPresent || ContainsIgnoreCase(native.ProductName, Lmk100NameFragment));
 
     private const int Y60NativeWidth = 1920;
     private const int Y60NativeHeight = 515;

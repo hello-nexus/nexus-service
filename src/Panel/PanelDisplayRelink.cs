@@ -48,13 +48,16 @@ internal static class PanelDisplayRelink
             sizes.TryAdd(d.Id, (d.Width, d.Height, d.Native));
             if (d.IsPrimary) primary.Add(d.Id);
         }
-        var claimed = new HashSet<string>(records.Select(r => r.DisplayId), StringComparer.Ordinal);
+        // A Meridian and an LMK100 monitor swapped between ports keep the ids; each record is then an orphan of its own kind.
+        bool OtherKind(RelinkRecord r) => sizes.TryGetValue(r.DisplayId, out var s)
+            && KnownPanelDisplays.IsOtherMeridianKind(attached[r.DisplayId] ?? r.Fingerprint, s.Native, r.Family == KnownPanelDisplays.MeridianFamily);
+        var claimed = new HashSet<string>(records.Where(r => !OtherKind(r)).Select(r => r.DisplayId), StringComparer.Ordinal);
 
         var orphans = new List<RelinkRecord>();
         foreach (var r in records)
         {
             if (string.IsNullOrEmpty(r.DisplayId)) continue;
-            if (attached.TryGetValue(r.DisplayId, out var live))
+            if (attached.TryGetValue(r.DisplayId, out var live) && !OtherKind(r))
             {
                 if (live is not null && (r.Fingerprint is null || Score(live) > Score(r.Fingerprint)))
                     plan.Backfills.Add((r.RecordId, live));
@@ -70,10 +73,13 @@ internal static class PanelDisplayRelink
             .Select(kv => new RelinkDisplay(kv.Key, kv.Value, false, sizes[kv.Key].Width, sizes[kv.Key].Height, sizes[kv.Key].Native))
             .ToList();
 
-        // A monitor that was attached beside the record's own display is a different one.
+        var swapped = new HashSet<string>(records.Where(OtherKind).Select(r => r.RecordId), StringComparer.Ordinal);
+
+        // A monitor that was attached beside the record's own display is a different one, unless the record's display turned out to be the other kind (a swap) and this one is proven its kind.
         // A generic EDID shared with other monitors only follows a display that still passes its resolution gate. Keyed on the fingerprint, not the record's stored family, which is cleared at non-native modes.
-        static bool Eligible(RelinkRecord orphan, RelinkDisplay d)
-            => (orphan.Siblings is null || !orphan.Siblings.Contains(d.Id, StringComparer.Ordinal))
+        bool Eligible(RelinkRecord orphan, RelinkDisplay d)
+            => (orphan.Siblings is null || !orphan.Siblings.Contains(d.Id, StringComparer.Ordinal)
+                || (swapped.Contains(orphan.RecordId) && KnownPanelDisplays.MeridianKindKnown(d.Native)))
                && (!KnownPanelDisplays.NeedsResolutionGate(orphan.Fingerprint!.Manufacturer, orphan.Fingerprint.Product)
                    || (d.Fingerprint is not null
                        && KnownPanelDisplays.Match(d.Fingerprint.Manufacturer, d.Fingerprint.Product, null, d.Width, d.Height) is not null))
@@ -90,14 +96,16 @@ internal static class PanelDisplayRelink
             unclaimed.Remove(candidates[0]);
         }
 
-        foreach (var group in orphans.GroupBy(o => ModelKey(o.Fingerprint!)))
+        // Records of the two kinds behind the Meridian's EDID id are matched apart.
+        foreach (var group in orphans.GroupBy(o => (Model: ModelKey(o.Fingerprint!), Meridian: o.Family == KnownPanelDisplays.MeridianFamily
+            && KnownPanelDisplays.HasMeridianEdidId(o.Fingerprint!.Manufacturer, o.Fingerprint.Product))))
         {
             if (group.Count() != 1) continue;
             var orphan = group.First();
             // Two strong serials that differ are two physical monitors; the primary display is never guessed.
             var candidates = unclaimed
                 .Where(d => Eligible(orphan, d)
-                    && ModelKey(d.Fingerprint!) == group.Key
+                    && ModelKey(d.Fingerprint!) == group.Key.Model
                     && !primary.Contains(d.Id)
                     && !(IsStrong(orphan.Fingerprint!) && IsStrong(d.Fingerprint!)))
                 .ToList();
