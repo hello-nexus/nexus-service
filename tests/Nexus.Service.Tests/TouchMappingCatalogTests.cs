@@ -69,14 +69,39 @@ public sealed class TouchMappingCatalogTests
     [InlineData(null, null)]
     [InlineData(1920, 440)]
     [InlineData(440, 1920)]
+    [InlineData(1280, 720)]
     public void MatchDisplay_finds_meridian_at_any_size_and_scopes_it_to_its_digitizer(int? width, int? height)
     {
-        var entry = TouchPanelCatalog.MatchDisplay(MeridianMonitorPath, width, height);
+        var entry = TouchPanelCatalog.MatchDisplay(MeridianMonitorPath, width, height, MeridianNative);
 
         Assert.Equal("meridian", entry!.Family);
         Assert.True(TouchPanelCatalog.MatchesDigitizer(entry, MeridianDigitizerPath));
         Assert.False(TouchPanelCatalog.MatchesDigitizer(entry, Y70DigitizerPath));
         Assert.False(TouchPanelCatalog.MatchesDigitizer(entry, MeridianDigitizerPath.Replace("PID_0C09", "PID_0C08")));
+    }
+
+    private static DisplayNativeFacts MeridianNative => new() { Width = 1920, Height = 440 };
+
+    [Fact]
+    public void The_meridian_digitizer_is_mapped_past_an_lmk100_monitor()
+    {
+        var lmk100 = new TouchMapDisplayInfo
+        {
+            Id = "lmk100", MonitorInterfacePath = MeridianMonitorPath.Replace("UID0", "UID1"), Manufacturer = "DEL", Model = "D0E6",
+            Width = 1280, Height = 440, Native = new() { Width = 1280, Height = 440, ProductName = "IBP LMK100" },
+        };
+        var snapshot = new TouchMapSnapshot
+        {
+            PointerQueryOk = true,
+            Displays = { lmk100 },
+            Digitizers = { new TouchMapDigitizerInfo { InterfacePath = MeridianDigitizerPath, AssociatedDisplayId = "lmk100", IsUsbAttached = true } },
+        };
+        Assert.Equal(TouchMappingOutcome.NoPanel, TouchMappingDecision.Decide(snapshot).Outcome);
+        Assert.False(TouchMappingDecision.HasTouchExpectedDisplay(snapshot));
+
+        snapshot.Displays.Add(new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Manufacturer = "DEL", Model = "D0E6", Width = 1280, Height = 720, Native = MeridianNative });
+
+        Assert.Equal("panel", Assert.Single(TouchMappingDecision.Decide(snapshot).Plans).PanelDisplayId);
     }
 
     [Theory]
@@ -85,7 +110,7 @@ public sealed class TouchMappingCatalogTests
     [InlineData("DEMD0E6")]
     public void MatchDisplay_ignores_an_id_similar_to_meridian(string pnpId)
     {
-        Assert.Null(TouchPanelCatalog.MatchDisplay(MeridianMonitorPath.Replace("DELD0E6", pnpId), 1920, 440));
+        Assert.Null(TouchPanelCatalog.MatchDisplay(MeridianMonitorPath.Replace("DELD0E6", pnpId), 1920, 440, MeridianNative));
     }
 
     [Fact]
@@ -107,7 +132,7 @@ public sealed class TouchMappingCatalogTests
             Displays =
             {
                 new TouchMapDisplayInfo { Id = "main", MonitorInterfacePath = OtherMonitorPath, Manufacturer = "DEL", Model = "41B7" },
-                new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Manufacturer = "DEL", Model = "D0E6", Width = width, Height = height },
+                new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Manufacturer = "DEL", Model = "D0E6", Width = width, Height = height, Native = MeridianNative },
             },
             Digitizers = { new TouchMapDigitizerInfo { InterfacePath = MeridianDigitizerPath.Replace("VID_3402&PID_0C09", usbId), AssociatedDisplayId = "main", IsUsbAttached = true } },
         };
@@ -125,7 +150,7 @@ public sealed class TouchMappingCatalogTests
         var snapshot = new TouchMapSnapshot
         {
             PointerQueryOk = true,
-            Displays = { new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Width = 1920, Height = 440 } },
+            Displays = { new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Width = 1920, Height = 440, Native = MeridianNative } },
             Digitizers = { new TouchMapDigitizerInfo { InterfacePath = ThirdPartyDigitizerPath, AssociatedDisplayId = "main", IsUsbAttached = true } },
         };
 

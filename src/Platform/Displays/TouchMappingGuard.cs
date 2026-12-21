@@ -197,7 +197,7 @@ public sealed class TouchMappingGuard
         var lines = new List<string>();
         foreach (var display in snapshot.Displays)
         {
-            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
+            var entry = TouchPanelCatalog.MatchDisplay(display);
             if (entry is not { DigitizerUnconfirmed: true }) continue;
             var expected = snapshot.Digitizers.Exists(d => TouchPanelCatalog.MatchesDigitizer(entry, d));
             lines.Add($"{entry.Family} touch: display '{display.Id}' {display.Width}x{display.Height}, outcome {outcome}, expected digitizer {(expected ? "present" : "NOT FOUND")}");

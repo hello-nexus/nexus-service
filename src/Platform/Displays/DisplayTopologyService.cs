@@ -158,6 +158,7 @@ public sealed class DisplayTopologyService : IDisposable
                 AssignedPanelDeviceId = devicePanel?.PanelDeviceId ?? assigned?.Id,
                 AssignedPanelName = devicePanel?.Name ?? assigned?.DisplayName,
                 Fingerprint = info.Fingerprint,
+                Native = info.Native,
             });
         }
         return response;
@@ -371,7 +372,7 @@ public sealed class DisplayTopologyService : IDisposable
             foreach (var info in raw)
             {
                 if (IsY70Display(info.RawHardwareId)) continue;
-                attached.Add(new RelinkDisplay(info.Id, info.Fingerprint, info.IsPrimary, info.ResolutionWidth, info.ResolutionHeight));
+                attached.Add(new RelinkDisplay(info.Id, info.Fingerprint, info.IsPrimary, info.ResolutionWidth, info.ResolutionHeight, info.Native));
             }
             var (applied, pending) = _panelRegistry.ReconcileDisplayFingerprints(attached);
             if (applied.Count > 0)
@@ -421,7 +422,8 @@ public sealed class DisplayTopologyService : IDisposable
                     info.ResolutionWidth, info.ResolutionHeight,
                     info.Scale, info.IsTouch, info.Orientation,
                     // A failed EDID read must not drop the grid to the default density.
-                    EffectiveDpi(info) ?? record.Capabilities?.Dpi);
+                    EffectiveDpi(info) ?? record.Capabilities?.Dpi,
+                    info.Native);
                 // Grid is kiosk-reported on self-registered panels; carry any
                 // stored value so the rebuild never clears it.
                 caps.Grid = record.Capabilities?.Grid;
@@ -451,10 +453,11 @@ public sealed class DisplayTopologyService : IDisposable
         double? scaleFactor,
         bool isTouch,
         string? orientation,
-        double? measuredDpi)
+        double? measuredDpi,
+        DisplayNativeFacts? native = null)
     {
         var scale = scaleFactor is > 0 ? scaleFactor.Value : 1.0;
-        var known = KnownPanelDisplays.Match(manufacturer, model, name, resolutionWidth, resolutionHeight);
+        var known = KnownPanelDisplays.Match(manufacturer, model, name, resolutionWidth, resolutionHeight, native);
         return new PanelDeviceCapabilities
         {
             Surface = PanelSurfaces.Monitor,

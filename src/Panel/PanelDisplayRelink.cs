@@ -10,9 +10,10 @@ internal readonly record struct RelinkRecord(
     string RecordId,
     string DisplayId,
     DisplayFingerprint? Fingerprint,
-    IReadOnlyList<string>? Siblings = null);
+    IReadOnlyList<string>? Siblings = null,
+    string? Family = null);
 
-internal readonly record struct RelinkDisplay(string Id, DisplayFingerprint? Fingerprint, bool IsPrimary = false, int Width = 0, int Height = 0);
+internal readonly record struct RelinkDisplay(string Id, DisplayFingerprint? Fingerprint, bool IsPrimary = false, int Width = 0, int Height = 0, DisplayNativeFacts? Native = null);
 
 /// <param name="Weak">The match rests on model alone (a serial is missing or placeholder on a side); such moves need confirmation across scans.</param>
 internal readonly record struct RelinkMove(string RecordId, string OldDisplayId, string NewDisplayId, DisplayFingerprint Fingerprint, bool Weak);
@@ -38,13 +39,13 @@ internal static class PanelDisplayRelink
         var plan = new RelinkPlan();
         var shown = Demote(displays);
         var attached = new Dictionary<string, DisplayFingerprint?>(StringComparer.Ordinal);
-        var sizes = new Dictionary<string, (int Width, int Height)>(StringComparer.Ordinal);
+        var sizes = new Dictionary<string, (int Width, int Height, DisplayNativeFacts? Native)>(StringComparer.Ordinal);
         var primary = new HashSet<string>(StringComparer.Ordinal);
         foreach (var d in shown)
         {
             if (string.IsNullOrEmpty(d.Id)) continue;
             attached.TryAdd(d.Id, d.Fingerprint);
-            sizes.TryAdd(d.Id, (d.Width, d.Height));
+            sizes.TryAdd(d.Id, (d.Width, d.Height, d.Native));
             if (d.IsPrimary) primary.Add(d.Id);
         }
         var claimed = new HashSet<string>(records.Select(r => r.DisplayId), StringComparer.Ordinal);
@@ -66,7 +67,7 @@ internal static class PanelDisplayRelink
 
         var unclaimed = attached
             .Where(kv => kv.Value is not null && !claimed.Contains(kv.Key))
-            .Select(kv => new RelinkDisplay(kv.Key, kv.Value, false, sizes[kv.Key].Width, sizes[kv.Key].Height))
+            .Select(kv => new RelinkDisplay(kv.Key, kv.Value, false, sizes[kv.Key].Width, sizes[kv.Key].Height, sizes[kv.Key].Native))
             .ToList();
 
         // A monitor that was attached beside the record's own display is a different one.
@@ -75,7 +76,9 @@ internal static class PanelDisplayRelink
             => (orphan.Siblings is null || !orphan.Siblings.Contains(d.Id, StringComparer.Ordinal))
                && (!KnownPanelDisplays.NeedsResolutionGate(orphan.Fingerprint!.Manufacturer, orphan.Fingerprint.Product)
                    || (d.Fingerprint is not null
-                       && KnownPanelDisplays.Match(d.Fingerprint.Manufacturer, d.Fingerprint.Product, null, d.Width, d.Height) is not null));
+                       && KnownPanelDisplays.Match(d.Fingerprint.Manufacturer, d.Fingerprint.Product, null, d.Width, d.Height) is not null))
+               && (!KnownPanelDisplays.HasMeridianEdidId(orphan.Fingerprint!.Manufacturer, orphan.Fingerprint.Product)
+                   || (orphan.Family == KnownPanelDisplays.MeridianFamily) == KnownPanelDisplays.IsMeridianPanel(d.Native));
 
         foreach (var orphan in orphans.Where(o => IsStrong(o.Fingerprint!)).ToList())
         {

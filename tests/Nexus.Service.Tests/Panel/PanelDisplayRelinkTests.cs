@@ -210,6 +210,21 @@ public class PanelDisplayRelinkTests
         Assert.Equal(moves, plan.Moves.Count);
     }
 
+    [Theory]
+    [InlineData("meridian", 1920, 440, 1)]
+    [InlineData("meridian", 1280, 440, 0)]
+    [InlineData(null, 1280, 440, 1)]
+    [InlineData(null, 1920, 440, 0)]
+    public void A_record_never_moves_between_a_meridian_and_an_lmk100_monitor(string? family, int nativeWidth, int nativeHeight, int moves)
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var plan = PanelDisplayRelink.Plan(
+            new[] { new RelinkRecord("p1", "old", fp, Family: family) },
+            new[] { new RelinkDisplay("new", fp, false, 1280, 720, new() { Width = nativeWidth, Height = nativeHeight }) });
+
+        Assert.Equal(moves, plan.Moves.Count);
+    }
+
     [Fact]
     public void Registry_applies_backfill_then_relink_and_keeps_layout()
     {

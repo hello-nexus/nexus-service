@@ -197,7 +197,92 @@ public class PanelAutoPromotionTests
         Orientation = orientation,
         IsTouch = false,
         HostingSupported = true,
+        Native = Native(1920, 440),
     };
+
+    private const string Lmk100DisplayId = "DELD0E6-b-00000000-1-UID0";
+
+    private static DisplayNativeFacts Native(int width, int height, string name = "", bool touch = false) =>
+        new() { Width = width, Height = height, ProductName = name, MeridianTouchPresent = touch };
+
+    private static DisplayTopologyEntryDto Lmk100Display(DisplayNativeFacts? native = null, int width = 1280, int height = 440)
+    {
+        var display = MeridianDisplay(width, height);
+        display.Id = Lmk100DisplayId;
+        display.Native = native ?? Native(1280, 440, "IBP LMK100");
+        return display;
+    }
+
+    [Theory]
+    [InlineData(1280, 440)]
+    [InlineData(1920, 440)]
+    [InlineData(1920, 1080)]
+    public void An_lmk100_monitor_is_not_a_meridian_in_any_windows_mode(int width, int height)
+    {
+        var (promotion, registry, store) = Build();
+
+        Assert.Empty(promotion.Reconcile(Topology(Lmk100Display(width: width, height: height))));
+        Assert.Null(registry.FindByDisplayId(Lmk100DisplayId));
+        Assert.Empty(store.Load().AutoPromotedPanelModels);
+    }
+
+    [Fact]
+    public void Meridian_beside_an_lmk100_is_the_only_one_promoted()
+    {
+        var (promotion, registry, _) = Build();
+
+        Assert.Single(promotion.Reconcile(Topology(Lmk100Display(), MeridianDisplay(1920, 440))));
+        Assert.Equal("meridian", registry.FindByDisplayId(MeridianDisplayId)!.Capabilities!.Family);
+        Assert.Null(registry.FindByDisplayId(Lmk100DisplayId));
+    }
+
+    [Fact]
+    public void Meridian_attached_after_an_lmk100_is_promoted()
+    {
+        var (promotion, registry, _) = Build();
+
+        Assert.Empty(promotion.Reconcile(Topology(Lmk100Display())));
+        Assert.Single(promotion.Reconcile(Topology(Lmk100Display(), MeridianDisplay(1920, 440))));
+        Assert.NotNull(registry.FindByDisplayId(MeridianDisplayId));
+    }
+
+    [Theory]
+    [InlineData(1920, 440, "", false, true)]
+    [InlineData(440, 1920, "", false, true)]
+    [InlineData(1280, 440, "", true, false)]
+    [InlineData(1920, 1080, "", true, false)]
+    [InlineData(0, 0, "", true, true)]
+    [InlineData(0, 0, "", false, false)]
+    [InlineData(0, 0, "IBP LMK100", true, false)]
+    public void Meridian_needs_its_native_size_or_its_usb_touch_when_the_size_is_unreadable(int width, int height, string name, bool touch, bool expected)
+    {
+        Assert.Equal(expected, KnownPanelDisplays.Match("DEL", "D0E6", "DEL D0E6", 1280, 720, Native(width, height, name, touch))?.Family == "meridian");
+    }
+
+    [Fact]
+    public void A_display_named_lmk100_by_the_os_is_not_a_meridian()
+    {
+        Assert.Null(KnownPanelDisplays.Match("DEL", "D0E6", "IBP LMK100", 1920, 440, Native(0, 0, touch: true)));
+        Assert.Null(KnownPanelDisplays.Match("DEL", "D0E6", "DEL D0E6", 1920, 440));
+    }
+
+    [Fact]
+    public void Native_facts_come_from_the_preferred_timing_and_name_of_the_edid()
+    {
+        var edid = new byte[128];
+        for (var i = 1; i <= 6; i++) edid[i] = 0xFF;
+        (edid[54], edid[56], edid[58], edid[59], edid[61]) = (1, 0x80, 0x70, 0xB8, 0x10);
+        edid[75] = 0xFC;
+        System.Text.Encoding.ASCII.GetBytes("IBP LMK100\n  ").CopyTo(edid, 77);
+
+        var facts = DisplayNativeFacts.FromEdid(edid);
+        Assert.Equal((1920, 440, "IBP LMK100"), (facts.Width, facts.Height, facts.ProductName));
+
+        edid[54] = 0;
+        Assert.False(DisplayNativeFacts.FromEdid(edid).HasSize);
+        Assert.Equal("IBP LMK100", DisplayNativeFacts.FromEdid(edid).ProductName);
+        Assert.False(DisplayNativeFacts.FromEdid(System.Array.Empty<byte>()).HasSize);
+    }
 
     [Theory]
     [InlineData(1920, 440, "Landscape")]
@@ -250,12 +335,10 @@ public class PanelAutoPromotionTests
     [Fact]
     public void Meridian_facts_name_the_mode_orientation_and_edid_size()
     {
-        var known = KnownPanelDisplays.Match("DEL", "D0E6", null)!;
-
-        var facts = PanelAutoPromotion.DescribeFacts(known, MeridianDisplay(1920, 440, dpi: 194.8, orientation: "Landscape"));
-        Assert.Contains("mode 1920x440, orientation Landscape", facts);
+        var facts = PanelAutoPromotion.DescribeFacts("meridian", MeridianDisplay(1920, 440, dpi: 194.8, orientation: "Landscape"));
+        Assert.Contains("mode 1920x440, native 1920x440 name '' USB touch=False, orientation Landscape", facts);
         Assert.Contains("EDID size 194.8 dpi", facts);
-        Assert.Contains("orientation not reported, scale 1, EDID size missing", PanelAutoPromotion.DescribeFacts(known, MeridianDisplay(1920, 440)));
+        Assert.Contains("orientation not reported, scale 1, EDID size missing", PanelAutoPromotion.DescribeFacts("meridian", MeridianDisplay(1920, 440)));
     }
 
     [Fact]

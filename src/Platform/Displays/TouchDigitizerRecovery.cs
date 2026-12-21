@@ -58,7 +58,7 @@ public static class TouchDigitizerRecoveryGate
         var unconfirmed = false;
         foreach (var display in snapshot.Displays)
         {
-            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
+            var entry = TouchPanelCatalog.MatchDisplay(display);
             if (entry is { IgnoredByRecovery: true })
             {
                 dropped = true;
@@ -97,7 +97,7 @@ public static class TouchDigitizerRecoveryGate
         TouchPanelCatalogEntry? y70 = null;
         foreach (var display in snapshot.Displays)
         {
-            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
+            var entry = TouchPanelCatalog.MatchDisplay(display);
             if (entry is null) continue;
             // A companion-scoped panel (VID/PID shared with the Y70) makes the
             // HID collection ambiguous: leave every such box alone.

@@ -81,16 +81,20 @@ public static class TouchPanelCatalog
     }
 
     /// <summary>The entry for a monitor path. An entry whose EDID id is shared with other products only matches at its own pixel size.</summary>
-    public static TouchPanelCatalogEntry? MatchDisplay(string monitorInterfacePath, int? width = null, int? height = null)
-        => MatchDisplayFragment(monitorInterfacePath, width, height)?.Entry;
+    public static TouchPanelCatalogEntry? MatchDisplay(string monitorInterfacePath, int? width = null, int? height = null, DisplayNativeFacts? native = null)
+        => MatchDisplayFragment(monitorInterfacePath, width, height, native)?.Entry;
+
+    public static TouchPanelCatalogEntry? MatchDisplay(TouchMapDisplayInfo display)
+        => MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height, display.Native);
 
     /// <summary>Like <see cref="MatchDisplay"/>, plus the EDID hardware-id fragment that matched, which tells a family's display models apart.</summary>
-    public static (TouchPanelCatalogEntry Entry, string Fragment)? MatchDisplayFragment(string monitorInterfacePath, int? width = null, int? height = null)
+    public static (TouchPanelCatalogEntry Entry, string Fragment)? MatchDisplayFragment(string monitorInterfacePath, int? width = null, int? height = null, DisplayNativeFacts? native = null)
     {
         if (string.IsNullOrEmpty(monitorInterfacePath)) return null;
         foreach (var entry in Entries)
         {
             if (entry.Family == KnownPanelDisplays.HorizonFamily && !KnownPanelDisplays.IsHorizonResolution(width, height)) continue;
+            if (entry.Family == KnownPanelDisplays.MeridianFamily && !KnownPanelDisplays.IsMeridianPanel(native)) continue;
             foreach (var fragment in entry.DisplayHardwareIdFragments)
             {
                 if (monitorInterfacePath.IndexOf(fragment, StringComparison.OrdinalIgnoreCase) >= 0)
@@ -99,6 +103,10 @@ public static class TouchPanelCatalog
         }
         return null;
     }
+
+    /// <summary>Whether a device path or USB instance id is the Meridian's touch digitizer.</summary>
+    public static bool IsMeridianDigitizer(string devicePath) =>
+        MatchesDigitizer(Array.Find(Entries, e => e.Family == KnownPanelDisplays.MeridianFamily)!, devicePath);
 
     public static bool MatchesDigitizer(TouchPanelCatalogEntry entry, string digitizerInterfacePath)
     {

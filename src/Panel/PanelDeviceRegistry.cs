@@ -259,7 +259,7 @@ public sealed class PanelDeviceRegistry
         static List<RelinkRecord> Snapshot(IEnumerable<PanelDeviceRecord> records)
             => records
                 .Where(r => !string.IsNullOrEmpty(r.DisplayId))
-                .Select(r => new RelinkRecord(r.Id, r.DisplayId!, r.DisplayFingerprint, r.SiblingDisplayIds?.ToList()))
+                .Select(r => new RelinkRecord(r.Id, r.DisplayId!, r.DisplayFingerprint, r.SiblingDisplayIds?.ToList(), r.Capabilities?.Family))
                 .ToList();
 
         RelinkPlan precheck = null!;

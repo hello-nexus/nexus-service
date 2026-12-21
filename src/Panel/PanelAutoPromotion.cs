@@ -142,9 +142,13 @@ public sealed class PanelAutoPromotion
                 if (string.IsNullOrEmpty(display.Id)) continue;
                 if (display.IsY70 || !display.HostingSupported) continue;
                 var known = KnownPanelDisplays.Match(
-                    display.Manufacturer, display.Model, display.Name, display.Resolution?.Width, display.Resolution?.Height);
-                if (known is null) continue;
-                if (known.LogFacts) LogFacts(known, display);
+                    display.Manufacturer, display.Model, display.Name, display.Resolution?.Width, display.Resolution?.Height, display.Native);
+                if (known is null)
+                {
+                    if (KnownPanelDisplays.HasMeridianEdidId(display.Manufacturer, display.Model)) LogFacts("unmatched", display);
+                    continue;
+                }
+                if (known.LogFacts) LogFacts(known.Family, display);
                 var identity = ModelIdentity(display);
                 if (seen.Contains(identity)) continue;
 
@@ -161,7 +165,7 @@ public sealed class PanelAutoPromotion
                 var capabilities = DisplayTopologyService.BuildPromotedCapabilities(
                     display.Manufacturer, display.Model, display.Name,
                     display.Resolution?.Width ?? 0, display.Resolution?.Height ?? 0,
-                    display.ScaleFactor, display.IsTouch, display.Orientation, display.Dpi);
+                    display.ScaleFactor, display.IsTouch, display.Orientation, display.Dpi, display.Native);
                 var (record, _) = _registry.AllocateForDisplay(display.Id, display.Name, capabilities, display.Fingerprint);
                 (markSeen ??= new List<string>()).Add(identity);
                 (promoted ??= new List<string>()).Add(record.Id);
@@ -202,19 +206,20 @@ public sealed class PanelAutoPromotion
     }
 
     /// <summary>Logs, once per change, what the OS reports for a panel not yet confirmed on hardware.</summary>
-    private void LogFacts(KnownPanelDisplay known, DisplayTopologyEntryDto display)
+    private void LogFacts(string family, DisplayTopologyEntryDto display)
     {
-        var facts = DescribeFacts(known, display);
+        var facts = DescribeFacts(family, display);
         if (_lastFacts.TryGetValue(display.Id, out var last) && last == facts) return;
         _lastFacts[display.Id] = facts;
         ServiceLog.Info($"[panel-auto-promote] {facts}");
     }
 
-    internal static string DescribeFacts(KnownPanelDisplay known, DisplayTopologyEntryDto display)
+    internal static string DescribeFacts(string family, DisplayTopologyEntryDto display)
     {
         var edidDensity = display.Dpi is { } measured ? $"{measured} dpi" : "missing or implausible";
         var orientation = string.IsNullOrEmpty(display.Orientation) ? "not reported" : display.Orientation;
-        return $"{known.Family} display '{display.Id}': mode {display.Resolution?.Width ?? 0}x{display.Resolution?.Height ?? 0}, orientation {orientation}, scale {display.ScaleFactor}, EDID size {edidDensity}, digitizer associated by the OS={display.IsTouch}";
+        var native = display.Native is { } facts ? $"{facts.Width}x{facts.Height} name '{facts.ProductName}' USB touch={facts.MeridianTouchPresent}" : "not reported";
+        return $"{family} display '{display.Id}': mode {display.Resolution?.Width ?? 0}x{display.Resolution?.Height ?? 0}, native {native}, orientation {orientation}, scale {display.ScaleFactor}, EDID size {edidDensity}, digitizer associated by the OS={display.IsTouch}";
     }
 
     private static bool IsLandscape(DisplayTopologyEntryDto display)
