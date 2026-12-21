@@ -77,6 +77,93 @@ public class Slv3LossEventTests
     }
 
     [Fact]
+    public void A_loss_with_a_silent_receiver_stays_one_event_until_the_chains_echo()
+    {
+        Run(5_000, A, B);
+        var lostAt = _now;
+        // B has nothing unechoed and nothing is sent after the start, as while uploads are held for a silent receiver.
+        _watch.NoteSent(A, "99ABCDEF", _now, _log.Add, live: true);
+        for (var end = _now + 120_000; _now < end;)
+        {
+            _now += 360;
+            _watch.Check(_now, _ => true, _log.Add);
+            _watch.CheckLoss(_now, _ => true, _log.Add);
+        }
+        var start = Assert.Single(Loss, l => l.Contains(" start ", StringComparison.Ordinal));
+        Assert.Contains("start all 2 chains lost", start);
+        Assert.InRange(int.Parse(start.Split(" ms ago")[0].Split(' ')[^1]), 3_000, 11_000);
+        Assert.DoesNotContain(Loss, l => l.Contains(" end ", StringComparison.Ordinal));
+
+        var backAt = _now;
+        Run(5_000, A, B);
+
+        var ending = Assert.Single(Loss, l => l.Contains(" end ", StringComparison.Ordinal));
+        Assert.Contains("endedBy=echo", ending);
+        Assert.Contains("ctx@", ending);
+        Assert.InRange(int.Parse(ending.Split("durMs=")[1].Split(' ')[0]), backAt - lostAt, backAt - lostAt + 1_000);
+    }
+
+    // The receiver answers but omits the chains, so they expire from the list.
+    private void LoseAndDrop(int unlistedMs)
+    {
+        Run(5_000, A, B);
+        Run(30_000);
+        _watch.Remove(A, _now, _log.Add);
+        _watch.Remove(B, _now, _log.Add);
+        for (var end = _now + unlistedMs; _now < end;)
+        {
+            _now += 360;
+            _watch.CheckLoss(_now, _ => false, _log.Add);
+        }
+        Assert.DoesNotContain(Loss, l => l.Contains(" end ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Chains_that_leave_the_list_during_a_loss_keep_the_event_open_until_they_echo()
+    {
+        LoseAndDrop(90_000);
+        Run(5_000, A, B);
+
+        var ending = Assert.Single(Loss, l => l.Contains(" end ", StringComparison.Ordinal));
+        Assert.Contains("endedBy=echo", ending);
+        Assert.Contains("ctx@", ending);
+        Assert.InRange(int.Parse(ending.Split("durMs=")[1].Split(' ')[0]), 120_000, 121_500);
+        Assert.Contains($"| {A} back at +", ending);
+        Assert.Contains($"| {B} back at +", ending);
+        Assert.Single(Loss, l => l.Contains(" start ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_link_that_closes_while_the_chains_are_not_listed_ends_the_event_with_its_full_duration()
+    {
+        LoseAndDrop(90_000);
+        _watch.Clear(_now, _log.Add);
+
+        var ending = Assert.Single(Loss, l => l.Contains(" end ", StringComparison.Ordinal));
+        Assert.Contains("endedBy=link", ending);
+        Assert.Contains($"| {A} not listed, lost ", ending);
+        Assert.InRange(int.Parse(ending.Split("durMs=")[1].Split(' ')[0]), 120_000, 121_500);
+    }
+
+    [Fact]
+    public void A_chain_that_never_returns_does_not_hold_the_event_open_for_good()
+    {
+        LoseAndDrop(10_000);
+        for (var end = _now + 70_000; _now < end;)
+        {
+            var idx = $"99{++_idx:X6}";
+            _watch.NoteSent(A, idx, _now, _log.Add, live: true);
+            _watch.NoteReported(A, idx, _now + 100, _log.Add);
+            _now += 360;
+            _watch.CheckLoss(_now, mac => mac == A, _log.Add);
+        }
+
+        var ending = Assert.Single(Loss, l => l.Contains(" end ", StringComparison.Ordinal));
+        Assert.Contains($"| {B} not listed, lost ", ending);
+        Assert.InRange(int.Parse(ending.Split("durMs=")[1].Split(' ')[0]), 40_000, 42_000);
+    }
+
+    [Fact]
     public void A_link_that_goes_down_closes_the_event()
     {
         Run(5_000, A, B);

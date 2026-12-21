@@ -40,7 +40,7 @@ internal sealed partial class Slv3DeviceWatch
 
     private sealed class Chain
     {
-        public readonly LossTrack Loss = new();
+        public LossTrack Loss = new();
         public readonly string[] Ring = new string[SentRingSize];
         public readonly long[] RingMs = new long[SentRingSize];
         public readonly bool[] RingLive = new bool[SentRingSize];
@@ -150,6 +150,7 @@ internal sealed partial class Slv3DeviceWatch
         {
             c = new Chain();
             Array.Fill(c.Ring, "");
+            if (_lossLeft.Remove(mac, out var loss)) c.Loss = loss;
             _chains[mac] = c;
         }
         return c;
@@ -397,6 +398,7 @@ internal sealed partial class Slv3DeviceWatch
                 EndLoss(nowMs, log, "link");
             }
             _lossOpen = false;
+            _lossLeft.Clear();
             _chains.Clear();
         }
     }
@@ -662,7 +664,7 @@ internal sealed partial class Slv3DeviceWatch
             c.RescuesSinceEcho = Math.Max(0, c.RescuesSinceEcho - 1);
             if (RescueLineAllowed(c, nowMs))
             {
-                log($"[slv3-rescue] chain {mac} not sent, no room in the air budget in time, original idx={c.NextRescueOrigIdx}");
+                log($"[slv3-rescue] chain {mac} not sent, no room in the air budget in time or its content changed, original idx={c.NextRescueOrigIdx}");
             }
         }
     }
@@ -745,6 +747,7 @@ internal sealed partial class Slv3DeviceWatch
             {
                 EndGap(gapChain, mac, nowMs, "drop", "", log);
                 EndWedge(gapChain, mac, nowMs, "drop", "", log);
+                LeaveLoss(mac, gapChain);
             }
             if (_chains.Remove(mac, out var c) && c.Stuck && !c.StuckSilent)
             {
