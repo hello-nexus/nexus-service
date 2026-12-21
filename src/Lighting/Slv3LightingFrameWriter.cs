@@ -243,7 +243,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 continue;
             }
             // A window still uploading would land after anything sent now and bury it.
-            if (_rolling.TryGetValue(macHex, out var uploading) && uploading.Upload is { IsCompleted: false })
+            if (_rolling.TryGetValue(macHex, out var uploading) && UploadInFlight(uploading))
             {
                 uploading.Visited = true;
                 foreach (var z in zones) _rollingIds.Add(z.Id);
@@ -378,7 +378,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 continue;
             }
             CollectUpload(mac, st);
-            if (st.Upload is null) (idle ??= new()).Add(mac);
+            if (st.Upload is null && st.Resend is not { IsCompleted: false }) (idle ??= new()).Add(mac);
         }
         if (idle is not null)
         {
@@ -554,7 +554,82 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // Compressed bytes per uploaded frame of the chain's recent windows, peak-held; 0 until one lands.
         public double BytesPerFrame;
         public int WindowDivisor = 1;
+        // Frames, stretch and frame interval of the playing window, so the stored window can be sent again as it is.
+        public int WindowFramesPlayed;
+        public int WindowStretchPlayed;
+        // A rescue of the stored window in flight. Never overlaps an upload of the chain.
+        public Task? Resend;
+        // Hub-clock send time of the upload a rescue already answered, so one upload is rescued once.
+        public long RescuedSentMs = long.MinValue;
     }
+
+    // Echo wait before an unechoed upload is rescued: regular echoes later than this are rare, so earlier would mostly be spurious.
+    internal const long RescueMinAgeMs = 1500;
+    // The firmware reverts a fixed time after a lost upload, so a rescue later than this lands after the revert.
+    internal const long RescueMaxAgeMs = 2300;
+
+    /// <summary>
+    /// Sends the chain's stored window once more when its newest upload is unechoed past the rescue age. The resend
+    /// queues for the TX budget like any upload and gives up when it could no longer land before the revert or the window's end.
+    /// </summary>
+    internal void UpdateStoredResend(string macHex, ChainRolling st, double nowMs)
+    {
+        if (st.Resend is { IsCompleted: true })
+        {
+            st.Resend = null;
+        }
+        if (_hub.TxThrottled || st.Resend is not null || st.Upload is not null || st.Recovering || st.ForceResend || st.IntentPending
+            || st.WindowPayload is null || st.WindowFirstFrame == long.MinValue)
+        {
+            return;
+        }
+        var watch = _hub.DeviceWatch;
+        if (!watch.TryGetUnechoedRegular(macHex, out var sentMs, out var idx) || sentMs == st.RescuedSentMs)
+        {
+            return;
+        }
+        var age = _hub.NowMs - sentMs;
+        if (age < RescueMinAgeMs || age > RescueMaxAgeMs || !watch.RescueAllowed(macHex)
+            || st.WindowStretchPlayed != _windowStretch || !TryCurrentFrame(nowMs, out var current))
+        {
+            return;
+        }
+        var remainingMs = (st.WindowFirstFrame + st.WindowFramesPlayed - WindowWrapMarginFrames - current) * BaseFrameMs * _windowStretch;
+        var spareMs = remainingMs - Math.Max(st.DiagUpMsMax, PlanUploadMs);
+        if (spareMs <= 0)
+        {
+            return;
+        }
+        st.RescuedSentMs = sentMs;
+        watch.NoteRescueStart(macHex, idx, sentMs);
+        var payload = st.WindowPayload;
+        var leds = st.WindowLedCount;
+        var frames = st.WindowFramesPlayed / st.WindowDivisor;
+        var interval = WindowInterval * st.WindowDivisor;
+        var maxQueueMs = (int)Math.Min(spareMs, RescueMaxAgeMs - age);
+        st.Resend = Task.Run(() => ResendStoredWindowAsync(macHex, payload, leds, frames, interval, maxQueueMs));
+    }
+
+    private async Task ResendStoredWindowAsync(string macHex, byte[] payload, int ledCount, int frames, int interval, int maxQueueMs)
+    {
+        try
+        {
+            var result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames, interval, PassThroughBrightnessPercent, -1, Slv3UploadPriority.Recovery, maxQueueMs, rescue: true).ConfigureAwait(false);
+            // Its queue time must not be taken off the next regular upload's time.
+            _hub.TakeAdmitWaitMs(macHex);
+            if (result == Slv3Hub.WindowUploadResult.NotAdmitted)
+            {
+                _hub.DeviceWatch.NoteRescueNotAdmitted(macHex, _hub.NowMs, ServiceLog.Info);
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Info($"[slv3-rescue] chain {macHex} stored window resend failed: {ex.Message}");
+        }
+    }
+
+    // A window upload or a rescue is on the air: anything sent to the chain now would be buried by it or bury it.
+    internal static bool UploadInFlight(ChainRolling st) => st.Upload is { IsCompleted: false } || st.Resend is { IsCompleted: false };
 
     // While the RX reports busy a chain skips its upload turn until its window has no more than the deadline left. The
     // deadline leaves one full retry: a render to join (its period plus lead), the upload itself (the larger of the
@@ -725,7 +800,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     // One look-ahead render per window serves every chain: all chains play on
     // the same RX clock and frame grid.
-    private AheadRequest? _windowPending;
+    internal AheadRequest? _windowPending;
     private long _windowPendingFirstFrame;
     private double _windowRequestedAtMs;
     private double _nextWindowRequestMs;
@@ -759,7 +834,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private double _nextClockSampleMs;
     private int _clockOutliers;
 
-    private static double UtcNowMs() => (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / (double)TimeSpan.TicksPerMillisecond;
+    /// <summary>Wall clock in Unix ms for the window grid; tests replace it.</summary>
+    internal Func<double> UtcNowMs { get; set; } = () => (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / (double)TimeSpan.TicksPerMillisecond;
 
     /// <summary>Least-squares rf = a + b * utcMs; false until enough samples give a plausible slope.</summary>
     internal static bool TryFitClock(IReadOnlyList<(double Utc, double Rf)> samples, out double a, out double b)
@@ -986,6 +1062,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 upload = $"leds={chain.DiagLeds} frames={Frames} stretch={_windowStretch} uploads={n} upMs avg={avg:F0} max={chain.DiagUpMsMax:F0} land min={landMin} max={landMax} late={chain.DiagLate} gapTicks={chain.DiagGapTicks} marginMs={margin:F0}";
                 var late = _hub.TakeLatePassCounts(fan.Mac);
                 upload += $" latePasses done={late.Done} skipped={late.Skipped}";
+                var rescue = _hub.DeviceWatch.TakeRescueStats(fan.Mac);
+                if (rescue.Rescues > 0)
+                {
+                    ServiceLog.Info($"[slv3-rescue-stats] chain {fan.Mac} rescues={rescue.Rescues} saved={rescue.Saved} spurious={rescue.Spurious} lost={rescue.Lost}");
+                }
                 anomaly |= chain.DiagFailed > 0 || chain.DiagReverts > 0 || late.Skipped > 0;
                 chain.ResetDiag();
             }
@@ -1344,6 +1425,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.WindowPayload = st.UploadPayload;
             st.WindowLedCount = st.UploadLedCount;
             st.WindowDivisor = d;
+            st.WindowFramesPlayed = st.UploadFrames;
+            st.WindowStretchPlayed = st.UploadStretch;
             // The chain now plays the window, so the next live frame must go out even if it matches the last one sent.
             _lastSent.Remove(macHex);
             _presetBaseSent.Remove(macHex);
@@ -1437,6 +1520,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         NoteMasterLevel(st, globalBrightness.Level);
         st.Joinable = _windowFrames is not null && CoversChain(ids);
         st.BusyDeferred = ShouldDeferForBusy(st, nowMs);
+        UpdateStoredResend(macHex, st, nowMs);
         foreach (var id in ids)
         {
             _rollingIds.Add(id);
@@ -1445,7 +1529,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // One chain per render, longest-waiting first, spreads a round's uploads
         // over the air. A chain joining late skips a window that is mostly played already.
         var loopStart = LatestLoopStart(_windowFirstFrame, Frames);
-        if (st.Joinable && (!st.Recovering || st.ForceResend) && st.UploadedWindowId != _windowId && _windowStartedId != _windowId
+        if (st.Joinable && st.Resend is null && (!st.Recovering || st.ForceResend) && st.UploadedWindowId != _windowId && _windowStartedId != _windowId
             && TryCurrentFrame(nowMs, out var joinFrame)
             && joinFrame >= loopStart + WindowStartSafetyFrames
             && joinFrame < _windowFirstFrame + Frames / 2
@@ -1610,7 +1694,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     // A chain waiting out an oversize refusal, deferring while the RX is busy, or mid-upload cannot take the turn, so it must not hold it.
     // A chain held for a busy spell cannot start either, so it must not win the forced turn or the order over chains that can.
     private bool IsWaiting(ChainRolling other, double nowMs) =>
-        other.Joinable && (!other.Recovering || other.ForceResend) && !other.BusyDeferred && !IsHeldForBusy(other) && nowMs >= other.RetryAtMs && other.Upload is not { IsCompleted: false };
+        other.Joinable && (!other.Recovering || other.ForceResend) && !other.BusyDeferred && !IsHeldForBusy(other) && nowMs >= other.RetryAtMs && !UploadInFlight(other);
 
     private void FreezeRollingChains()
     {
@@ -1626,7 +1710,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private void FreezeRollingChain(string macHex)
     {
         if (!_rolling.TryGetValue(macHex, out var st)) return;
-        if (st.Upload is { IsCompleted: false })
+        if (UploadInFlight(st))
         {
             st.Visited = true;
             return;

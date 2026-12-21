@@ -4091,16 +4091,19 @@ public sealed partial class Slv3Hub : IDisposable
         NotAdmitted,
     }
 
+    /// <summary>The hub clock, which <see cref="DeviceWatch"/> stamps sends and echoes with.</summary>
+    internal long NowMs => _nowMs();
+
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
         string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1,
-        Slv3UploadPriority priority = Slv3UploadPriority.Regular, int maxQueueMs = AdmitMaxWaitMs)
+        Slv3UploadPriority priority = Slv3UploadPriority.Regular, int maxQueueMs = AdmitMaxWaitMs, bool rescue = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
         var result = WindowUploadResult.Failed;
         try
         {
-            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priority, maxQueueMs).ConfigureAwait(false);
+            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priority, maxQueueMs, rescue).ConfigureAwait(false);
             return result;
         }
         finally
@@ -4124,7 +4127,7 @@ public sealed partial class Slv3Hub : IDisposable
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, Slv3UploadPriority priority, int maxQueueMs)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, Slv3UploadPriority priority, int maxQueueMs, bool rescue)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
@@ -4181,6 +4184,10 @@ public sealed partial class Slv3Hub : IDisposable
                         firstPassesWritten = true;
                         _admitWaitMs[macHex] = _nowMs() - startMs;
                         DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                        if (rescue)
+                        {
+                            DeviceWatch.NoteRescueUpload(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                        }
                         break;
                     }
                     if (ElapsedMs(queuedAt) >= maxQueueMs || _nowMs() - startMs >= maxQueueMs)
@@ -4286,7 +4293,7 @@ public sealed partial class Slv3Hub : IDisposable
             }
             var windowIdxHex = Convert.ToHexString(windowIndex);
             DeviceWatch.NoteWindowDetail(macHex, windowIdxHex, packets.Length, lateState);
-            if (priority == Slv3UploadPriority.Recovery)
+            if (priority == Slv3UploadPriority.Recovery && !rescue)
             {
                 DeviceWatch.NoteForcedStart(macHex, windowIdxHex, packets.Length, lateState, _nowMs(), ServiceLog.Info);
             }
@@ -4590,6 +4597,9 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>RF payloads handed to the TX over the last second.</summary>
     internal int RecentAirSends() => TxBudget.Count();
 
+    /// <summary>Wall clock for <see cref="TryReadRfClock"/>; tests replace it.</summary>
+    internal Func<long> UtcTicks { get; set; } = () => DateTime.UtcNow.Ticks;
+
     /// <summary>
     /// Reads the RX master clock (0.625 ms ticks, GetMac [7..10]) with the
     /// wall-clock ms at the midpoint of the round trip. A chain plays frame
@@ -4605,14 +4615,14 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return false;
             }
-            var before = DateTime.UtcNow.Ticks;
+            var before = UtcTicks();
             if (!_tx.RfSend(Slv3Protocol.BuildGetMac(_channel)))
             {
                 return false;
             }
             var reply = _tx.RfRead(Slv3Protocol.UsbPacketSize);
             _txLog.NoteReply(_nowMs(), reply);
-            var after = DateTime.UtcNow.Ticks;
+            var after = UtcTicks();
             if (!Slv3Protocol.TryParseGetMac(reply, out _, out rfTimer, out _))
             {
                 return false;
