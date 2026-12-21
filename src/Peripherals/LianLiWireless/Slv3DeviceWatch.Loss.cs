@@ -14,7 +14,7 @@ internal sealed partial class Slv3DeviceWatch
     private const long LossIdleMs = 60_000;
     // A chain missing from the receiver's lists this long is lost along with chains that miss their uploads; ordinary list gaps are shorter.
     private const long LossSilentMs = 10_000;
-    // Once a chain is back, chains that left the list are waited for this long before the event ends without them.
+    // Once a chain is back, chains that left the list or are no longer sent to are waited for this long before the event ends without them.
     private const long LossRejoinMs = 60_000;
     internal const long LossLinePeriodMs = 10_000;
     private const int LossFastLines = 12;
@@ -137,7 +137,7 @@ internal sealed partial class Slv3DeviceWatch
                 if (_lossOpen && !t.InEvent) JoinLoss(c);
                 if (IsLost(c, nowMs))
                 {
-                    if (_lossOpen && !isBound(mac)) left++;
+                    if (_lossOpen && (!isBound(mac) || nowMs - t.LastSentMs > LossIdleMs)) left++;
                     else lost++;
                     since = Math.Min(since, t.LostSinceMs);
                 }
@@ -160,7 +160,7 @@ internal sealed partial class Slv3DeviceWatch
             if (nowMs < _lossNextLineMs) return;
             _lossNextLineMs = nowMs + (++_lossLines < LossFastLines ? LossLinePeriodMs : LossSlowLinePeriodMs);
             if (!_lossDetail.Take(nowMs)) return;
-            log($"[slv3-loss] ongoing for {nowMs - _lossStartMs} ms, {lost + left} of {active + _lossLeft.Count} chains lost{(left > 0 ? $" ({left} not listed)" : "")}: {LossState(nowMs)}");
+            log($"[slv3-loss] ongoing for {nowMs - _lossStartMs} ms, {lost + left} of {active + _lossLeft.Count} chains lost{(left > 0 ? $" ({left} not listed or not sent to)" : "")}: {LossState(nowMs)}");
         }
     }
 

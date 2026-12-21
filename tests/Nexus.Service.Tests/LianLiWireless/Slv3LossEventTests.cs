@@ -164,6 +164,42 @@ public class Slv3LossEventTests
     }
 
     [Fact]
+    public void A_chain_no_longer_sent_to_does_not_hold_the_event_open_or_hide_the_next_loss()
+    {
+        const string C = "112233445588";
+        void Poll(string[] sent, string[] echoing)
+        {
+            foreach (var mac in sent)
+            {
+                var idx = $"99{++_idx:X6}";
+                _watch.NoteSent(mac, idx, _now, _log.Add, live: true);
+                if (echoing.Contains(mac)) _watch.NoteReported(mac, idx, _now + 100, _log.Add);
+            }
+            foreach (var mac in new[] { A, B, C }.Except(sent)) _watch.NoteReported(mac, "99FFFFFF", _now + 50, _log.Add);
+            _now += 360;
+            _watch.Check(_now, _ => true, _log.Add);
+            _watch.CheckLoss(_now, _ => true, _log.Add);
+        }
+        void For(int ms, string[] sent, string[] echoing)
+        {
+            for (var end = _now + ms; _now < end;) Poll(sent, echoing);
+        }
+        string[] all = { A, B, C }, two = { A, B };
+
+        For(5_000, all, all);
+        For(10_000, all, []);
+        // C is handed to a hardware preset or left uncontrolled: still listed and bound, never sent to again.
+        For(180_000, two, two);
+        Assert.Contains(" end ", Loss[^1]);
+
+        For(20_000, two, []);
+        For(5_000, two, two);
+        Assert.Equal(2, Loss.Count(l => l.Contains(" start ", StringComparison.Ordinal)));
+        Assert.Contains("start all 2 chains lost", Loss.Last(l => l.Contains(" start ", StringComparison.Ordinal)));
+        Assert.Equal(2, Loss.Count(l => l.Contains(" end ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public void A_link_that_goes_down_closes_the_event()
     {
         Run(5_000, A, B);
