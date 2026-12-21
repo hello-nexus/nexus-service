@@ -236,4 +236,29 @@ public class SpdReadPolicyTests
         Assert.True(probe!());
         release.Set();
     }
+
+    [Fact]
+    public void LhmDimmBackoff_GuardTimeoutMarksStaleImmediatelyAndTripsPauseAfterThreeWalks()
+    {
+        long now = 1_000;
+        var backoff = new LhmDimmBackoff(() => now);
+
+        // A timed-out read below the slow-stick threshold still marks Paused immediately so stale temps do not publish.
+        backoff.BeginWalk();
+        backoff.RecordStick(1_500, timedOut: true);
+        Assert.Equal(LhmDimmBackoff.Outcome.None, backoff.EndWalk());
+        Assert.True(backoff.Paused);
+
+        backoff.BeginWalk();
+        backoff.RecordStick(1_500, timedOut: true);
+        Assert.Equal(LhmDimmBackoff.Outcome.None, backoff.EndWalk());
+        Assert.True(backoff.Paused);
+
+        // Consecutive timed-out walks trip the pause window.
+        backoff.BeginWalk();
+        backoff.RecordStick(1_500, timedOut: true);
+        Assert.Equal(LhmDimmBackoff.Outcome.Paused, backoff.EndWalk());
+        Assert.True(backoff.ShouldSkip);
+        Assert.True(backoff.Paused);
+    }
 }
