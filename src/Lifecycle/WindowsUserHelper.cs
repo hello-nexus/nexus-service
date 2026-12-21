@@ -123,6 +123,7 @@ internal static class WindowsUserHelper
                 s_exit.Cancel();
             });
 
+        Platform.Windows.TrayIcon.SessionEnding += shutdown => SendSessionEnding(outbound, shutdown);
         Platform.Windows.TrayIcon.EnsurePumpStarted();
 
         // Close any updater splash from a prior install attempt (whether
@@ -462,6 +463,24 @@ internal static class WindowsUserHelper
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[helper] pipe stop request failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Blocks until the frame is written: Windows can end this process once WM_ENDSESSION returns.</summary>
+    private static void SendSessionEnding(HelperOutbound outbound, bool shutdown)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            outbound.SendAsync(
+                type: LifecycleCommands.SessionEndingType,
+                payload: new SessionEndingPayload { Shutdown = shutdown },
+                payloadType: Nexus.Service.Serialization.AppJsonContext.Default.SessionEndingPayload,
+                ct: cts.Token).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[helper] session-ending report failed: {ex.Message}");
         }
     }
 

@@ -757,6 +757,31 @@ internal static class TrayBootstrap
             };
         }
 
+        // Fast Startup shutdown: the service gets no shutdown control, only a suspend, so the ending session's helper reports the shutdown.
+        if (lockBlackout is not null)
+        {
+            var fastStartup = lockBlackout.FastStartupShutdown;
+            // Not the console-only event: the console moves to the sign-in session during the shutdown.
+            helperRegistry.InboundEnvelope += (conn, env) =>
+            {
+                if (env.Type != Nexus.Service.Helper.Domains.LifecycleCommands.SessionEndingType || env.Payload is null) return;
+                try
+                {
+                    var p = System.Text.Json.JsonSerializer.Deserialize(env.Payload.Value, Nexus.Service.Serialization.AppJsonContext.Default.SessionEndingPayload);
+                    if (p is null) return;
+                    ServiceLog.Info($"[session] session {conn.SessionId} is ending for {(p.Shutdown ? "a shutdown or restart" : "a sign-out")}");
+                    fastStartup.OnSessionEnding(conn.SessionId, conn.Pid, p.Shutdown);
+                }
+                catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] session ending failed: {ex.Message}"); }
+            };
+            helperRegistry.Connected += conn => fastStartup.OnHelperConnected(conn.SessionId, conn.Pid);
+            Nexus.Service.Lifecycle.WindowsServiceHost.SessionEventReceived += (eventType, session) =>
+            {
+                if (eventType == Nexus.Service.Lifecycle.ConsoleLockTracker.SessionLogoff) fastStartup.OnSessionLogoff(session);
+            };
+            Nexus.Service.Lifecycle.WindowsServiceHost.SessionLogon += lockBlackout.EndFastStartupShutdown;
+        }
+
         // Idle dim: the helper reads session idle time and the user's display
         // state (the Session 0 service can read neither) while it is armed.
         var idleDim = app.Services.GetService<Nexus.Service.Lighting.IdleDim.IdleDimController>();

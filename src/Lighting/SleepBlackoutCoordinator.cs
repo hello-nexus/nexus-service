@@ -130,6 +130,12 @@ public sealed class SleepBlackoutCoordinator
     /// </summary>
     private volatile bool _suspendHold;
 
+    /// <summary>Fed by the Windows bootstrap; never reports a shutdown elsewhere.</summary>
+    internal FastStartupShutdownSignal FastStartupShutdown { get; init; } = new();
+
+    private readonly object _shutdownSkipGate = new();
+    private bool _fastStartupSkip;
+
     /// <summary>
     /// Serializes clearing <see cref="_lockHold"/> against the idle window
     /// engaging a blackout on it. Without it the timer can pass its check and
@@ -170,7 +176,34 @@ public sealed class SleepBlackoutCoordinator
     /// off. Swallows everything: a failure here must never abort the host's
     /// suspend handling.
     /// </summary>
-    public void OnSuspending() => BlankOut(Budget, "suspend");
+    public void OnSuspending()
+    {
+        if (FastStartupShutdown.TakeForSuspend())
+        {
+            lock (_shutdownSkipGate)
+            {
+                _fastStartupSkip = true;
+                _bridge?.BeginShutdownBlank();
+            }
+            ServiceLog.Info("[lighting-sleep] suspend is a Fast Startup shutdown");
+        }
+        BlankOut(Budget, "suspend");
+    }
+
+    /// <summary>Lifts the controller write skip a Fast Startup shutdown began. Never lifts one <see cref="OnHostShutdown"/> began.</summary>
+    public void EndFastStartupShutdown()
+    {
+        FastStartupShutdown.Clear();
+        lock (_shutdownSkipGate)
+        {
+            if (!_fastStartupSkip)
+            {
+                return;
+            }
+            _fastStartupSkip = false;
+            _bridge?.EndShutdownBlank();
+        }
+    }
 
     /// <summary>
     /// Call inline from the service's fast teardown, on a real OS shutdown only.
@@ -180,7 +213,11 @@ public sealed class SleepBlackoutCoordinator
     /// </summary>
     public void OnHostShutdown()
     {
-        _bridge?.BeginShutdownBlank();
+        lock (_shutdownSkipGate)
+        {
+            _fastStartupSkip = false;
+            _bridge?.BeginShutdownBlank();
+        }
         BlankOut(ShutdownBudget, "shutdown", settleFirst: true);
     }
 
@@ -460,6 +497,7 @@ public sealed class SleepBlackoutCoordinator
     /// </summary>
     public void OnResumed()
     {
+        EndFastStartupShutdown();
         try
         {
             _suspendHold = false;

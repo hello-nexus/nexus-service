@@ -14,6 +14,7 @@ internal sealed class ConsoleLockTracker
     internal const uint ConsoleConnect = 0x1;
     internal const uint ConsoleDisconnect = 0x2;
     internal const uint SessionLogon = 0x5;
+    internal const uint SessionLogoff = 0x6;
     internal const uint SessionLock = 0x7;
     internal const uint SessionUnlock = 0x8;
 

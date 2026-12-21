@@ -800,7 +800,7 @@ public sealed class RgbBridge : IDisposable
         (Array.Empty<RgbDevice>(), Array.Empty<RgbDevice>(), Array.Empty<RgbDevice>(), new HashSet<int>());
 
     /// <summary>
-    /// Called when the OS-shutdown blank begins. From here to process exit no push, mode set or
+    /// Called when the OS-shutdown blank begins. From here to process exit or <see cref="EndShutdownBlank"/> no push, mode set or
     /// resize reaches the controllers <see cref="SkipsBlackoutOnOsShutdown"/> matches: a write
     /// racing the power-off leaves some boards failing POST. Matching is by device identity and
     /// re-evaluated against the current list, so a re-detect that reorders addresses is followed.
@@ -811,7 +811,7 @@ public sealed class RgbBridge : IDisposable
         _ = ShutdownSkipAddresses(_phys);
     }
 
-    /// <summary>Lifts <see cref="BeginShutdownBlank"/> when a Linux shutdown is cancelled after it began.</summary>
+    /// <summary>Lifts <see cref="BeginShutdownBlank"/> when a Linux shutdown is cancelled after it began, or Windows resumes from a Fast Startup shutdown.</summary>
     internal void EndShutdownBlank() => _shutdownBlankStarted = false;
 
     /// <summary>

@@ -61,6 +61,13 @@ public sealed class DashboardReopenPayload
 /// </summary>
 public sealed class ServiceRequestStopPayload { }
 
+/// <summary>Payload for <c>session.ending</c>. Helper-to-service, sent when the helper's session is ending.</summary>
+public sealed class SessionEndingPayload
+{
+    /// <summary>True for a shutdown or restart, false for a sign-out.</summary>
+    public bool Shutdown { get; set; }
+}
+
 // JSON source-gen registration is centralised in
 // src/Serialization/AppJsonContext.cs to avoid hintName collisions in
 // .NET's JsonSourceGenerator when the same partial class is declared
@@ -76,6 +83,8 @@ public sealed class ServiceRequestStopPayload { }
 [SupportedOSPlatform("windows")]
 public static class LifecycleCommands
 {
+    public const string SessionEndingType = "session.ending";
+
     public static Task SendShutdownAsync(HelperRegistry registry, CancellationToken ct = default)
     {
         return registry.SendToAllAsync(conn => conn.SendAsync(

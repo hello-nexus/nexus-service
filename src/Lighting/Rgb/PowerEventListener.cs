@@ -99,6 +99,8 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             // to SystemEvents; register PowerRegisterSuspendResumeNotification on this
             // same listener so both S3 and S0ix suspend fire SystemSuspending without
             // triggering on plain display-off.
+            // Windows sends this one on every resume; PowerModes.Resume waits for user input on some.
+            SystemStandbyResumed += _blackout.EndFastStartupShutdown;
             RegisterModernStandbyNotification();
             if (_ryujin is not null)
             {
@@ -175,6 +177,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
                 _subscribed = false;
             }
+            SystemStandbyResumed -= _blackout.EndFastStartupShutdown;
             if (_ryujin is not null)
             {
                 Interlocked.CompareExchange(ref s_nativeSuspendRyujin, null, _ryujin);

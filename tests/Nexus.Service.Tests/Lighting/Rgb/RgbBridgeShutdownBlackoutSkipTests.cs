@@ -1,4 +1,5 @@
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Rgb;
@@ -512,5 +513,142 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
 
         Assert.Contains(GpuAddress, _controller.PushedAddresses);
         Assert.Contains(MotherboardAddress, _controller.PushedAddresses);
+    }
+
+    private const int UserSession = 1;
+    private const int HelperPid = 100;
+    private static readonly nint LogoffLParam = unchecked((nint)0x80000000);
+    private long _signalMs = 1_000;
+
+    private static void Ending(FastStartupShutdownSignal signal, nint lParam, int session = UserSession, int pid = HelperPid) =>
+        signal.OnSessionEnding(session, pid, FastStartupShutdownSignal.IsShutdownOrRestart(lParam));
+
+    private static void FastStartupSignals(FastStartupShutdownSignal signal)
+    {
+        Ending(signal, 0);
+        signal.OnSessionLogoff(UserSession);
+    }
+
+    private static readonly Dictionary<string, Action<RgbBridgeShutdownBlackoutSkipTests, FastStartupShutdownSignal>> SuspendLeadIns = new()
+    {
+        ["fast startup shutdown"] = (_, s) => FastStartupSignals(s),
+        ["fast startup shutdown, two users"] = (_, s) =>
+        {
+            Ending(s, 0, session: 1, pid: 100);
+            Ending(s, 0, session: 2, pid: 200);
+            s.OnSessionLogoff(1);
+            // The registry re-raises Connected for the helper routing moves to.
+            s.OnHelperConnected(2, 200);
+            s.OnSessionLogoff(2);
+        },
+        ["fast startup shutdown, forced close"] = (_, s) => { Ending(s, 0x40000000); s.OnSessionLogoff(UserSession); },
+        ["sleep or hibernate"] = (_, _) => { },
+        ["sign-out then sleep"] = (_, s) => { Ending(s, LogoffLParam); s.OnSessionLogoff(UserSession); },
+        ["signal missing"] = (_, s) => s.OnSessionLogoff(UserSession),
+        ["logoff not seen yet"] = (_, s) => Ending(s, 0),
+        ["another session logged off"] = (_, s) => { Ending(s, 0); s.OnSessionLogoff(UserSession + 1); },
+        ["restart manager close"] = (_, s) => { Ending(s, 1); s.OnSessionLogoff(UserSession); },
+        ["cancelled, helper relaunched, then sleep"] = (_, s) => { Ending(s, 0); s.OnHelperConnected(UserSession, HelperPid + 1); s.OnSessionLogoff(UserSession); },
+        ["cancelled, then sign-out and sleep"] = (_, s) => { Ending(s, 0); Ending(s, LogoffLParam); s.OnSessionLogoff(UserSession); },
+        ["abandoned after logoff, then an old signal"] = (t, s) => { FastStartupSignals(s); t._signalMs += (long)FastStartupShutdownSignal.MaxAge.TotalMilliseconds + 1; },
+    };
+
+    private SleepBlackoutCoordinator NewSignalledCoordinator() => new(
+        _engine, new TestableConfigStore(Path.Combine(_tempDir, "coordinator-settings.json")), _bridge)
+    {
+        FastStartupShutdown = new FastStartupShutdownSignal(() => _signalMs),
+    };
+
+    private int[] TakePushes()
+    {
+        var pushed = _controller.PushedAddresses.OrderBy(a => a).ToArray();
+        while (_controller.PushedAddresses.TryTake(out _)) { }
+        return pushed;
+    }
+
+    // The render loop is not running, so every push recorded is the suspend's own.
+    [Theory]
+    [InlineData("fast startup shutdown", true)]
+    [InlineData("fast startup shutdown, two users", true)]
+    [InlineData("fast startup shutdown, forced close", true)]
+    [InlineData("sleep or hibernate", false)]
+    [InlineData("sign-out then sleep", false)]
+    [InlineData("signal missing", false)]
+    [InlineData("logoff not seen yet", false)]
+    [InlineData("another session logged off", false)]
+    [InlineData("restart manager close", false)]
+    [InlineData("cancelled, helper relaunched, then sleep", false)]
+    [InlineData("cancelled, then sign-out and sleep", false)]
+    [InlineData("abandoned after logoff, then an old signal", false)]
+    public async Task Only_a_fast_startup_shutdown_suspend_skips_the_gigabyte_controllers(string leadIn, bool skips)
+    {
+        await ActivateAsync();
+        var coordinator = NewSignalledCoordinator();
+        TakePushes();
+
+        SuspendLeadIns[leadIn](this, coordinator.FastStartupShutdown);
+        Assert.Empty(TakePushes());
+        coordinator.OnSuspending();
+
+        Assert.Equal(
+            skips ? new[] { DramAddress } : new[] { MotherboardAddress, GpuAddress, DramAddress },
+            TakePushes());
+        Assert.Empty(_controller.ResizedAddresses);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_resume_lifts_the_fast_startup_skip_and_a_later_sleep_drives_every_controller(bool standbyResumeOnly)
+    {
+        await ActivateAsync();
+        var coordinator = NewSignalledCoordinator();
+        FastStartupSignals(coordinator.FastStartupShutdown);
+        coordinator.OnSuspending();
+        TakePushes();
+
+        if (standbyResumeOnly) coordinator.EndFastStartupShutdown();
+        else coordinator.OnResumed();
+        await _bridge.BlackoutSettledAsync(Until(5));
+        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+
+        coordinator.OnSuspending();
+        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+    }
+
+    [Fact]
+    public async Task A_signal_that_arrives_after_the_suspend_began_changes_neither_that_suspend_nor_the_next()
+    {
+        await ActivateAsync();
+        var coordinator = NewSignalledCoordinator();
+        TakePushes();
+
+        coordinator.OnSuspending();
+        FastStartupSignals(coordinator.FastStartupShutdown);
+        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+
+        coordinator.OnResumed();
+        coordinator.OnSuspending();
+        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+    }
+
+    // A restart and a full shutdown deliver the same window message, then the service control instead of a suspend.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_full_shutdown_or_restart_keeps_its_skip_through_a_resume_notification(bool afterFastStartupSuspend)
+    {
+        await ActivateAsync();
+        var coordinator = NewSignalledCoordinator();
+        FastStartupSignals(coordinator.FastStartupShutdown);
+        if (afterFastStartupSuspend) coordinator.OnSuspending();
+        TakePushes();
+
+        coordinator.OnHostShutdown();
+        Assert.Equal(new[] { DramAddress }, TakePushes());
+
+        coordinator.EndFastStartupShutdown();
+        await _bridge.BlackoutSettledAsync(Until(5));
+        Assert.Equal(new[] { DramAddress }, TakePushes());
     }
 }
