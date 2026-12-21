@@ -3067,7 +3067,7 @@ public partial class Slv3HubTests
         await WaitUntil(() => hub.TxBudget.QueuedFor(Convert.ToHexString(SecondFanMac)));
         Assert.Equal(0, hub.UploadsInFlight);
 
-        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + Slv3TxBudget.LateWriteSpanMs + 1);
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await recovery);
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await regular);
         var firstHeader = tx.SentFrames.First(f => f.Length >= 12 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);

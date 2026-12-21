@@ -63,8 +63,33 @@ public class Slv3TxBudgetTests
         var big = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: false);
 
         Assert.False(budget.TryAdmit(big, Slv3TxBudget.PayloadsPerSecond + 50));
-        _nowMs += Slv3TxBudget.WindowMs + 1;
+        _nowMs += Slv3TxBudget.WindowMs + Slv3TxBudget.LateWriteSpanMs + 1;
         Assert.True(budget.TryAdmit(big, Slv3TxBudget.PayloadsPerSecond + 50));
+    }
+
+    [Fact]
+    public void A_resend_and_everything_in_the_second_after_it_leave_the_reserve_and_the_late_span()
+    {
+        var budget = Create();
+        const int limit = Slv3TxBudget.PayloadsPerSecond - Slv3TxBudget.ResendReserve;
+        budget.Add(limit - 50);
+        _nowMs += Slv3TxBudget.WindowMs + 1;
+        var resend = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: false);
+
+        // Payloads booked just over a second ago may have been written within it.
+        Assert.False(budget.TryAdmit(resend, 51));
+        Assert.True(budget.TryAdmit(resend, 50));
+        budget.Add(50);
+        Assert.False(budget.YieldFrame(5));
+
+        _nowMs += Slv3TxBudget.LateWriteSpanMs;
+        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
+        Assert.False(budget.TryAdmit(regular, limit - 49));
+        Assert.True(budget.TryAdmit(regular, limit - 50));
+        budget.Add(limit - 50);
+
+        _nowMs += Slv3TxBudget.WindowMs;
+        Assert.True(budget.YieldFrame(Slv3TxBudget.PayloadsPerSecond - (limit - 50)));
     }
 
     [Fact]
@@ -75,13 +100,13 @@ public class Slv3TxBudgetTests
         var recovery = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: false);
         _nowMs += 400;
         Assert.False(budget.TryAdmit(recovery, 100));
-        _nowMs += 700;
+        _nowMs += 1_000;
         Assert.True(budget.TryAdmit(recovery, 100));
         var gaveUp = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
         budget.Leave(gaveUp, timedOut: true);
 
         var stats = budget.TakeStats();
-        Assert.Equal(new Slv3TxBudget.Stats(120, 1100, 1100, 1, 1, 0), stats);
+        Assert.Equal(new Slv3TxBudget.Stats(120, 1400, 1400, 1, 1, 0), stats);
         Assert.Equal(new Slv3TxBudget.Stats(0, 0, 0, 0, 0, 0), budget.TakeStats());
     }
 

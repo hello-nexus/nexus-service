@@ -19,11 +19,20 @@ internal sealed class Slv3TxBudget
     // and the receiver went deaf (weebba_, 2026-12-09).
     internal const int PayloadsPerSecond = 180;
     internal const int WindowMs = 1000;
+    // Late passes are booked at admission and written up to this much later, two gaps and their writes with timer jitter.
+    internal const int LateWriteSpanMs = 300;
+    // Payloads that go out without queueing: a control frame per chain and the rest of a live frame already started.
+    internal const int ResendReserve = 20;
 
     private readonly object _lock;
     private readonly Func<long> _nowMs;
     private readonly Queue<(long Ms, int Count)> _sends = new();
     private int _sum;
+    // Payloads that left the second but whose late passes may have been written inside it.
+    private readonly Queue<(long Ms, int Count)> _aged = new();
+    private int _agedSum;
+    // While a resend is in the last second, every admission counts the late span and leaves the reserve.
+    private long _strictUntilMs = long.MinValue;
     // New uploads before late passes (the first passes land a window; late passes are extra copies that give up when the
     // air stays full, so a waiting one never holds a window back), then Recovery before Regular, then arrival.
     private readonly SortedSet<Ticket> _queue = new();
@@ -61,7 +70,14 @@ internal sealed class Slv3TxBudget
             var cutoff = _nowMs() - WindowMs;
             while (_sends.Count > 0 && _sends.Peek().Ms < cutoff)
             {
-                _sum -= _sends.Dequeue().Count;
+                var send = _sends.Dequeue();
+                _sum -= send.Count;
+                _aged.Enqueue(send);
+                _agedSum += send.Count;
+            }
+            while (_aged.Count > 0 && _aged.Peek().Ms < cutoff - LateWriteSpanMs)
+            {
+                _agedSum -= _aged.Dequeue().Count;
             }
             return _sum;
         }
@@ -80,7 +96,16 @@ internal sealed class Slv3TxBudget
     }
 
     // A burst over the whole budget is admitted once the second holds nothing but room for it.
-    private bool FitsLocked(int cost) => Count() + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond;
+    private bool FitsLocked(int cost, bool resend = false)
+    {
+        var sent = Count();
+        if (!resend && _nowMs() >= _strictUntilMs)
+        {
+            return sent + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond;
+        }
+        const int limit = PayloadsPerSecond - ResendReserve;
+        return sent + _agedSum + Math.Min(cost, limit) <= limit;
+    }
 
     /// <summary>Whether a live frame of <paramref name="cost"/> payloads may go now: it fits and leaves the queue head its burst. Counts the frames held back.</summary>
     internal bool YieldFrame(int cost)
@@ -124,7 +149,8 @@ internal sealed class Slv3TxBudget
             {
                 return false;
             }
-            if (!FitsLocked(cost))
+            var resend = ticket.Priority == Slv3UploadPriority.Recovery;
+            if (!FitsLocked(cost, resend))
             {
                 // Late passes are optional copies that give up on their own, so live frames do not wait for them.
                 if (!ticket.LatePasses) _headNeed = Math.Min(cost, PayloadsPerSecond);
@@ -132,8 +158,9 @@ internal sealed class Slv3TxBudget
             }
             var waitedMs = _nowMs() - ticket.EnqueuedMs;
             _waitMaxMs = Math.Max(_waitMaxMs, waitedMs);
-            if (ticket.Priority == Slv3UploadPriority.Recovery)
+            if (resend)
             {
+                _strictUntilMs = _nowMs() + WindowMs + LateWriteSpanMs;
                 _recoveryWaitMaxMs = Math.Max(_recoveryWaitMaxMs, waitedMs);
             }
             Leave(ticket);
@@ -168,8 +195,8 @@ internal sealed class Slv3TxBudget
     }
 
     /// <summary>
-    /// Completes when the queue head changes or the oldest counted payload ages out of the second (the only two events
-    /// that can admit a waiter), or after <paramref name="maxMs"/>.
+    /// Completes when the queue head changes or the oldest counted payload ages out of the second, or of the late span
+    /// after it (the only events that can admit a waiter), or after <paramref name="maxMs"/>.
     /// </summary>
     internal async Task WaitForChangeAsync(int maxMs)
     {
@@ -180,6 +207,7 @@ internal sealed class Slv3TxBudget
             Count();
             signal = _headChanged.Task;
             untilAgeOutMs = _sends.Count > 0 ? _sends.Peek().Ms + WindowMs + 1 - _nowMs() : maxMs;
+            if (_aged.Count > 0) untilAgeOutMs = Math.Min(untilAgeOutMs, _aged.Peek().Ms + WindowMs + LateWriteSpanMs + 1 - _nowMs());
         }
         var delayMs = (int)Math.Clamp(untilAgeOutMs, 1, Math.Max(maxMs, 1));
         using var cancel = new CancellationTokenSource();
