@@ -11,6 +11,7 @@ internal sealed class Slv3ReceptionHealth
     private readonly object _gate = new();
     private readonly HashSet<string> _chains = new(StringComparer.OrdinalIgnoreCase);
     private int _heard, _noData, _other;
+    private long _heardTotal, _noDataTotal, _otherTotal;
     private long _lastHeardMs = -1;
     private long _firstPollMs = -1;
     private bool _lastPollHeard;
@@ -25,17 +26,30 @@ internal sealed class Slv3ReceptionHealth
             {
                 case Slv3ReplyKind.Ok:
                     _heard++;
+                    _heardTotal++;
                     _lastHeardMs = nowMs;
                     break;
                 // A valid reply listing no devices is an RF sampling gap, the same silence as no data.
                 case Slv3ReplyKind.NoData:
                 case Slv3ReplyKind.Empty:
                     _noData++;
+                    _noDataTotal++;
                     break;
                 default:
                     _other++;
+                    _otherTotal++;
                     break;
             }
+        }
+    }
+
+    /// <summary>Reply counts since the service started, so two loss lines can be compared.</summary>
+    internal string DescribeTotals(long nowMs)
+    {
+        lock (_gate)
+        {
+            var last = _lastHeardMs < 0 ? "never" : $"{nowMs - _lastHeardMs} ms ago";
+            return $"rx replies heard={_heardTotal} nodata={_noDataTotal} other={_otherTotal} lastHeard={last}";
         }
     }
 

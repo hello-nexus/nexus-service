@@ -8,7 +8,7 @@ namespace Nexus.Service.Peripherals.LianLiWireless;
 /// reports back in its device-list record, so a chain that stops echoing shows up even
 /// while every USB write succeeds. Nothing reads this to decide behavior.
 /// </summary>
-internal sealed class Slv3DeviceWatch
+internal sealed partial class Slv3DeviceWatch
 {
     /// <summary>Unconfirmed this long reads as a stuck chain.</summary>
     internal const long StuckAfterMs = 3_000;
@@ -40,6 +40,7 @@ internal sealed class Slv3DeviceWatch
 
     private sealed class Chain
     {
+        public readonly LossTrack Loss = new();
         public readonly string[] Ring = new string[SentRingSize];
         public readonly long[] RingMs = new long[SentRingSize];
         public readonly bool[] RingLive = new bool[SentRingSize];
@@ -148,6 +149,7 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.Sent++;
+            NoteLossSent(c, live, nowMs);
             if (live && c.LiveUnechoedSinceMs == 0)
             {
                 c.LiveUnechoedSinceMs = nowMs;
@@ -357,7 +359,9 @@ internal sealed class Slv3DeviceWatch
                     EndGap(c, mac, nowMs, "link", "", log);
                     EndWedge(c, mac, nowMs, "link", "", log);
                 }
+                EndLoss(nowMs, log, "link");
             }
+            _lossOpen = false;
             _chains.Clear();
         }
     }
@@ -369,6 +373,7 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.Reports++;
+            c.Loss.Heard++;
             if (c.GapOpen)
             {
                 c.GapReports++;
@@ -427,6 +432,7 @@ internal sealed class Slv3DeviceWatch
                 if (c.WindowSent[i].Length > 0 && string.Equals(c.WindowSent[i], idxHex, StringComparison.OrdinalIgnoreCase))
                 {
                     c.WindowEchoes++;
+                    NoteLossEcho(c, live: false, nowMs);
                     c.WindowSent[i] = "";
                     if (c.ResendPriority)
                     {
@@ -458,6 +464,7 @@ internal sealed class Slv3DeviceWatch
                 c.LiveReturns++;
             }
             c.LiveUnechoedSinceMs = 0;
+            if (c.RingLive[slot]) NoteLossEcho(c, live: true, nowMs);
             var latency = nowMs - c.RingMs[slot];
             LogEcho(c, mac, "ok", c.Ring[slot], c.RingMs[slot], nowMs, log, latency);
             c.Confirmed++;
@@ -512,6 +519,7 @@ internal sealed class Slv3DeviceWatch
     {
         lock (_gate)
         {
+            _polls++;
             foreach (var (mac, c) in _chains)
             {
                 if (!c.GapOpen && c.UnconfirmedSinceMs != 0 && nowMs - c.UnconfirmedSinceMs >= GapAfterMs && isBound(mac))

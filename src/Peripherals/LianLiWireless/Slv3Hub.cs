@@ -787,6 +787,7 @@ public sealed partial class Slv3Hub : IDisposable
         _nowMs = nowMs ?? (() => Environment.TickCount64);
         TxBudget = new Slv3TxBudget(_lock, _nowMs);
         DeviceWatch.WedgeContext = DescribeWedgeContext;
+        DeviceWatch.LossContext = DescribeLossContext;
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
@@ -938,6 +939,7 @@ public sealed partial class Slv3Hub : IDisposable
             try
             {
                 _tx = _transportFactory(txPort);
+                _txLog.NoteOpen(_nowMs());
                 _rx = _transportFactory(rxPort);
             }
             catch (Exception ex)
@@ -1138,6 +1140,7 @@ public sealed partial class Slv3Hub : IDisposable
         try
         {
             _tx = _transportFactory(txPort);
+            _txLog.NoteOpen(nowMs);
         }
         catch (Exception)
         {
@@ -3030,6 +3033,7 @@ public sealed partial class Slv3Hub : IDisposable
         Diag.EndPoll(nowMs, gotList: true);
         ExpireChainsLocked(nowMs);
         DeviceWatch.Check(nowMs, key => _knownChains.TryGetValue(key, out var k) && IsBoundToUsLocked(k.Record), ServiceLog.Info);
+        CheckLossLocked();
         Diag.OnStuck(nowMs, DeviceWatch.StuckChains(nowMs));
 
         // Page estimate follows the larger of the reply's count and the tracked
@@ -3229,6 +3233,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         var nowMs = _nowMs();
         AgeChainsLocked(nowMs);
+        CheckLossLocked();
         if (_rxBusyStreak == 0)
         {
             BeginRxBusySpellLocked(nowMs, reply);
@@ -3311,6 +3316,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         AgeChainsLocked(_nowMs());
         _rxFailStreak++;
+        CheckLossLocked();
         // A lone failure is below the reset streak and does not interrupt a window; a run does.
         if (_rxFailStreak >= 2)
         {

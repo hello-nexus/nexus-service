@@ -24,6 +24,10 @@ internal sealed class Slv3TxWriteLog
     private long _lastReplyMs = -1;
     private long _lastResetMs = -1;
     private int _resets;
+    private long _lastOpenMs = -1;
+    private int _opens;
+    private uint _clock;
+    private long _clockMs = -1;
 
     /// <summary>One USB frame write to the TX; <paramref name="error"/> is the OS error of a failed one, 0 when unknown.</summary>
     internal void NoteWrite(long nowMs, bool ok, int error)
@@ -56,6 +60,33 @@ internal sealed class Slv3TxWriteLog
         {
             _lastReply = reply[..Math.Min(reply.Length, ReplyKeepBytes)].ToArray();
             _lastReplyMs = nowMs;
+            if (Slv3Protocol.TryParseGetMac(reply, out _, out var clock, out _))
+            {
+                _clock = clock;
+                _clockMs = nowMs;
+            }
+        }
+    }
+
+    /// <summary>The TX was opened or reopened.</summary>
+    internal void NoteOpen(long nowMs)
+    {
+        lock (_gate)
+        {
+            _lastOpenMs = nowMs;
+            _opens++;
+        }
+    }
+
+    /// <summary>The TX's own clock (0.625 ms ticks) from its last GetMac reply, and how long ago it was opened.</summary>
+    internal string DescribeClock(long nowMs)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        lock (_gate)
+        {
+            var clock = _clockMs < 0 ? "none" : string.Create(inv, $"{_clock} ticks read {nowMs - _clockMs} ms ago");
+            var open = _lastOpenMs < 0 ? "never" : string.Create(inv, $"{nowMs - _lastOpenMs} ms ago");
+            return string.Create(inv, $"tx clock={clock}, tx opened={open} opens={_opens}");
         }
     }
 
