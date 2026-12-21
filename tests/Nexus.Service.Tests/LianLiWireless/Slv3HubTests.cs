@@ -3017,7 +3017,7 @@ public partial class Slv3HubTests
         var frames = new byte[30 * 40 * 3];
         new Random(7).NextBytes(frames);
         var mac = Convert.ToHexString(FanMac);
-        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond - 10);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond - 10);
 
         var (peak, result) = await RunWithTickingClock(hub, clock, () => hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, priority: Slv3UploadPriority.Recovery));
 
@@ -3058,7 +3058,7 @@ public partial class Slv3HubTests
         Assert.True(hub.DriveTick());
         var frames = new byte[30 * 40 * 3];
         new Random(7).NextBytes(frames);
-        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
         tx.SentFrames.Clear();
 
         var regular = Task.Run(() => hub.SendRgbWindowResultAsync(Convert.ToHexString(FanMac), frames, 40, 30, 53, 100));
@@ -3067,7 +3067,7 @@ public partial class Slv3HubTests
         await WaitUntil(() => hub.TxBudget.QueuedFor(Convert.ToHexString(SecondFanMac)));
         Assert.Equal(0, hub.UploadsInFlight);
 
-        clock.AdvanceMs(Slv3TxBudget.WindowMs + Slv3TxBudget.LateWriteSpanMs + 1);
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await recovery);
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await regular);
         var firstHeader = tx.SentFrames.First(f => f.Length >= 12 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);
@@ -3083,7 +3083,7 @@ public partial class Slv3HubTests
         var mac = Convert.ToHexString(FanMac);
         var frames = new byte[30 * 40 * 3];
         new Random(7).NextBytes(frames);
-        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
         tx.SentFrames.Clear();
 
         Assert.Equal(Slv3Hub.WindowUploadResult.NotAdmitted, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, maxQueueMs: 100));
@@ -3104,7 +3104,7 @@ public partial class Slv3HubTests
         Assert.True(hub.DriveTick());
         var mac = Convert.ToHexString(FanMac);
         var leds = new RgbColor[40];
-        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
         tx.SentFrames.Clear();
 
         Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _, yieldToUploads: true));

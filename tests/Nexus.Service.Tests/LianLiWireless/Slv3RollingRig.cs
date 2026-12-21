@@ -1,4 +1,5 @@
-using System.Collections.Concurrent;
+using System.Text;
+using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Engine.Effects;
@@ -10,6 +11,7 @@ namespace Nexus.Service.Tests.LianLiWireless;
 /// <summary>
 /// The real writer, hub and engine rolling windows to seven simulated chains on a virtual clock. The chain model echoes
 /// a fully received upload and falls back to its stored effect once its window has been over for a while, as the logs show.
+/// No wait is real: the uploads' waits and header gaps run on the virtual clock, one upload at a time.
 /// </summary>
 internal sealed class Slv3RollingRig : IDisposable
 {
@@ -18,7 +20,7 @@ internal sealed class Slv3RollingRig : IDisposable
     private const int DriveEveryTicks = 30;
     // Below the live clock, so the effect can tell a window frame from a live one.
     internal const long StartMs = 1_000_000_000;
-    // Field logs show a revert 6.4 to 8.2 s after the last echo of a 6 s window: its playback plus about a second.
+    // Field logs show a revert after the window's playback plus about this long.
     private const int RevertTailMs = 1_000;
 
     internal readonly record struct Sent(long Ms, string Mac, bool Window, bool Lost, int Part, int Parts, string Index, int DataHash);
@@ -43,6 +45,8 @@ internal sealed class Slv3RollingRig : IDisposable
 
     private sealed class RecordingTx(Slv3RollingRig rig, Slv3TestHub.FakeTxTransport inner) : ISlv3Transport
     {
+        private bool _rgb;
+
         public bool IsOpen => true;
         public Slv3DongleRole Role => Slv3DongleRole.Tx;
         public string PortName => inner.PortName;
@@ -56,11 +60,12 @@ internal sealed class Slv3RollingRig : IDisposable
             // One RF payload is four USB frames; the first carries the header fields.
             if (frame[1] != 0)
             {
-                rig.NoteData(frame);
+                if (_rgb) rig.Hash(frame.Slice(4));
                 return true;
             }
-            rig.Payloads.Enqueue(rig.NowMs);
-            return frame[5] != Slv3Protocol.RfRgbSync || !rig.IsKnown(frame) ? inner.RfSend(frame) : rig.OnRgbPart(frame, inner);
+            rig.Payloads.Add((rig.NowMs, rig.Hub.TxBudget.LastResendMs == rig.NowMs));
+            _rgb = frame[5] == Slv3Protocol.RfRgbSync && rig.IsKnown(frame);
+            return _rgb ? rig.OnRgbPart(frame, inner) : inner.RfSend(frame);
         }
 
         public byte[] RfRead(int expectedLen)
@@ -77,8 +82,12 @@ internal sealed class Slv3RollingRig : IDisposable
         public void Dispose() { }
     }
 
+    private sealed record Wait(long DueMs, Task? Signal, TaskCompletionSource Due);
+
     private long _nowMs = StartMs;
     private int _tick;
+    private readonly List<Wait> _waits = new();
+    private readonly List<Task> _uploads = new();
     private readonly Dictionary<string, bool> _lostByIndex = new();
     private readonly Dictionary<string, long> _revertDueMs = new();
     private readonly Dictionary<string, bool> _playsWindow = new();
@@ -91,32 +100,43 @@ internal sealed class Slv3RollingRig : IDisposable
     internal LightingEngine Engine { get; }
     internal Slv3LightingFrameWriter Writer { get; }
     internal List<Sent> Parts { get; } = new();
-    /// <summary>Virtual time of every RF payload written to the TX, of any kind.</summary>
-    internal ConcurrentQueue<long> Payloads { get; } = new();
+    /// <summary>Every RF payload written to the TX, of any kind, and whether it belongs to a resend.</summary>
+    internal List<(long Ms, bool Resend)> Payloads { get; } = new();
     /// <summary>Virtual times at which a chain fell back to its stored effect.</summary>
     internal List<(long Ms, string Mac)> Reverts { get; } = new();
     /// <summary>Decides once per upload whether the air loses it: chain, is a window, virtual ms.</summary>
     internal Func<string, bool, long, bool> Lose { get; set; } = (_, _, _) => false;
+    /// <summary>Whether the receiver answers without a device list at a virtual time since the start.</summary>
+    internal Func<long, bool> ListGap { get; set; } = _ => false;
+    internal InMemoryConfigStore Store { get; } = new();
 
-    internal Slv3RollingRig(int chains = 7)
+    /// <summary>With a <paramref name="preset"/> the last chain plays that stored effect and the others roll windows.</summary>
+    internal Slv3RollingRig(int chains = 7, string? preset = null)
     {
         for (var i = 0; i < chains; i++)
         {
             Net.Fans.Add(new Slv3TestHub.SimulatedFan
             {
-                Mac = Convert.FromHexString($"1122334455{0x60 + i:X2}"), MasterMac = Net.MasterMac, RxType = (byte)(i + 1), FanCount = 3, FansType = 34,
+                Mac = Convert.FromHexString($"1122334455{0x60 + i:X2}"), MasterMac = Net.MasterMac, RxType = (byte)(i + 1), FanCount = 3, FansType = (byte)(preset is not null && i == chains - 1 ? 36 : 34),
             });
         }
         var tx = new RecordingTx(this, new Slv3TestHub.FakeTxTransport(Net));
         var rx = new Slv3TestHub.FakeRxTransport(Net);
         Hub = new Slv3Hub(new Slv3TestHub.FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx, () => NowMs) { ConfirmNewChains = false };
+        Hub.TxBudget.Wait = WaitVirtual;
+        Hub.HeaderGap = Advance;
         Hub.UtcTicks = () => DateTime.UnixEpoch.Ticks + NowMs * TimeSpan.TicksPerMillisecond;
         Assert.True(Hub.EnsureConnected());
         Assert.True(Hub.DriveTick());
 
-        var store = new InMemoryConfigStore();
+        if (preset is not null)
+        {
+            Store.Load().Devices.LianLiWireless.Chains[Convert.ToHexString(Net.Fans[^1].Mac)] = new LianLiWirelessChainLighting { Mode = preset };
+        }
+        Store.Load().Features.Lighting = true;
+        Store.Load().FeaturesOnboardingCompleted = true;
         var identify = new Np50IdentifyTracker();
-        var provider = new Slv3LightingDeviceProvider(Hub, store, identify);
+        var provider = new Slv3LightingDeviceProvider(Hub, Store, identify);
         var frames = provider.BuildFrames(0).ToArray();
         Engine = new LightingEngine
         {
@@ -126,7 +146,7 @@ internal sealed class Slv3RollingRig : IDisposable
         Engine.UpdateDevices(frames);
         Engine.SetEffect(new FlatColorEffect(0, 255, 0));
         foreach (var f in frames) _pins.Set(f.Id, new DevicePin { Kind = DevicePinKinds.Animate, Effect = "sweep" });
-        Writer = new Slv3LightingFrameWriter(Engine, Hub, store, identify, provider, () => NowMs * TimeSpan.TicksPerMillisecond) { UtcNowMs = () => NowMs };
+        Writer = new Slv3LightingFrameWriter(Engine, Hub, Store, identify, provider, () => NowMs * TimeSpan.TicksPerMillisecond, new FeatureGates(Store)) { Started = Track, UtcNowMs = () => NowMs };
         var ids = frames.Select(f => f.Id).ToArray();
         Assert.True(SpinWait.SpinUntil(() => Engine.CanRenderAhead(ids), 10_000), "the engine never rendered ahead");
     }
@@ -164,11 +184,6 @@ internal sealed class Slv3RollingRig : IDisposable
     }
 
     // FNV over the data bytes, stable across processes and platforms.
-    private void NoteData(ReadOnlySpan<byte> frame)
-    {
-        if (Parts.Count > 0) Hash(frame.Slice(4));
-    }
-
     private void Hash(ReadOnlySpan<byte> bytes)
     {
         var last = Parts[^1];
@@ -177,15 +192,70 @@ internal sealed class Slv3RollingRig : IDisposable
         Parts[^1] = last with { DataHash = unchecked((int)h) };
     }
 
-    /// <summary>Runs the writer for <paramref name="ms"/> of virtual time, at most <paramref name="speed"/> times faster than real time (0 = as fast as uploads finish).</summary>
-    internal async Task Run(int ms, double speed = 0)
+    /// <summary>Runs an upload of the test's own, like the writer starts one.</summary>
+    internal Task<T> Start<T>(Func<Task<T>> upload)
+    {
+        var task = Task.Run(upload);
+        Track(task);
+        return task;
+    }
+
+    private void Track(Task upload)
+    {
+        _uploads.Add(upload);
+        Settle();
+    }
+
+    private async Task WaitVirtual(Task? signal, int ms)
+    {
+        var wait = new Wait(NowMs + ms, signal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        lock (_waits) _waits.Add(wait);
+        await (signal is null ? wait.Due.Task : Task.WhenAny(signal, wait.Due.Task)).ConfigureAwait(false);
+        lock (_waits) _waits.Remove(wait);
+    }
+
+    // Returns once every upload is done or parked on a wait nothing has ended yet.
+    private void Settle()
+    {
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            lock (_waits)
+            {
+                _uploads.RemoveAll(t => t.IsCompleted);
+                return _waits.Count(w => w.Signal is not { IsCompleted: true }) == _uploads.Count;
+            }
+        }, 10_000), "an upload never settled");
+    }
+
+    /// <summary>Moves the clock on and wakes each wait at its own due time.</summary>
+    internal void Advance(int ms)
+    {
+        var target = NowMs + ms;
+        while (true)
+        {
+            Settle();
+            Wait? next;
+            lock (_waits)
+            {
+                next = _waits.Where(w => w.DueMs <= target).MinBy(w => w.DueMs);
+                if (next is not null) _waits.Remove(next);
+            }
+            if (next is null) break;
+            Volatile.Write(ref _nowMs, Math.Max(NowMs, next.DueMs));
+            next.Due.SetResult();
+        }
+        Volatile.Write(ref _nowMs, target);
+    }
+
+    /// <summary>Runs the writer for <paramref name="ms"/> of virtual time.</summary>
+    internal void Run(int ms)
     {
         var end = NowMs + ms;
         while (NowMs < end)
         {
-            var began = Environment.TickCount64;
-            Volatile.Write(ref _nowMs, _nowMs + TickMs);
+            Advance(TickMs - (int)(ElapsedMs % TickMs));
             _tick++;
+            Net.RxBusy = ListGap(ElapsedMs);
             foreach (var fan in Net.Fans)
             {
                 var mac = Convert.ToHexString(fan.Mac);
@@ -200,36 +270,38 @@ internal sealed class Slv3RollingRig : IDisposable
             else if (_tick % PollEveryTicks == 0) Assert.True(Hub.PollTick());
             Writer.Tick();
             if (Writer._windowPending is { } pending) Assert.True(pending.Done.Wait(10_000), "a look-ahead render never finished");
-            if (speed > 0)
-            {
-                var spare = (int)(TickMs / speed) - (int)(Environment.TickCount64 - began);
-                if (spare > 0) await Task.Delay(spare);
-                continue;
-            }
-            foreach (var st in Writer._rolling.Values)
-            {
-                if (st.Upload is { } upload) await upload.WaitAsync(TimeSpan.FromSeconds(10));
-                if (st.Resend is { } resend) await resend.WaitAsync(TimeSpan.FromSeconds(10));
-            }
         }
+        Settle();
     }
 
-    /// <summary>Advances the clock by one tick of real time without running the writer.</summary>
-    internal async Task Idle()
+    /// <summary>One line per upload: virtual ms, chain, kind, payloads sent, payloads per pass, content hash without the effect index.</summary>
+    internal string Describe()
     {
-        await Task.Delay(TickMs);
-        Interlocked.Add(ref _nowMs, TickMs);
-    }
-
-    /// <summary>Most RF payloads written within any sliding second of virtual time.</summary>
-    internal int PeakPerSecond()
-    {
-        var times = Payloads.ToArray();
-        var peak = 0;
-        for (int lo = 0, hi = 0; hi < times.Length; hi++)
+        var sb = new StringBuilder();
+        foreach (var upload in Parts.GroupBy(p => (p.Mac, p.Index, p.Window)))
         {
-            while (times[hi] - times[lo] > Slv3TxBudget.WindowMs) lo++;
-            peak = Math.Max(peak, hi - lo + 1);
+            var hash = 2166136261u;
+            foreach (var p in upload) hash = unchecked((hash ^ (uint)p.DataHash ^ (uint)p.Part ^ (uint)(p.Ms - upload.First().Ms)) * 16777619u);
+            var first = upload.First();
+            sb.Append(first.Ms - StartMs).Append(' ').Append(first.Mac[^2..]).Append(first.Window ? " window " : " live ")
+                .Append(upload.Count()).Append('/').Append(first.Parts).Append(' ').Append(hash.ToString("X8")).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Most RF payloads written within a sliding second of virtual time, over all of them or only those a resend falls in.</summary>
+    internal int PeakPerSecond(bool aroundResends = false)
+    {
+        var peak = 0;
+        var resends = 0;
+        for (int lo = 0, hi = 0; hi < Payloads.Count; hi++)
+        {
+            if (Payloads[hi].Resend) resends++;
+            for (; Payloads[hi].Ms - Payloads[lo].Ms > Slv3TxBudget.WindowMs; lo++)
+            {
+                if (Payloads[lo].Resend) resends--;
+            }
+            if (!aroundResends || resends > 0) peak = Math.Max(peak, hi - lo + 1);
         }
         return peak;
     }

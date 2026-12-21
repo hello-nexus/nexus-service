@@ -1283,7 +1283,7 @@ public class Slv3LightingFrameWriterTests
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
         var mac = Convert.ToHexString(FanMac);
-        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
         var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = priority, WindowFirstFrame = 900, UploadedWindowId = 7 };
         st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53, maxQueueMs: 50);
         Assert.False(await st.Upload);
@@ -1749,7 +1749,7 @@ public class Slv3LightingFrameWriterTests
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
         var mac = Convert.ToHexString(FanMac);
-        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
         var st = Recovering(hub, writer, mac, 10_000);
         st.UploadPriority = Slv3UploadPriority.Recovery;
         st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53, maxQueueMs: 50);

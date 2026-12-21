@@ -44,6 +44,9 @@ internal sealed partial class Slv3DeviceWatch
         public readonly string[] Ring = new string[SentRingSize];
         public readonly long[] RingMs = new long[SentRingSize];
         public readonly bool[] RingLive = new bool[SentRingSize];
+        // When the upload's last pass was written; 0 while it is still going out.
+        public readonly long[] RingDoneMs = new long[SentRingSize];
+        public long LastReportMs;
         public int RingNext;
         public string Reported = "";
         public long LastConfirmMs;
@@ -101,11 +104,13 @@ internal sealed partial class Slv3DeviceWatch
         public string RescueOrigIdx = "";
         public long RescueSentMs;
         public long RescueOrigSentMs;
+        public long RescueDoneMs;
+        public bool RescueProven;
         public int RescuesSinceEcho;
         public bool RescueLogged;
         public long RescueWindowStartMs;
         public int RescueLines;
-        public int StatRescues, StatSaved, StatSpurious, StatLost;
+        public int StatRescues, StatSaved, StatSpurious, StatLost, StatUnknown;
     }
 
     /// <summary>
@@ -116,11 +121,19 @@ internal sealed partial class Slv3DeviceWatch
 
     private const int RevertLinesPerWindow = 10;
     private const int WedgeLinesPerWindow = 10;
+    // Over all chains, on top of the per-chain limits. An end or outcome line follows its logged start without asking.
+    private readonly Slv3LineBudget _rescueLines = new(20);
+    private readonly Slv3LineBudget _wedgeLines = new(20);
+    private readonly Slv3LineBudget _revertDetail = new(20);
+    private readonly Slv3LineBudget _backoffLines = new(20);
 
     /// <summary>A chain whose rescues went unechoed this many times in a row is deaf, so it is not rescued again until it echoes.</summary>
     internal const int MaxRescuesWithoutEcho = 3;
 
     private const int RescueLinesPerWindow = 10;
+
+    /// <summary>A chain that still reports an older idx this long after an upload's last pass did not take it: nearly every echo comes sooner.</summary>
+    internal const long EchoWaitMs = 1_300;
 
     /// <summary>Supplies the TX and RX dongle state for a wedge line; called with the watch's lock held, so it must not call back in.</summary>
     internal Func<long, string>? WedgeContext { get; set; }
@@ -163,8 +176,12 @@ internal sealed partial class Slv3DeviceWatch
             {
                 if (c.Rescue == RescueState.Pending)
                 {
-                    ResolveRescue(c, mac, "neither the original nor the rescue echoed before the next upload", log);
-                    c.StatLost++;
+                    var heard = StillOlder(c, c.RescueDoneMs);
+                    ResolveRescue(c, mac, heard
+                        ? "lost, the chain still showed an older window after it"
+                        : "outcome unknown, no report from the chain in time before the next upload", log);
+                    if (heard) c.StatLost++;
+                    else c.StatUnknown++;
                 }
                 c.Rescue = RescueState.None;
             }
@@ -191,6 +208,7 @@ internal sealed partial class Slv3DeviceWatch
             c.Ring[c.RingNext] = idxHex;
             c.RingMs[c.RingNext] = nowMs;
             c.RingLive[c.RingNext] = live;
+            c.RingDoneMs[c.RingNext] = 0;
             c.RingNext = (c.RingNext + 1) % SentRingSize;
         }
     }
@@ -216,6 +234,23 @@ internal sealed partial class Slv3DeviceWatch
             }
         }
     }
+
+    /// <summary>The last pass of the window upload carrying <paramref name="idxHex"/> was written.</summary>
+    internal void NoteUploadDone(string mac, string idxHex, long nowMs)
+    {
+        lock (_gate)
+        {
+            var c = For(mac);
+            for (var i = 0; i < SentRingSize; i++)
+            {
+                if (string.Equals(c.Ring[i], idxHex, StringComparison.OrdinalIgnoreCase)) c.RingDoneMs[i] = nowMs;
+            }
+            if (string.Equals(c.RescueIdx, idxHex, StringComparison.OrdinalIgnoreCase)) c.RescueDoneMs = nowMs;
+        }
+    }
+
+    // Caller holds _gate, with the upload not echoed. A missing report proves nothing: the receiver skips lists on its own.
+    private static bool StillOlder(Chain c, long doneMs) => doneMs != 0 && c.LastReportMs - doneMs >= EchoWaitMs;
 
     /// <summary>A forced window upload carrying <paramref name="idxHex"/> was just sent; its echo or loss is logged later.</summary>
     internal void NoteForcedStart(string mac, string idxHex, int packets, string late, long nowMs, Action<string> log)
@@ -374,6 +409,7 @@ internal sealed partial class Slv3DeviceWatch
             var c = For(mac);
             c.Reports++;
             c.Loss.Heard++;
+            c.LastReportMs = nowMs;
             if (c.GapOpen)
             {
                 c.GapReports++;
@@ -395,8 +431,11 @@ internal sealed partial class Slv3DeviceWatch
             {
                 if (string.Equals(c.RescueIdx, idxHex, StringComparison.OrdinalIgnoreCase))
                 {
-                    ResolveRescue(c, mac, $"echoed after {nowMs - c.RescueSentMs} ms, original idx={c.RescueOrigIdx} not echoed", log);
-                    c.StatSaved++;
+                    ResolveRescue(c, mac, c.RescueProven
+                        ? $"echoed after {nowMs - c.RescueSentMs} ms, original idx={c.RescueOrigIdx} was lost"
+                        : $"echoed after {nowMs - c.RescueSentMs} ms, original idx={c.RescueOrigIdx} unknown", log);
+                    if (c.RescueProven) c.StatSaved++;
+                    else c.StatUnknown++;
                     c.Rescue = RescueState.Echoed;
                 }
                 else if (string.Equals(c.RescueOrigIdx, idxHex, StringComparison.OrdinalIgnoreCase))
@@ -415,6 +454,12 @@ internal sealed partial class Slv3DeviceWatch
                     _ => "none",
                 };
                 var logged = LogRevert(c, mac, previous, idxHex, nowMs, log, rescue);
+                if (c.Rescue == RescueState.Pending)
+                {
+                    ResolveRescue(c, mac, "lost, the chain reverted", log);
+                    c.StatLost++;
+                    c.Rescue = RescueState.None;
+                }
                 StartWedge(c, mac, previous, idxHex, nowMs, log);
                 if (nowMs - c.LastResendMs >= ResendMinIntervalMs || c.LastResendMs == 0)
                 {
@@ -553,8 +598,8 @@ internal sealed partial class Slv3DeviceWatch
     }
 
     /// <summary>
-    /// True with the send time and idx of the newest window upload when the chain has not echoed it, while the chain has
-    /// echoed before and still shows a real window. A rescue is never itself a candidate.
+    /// True with the send time and idx of the newest window upload when the chain provably did not take it: it reported an
+    /// older window once the upload had time to echo. A rescue is never itself a candidate.
     /// </summary>
     internal bool TryGetUnechoedRegular(string mac, out long sentMs, out string idx)
     {
@@ -574,7 +619,7 @@ internal sealed partial class Slv3DeviceWatch
                     slot = i;
                 }
             }
-            if (slot < 0 || string.Equals(c.Ring[slot], c.RescueIdx, StringComparison.OrdinalIgnoreCase))
+            if (slot < 0 || string.Equals(c.Ring[slot], c.RescueIdx, StringComparison.OrdinalIgnoreCase) || !StillOlder(c, c.RingDoneMs[slot]))
             {
                 return false;
             }
@@ -633,17 +678,23 @@ internal sealed partial class Slv3DeviceWatch
             c.RescueOrigIdx = c.NextRescueOrigIdx;
             c.RescueOrigSentMs = c.NextRescueOrigSentMs;
             c.RescueSentMs = nowMs;
+            c.RescueDoneMs = 0;
+            c.RescueProven = false;
+            for (var i = 0; i < SentRingSize; i++)
+            {
+                if (string.Equals(c.Ring[i], c.RescueOrigIdx, StringComparison.OrdinalIgnoreCase)) c.RescueProven = StillOlder(c, c.RingDoneMs[i]);
+            }
             c.StatRescues++;
             c.RescueLogged = RescueLineAllowed(c, nowMs);
             if (c.RescueLogged)
             {
-                log($"[slv3-rescue] chain {mac} newest window upload unechoed, re-sent at age {nowMs - c.RescueOrigSentMs} ms, original idx={c.RescueOrigIdx} rescue idx={idxHex}, rescues without echo={c.RescuesSinceEcho}, chain shows {(c.Reported.Length > 0 ? c.Reported : "none")}");
+                log($"[slv3-rescue] chain {mac} newest window upload unechoed, re-sent at age {nowMs - c.RescueOrigSentMs} ms, original idx={c.RescueOrigIdx} rescue idx={idxHex}, rescues without echo={c.RescuesSinceEcho}, chain shows {(c.Reported.Length > 0 ? c.Reported : "none")}{SkippedText(_rescueLines)}");
             }
         }
     }
 
-    /// <summary>Rescue, saved (rescue echoed), spurious (original echoed) and lost counts since the last call, then reset.</summary>
-    internal (int Rescues, int Saved, int Spurious, int Lost) TakeRescueStats(string mac)
+    /// <summary>Rescues, and how many saved a lost upload, were spurious (the original echoed), were lost too, or cannot be told; reset by the call.</summary>
+    internal (int Rescues, int Saved, int Spurious, int Lost, int Unknown) TakeRescueStats(string mac)
     {
         lock (_gate)
         {
@@ -651,21 +702,29 @@ internal sealed partial class Slv3DeviceWatch
             {
                 return default;
             }
-            var s = (c.StatRescues, c.StatSaved, c.StatSpurious, c.StatLost);
-            c.StatRescues = c.StatSaved = c.StatSpurious = c.StatLost = 0;
+            var s = (c.StatRescues, c.StatSaved, c.StatSpurious, c.StatLost, c.StatUnknown);
+            c.StatRescues = c.StatSaved = c.StatSpurious = c.StatLost = c.StatUnknown = 0;
             return s;
         }
     }
 
+    private static string SkippedText(Slv3LineBudget budget) => budget.TakeSkipped() is > 0 and var n ? $", not logged before={n}" : "";
+
+    /// <summary>Whether another ended-backoff line fits the limit over all chains.</summary>
+    internal bool BackoffLineAllowed(long nowMs)
+    {
+        lock (_gate) return _backoffLines.Take(nowMs);
+    }
+
     // Caller holds _gate.
-    private static bool RescueLineAllowed(Chain c, long nowMs)
+    private bool RescueLineAllowed(Chain c, long nowMs)
     {
         if (nowMs - c.RescueWindowStartMs >= LineWindowMs)
         {
             c.RescueWindowStartMs = nowMs;
             c.RescueLines = 0;
         }
-        return ++c.RescueLines <= RescueLinesPerWindow;
+        return ++c.RescueLines <= RescueLinesPerWindow && _rescueLines.Take(nowMs);
     }
 
     // Caller holds _gate.
@@ -752,7 +811,7 @@ internal sealed partial class Slv3DeviceWatch
         previous.Length > 0 && !IsBareIdx(previous) && IsBareIdx(current);
 
     // Returns whether a line was written, so the resend line shares the revert line's rate limit.
-    private static bool LogRevert(Chain c, string mac, string previous, string current, long nowMs, Action<string> log, string rescue)
+    private bool LogRevert(Chain c, string mac, string previous, string current, long nowMs, Action<string> log, string rescue)
     {
         if (nowMs - c.RevertWindowStartMs >= LineWindowMs)
         {
@@ -770,8 +829,9 @@ internal sealed partial class Slv3DeviceWatch
         }
         var sinceSend = lastSend == 0 ? "none" : $"{nowMs - lastSend} ms";
         var sinceConfirm = c.LastConfirmMs == 0 ? "never" : $"{nowMs - c.LastConfirmMs} ms";
+        var detail = _revertDetail.Take(nowMs) ? $", window {previous} packets={c.ShownPackets} late passes={c.ShownLate}" : "";
         // The upload the chain was last showing, not a newer one that may still be in flight.
-        log($"[slv3-revert] chain {mac} idx {previous} -> {current} at {Stamp()}: last upload {sinceSend} ago, last echo {sinceConfirm} ago, uploads={c.Sent} echoes={c.Confirmed}, window {previous} packets={c.ShownPackets} late passes={c.ShownLate}, rescue={rescue}");
+        log($"[slv3-revert] chain {mac} idx {previous} -> {current} at {Stamp()}: last upload {sinceSend} ago, last echo {sinceConfirm} ago, uploads={c.Sent} echoes={c.Confirmed}{detail}, rescue={rescue}");
         return true;
     }
 
@@ -826,10 +886,10 @@ internal sealed partial class Slv3DeviceWatch
             c.WedgeWindowStartMs = nowMs;
             c.WedgeLines = 0;
         }
-        c.WedgeLogged = ++c.WedgeLines <= WedgeLinesPerWindow;
+        c.WedgeLogged = ++c.WedgeLines <= WedgeLinesPerWindow && _wedgeLines.Take(nowMs);
         if (c.WedgeLogged)
         {
-            log($"[slv3-wedge] onset chain {mac} idx {previous} -> {current} at {Stamp()}: {WedgeContext?.Invoke(nowMs) ?? "no dongle state"}");
+            log($"[slv3-wedge] onset chain {mac} idx {previous} -> {current} at {Stamp()}{SkippedText(_wedgeLines)}: {WedgeContext?.Invoke(nowMs) ?? "no dongle state"}");
         }
     }
 

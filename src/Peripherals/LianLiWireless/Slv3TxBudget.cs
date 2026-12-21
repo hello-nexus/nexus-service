@@ -19,20 +19,22 @@ internal sealed class Slv3TxBudget
     // and the receiver went deaf (weebba_, 2026-12-09).
     internal const int PayloadsPerSecond = 180;
     internal const int WindowMs = 1000;
-    // Late passes are booked at admission and written up to this much later, two gaps and their writes with timer jitter.
-    internal const int LateWriteSpanMs = 300;
-    // Payloads that go out without queueing: a control frame per chain and the rest of a live frame already started.
+    // Room a resend leaves for control frames (bind, fan speed, clock sync, AIO), which never wait.
     internal const int ResendReserve = 20;
 
     private readonly object _lock;
     private readonly Func<long> _nowMs;
     private readonly Queue<(long Ms, int Count)> _sends = new();
     private int _sum;
-    // Payloads that left the second but whose late passes may have been written inside it.
-    private readonly Queue<(long Ms, int Count)> _aged = new();
-    private int _agedSum;
-    // While a resend is in the last second, every admission counts the late span and leaves the reserve.
-    private long _strictUntilMs = long.MinValue;
+    // While a resend is in the last second, every admission counts the payloads really written, control frames included,
+    // plus those started sends still owe. The counts above are booked when a send is decided, so they lag the TX.
+    private readonly Queue<long> _writes = new();
+    private int _reserved;
+    private int _resendReserved;
+    private long _lastResendMs = long.MinValue / 2;
+    // Frames that waited for room. They go ahead of the queue, oldest first; a caller that stops retrying loses its claim.
+    internal const int ClaimMs = 500;
+    private readonly Dictionary<string, (long Seq, int Cost, long UntilMs)> _claims = new(StringComparer.OrdinalIgnoreCase);
     // New uploads before late passes (the first passes land a window; late passes are extra copies that give up when the
     // air stays full, so a waiting one never holds a window back), then Recovery before Regular, then arrival.
     private readonly SortedSet<Ticket> _queue = new();
@@ -70,14 +72,7 @@ internal sealed class Slv3TxBudget
             var cutoff = _nowMs() - WindowMs;
             while (_sends.Count > 0 && _sends.Peek().Ms < cutoff)
             {
-                var send = _sends.Dequeue();
-                _sum -= send.Count;
-                _aged.Enqueue(send);
-                _agedSum += send.Count;
-            }
-            while (_aged.Count > 0 && _aged.Peek().Ms < cutoff - LateWriteSpanMs)
-            {
-                _agedSum -= _aged.Dequeue().Count;
+                _sum -= _sends.Dequeue().Count;
             }
             return _sum;
         }
@@ -95,16 +90,131 @@ internal sealed class Slv3TxBudget
         }
     }
 
+    /// <summary>Payloads a started send still has to write.</summary>
+    internal sealed class Reservation
+    {
+        internal int Left;
+        internal bool Resend;
+    }
+
+    internal Reservation Reserve(int cost, bool resend = false)
+    {
+        lock (_lock)
+        {
+            _reserved += cost;
+            if (resend) _resendReserved += cost;
+            return new Reservation { Left = cost, Resend = resend };
+        }
+    }
+
+    /// <summary>One payload of the reservation is about to be written.</summary>
+    internal void Take(Reservation reservation)
+    {
+        lock (_lock)
+        {
+            if (reservation.Left == 0) return;
+            reservation.Left--;
+            _reserved--;
+            if (!reservation.Resend) return;
+            _resendReserved--;
+            _lastResendMs = _nowMs();
+        }
+    }
+
+    /// <summary>The send is over; what it did not write is free again.</summary>
+    internal void Release(Reservation reservation)
+    {
+        lock (_lock)
+        {
+            _reserved -= reservation.Left;
+            if (reservation.Resend) _resendReserved -= reservation.Left;
+            reservation.Left = 0;
+            if (CountsWritesLocked()) SignalLocked();
+        }
+    }
+
+    /// <summary>One RF payload of any kind was handed to the TX.</summary>
+    internal void NoteWrite()
+    {
+        lock (_lock)
+        {
+            WrittenLocked();
+            _writes.Enqueue(_nowMs());
+        }
+    }
+
+    /// <summary>When the last payload of a resend went out.</summary>
+    internal long LastResendMs
+    {
+        get { lock (_lock) return _lastResendMs; }
+    }
+
+    /// <summary>Whether a resend went out within the last second, so every send is held to the stricter count.</summary>
+    internal bool ResendRecent
+    {
+        get { lock (_lock) return ResendRecentLocked(); }
+    }
+
+    private int WrittenLocked()
+    {
+        var cutoff = _nowMs() - WindowMs;
+        while (_writes.Count > 0 && _writes.Peek() < cutoff) _writes.Dequeue();
+        return _writes.Count;
+    }
+
+    private bool ResendRecentLocked() => _resendReserved > 0 || _nowMs() - _lastResendMs <= WindowMs;
+
+    private bool CountsWritesLocked() => ResendRecentLocked() || (_queue.Count > 0 && _queue.Min.Priority == Slv3UploadPriority.Recovery);
+
+    private const int ResendLimit = PayloadsPerSecond - ResendReserve;
+
     // A burst over the whole budget is admitted once the second holds nothing but room for it.
     private bool FitsLocked(int cost, bool resend = false)
     {
-        var sent = Count();
-        if (!resend && _nowMs() >= _strictUntilMs)
+        if (!resend && !ResendRecentLocked())
         {
-            return sent + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond;
+            return Count() + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond;
         }
-        const int limit = PayloadsPerSecond - ResendReserve;
-        return sent + _agedSum + Math.Min(cost, limit) <= limit;
+        return WrittenLocked() + _reserved + Math.Min(cost, ResendLimit) + ClaimedLocked(long.MaxValue) <= ResendLimit;
+    }
+
+    private int ClaimedLocked(long beforeSeq)
+    {
+        var sum = 0;
+        foreach (var claim in _claims.Values)
+        {
+            if (claim.Seq < beforeSeq && claim.UntilMs >= _nowMs()) sum += claim.Cost;
+        }
+        return sum;
+    }
+
+    /// <summary>
+    /// Whether a frame that is sent once (a stored effect, a freeze frame) may go now. Only a recent resend holds it back;
+    /// it then claims the room ahead of every queued upload and live frame, so a caller that retries waits at most until
+    /// the last second has aged out.
+    /// </summary>
+    internal bool TryFrame(string macHex, int cost)
+    {
+        lock (_lock)
+        {
+            var now = _nowMs();
+            var known = _claims.TryGetValue(macHex, out var own) && own.UntilMs >= now;
+            var seq = known ? own.Seq : _nextSeq++;
+            var used = WrittenLocked() + _reserved;
+            if (!ResendRecentLocked() || used + ClaimedLocked(seq) + cost <= ResendLimit || used == 0)
+            {
+                _claims.Remove(macHex);
+                return true;
+            }
+            _claims[macHex] = (seq, cost, now + ClaimMs);
+            return false;
+        }
+    }
+
+    /// <summary>True while the chain's last <see cref="TryFrame"/> was refused and still holds its place.</summary>
+    internal bool HasClaim(string macHex)
+    {
+        lock (_lock) return _claims.TryGetValue(macHex, out var claim) && claim.UntilMs >= _nowMs();
     }
 
     /// <summary>Whether a live frame of <paramref name="cost"/> payloads may go now: it fits and leaves the queue head its burst. Counts the frames held back.</summary>
@@ -160,7 +270,7 @@ internal sealed class Slv3TxBudget
             _waitMaxMs = Math.Max(_waitMaxMs, waitedMs);
             if (resend)
             {
-                _strictUntilMs = _nowMs() + WindowMs + LateWriteSpanMs;
+                _lastResendMs = _nowMs();
                 _recoveryWaitMaxMs = Math.Max(_recoveryWaitMaxMs, waitedMs);
             }
             Leave(ticket);
@@ -189,14 +299,19 @@ internal sealed class Slv3TxBudget
     private void HeadChangedLocked()
     {
         _headNeed = 0;
+        SignalLocked();
+    }
+
+    private void SignalLocked()
+    {
         var signal = _headChanged;
         _headChanged = NewSignal();
         signal.TrySetResult();
     }
 
     /// <summary>
-    /// Completes when the queue head changes or the oldest counted payload ages out of the second, or of the late span
-    /// after it (the only events that can admit a waiter), or after <paramref name="maxMs"/>.
+    /// Completes when something that can admit a waiter happens (the queue head changes, a started send ends, a counted
+    /// payload ages out, a claim lapses), or after <paramref name="maxMs"/>.
     /// </summary>
     internal async Task WaitForChangeAsync(int maxMs)
     {
@@ -207,11 +322,32 @@ internal sealed class Slv3TxBudget
             Count();
             signal = _headChanged.Task;
             untilAgeOutMs = _sends.Count > 0 ? _sends.Peek().Ms + WindowMs + 1 - _nowMs() : maxMs;
-            if (_aged.Count > 0) untilAgeOutMs = Math.Min(untilAgeOutMs, _aged.Peek().Ms + WindowMs + LateWriteSpanMs + 1 - _nowMs());
+            if (CountsWritesLocked())
+            {
+                WrittenLocked();
+                if (_writes.Count > 0) untilAgeOutMs = Math.Min(untilAgeOutMs, _writes.Peek() + WindowMs + 1 - _nowMs());
+                foreach (var claim in _claims.Values)
+                {
+                    if (claim.UntilMs >= _nowMs()) untilAgeOutMs = Math.Min(untilAgeOutMs, claim.UntilMs + 1 - _nowMs());
+                }
+            }
         }
         var delayMs = (int)Math.Clamp(untilAgeOutMs, 1, Math.Max(maxMs, 1));
+        await Wait(signal, delayMs).ConfigureAwait(false);
+    }
+
+    /// <summary>Waits the given ms, or less when the signal completes first; tests replace it with a virtual clock.</summary>
+    internal Func<Task?, int, Task> Wait { get; set; } = WaitRealAsync;
+
+    private static async Task WaitRealAsync(Task? signal, int ms)
+    {
+        if (signal is null)
+        {
+            await Task.Delay(ms).ConfigureAwait(false);
+            return;
+        }
         using var cancel = new CancellationTokenSource();
-        var delay = Task.Delay(delayMs, cancel.Token);
+        var delay = Task.Delay(ms, cancel.Token);
         if (await Task.WhenAny(signal, delay).ConfigureAwait(false) == signal)
         {
             cancel.Cancel();

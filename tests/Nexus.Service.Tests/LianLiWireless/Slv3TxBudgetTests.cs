@@ -59,54 +59,119 @@ public class Slv3TxBudgetTests
     public void A_burst_larger_than_the_whole_budget_goes_alone_into_an_empty_second()
     {
         var budget = Create();
-        budget.Add(1);
+        Write(budget, 1);
         var big = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: false);
 
         Assert.False(budget.TryAdmit(big, Slv3TxBudget.PayloadsPerSecond + 50));
-        _nowMs += Slv3TxBudget.WindowMs + Slv3TxBudget.LateWriteSpanMs + 1;
+        _nowMs += Slv3TxBudget.WindowMs + 1;
         Assert.True(budget.TryAdmit(big, Slv3TxBudget.PayloadsPerSecond + 50));
     }
 
+    private const int ResendLimit = Slv3TxBudget.PayloadsPerSecond - Slv3TxBudget.ResendReserve;
+
+    private void Write(Slv3TxBudget budget, int count)
+    {
+        budget.Add(count);
+        for (var i = 0; i < count; i++) budget.NoteWrite();
+    }
+
+    private void AdmitResend(Slv3TxBudget budget, int cost)
+    {
+        Assert.True(budget.TryAdmit(budget.Enqueue("R", Slv3UploadPriority.Recovery, latePasses: false), cost));
+        Write(budget, cost);
+    }
+
     [Fact]
-    public void A_resend_and_everything_in_the_second_after_it_leave_the_reserve_and_the_late_span()
+    public void A_resend_counts_what_was_really_written_and_what_started_sends_still_owe()
     {
         var budget = Create();
-        const int limit = Slv3TxBudget.PayloadsPerSecond - Slv3TxBudget.ResendReserve;
-        budget.Add(limit - 50);
+        // Booked long ago but written now, like late passes behind a stalled TX.
+        budget.Add(100);
         _nowMs += Slv3TxBudget.WindowMs + 1;
-        var resend = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: false);
+        for (var i = 0; i < 100; i++) budget.NoteWrite();
+        var started = budget.Reserve(20);
 
-        // Payloads booked just over a second ago may have been written within it.
-        Assert.False(budget.TryAdmit(resend, 51));
-        Assert.True(budget.TryAdmit(resend, 50));
-        budget.Add(50);
-        Assert.False(budget.YieldFrame(5));
+        var resend = budget.Enqueue("R", Slv3UploadPriority.Recovery, latePasses: false);
+        Assert.False(budget.TryAdmit(resend, ResendLimit - 119));
+        Assert.True(budget.TryAdmit(resend, ResendLimit - 120));
+        budget.Release(started);
+        Assert.True(budget.YieldFrame(20));
+    }
 
-        _nowMs += Slv3TxBudget.LateWriteSpanMs;
-        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
-        Assert.False(budget.TryAdmit(regular, limit - 49));
-        Assert.True(budget.TryAdmit(regular, limit - 50));
-        budget.Add(limit - 50);
+    [Fact]
+    public void The_stricter_count_lasts_until_a_second_after_the_last_payload_of_a_resend()
+    {
+        var budget = Create();
+        AdmitResend(budget, 30);
+        var late = budget.Reserve(10, resend: true);
+        Write(budget, ResendLimit - 40);
 
+        _nowMs += 5_000;
+        Write(budget, ResendLimit - 10);
+        Assert.False(budget.YieldFrame(1));
+        for (var i = 0; i < 10; i++) budget.Take(late);
+        budget.Release(late);
         _nowMs += Slv3TxBudget.WindowMs;
-        Assert.True(budget.YieldFrame(Slv3TxBudget.PayloadsPerSecond - (limit - 50)));
+        Assert.False(budget.YieldFrame(11));
+        _nowMs += 1;
+        Assert.True(budget.YieldFrame(Slv3TxBudget.PayloadsPerSecond));
+    }
+
+    [Fact]
+    public void A_one_time_frame_is_held_only_near_a_resend_and_then_goes_ahead_of_the_queue()
+    {
+        var budget = Create();
+        Write(budget, 170);
+        Assert.True(budget.TryFrame("A", 116));
+
+        _nowMs += Slv3TxBudget.WindowMs + 1;
+        AdmitResend(budget, 100);
+        Assert.False(budget.TryFrame("A", 116));
+        Assert.True(budget.HasClaim("A"));
+        // The queue and live frames leave the claimed room alone, and a later claim does not overtake it.
+        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
+        Assert.False(budget.TryAdmit(regular, 10));
+        Assert.False(budget.YieldFrame(5));
+        Assert.False(budget.TryFrame("C", 6));
+
+        for (var waited = 0; waited < Slv3TxBudget.WindowMs; waited += 100)
+        {
+            _nowMs += 100;
+            if (waited + 100 < Slv3TxBudget.WindowMs) Assert.False(budget.TryFrame("A", 116));
+        }
+        _nowMs += 1;
+        Assert.True(budget.TryFrame("A", 116));
+        Assert.False(budget.HasClaim("A"));
+    }
+
+    [Fact]
+    public void A_claim_nobody_renews_lapses_so_the_queue_goes_on()
+    {
+        var budget = Create();
+        AdmitResend(budget, 100);
+        Assert.False(budget.TryFrame("A", 116));
+        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
+        _nowMs += Slv3TxBudget.ClaimMs;
+        Assert.False(budget.TryAdmit(regular, 30));
+        _nowMs += 1;
+        Assert.True(budget.TryAdmit(regular, 30));
     }
 
     [Fact]
     public void Stats_report_the_peak_waits_and_timeouts_since_the_last_take()
     {
         var budget = Create();
-        budget.Add(120);
+        Write(budget, 120);
         var recovery = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: false);
         _nowMs += 400;
         Assert.False(budget.TryAdmit(recovery, 100));
-        _nowMs += 1_000;
+        _nowMs += 700;
         Assert.True(budget.TryAdmit(recovery, 100));
         var gaveUp = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
         budget.Leave(gaveUp, timedOut: true);
 
         var stats = budget.TakeStats();
-        Assert.Equal(new Slv3TxBudget.Stats(120, 1400, 1400, 1, 1, 0), stats);
+        Assert.Equal(new Slv3TxBudget.Stats(120, 1100, 1100, 1, 1, 0), stats);
         Assert.Equal(new Slv3TxBudget.Stats(0, 0, 0, 0, 0, 0), budget.TakeStats());
     }
 
@@ -131,7 +196,7 @@ public class Slv3TxBudgetTests
     public void Late_passes_waiting_at_the_head_do_not_hold_live_frames_back()
     {
         var budget = Create();
-        budget.Add(60);
+        Write(budget, 60);
         var late = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: true);
         Assert.False(budget.TryAdmit(late, 125));
         Assert.True(budget.YieldFrame(10));

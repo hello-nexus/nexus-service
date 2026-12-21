@@ -338,12 +338,14 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // first) keeps later ticks inside a window's join range.
         if (pushMac is not null)
         {
-            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalTicks, out var sentEffectIndexHex, yieldToUploads: true);
+            var due = _rolling.TryGetValue(pushMac, out var pushedChain) && pushedChain.FrameDue;
+            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalTicks, out var sentEffectIndexHex, yieldToUploads: true, due);
             livePushed = pushed;
             // Stamped on failure too, or a failing chain stays oldest and takes every slot.
             _lastPushTicks[pushMac] = nowTicks;
             if (pushed)
             {
+                pushedChain?.FrameDue = false;
                 _lastSent[pushMac] = (pushHash, sentEffectIndexHex);
                 _presetBaseSent.Remove(pushMac);
                 // The send blocks, so the flash it carried started showing at its end, not at tick start.
@@ -562,12 +564,19 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public Task? Resend;
         // Hub-clock send time of the upload a rescue already answered, so one upload is rescued once.
         public long RescuedSentMs = long.MinValue;
+        // Set by a revert or a user change until a live frame shows it: that frame does not wait behind the resends of other chains.
+        public bool FrameDue;
+        // The freeze frame of a chain that stops being streamed, while it waits for room.
+        public RgbColor[]? HeldFreeze;
     }
 
     // Echo wait before an unechoed upload is rescued: regular echoes later than this are rare, so earlier would mostly be spurious.
     internal const long RescueMinAgeMs = 1500;
     // The firmware reverts a fixed time after a lost upload, so a rescue later than this lands after the revert.
     internal const long RescueMaxAgeMs = 2300;
+
+    /// <summary>Sees each upload task as it starts; tests wait on it.</summary>
+    internal Action<Task> Started { get; set; } = _ => { };
 
     /// <summary>
     /// Sends the chain's stored window once more when its newest upload is unechoed past the rescue age. The resend
@@ -608,14 +617,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         var frames = st.WindowFramesPlayed / st.WindowDivisor;
         var interval = WindowInterval * st.WindowDivisor;
         var maxQueueMs = (int)Math.Min(spareMs, RescueMaxAgeMs - age);
-        st.Resend = Task.Run(() => ResendStoredWindowAsync(macHex, payload, leds, frames, interval, maxQueueMs));
+        st.Resend = Task.Run(() => ResendStoredWindowAsync(macHex, payload, leds, frames, interval, maxQueueMs, (int)spareMs));
+        Started(st.Resend);
     }
 
-    private async Task ResendStoredWindowAsync(string macHex, byte[] payload, int ledCount, int frames, int interval, int maxQueueMs)
+    private async Task ResendStoredWindowAsync(string macHex, byte[] payload, int ledCount, int frames, int interval, int maxQueueMs, int lateWithinMs)
     {
         try
         {
-            var result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames, interval, PassThroughBrightnessPercent, -1, Slv3UploadPriority.Recovery, maxQueueMs, rescue: true).ConfigureAwait(false);
+            var result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames, interval, PassThroughBrightnessPercent, -1, Slv3UploadPriority.Recovery, maxQueueMs, rescue: true, lateWithinMs).ConfigureAwait(false);
             // Its queue time must not be taken off the next regular upload's time.
             _hub.TakeAdmitWaitMs(macHex);
             if (result == Slv3Hub.WindowUploadResult.NotAdmitted)
@@ -1066,7 +1076,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 var rescue = _hub.DeviceWatch.TakeRescueStats(fan.Mac);
                 if (rescue.Rescues > 0)
                 {
-                    ServiceLog.Info($"[slv3-rescue-stats] chain {fan.Mac} rescues={rescue.Rescues} saved={rescue.Saved} spurious={rescue.Spurious} lost={rescue.Lost}");
+                    ServiceLog.Info($"[slv3-rescue-stats] chain {fan.Mac} rescues={rescue.Rescues} saved={rescue.Saved} spurious={rescue.Spurious} lost={rescue.Lost} unknown={rescue.Unknown}");
                 }
                 anomaly |= chain.DiagFailed > 0 || chain.DiagReverts > 0 || late.Skipped > 0;
                 chain.ResetDiag();
@@ -1229,7 +1239,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             if (st.Recovering)
             {
                 // Recovery owns pacing; on a revert, drop window coverage so live frames replace the firmware default.
-                if (resendPriority) st.WindowFirstFrame = long.MinValue;
+                if (resendPriority)
+                {
+                    st.WindowFirstFrame = long.MinValue;
+                    st.FrameDue = true;
+                }
             }
             else
             {
@@ -1315,7 +1329,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             return;
         }
-        ServiceLog.Info($"[slv3-recovery] chain {macHex} echoed a live frame again, backoff of {(long)RecoveryIntervalMs(st.RecoverySent)} ms ended after {st.RecoverySent} windows");
+        if (_hub.DeviceWatch.BackoffLineAllowed(_hub.NowMs))
+            ServiceLog.Info($"[slv3-recovery] chain {macHex} echoed a live frame again, backoff of {(long)RecoveryIntervalMs(st.RecoverySent)} ms ended after {st.RecoverySent} windows");
         st.RecoverySent = 0;
         st.RecoveryLoggedSent = 0;
     }
@@ -1494,6 +1509,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _rolling[macHex] = st;
         }
         st.Visited = true;
+        st.HeldFreeze = null;
         CollectUpload(macHex, st);
         TickRecovery(macHex, st, nowMs);
         var ids = new List<string>(zones.Count);
@@ -1511,6 +1527,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             st.StateSig = sig;
             st.LiveUntilMs = nowMs + StateSettleMs;
+            st.FrameDue = true;
         }
         if (!_hub.TxThrottled)
         {
@@ -1590,6 +1607,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 // Queued past the join limit the window is mostly played, so the upload gives up rather than send stale frames.
                 var maxQueueMs = (int)Math.Max(0, (first + frames / 2 - joinFrame) * BaseFrameMs * _windowStretch);
                 st.Upload = Task.Run(() => UploadWindowAsync(macHex, st, payload, ledCount, first, divisor, interval, windowId, frames, maxQueueMs));
+                Started(st.Upload);
                 return true;
             }
         }
@@ -1640,6 +1658,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // A real revert: the chain no longer plays its window, so it must not be held or covered during a spell.
             st.WindowFirstFrame = long.MinValue;
             st.IntentPending = true;
+            st.FrameDue = true;
         }
         if (nowMs < st.RetryAtMs)
         {
@@ -1736,14 +1755,41 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.Visited = true;
             return;
         }
-        CollectUpload(macHex, st);
-        _rolling.Remove(macHex);
-        // Outside its window's coverage the chain was already streaming live frames.
-        if (st.WindowFirstFrame == long.MinValue || st.WindowPayload is not { } payload
-            || !TryCurrentFrame(UtcNowMs(), out var current)
-            || current < st.WindowFirstFrame || current >= st.WindowFirstFrame + Frames - WindowWrapMarginFrames)
+        if (st.HeldFreeze is null)
         {
+            CollectUpload(macHex, st);
+            st.HeldFreeze = FreezeFrame(st);
+        }
+        // Outside its window's coverage the chain was already streaming live frames.
+        if (st.HeldFreeze is not { } colors)
+        {
+            _rolling.Remove(macHex);
             return;
+        }
+        if (_hub.SendRgbFrame(macHex, colors, PassThroughBrightnessPercent, IntervalTicks, out var effectIndexHex))
+        {
+            _lastSent[macHex] = (ComputeHash(colors), effectIndexHex);
+            _presetBaseSent.Remove(macHex);
+            _lastPushTicks[macHex] = _nowTicks();
+        }
+        // Refused while a resend holds the air: the chain stays listed and the next tick sends the same frame.
+        else if (_hub.TxBudget.HasClaim(macHex))
+        {
+            st.Visited = true;
+            return;
+        }
+        _rolling.Remove(macHex);
+    }
+
+    private RgbColor[]? FreezeFrame(ChainRolling st)
+    {
+        // A reverted chain no live frame has reached yet shows its stored effect, so it needs the frame whatever the window covers.
+        var showsStored = st.Recovering && st.FrameDue;
+        if (st.WindowPayload is not { } payload || !TryCurrentFrame(UtcNowMs(), out var current)
+            || (!showsStored && (st.WindowFirstFrame == long.MinValue
+                || current < st.WindowFirstFrame || current >= st.WindowFirstFrame + Frames - WindowWrapMarginFrames)))
+        {
+            return null;
         }
         var colors = new RgbColor[st.WindowLedCount];
         var d = st.WindowDivisor;
@@ -1752,12 +1798,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             colors[i] = new RgbColor(payload[o], payload[o + 1], payload[o + 2]);
         }
-        if (_hub.SendRgbFrame(macHex, colors, PassThroughBrightnessPercent, IntervalTicks, out var effectIndexHex))
-        {
-            _lastSent[macHex] = (ComputeHash(colors), effectIndexHex);
-            _presetBaseSent.Remove(macHex);
-            _lastPushTicks[macHex] = _nowTicks();
-        }
+        return colors;
     }
 
     private static bool AllZoneFramesRendered(IReadOnlyList<ResolvedZone> zones, IReadOnlyList<DeviceFrame> devices)
@@ -2086,7 +2127,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             && confirmed.Length > 0
             && sinceLastPushMs >= DriftConfirmWindowMs
             && !string.Equals(confirmed, last.EffectIndexHex, StringComparison.OrdinalIgnoreCase);
-        if ((last.Hash == sig && !lost) || sinceLastPushMs < PresetMinPushIntervalMs)
+        if ((last.Hash == sig && !lost) || sinceLastPushMs < PresetMinPushIntervalMs || nowTicks < _presetRetryTicks.GetValueOrDefault(macHex))
         {
             return true;
         }
@@ -2125,18 +2166,27 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             }
         }
 
-        _lastPushTicks[macHex] = nowTicks;
         if (_hub.SendRgbAnimation(
                 macHex, animation.Frames, ledCount, animation.FrameCount, animation.IntervalTicks, brightnessPercent, out var sentEffectIndexHex))
         {
             _lastSent[macHex] = (sig, sentEffectIndexHex);
             _presetBaseSent[macHex] = baseSig;
         }
+        else if (_hub.TxBudget.HasClaim(macHex))
+        {
+            // Waiting for room behind a resend, not a failed send.
+            _presetRetryTicks[macHex] = nowTicks + PresetRetryMs * TimeSpan.TicksPerMillisecond;
+            return true;
+        }
+        _lastPushTicks[macHex] = nowTicks;
         return true;
     }
 
     // The preset signature without its brightness level (only whether it is off) of what each chain was last sent.
     private readonly Dictionary<string, int> _presetBaseSent = new();
+    // Well inside Slv3TxBudget.ClaimMs, so a waiting chain keeps its claim without rendering every tick.
+    private const int PresetRetryMs = 100;
+    private readonly Dictionary<string, long> _presetRetryTicks = new();
 
     private static Slv3StrimerAnimation RenderStrimerPreset(LianLiWirelessChainLighting lighting, int lanes, int ledsPerLane)
     {
