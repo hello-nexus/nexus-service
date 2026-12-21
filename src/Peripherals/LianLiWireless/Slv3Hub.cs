@@ -4221,7 +4221,7 @@ public sealed partial class Slv3Hub : IDisposable
                         }
                         break;
                     }
-                    if (ElapsedMs(queuedAt) >= maxQueueMs || _nowMs() - startMs >= maxQueueMs)
+                    if (!TxBudget.Queued(ticket) || ElapsedMs(queuedAt) >= maxQueueMs || _nowMs() - startMs >= maxQueueMs)
                     {
                         TxBudget.Leave(ticket, timedOut: true);
                         outcome.Reason = Slv3UploadReason.AirBudget;
@@ -4291,6 +4291,11 @@ public sealed partial class Slv3Hub : IDisposable
                             BookLatePassesLocked(macHex, lateCost);
                             lateReservation = TxBudget.Reserve(lateCost, resend: priority == Slv3UploadPriority.Recovery);
                             latePasses = WindowLatePasses;
+                        }
+                        else if (!TxBudget.Queued(lateTicket.Value))
+                        {
+                            _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                            lateState = "skipped-stale";
                         }
                         else if (ElapsedMs(lateQueuedAt) >= lateMaxMs || _nowMs() - lateStartMs >= lateMaxMs)
                         {

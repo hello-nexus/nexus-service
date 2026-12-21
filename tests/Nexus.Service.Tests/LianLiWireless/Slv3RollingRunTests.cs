@@ -193,16 +193,25 @@ public class Slv3RollingRunTests
         Assert.True(rig.PeakPerSecond(aroundResends: true) <= Slv3TxBudget.PayloadsPerSecond, $"the TX got {rig.PeakPerSecond(aroundResends: true)} payloads in a second");
     }
 
-    // Turning the devices off sends black; turning the feature off freezes each chain on the frame it shows.
+    // Devices off and the blackout (sleep, shutdown, lock) send black; the feature off freezes each chain on the frame it
+    // shows. The moments are those where a chain was left behind or waited longest behind resends of its old content.
     [Theory]
-    [InlineData(2_000, false)]
-    [InlineData(4_000, false)]
-    [InlineData(4_750, false)]
-    [InlineData(4_000, true)]
-    [InlineData(6_000, true)]
-    public void Lights_off_near_resends_reaches_every_chain_within_the_budget(int offAtMs, bool feature)
+    [InlineData("devices", false, 2_115)]
+    [InlineData("devices", false, 3_899)]
+    [InlineData("devices", true, 5_683)]
+    [InlineData("devices", true, 7_021)]
+    [InlineData("blackout", false, 2_115)]
+    [InlineData("blackout", false, 4_791)]
+    [InlineData("blackout", true, 5_683)]
+    [InlineData("blackout", true, 7_021)]
+    [InlineData("feature", false, 2_115)]
+    [InlineData("feature", false, 3_899)]
+    [InlineData("feature", true, 3_899)]
+    [InlineData("feature", true, 4_568)]
+    [InlineData("feature", true, 7_021)]
+    public void Lights_off_near_resends_reaches_every_chain_soon_and_within_the_budget(string mode, bool large, int offAtMs)
     {
-        using var rig = new Slv3RollingRig();
+        using var rig = new Slv3RollingRig(large ? 8 : 7, large: large);
         rig.Run(SettleMs);
         var from = rig.NowMs;
         rig.Lose = (_, window, ms) => window && ms - from < offAtMs;
@@ -210,29 +219,35 @@ public class Slv3RollingRunTests
         var off = rig.NowMs;
         Assert.Contains(rig.Payloads, p => p.Resend);
 
-        if (feature) rig.Store.Load().Features.Lighting = false;
-        else rig.Store.Load().Devices.DisabledLightingDevices.AddRange(rig.Engine.Devices.Select(d => d.Id));
+        if (mode == "feature") rig.Store.Load().Features.Lighting = false;
+        else if (mode == "devices") rig.Store.Load().Devices.DisabledLightingDevices.AddRange(rig.Engine.Devices.Select(d => d.Id));
+        else
+        {
+            rig.Engine.SetBlackout(true);
+            Assert.True(rig.Engine.WaitForBlackout(TimeSpan.FromSeconds(5)));
+        }
         rig.Run(8_000);
 
         foreach (var fan in rig.Net.Fans)
         {
             var mac = Convert.ToHexString(fan.Mac);
-            if (feature)
+            Assert.NotEqual(new byte[4], fan.EffectIndex);
+            if (mode == "feature")
             {
                 Assert.False(rig.Parts.Last(p => p.Mac == mac).Window, $"{mac} was left playing a window");
-                Assert.NotEqual(new byte[4], fan.EffectIndex);
-                Assert.DoesNotContain(rig.Parts, p => p.Mac == mac && p.Ms > off + LightsOffMaxMs);
+                Assert.DoesNotContain(rig.Parts, p => p.Mac == mac && p.Part == 0 && p.Ms > off + LightsOffMaxMs);
             }
             else
             {
-                // A black window compresses to a header and one data packet.
+                // Black compresses to one data packet, live or as a window.
                 Assert.InRange(rig.Parts.First(p => p.Mac == mac && p.Ms >= off && p.Parts <= 2).Ms - off, 0, LightsOffMaxMs);
             }
         }
         Assert.True(rig.PeakPerSecond(aroundResends: true) <= Slv3TxBudget.PayloadsPerSecond);
     }
 
-    private const int LightsOffMaxMs = 1_400;
+    // Well inside the time a suspend leaves for the blackout.
+    private const int LightsOffMaxMs = 900;
 
     [Fact]
     public async Task A_rescue_gives_up_its_late_passes_at_the_end_of_its_window()

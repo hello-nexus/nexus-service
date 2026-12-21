@@ -26,7 +26,7 @@ internal sealed class Slv3RollingRig : IDisposable
     internal readonly record struct Sent(long Ms, string Mac, bool Window, bool Lost, int Part, int Parts, string Index, int DataHash);
 
     // Window frames follow their own tick; live frames are constant, since the engine renders them on the real clock.
-    private sealed class SweepEffect : IClockOnlyEffect
+    private sealed class SweepEffect(bool large) : IClockOnlyEffect
     {
         public string Name => "sweep";
         public void RenderFrame(CanvasBuffer canvas, double tickMs)
@@ -36,6 +36,13 @@ internal sealed class Slv3RollingRig : IDisposable
             {
                 for (var x = 0; x < canvas.Width; x++)
                 {
+                    if (large)
+                    {
+                        var h = unchecked(((uint)(x * 73856093) ^ (uint)(y * 19349663) ^ (uint)(step * 83492791)) * 2654435761u);
+                        h ^= h >> 15;
+                        canvas.SetPixel(x, y, (byte)(h >> 3), (byte)(h >> 11), (byte)(h >> 19));
+                        continue;
+                    }
                     canvas.SetPixel(x, y, (byte)((x / 6 + step) % 251), (byte)((y / 6 + 2 * step) % 241), (byte)(step % 239));
                 }
             }
@@ -110,8 +117,8 @@ internal sealed class Slv3RollingRig : IDisposable
     internal Func<long, bool> ListGap { get; set; } = _ => false;
     internal InMemoryConfigStore Store { get; } = new();
 
-    /// <summary>With a <paramref name="preset"/> the last chain plays that stored effect and the others roll windows.</summary>
-    internal Slv3RollingRig(int chains = 7, string? preset = null)
+    /// <summary>With a <paramref name="preset"/> the last chain plays that stored effect and the others roll windows; <paramref name="large"/> makes those compress badly.</summary>
+    internal Slv3RollingRig(int chains = 7, string? preset = null, bool large = false)
     {
         for (var i = 0; i < chains; i++)
         {
@@ -140,7 +147,7 @@ internal sealed class Slv3RollingRig : IDisposable
         var frames = provider.BuildFrames(0).ToArray();
         Engine = new LightingEngine
         {
-            Pins = _pins, FrameIntervalMs = 5, PinLookTag = _ => "t", PinEffectFactory = (_, _) => new SweepEffect(),
+            Pins = _pins, FrameIntervalMs = 5, PinLookTag = _ => "t", PinEffectFactory = (_, _) => new SweepEffect(large),
             StaticPinEffectFactory = _ => new FlatColorEffect(0, 0, 255),
         };
         Engine.UpdateDevices(frames);
@@ -269,7 +276,7 @@ internal sealed class Slv3RollingRig : IDisposable
             if (_tick % DriveEveryTicks == 0) Assert.True(Hub.DriveTick());
             else if (_tick % PollEveryTicks == 0) Assert.True(Hub.PollTick());
             Writer.Tick();
-            if (Writer._windowPending is { } pending) Assert.True(pending.Done.Wait(10_000), "a look-ahead render never finished");
+            if (Writer._windowPending is { } pending) Assert.True(Engine.Blackout || pending.Done.Wait(10_000), "a look-ahead render never finished");
         }
         Settle();
     }

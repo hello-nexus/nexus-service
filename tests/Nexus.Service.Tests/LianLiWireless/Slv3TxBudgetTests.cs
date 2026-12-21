@@ -212,4 +212,24 @@ public class Slv3TxBudgetTests
         budget.Leave(head);
         Assert.Same(wait, await Task.WhenAny(wait, Task.Delay(2_000)));
     }
+
+    [Fact]
+    public void Dropping_a_chains_uploads_frees_the_queue_near_resends_and_does_nothing_without_them()
+    {
+        var budget = Create();
+        var untouched = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false);
+        budget.Drop("A");
+        Assert.True(budget.Queued(untouched));
+        budget.Leave(untouched);
+
+        var resend = budget.Enqueue("B", Slv3UploadPriority.Recovery, latePasses: false);
+        var stale = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false);
+        Assert.True(budget.TryAdmit(resend, 50));
+        _nowMs += 5_000;
+        var other = budget.Enqueue("C", Slv3UploadPriority.Regular, latePasses: false);
+        budget.Drop("a");
+        Assert.False(budget.Queued(stale));
+        Assert.False(budget.TryAdmit(stale, 10));
+        Assert.True(budget.TryAdmit(other, 10));
+    }
 }

@@ -34,6 +34,8 @@ internal sealed class Slv3TxBudget
     private long _lastResendMs = long.MinValue / 2;
     // Frames that waited for room. They go ahead of the queue, oldest first; a caller that stops retrying loses its claim.
     internal const int ClaimMs = 500;
+    // Regular uploads that waited out a run of resends are still queued this long after it.
+    private const int BacklogMs = 10_000;
     private readonly Dictionary<string, (long Seq, int Cost, long UntilMs)> _claims = new(StringComparer.OrdinalIgnoreCase);
     // New uploads before late passes (the first passes land a window; late passes are extra copies that give up when the
     // air stays full, so a waiting one never holds a window back), then Recovery before Regular, then arrival.
@@ -294,6 +296,26 @@ internal sealed class Slv3TxBudget
             if (timedOut) _timedOut++;
             if (wasHead) HeadChangedLocked();
         }
+    }
+
+    /// <summary>
+    /// Takes the chain's queued uploads out, for content that was just turned off or changed; their callers give up. Only
+    /// while resends or the backlog they leave can hold the queue up, so traffic without them stays as it is.
+    /// </summary>
+    internal void Drop(string macHex)
+    {
+        lock (_lock)
+        {
+            if (!QueuedFor(macHex) || !(CountsWritesLocked() || _nowMs() - _lastResendMs <= BacklogMs)) return;
+            foreach (var ticket in _queue.Where(t => string.Equals(t.MacHex, macHex, StringComparison.OrdinalIgnoreCase)).ToArray()) Leave(ticket);
+            SignalLocked();
+        }
+    }
+
+    /// <summary>False once the ticket was admitted, left or was dropped.</summary>
+    internal bool Queued(Ticket ticket)
+    {
+        lock (_lock) return _queue.Contains(ticket);
     }
 
     private void HeadChangedLocked()

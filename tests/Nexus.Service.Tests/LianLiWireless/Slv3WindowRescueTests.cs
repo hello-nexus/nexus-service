@@ -231,4 +231,12 @@ public class Slv3WindowRescueTests
         Assert.Equal(0, rig.Watch.TakeRescueStats(rig.Mac).Rescues);
         Assert.True(rig.Watch.RescueAllowed(rig.Mac));
     }
+
+    [Fact]
+    public void An_outcome_after_the_minute_of_its_rescue_still_prints_the_stats_line()
+    {
+        Assert.Null(Slv3LightingFrameWriter.RescueStatsLine("AA", default));
+        Assert.Contains("rescues=0 saved=1 ", Slv3LightingFrameWriter.RescueStatsLine("AA", (0, 1, 0, 0, 0)));
+        Assert.Contains("unknown=1", Slv3LightingFrameWriter.RescueStatsLine("AA", (0, 0, 0, 0, 1)));
+    }
 }

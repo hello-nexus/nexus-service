@@ -246,6 +246,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             if (_rolling.TryGetValue(macHex, out var uploading) && UploadInFlight(uploading))
             {
                 uploading.Visited = true;
+                // Queued content the user has turned off or changed since would only delay the frame that shows the change.
+                if (_engine.Blackout || ChainStateSig(ZoneIds(zones), disabled, uncontrolled, prefs) != uploading.StateSig) _hub.TxBudget.Drop(macHex);
                 foreach (var z in zones) _rollingIds.Add(z.Id);
                 NotePlanned(macHex, structure);
                 rollingChains++;
@@ -338,11 +340,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // first) keeps later ticks inside a window's join range.
         if (pushMac is not null)
         {
-            var due = _rolling.TryGetValue(pushMac, out var pushedChain) && pushedChain.FrameDue;
+            var due = (_rolling.TryGetValue(pushMac, out var pushedChain) && pushedChain.FrameDue) || _engine.Blackout;
             var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalTicks, out var sentEffectIndexHex, yieldToUploads: true, due);
             livePushed = pushed;
-            // Stamped on failure too, or a failing chain stays oldest and takes every slot.
-            _lastPushTicks[pushMac] = nowTicks;
+            // Stamped on failure too, or a failing chain stays oldest and takes every slot; one that waits with a claim retries before it lapses.
+            if (pushed || !_hub.TxBudget.HasClaim(pushMac)) _lastPushTicks[pushMac] = nowTicks;
             if (pushed)
             {
                 pushedChain?.FrameDue = false;
@@ -1074,10 +1076,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 var late = _hub.TakeLatePassCounts(fan.Mac);
                 upload += $" latePasses done={late.Done} skipped={late.Skipped}";
                 var rescue = _hub.DeviceWatch.TakeRescueStats(fan.Mac);
-                if (rescue.Rescues > 0)
-                {
-                    ServiceLog.Info($"[slv3-rescue-stats] chain {fan.Mac} rescues={rescue.Rescues} saved={rescue.Saved} spurious={rescue.Spurious} lost={rescue.Lost} unknown={rescue.Unknown}");
-                }
+                if (RescueStatsLine(fan.Mac, rescue) is { } rescueLine) ServiceLog.Info(rescueLine);
                 anomaly |= chain.DiagFailed > 0 || chain.DiagReverts > 0 || late.Skipped > 0;
                 chain.ResetDiag();
             }
@@ -1140,6 +1139,20 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _clockOutliers = 0;
         _clock.Add((utc, rf));
         if (_clock.Count > ClockSamples) _clock.RemoveAt(0);
+    }
+
+    /// <summary>Null when nothing happened. An outcome can fall in the minute after its rescue, so any counter prints the line.</summary>
+    internal static string? RescueStatsLine(string mac, (int Rescues, int Saved, int Spurious, int Lost, int Unknown) s) =>
+        s == default ? null : $"[slv3-rescue-stats] chain {mac} rescues={s.Rescues} saved={s.Saved} spurious={s.Spurious} lost={s.Lost} unknown={s.Unknown}";
+
+    private static List<string> ZoneIds(IReadOnlyList<ResolvedZone> zones)
+    {
+        var ids = new List<string>(zones.Count);
+        foreach (var z in zones)
+        {
+            if (!ids.Contains(z.Id)) ids.Add(z.Id);
+        }
+        return ids;
     }
 
     private static int ChainStateSig(
@@ -1512,11 +1525,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         st.HeldFreeze = null;
         CollectUpload(macHex, st);
         TickRecovery(macHex, st, nowMs);
-        var ids = new List<string>(zones.Count);
-        foreach (var z in zones)
-        {
-            if (!ids.Contains(z.Id)) ids.Add(z.Id);
-        }
+        var ids = ZoneIds(zones);
         var identifying = false;
         foreach (var id in ids)
         {
@@ -1752,13 +1761,14 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         if (!_rolling.TryGetValue(macHex, out var st)) return;
         if (UploadInFlight(st))
         {
+            _hub.TxBudget.Drop(macHex);
             st.Visited = true;
             return;
         }
         if (st.HeldFreeze is null)
         {
             CollectUpload(macHex, st);
-            st.HeldFreeze = FreezeFrame(st);
+            st.HeldFreeze = FreezeFrame(macHex, st);
         }
         // Outside its window's coverage the chain was already streaming live frames.
         if (st.HeldFreeze is not { } colors)
@@ -1781,10 +1791,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _rolling.Remove(macHex);
     }
 
-    private RgbColor[]? FreezeFrame(ChainRolling st)
+    private RgbColor[]? FreezeFrame(string macHex, ChainRolling st)
     {
-        // A reverted chain no live frame has reached yet shows its stored effect, so it needs the frame whatever the window covers.
-        var showsStored = st.Recovering && st.FrameDue;
+        // No live frame has reached the chain since its last window or its revert, so it needs the frame whatever the window covers.
+        var showsStored = !_lastSent.ContainsKey(macHex) || (st.Recovering && st.FrameDue);
         if (st.WindowPayload is not { } payload || !TryCurrentFrame(UtcNowMs(), out var current)
             || (!showsStored && (st.WindowFirstFrame == long.MinValue
                 || current < st.WindowFirstFrame || current >= st.WindowFirstFrame + Frames - WindowWrapMarginFrames)))
