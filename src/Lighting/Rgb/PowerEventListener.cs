@@ -95,12 +95,13 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 Console.Error.WriteLine($"[power-events] failed to subscribe: {ex.Message}");
             }
 
+            // Windows sends this one on every resume; PowerModes.Resume waits for user input on some.
+            SystemStandbyResumed += _blackout.EndFastStartupShutdown;
+
             // Modern Standby (S0ix) does not deliver WM_POWERBROADCAST PBT_APMSUSPEND
             // to SystemEvents; register PowerRegisterSuspendResumeNotification on this
             // same listener so both S3 and S0ix suspend fire SystemSuspending without
             // triggering on plain display-off.
-            // Windows sends this one on every resume; PowerModes.Resume waits for user input on some.
-            SystemStandbyResumed += _blackout.EndFastStartupShutdown;
             RegisterModernStandbyNotification();
             if (_ryujin is not null)
             {

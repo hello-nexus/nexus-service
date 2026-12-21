@@ -123,7 +123,7 @@ internal static class WindowsUserHelper
                 s_exit.Cancel();
             });
 
-        Platform.Windows.TrayIcon.SessionEnding += shutdown => SendSessionEnding(outbound, shutdown);
+        Platform.Windows.TrayIcon.SessionEnding += flags => SendSessionEnding(outbound, flags);
         Platform.Windows.TrayIcon.EnsurePumpStarted();
 
         // Close any updater splash from a prior install attempt (whether
@@ -467,14 +467,14 @@ internal static class WindowsUserHelper
     }
 
     /// <summary>Blocks until the frame is written: Windows can end this process once WM_ENDSESSION returns.</summary>
-    private static void SendSessionEnding(HelperOutbound outbound, bool shutdown)
+    private static void SendSessionEnding(HelperOutbound outbound, uint flags)
     {
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
             outbound.SendAsync(
                 type: LifecycleCommands.SessionEndingType,
-                payload: new SessionEndingPayload { Shutdown = shutdown },
+                payload: new SessionEndingPayload { Flags = flags },
                 payloadType: Nexus.Service.Serialization.AppJsonContext.Default.SessionEndingPayload,
                 ct: cts.Token).GetAwaiter().GetResult();
         }

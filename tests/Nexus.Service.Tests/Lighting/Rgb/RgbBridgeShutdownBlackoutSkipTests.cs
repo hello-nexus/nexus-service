@@ -13,6 +13,7 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
     {
         private int _pushes;
         public System.Collections.Concurrent.ConcurrentBag<int> PushedAddresses { get; } = new();
+        public System.Collections.Concurrent.ConcurrentBag<string> PushedFrames { get; } = new();
         public System.Collections.Concurrent.ConcurrentBag<int> ModeSetAddresses { get; } = new();
         public System.Collections.Concurrent.ConcurrentBag<int> ResizedAddresses { get; } = new();
 
@@ -64,6 +65,7 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         {
             Interlocked.Increment(ref _pushes);
             PushedAddresses.Add(address);
+            PushedFrames.Add($"{address}:{string.Join(' ', colors.ToArray().Select(c => $"{c.R:x2}{c.G:x2}{c.B:x2}"))}");
             return Task.CompletedTask;
         }
 
@@ -517,15 +519,16 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
 
     private const int UserSession = 1;
     private const int HelperPid = 100;
-    private static readonly nint LogoffLParam = unchecked((nint)0x80000000);
+    private const uint ShutdownFlags = 0;
+    private const uint LogoffFlag = 0x80000000;
     private long _signalMs = 1_000;
 
-    private static void Ending(FastStartupShutdownSignal signal, nint lParam, int session = UserSession, int pid = HelperPid) =>
-        signal.OnSessionEnding(session, pid, FastStartupShutdownSignal.IsShutdownOrRestart(lParam));
+    private static void Ending(FastStartupShutdownSignal signal, uint flags, int session = UserSession, int pid = HelperPid) =>
+        signal.OnSessionEnding(session, pid, flags);
 
     private static void FastStartupSignals(FastStartupShutdownSignal signal)
     {
-        Ending(signal, 0);
+        Ending(signal, ShutdownFlags);
         signal.OnSessionLogoff(UserSession);
     }
 
@@ -534,23 +537,63 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         ["fast startup shutdown"] = (_, s) => FastStartupSignals(s),
         ["fast startup shutdown, two users"] = (_, s) =>
         {
-            Ending(s, 0, session: 1, pid: 100);
-            Ending(s, 0, session: 2, pid: 200);
+            Ending(s, ShutdownFlags, session: 1, pid: 100);
+            Ending(s, ShutdownFlags, session: 2, pid: 200);
             s.OnSessionLogoff(1);
             // The registry re-raises Connected for the helper routing moves to.
-            s.OnHelperConnected(2, 200);
+            s.OnHelperConnected(2, 200, sessionShuttingDown: false);
             s.OnSessionLogoff(2);
         },
         ["fast startup shutdown, forced close"] = (_, s) => { Ending(s, 0x40000000); s.OnSessionLogoff(UserSession); },
+        ["slow fast startup shutdown"] = (t, s) =>
+        {
+            Ending(s, ShutdownFlags);
+            t._signalMs += 90_000;
+            s.OnSessionLogoff(UserSession);
+            t._signalMs += 500;
+        },
+        ["slow fast startup shutdown, helper relaunched in the ending session"] = (t, s) =>
+        {
+            Ending(s, ShutdownFlags);
+            t._signalMs += 10_000;
+            s.OnHelperConnected(UserSession, HelperPid + 1, sessionShuttingDown: true);
+            t._signalMs += 80_000;
+            s.OnSessionLogoff(UserSession);
+        },
         ["sleep or hibernate"] = (_, _) => { },
-        ["sign-out then sleep"] = (_, s) => { Ending(s, LogoffLParam); s.OnSessionLogoff(UserSession); },
+        ["sign-out then sleep"] = (_, s) => { Ending(s, LogoffFlag); s.OnSessionLogoff(UserSession); },
         ["signal missing"] = (_, s) => s.OnSessionLogoff(UserSession),
-        ["logoff not seen yet"] = (_, s) => Ending(s, 0),
-        ["another session logged off"] = (_, s) => { Ending(s, 0); s.OnSessionLogoff(UserSession + 1); },
+        ["logoff not seen yet"] = (_, s) => Ending(s, ShutdownFlags),
+        ["another session logged off"] = (_, s) => { Ending(s, ShutdownFlags); s.OnSessionLogoff(UserSession + 1); },
         ["restart manager close"] = (_, s) => { Ending(s, 1); s.OnSessionLogoff(UserSession); },
-        ["cancelled, helper relaunched, then sleep"] = (_, s) => { Ending(s, 0); s.OnHelperConnected(UserSession, HelperPid + 1); s.OnSessionLogoff(UserSession); },
-        ["cancelled, then sign-out and sleep"] = (_, s) => { Ending(s, 0); Ending(s, LogoffLParam); s.OnSessionLogoff(UserSession); },
-        ["abandoned after logoff, then an old signal"] = (t, s) => { FastStartupSignals(s); t._signalMs += (long)FastStartupShutdownSignal.MaxAge.TotalMilliseconds + 1; },
+        ["cancelled, helper relaunched, then sign-out and sleep"] = (_, s) =>
+        {
+            Ending(s, ShutdownFlags);
+            s.OnHelperConnected(UserSession, HelperPid + 1, sessionShuttingDown: false);
+            s.OnSessionLogoff(UserSession);
+        },
+        ["cancelled after a relaunch in the ending session, then sign-out and sleep"] = (_, s) =>
+        {
+            Ending(s, ShutdownFlags);
+            s.OnHelperConnected(UserSession, HelperPid + 1, sessionShuttingDown: true);
+            Ending(s, LogoffFlag, pid: HelperPid + 1);
+            s.OnSessionLogoff(UserSession);
+        },
+        ["cancelled, helper survived, then sign-out and sleep"] = (_, s) => { Ending(s, ShutdownFlags); Ending(s, LogoffFlag); s.OnSessionLogoff(UserSession); },
+        ["cancelled with no helper left, then sign-out and a later sleep"] = (t, s) =>
+        {
+            Ending(s, ShutdownFlags);
+            t._signalMs += 20_000;
+            s.OnSessionLogoff(UserSession);
+            t._signalMs += (long)FastStartupShutdownSignal.MaxLogoffToSuspend.TotalMilliseconds + 1;
+        },
+        ["suspend too long after the logoff"] = (t, s) => { FastStartupSignals(s); t._signalMs += (long)FastStartupShutdownSignal.MaxLogoffToSuspend.TotalMilliseconds + 1; },
+        ["report too old at the logoff"] = (t, s) =>
+        {
+            Ending(s, ShutdownFlags);
+            t._signalMs += (long)FastStartupShutdownSignal.MaxReportAge.TotalMilliseconds + 1;
+            s.OnSessionLogoff(UserSession);
+        },
     };
 
     private SleepBlackoutCoordinator NewSignalledCoordinator() => new(
@@ -559,41 +602,72 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         FastStartupShutdown = new FastStartupShutdownSignal(() => _signalMs),
     };
 
-    private int[] TakePushes()
+    private const string MotherboardBlack = "0:000000 000000 000000 000000";
+    private const string GpuBlack = "1:000000 000000 000000 000000";
+    private const string DramBlack = "2:000000 000000 000000 000000";
+    private static readonly string[] EveryControllerBlack = { MotherboardBlack, GpuBlack, DramBlack };
+    private static readonly string[] OnlyDramBlack = { DramBlack };
+
+    // Lit frames first, so a black push is a real change on every controller.
+    private void LightEverything()
     {
-        var pushed = _controller.PushedAddresses.OrderBy(a => a).ToArray();
-        while (_controller.PushedAddresses.TryTake(out _)) { }
-        return pushed;
+        long clock = 1_000_000;
+        _bridge.ClockMs = () => clock += 40;
+        PaintAndPush(100);
+        Assert.Equal(3, TakeCommands().Length);
     }
 
-    // The render loop is not running, so every push recorded is the suspend's own.
+    // Every command since the last call, with its colors; mode sets and resizes included.
+    private string[] TakeCommands()
+    {
+        var commands = _controller.PushedFrames
+            .Concat(_controller.ModeSetAddresses.Select(a => $"{a}:direct"))
+            .Concat(_controller.ResizedAddresses.Select(a => $"{a}:resize"))
+            .OrderBy(c => c, StringComparer.Ordinal).ToArray();
+        _controller.PushedFrames.Clear();
+        _controller.ModeSetAddresses.Clear();
+        _controller.ResizedAddresses.Clear();
+        return commands;
+    }
+
+    private async Task<SleepBlackoutCoordinator> ActivateSignalledAsync()
+    {
+        await ActivateAsync();
+        _controller.ModeSetAddresses.Clear();
+        _controller.ResizedAddresses.Clear();
+        _controller.PushedFrames.Clear();
+        LightEverything();
+        return NewSignalledCoordinator();
+    }
+
+    // The render loop is not running, so every command recorded is the suspend's own.
     [Theory]
     [InlineData("fast startup shutdown", true)]
     [InlineData("fast startup shutdown, two users", true)]
     [InlineData("fast startup shutdown, forced close", true)]
+    [InlineData("slow fast startup shutdown", true)]
+    [InlineData("slow fast startup shutdown, helper relaunched in the ending session", true)]
     [InlineData("sleep or hibernate", false)]
     [InlineData("sign-out then sleep", false)]
     [InlineData("signal missing", false)]
     [InlineData("logoff not seen yet", false)]
     [InlineData("another session logged off", false)]
     [InlineData("restart manager close", false)]
-    [InlineData("cancelled, helper relaunched, then sleep", false)]
-    [InlineData("cancelled, then sign-out and sleep", false)]
-    [InlineData("abandoned after logoff, then an old signal", false)]
-    public async Task Only_a_fast_startup_shutdown_suspend_skips_the_gigabyte_controllers(string leadIn, bool skips)
+    [InlineData("cancelled, helper relaunched, then sign-out and sleep", false)]
+    [InlineData("cancelled after a relaunch in the ending session, then sign-out and sleep", false)]
+    [InlineData("cancelled, helper survived, then sign-out and sleep", false)]
+    [InlineData("cancelled with no helper left, then sign-out and a later sleep", false)]
+    [InlineData("suspend too long after the logoff", false)]
+    [InlineData("report too old at the logoff", false)]
+    public async Task Only_a_reported_fast_startup_shutdown_suspend_skips_the_gigabyte_controllers(string leadIn, bool skips)
     {
-        await ActivateAsync();
-        var coordinator = NewSignalledCoordinator();
-        TakePushes();
+        var coordinator = await ActivateSignalledAsync();
 
         SuspendLeadIns[leadIn](this, coordinator.FastStartupShutdown);
-        Assert.Empty(TakePushes());
+        Assert.Empty(TakeCommands());
         coordinator.OnSuspending();
 
-        Assert.Equal(
-            skips ? new[] { DramAddress } : new[] { MotherboardAddress, GpuAddress, DramAddress },
-            TakePushes());
-        Assert.Empty(_controller.ResizedAddresses);
+        Assert.Equal(skips ? OnlyDramBlack : EveryControllerBlack, TakeCommands());
     }
 
     [Theory]
@@ -601,35 +675,50 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
     [InlineData(false)]
     public async Task A_resume_lifts_the_fast_startup_skip_and_a_later_sleep_drives_every_controller(bool standbyResumeOnly)
     {
-        await ActivateAsync();
-        var coordinator = NewSignalledCoordinator();
+        var coordinator = await ActivateSignalledAsync();
         FastStartupSignals(coordinator.FastStartupShutdown);
         coordinator.OnSuspending();
-        TakePushes();
+        TakeCommands();
 
         if (standbyResumeOnly) coordinator.EndFastStartupShutdown();
         else coordinator.OnResumed();
         await _bridge.BlackoutSettledAsync(Until(5));
-        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+        Assert.Equal(EveryControllerBlack, TakeCommands());
 
         coordinator.OnSuspending();
-        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+        Assert.Equal(EveryControllerBlack, TakeCommands());
     }
 
     [Fact]
     public async Task A_signal_that_arrives_after_the_suspend_began_changes_neither_that_suspend_nor_the_next()
     {
-        await ActivateAsync();
-        var coordinator = NewSignalledCoordinator();
-        TakePushes();
+        var coordinator = await ActivateSignalledAsync();
 
         coordinator.OnSuspending();
         FastStartupSignals(coordinator.FastStartupShutdown);
-        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+        Assert.Equal(EveryControllerBlack, TakeCommands());
 
         coordinator.OnResumed();
         coordinator.OnSuspending();
-        Assert.Equal(new[] { MotherboardAddress, GpuAddress, DramAddress }, TakePushes());
+        Assert.Equal(EveryControllerBlack, TakeCommands());
+    }
+
+    [Fact]
+    public async Task A_failing_fast_startup_check_still_blanks_every_controller()
+    {
+        await ActivateSignalledAsync();
+        var broken = false;
+        var coordinator = new SleepBlackoutCoordinator(
+            _engine, new TestableConfigStore(Path.Combine(_tempDir, "coordinator-settings.json")), _bridge)
+        {
+            FastStartupShutdown = new FastStartupShutdownSignal(() => broken ? throw new InvalidOperationException("clock") : 0),
+        };
+        FastStartupSignals(coordinator.FastStartupShutdown);
+        broken = true;
+
+        coordinator.OnSuspending();
+
+        Assert.Equal(EveryControllerBlack, TakeCommands());
     }
 
     // A restart and a full shutdown deliver the same window message, then the service control instead of a suspend.
@@ -638,17 +727,24 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
     [InlineData(true)]
     public async Task A_full_shutdown_or_restart_keeps_its_skip_through_a_resume_notification(bool afterFastStartupSuspend)
     {
-        await ActivateAsync();
-        var coordinator = NewSignalledCoordinator();
+        var coordinator = await ActivateSignalledAsync();
         FastStartupSignals(coordinator.FastStartupShutdown);
         if (afterFastStartupSuspend) coordinator.OnSuspending();
-        TakePushes();
+        TakeCommands();
 
         coordinator.OnHostShutdown();
-        Assert.Equal(new[] { DramAddress }, TakePushes());
+        Assert.Equal(OnlyDramBlack, TakeCommands());
 
         coordinator.EndFastStartupShutdown();
         await _bridge.BlackoutSettledAsync(Until(5));
-        Assert.Equal(new[] { DramAddress }, TakePushes());
+        Assert.Equal(OnlyDramBlack, TakeCommands());
     }
+
+    [Theory]
+    [InlineData(0u, "a shutdown or restart")]
+    [InlineData(0x40000000u, "a shutdown or restart")]
+    [InlineData(0x80000000u, "a sign-out")]
+    [InlineData(1u, "a Restart Manager close")]
+    public void The_log_names_what_ended_the_session(uint flags, string expected) =>
+        Assert.Equal(expected, FastStartupShutdownSignal.Describe(flags));
 }

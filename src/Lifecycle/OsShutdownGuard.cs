@@ -108,7 +108,7 @@ public static class OsShutdownGuard
             return true;
         }
 #if WINDOWS
-        if (GetSystemMetrics(SM_SHUTTINGDOWN) != 0)
+        if (SessionIsShuttingDown())
         {
             reason = "the session reports it is shutting down";
             return true;
@@ -120,6 +120,9 @@ public static class OsShutdownGuard
 
 #if WINDOWS
     private const int SM_SHUTTINGDOWN = 0x2000;
+
+    /// <summary>Whether the calling process's own session is shutting down.</summary>
+    internal static bool SessionIsShuttingDown() => GetSystemMetrics(SM_SHUTTINGDOWN) != 0;
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);

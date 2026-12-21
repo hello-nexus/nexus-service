@@ -37,6 +37,7 @@ public sealed class HelperConnection : IAsyncDisposable
     public bool IsVerifiedOwnBinary { get; }
     public string Version { get; }
     public string DownloadsDir { get; }
+    public bool SessionShuttingDown { get; }
     public DateTimeOffset ConnectedAt { get; } = DateTimeOffset.UtcNow;
 
     private HelperConnection(NamedPipeServerStream pipe, HelperRegistry registry, HelperHello hello, string userSid, bool isAdmin, bool isVerifiedOwnBinary)
@@ -50,6 +51,7 @@ public sealed class HelperConnection : IAsyncDisposable
         IsVerifiedOwnBinary = isVerifiedOwnBinary;
         Version = hello.Version;
         DownloadsDir = hello.DownloadsDir;
+        SessionShuttingDown = hello.SessionShuttingDown;
     }
 
     /// <summary>

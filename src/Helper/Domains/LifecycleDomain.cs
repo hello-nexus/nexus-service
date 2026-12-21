@@ -64,8 +64,8 @@ public sealed class ServiceRequestStopPayload { }
 /// <summary>Payload for <c>session.ending</c>. Helper-to-service, sent when the helper's session is ending.</summary>
 public sealed class SessionEndingPayload
 {
-    /// <summary>True for a shutdown or restart, false for a sign-out.</summary>
-    public bool Shutdown { get; set; }
+    /// <summary>The WM_ENDSESSION lParam flags.</summary>
+    public uint Flags { get; set; }
 }
 
 // JSON source-gen registration is centralised in

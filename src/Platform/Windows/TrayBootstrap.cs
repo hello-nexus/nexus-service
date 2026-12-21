@@ -757,7 +757,7 @@ internal static class TrayBootstrap
             };
         }
 
-        // Fast Startup shutdown: the service gets no shutdown control, only a suspend, so the ending session's helper reports the shutdown.
+        // Fast Startup shutdown: the service gets no shutdown control, only a suspend, so the ending session's helper, when one is connected, reports the shutdown.
         if (lockBlackout is not null)
         {
             var fastStartup = lockBlackout.FastStartupShutdown;
@@ -769,12 +769,12 @@ internal static class TrayBootstrap
                 {
                     var p = System.Text.Json.JsonSerializer.Deserialize(env.Payload.Value, Nexus.Service.Serialization.AppJsonContext.Default.SessionEndingPayload);
                     if (p is null) return;
-                    ServiceLog.Info($"[session] session {conn.SessionId} is ending for {(p.Shutdown ? "a shutdown or restart" : "a sign-out")}");
-                    fastStartup.OnSessionEnding(conn.SessionId, conn.Pid, p.Shutdown);
+                    ServiceLog.Info($"[session] session {conn.SessionId} is ending: {Nexus.Service.Lifecycle.FastStartupShutdownSignal.Describe(p.Flags)}");
+                    fastStartup.OnSessionEnding(conn.SessionId, conn.Pid, p.Flags);
                 }
                 catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] session ending failed: {ex.Message}"); }
             };
-            helperRegistry.Connected += conn => fastStartup.OnHelperConnected(conn.SessionId, conn.Pid);
+            helperRegistry.Connected += conn => fastStartup.OnHelperConnected(conn.SessionId, conn.Pid, conn.SessionShuttingDown);
             Nexus.Service.Lifecycle.WindowsServiceHost.SessionEventReceived += (eventType, session) =>
             {
                 if (eventType == Nexus.Service.Lifecycle.ConsoleLockTracker.SessionLogoff) fastStartup.OnSessionLogoff(session);

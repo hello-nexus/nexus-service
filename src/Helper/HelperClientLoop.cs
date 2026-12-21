@@ -127,6 +127,7 @@ public sealed class HelperClientLoop
             Pid = Environment.ProcessId,
             Version = BuildInfo.Version,
             DownloadsDir = ResolveDownloadsDir(),
+            SessionShuttingDown = OsShutdownGuard.SessionIsShuttingDown(),
         };
         var env = new HelperEnvelope
         {

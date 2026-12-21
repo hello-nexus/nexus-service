@@ -127,8 +127,8 @@ public static class TrayIcon
     /// <summary>Raised with true when this session locks and false when it unlocks. Fired on the pump thread.</summary>
     public static event Action<bool>? SessionLockChanged;
 
-    /// <summary>WM_ENDSESSION with this session ending: true for a shutdown or restart, false for a sign-out. The process can be terminated as soon as the handler returns.</summary>
-    public static event Action<bool>? SessionEnding;
+    /// <summary>WM_ENDSESSION with this session ending; carries its lParam flags. The process can be terminated as soon as the handler returns.</summary>
+    public static event Action<uint>? SessionEnding;
 
     private static volatile bool _sessionWatchActive;
 
@@ -754,7 +754,7 @@ public static class TrayIcon
             }
             else if (msg == WM_ENDSESSION && wParam != IntPtr.Zero)
             {
-                SessionEnding?.Invoke(Nexus.Service.Lifecycle.FastStartupShutdownSignal.IsShutdownOrRestart(lParam));
+                SessionEnding?.Invoke(unchecked((uint)lParam.ToInt64()));
             }
             else if (msg == WM_SETTINGCHANGE && lParam != IntPtr.Zero
                 && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet")

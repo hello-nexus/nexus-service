@@ -178,14 +178,22 @@ public sealed class SleepBlackoutCoordinator
     /// </summary>
     public void OnSuspending()
     {
-        if (FastStartupShutdown.TakeForSuspend())
+        try
         {
+            // One lock for both: a freeze between them would set the skip after the resume had already lifted it.
             lock (_shutdownSkipGate)
             {
-                _fastStartupSkip = true;
-                _bridge?.BeginShutdownBlank();
+                if (FastStartupShutdown.TakeForSuspend())
+                {
+                    _fastStartupSkip = true;
+                    _bridge?.BeginShutdownBlank();
+                    ServiceLog.Info("[lighting-sleep] suspend is a Fast Startup shutdown");
+                }
             }
-            ServiceLog.Info("[lighting-sleep] suspend is a Fast Startup shutdown");
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Info($"[lighting-sleep] Fast Startup check failed: {ex.GetType().Name}: {ex.Message}");
         }
         BlankOut(Budget, "suspend");
     }
@@ -193,9 +201,9 @@ public sealed class SleepBlackoutCoordinator
     /// <summary>Lifts the controller write skip a Fast Startup shutdown began. Never lifts one <see cref="OnHostShutdown"/> began.</summary>
     public void EndFastStartupShutdown()
     {
-        FastStartupShutdown.Clear();
         lock (_shutdownSkipGate)
         {
+            FastStartupShutdown.Clear();
             if (!_fastStartupSkip)
             {
                 return;

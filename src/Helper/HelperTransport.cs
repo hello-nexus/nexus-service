@@ -54,4 +54,7 @@ public sealed class HelperHello
     /// roots here. Empty when resolution failed (old helper, no profile).
     /// </summary>
     public string DownloadsDir { get; set; } = "";
+
+    /// <summary>Windows reported the helper's session shutting down when it connected.</summary>
+    public bool SessionShuttingDown { get; set; }
 }
