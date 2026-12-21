@@ -449,7 +449,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var clock = Stopwatch.StartNew();
-        // Open() and ApplySpdGate rebuild the bus list and the DIMM set under these.
+        // Open() and ApplySpdGate rebuild the DIMM set under these. MemoryGroup's retry thread can also
+        // rebuild the bus list, but only while it has no DIMM, and the reset reads buses only for DIMMs.
         if (!_openTask.Wait(budget) || !Monitor.TryEnter(_updateLock, budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero))
         {
             Console.WriteLine("[lhm] DIMM SPD page reset skipped: LHM busy past the shutdown budget");

@@ -219,6 +219,28 @@ public class CurveRamReadBlockedTests
         Assert.Equal(40, rig.Run(2)[^1]);
     }
 
+    // A stick LHM detects only once another program frees the SMBus lock, long after start-up.
+    [Theory]
+    [MemberData(nameof(Types))]
+    public void A_stick_found_late_takes_over_its_curve(string type)
+    {
+        var rig = new Rig(Curve(type, "c", Ram, "out"));
+
+        Assert.All(rig.Run(90)[2..], d => Assert.Equal(70, d));
+        rig.Set(ram: 40);
+        Assert.Equal(40, rig.Run(2)[^1]);
+        rig.Set(ram: 85);
+        var later = rig.Run(5)[^1];
+        if (type is "Linear" or "Graph")
+        {
+            Assert.Equal(85, later);
+        }
+        else
+        {
+            Assert.True(later > 40);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Types))]
     public void The_safe_duty_ends_only_after_a_sustained_good_period(string type)
