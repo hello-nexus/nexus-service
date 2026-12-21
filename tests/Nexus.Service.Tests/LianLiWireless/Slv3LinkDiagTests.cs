@@ -640,4 +640,36 @@ public class Slv3LinkDiagTests
         var again = Assert.Single(Drain(d), l => l.Contains(" DUMP "));
         Assert.EndsWith(" lean", again);
     }
+
+    [Fact]
+    public void Stuck_dumps_of_many_chains_share_one_limit()
+    {
+        const int Hours = 2;
+        const long MaxBytesPerDay = 12_000_000;
+        var d = Up();
+        var stuck = Enumerable.Range(0, 8).Select(i => ($"811085E566{i:X2}", 3_000L)).ToList();
+        var reply = new byte[Slv3Protocol.PageLength];
+        long bytes = 0;
+        var headers = new List<string>();
+        for (long t = 0; t < Hours * 3_600_000L; t += 360)
+        {
+            d.OnReply(t, reply, 3, Slv3ReplyKind.Ok, 8);
+            foreach (var (mac, _) in stuck)
+            {
+                d.OnSeen(mac, t, Record, 4, 8);
+                if (t % 1_080 == 0) d.OnUpload(mac, t, Slv3UploadKind.Window, true, 90, t, Slv3UploadReason.Ok);
+            }
+            d.EndPoll(t, gotList: true);
+            d.OnStuck(t, stuck);
+            foreach (var l in Drain(d).Where(l => !l.Contains(" SUM ")))
+            {
+                bytes += l.Length + 1;
+                if (l.Contains(" DUMP ")) headers.Add(l);
+            }
+        }
+
+        Assert.All(headers, h => Assert.Contains("reason=stuck", h));
+        Assert.True(headers.Count(h => !h.EndsWith(" lean")) > 1);
+        Assert.True(bytes * 24 / Hours < MaxBytesPerDay, $"{bytes * 24 / Hours} bytes a day");
+    }
 }

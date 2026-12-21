@@ -78,7 +78,7 @@ internal sealed class Slv3TxWriteLog
         }
     }
 
-    /// <summary>The TX's own clock (0.625 ms ticks) from its last GetMac reply, and how long ago it was opened.</summary>
+    /// <summary>The TX's own clock in ticks, from its last <see cref="Slv3Protocol.TryParseGetMac"/> reply, and how long ago it was opened.</summary>
     internal string DescribeClock(long nowMs)
     {
         var inv = CultureInfo.InvariantCulture;

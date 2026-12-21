@@ -14,9 +14,7 @@ internal sealed partial class Slv3DeviceWatch
     private const long LossIdleMs = 60_000;
     internal const long LossLinePeriodMs = 10_000;
     private const int LossFastLines = 12;
-    private const long LossSlowLinePeriodMs = 60_000;
-    private const long LossEventWindowMs = 600_000;
-    private const int LossEventsPerWindow = 10;
+    private const long LossSlowLinePeriodMs = 300_000;
 
     private sealed class LossTrack
     {
@@ -35,14 +33,16 @@ internal sealed partial class Slv3DeviceWatch
 
     /// <summary>Dongle state for a loss line; the same rules as <see cref="WedgeContext"/>.</summary>
     internal Func<long, string>? LossContext { get; set; }
+    /// <summary>The transmitter clock alone, for the start and end lines past the detail limit.</summary>
+    internal Func<long, string>? LossClock { get; set; }
+
+    // Every event logs its start and end; only the per-chain and dongle detail and the progress lines are limited.
+    private readonly Slv3LineBudget _lossDetail = new(15);
 
     private bool _lossOpen;
-    private bool _lossLogged;
     private long _lossStartMs;
     private long _lossNextLineMs;
     private int _lossLines;
-    private long _lossWindowStartMs = long.MinValue;
-    private int _lossEvents, _lossSuppressed;
     private int _polls, _polls0;
 
     // Caller holds _gate.
@@ -138,9 +138,10 @@ internal sealed partial class Slv3DeviceWatch
                 EndLoss(nowMs, log);
                 return;
             }
-            if (!_lossLogged || nowMs < _lossNextLineMs) return;
+            if (nowMs < _lossNextLineMs) return;
             _lossNextLineMs = nowMs + (++_lossLines < LossFastLines ? LossLinePeriodMs : LossSlowLinePeriodMs);
-            log($"[slv3-loss] ongoing for {nowMs - _lossStartMs} ms, {lost} of {active} chains lost: {LossContext?.Invoke(nowMs) ?? "no dongle state"}{LossChains(nowMs)}");
+            if (!_lossDetail.Take(nowMs)) return;
+            log($"[slv3-loss] ongoing for {nowMs - _lossStartMs} ms, {lost} of {active} chains lost: {LossState(nowMs)}");
         }
     }
 
@@ -166,20 +167,7 @@ internal sealed partial class Slv3DeviceWatch
             c.Loss.InEvent = false;
             if (c.Loss.Lost) JoinLoss(c);
         }
-        if (_lossWindowStartMs == long.MinValue || nowMs - _lossWindowStartMs >= LossEventWindowMs)
-        {
-            _lossWindowStartMs = nowMs;
-            _lossEvents = 0;
-        }
-        _lossLogged = ++_lossEvents <= LossEventsPerWindow;
-        if (!_lossLogged)
-        {
-            _lossSuppressed++;
-            return;
-        }
-        var skipped = _lossSuppressed;
-        _lossSuppressed = 0;
-        log($"[slv3-loss] start all {active} chains lost since {WallStamp(sinceMs, nowMs)}, {nowMs - sinceMs} ms ago{(skipped > 0 ? $", events not logged before={skipped}" : "")}: {LossContext?.Invoke(nowMs) ?? "no dongle state"}{LossChains(nowMs)}");
+        log($"[slv3-loss] start all {active} chains lost since {WallStamp(sinceMs, nowMs)}, {nowMs - sinceMs} ms ago: {LossDetail(nowMs)}");
     }
 
     // Caller holds _gate. The end is the last chain's return, not the poll that noticed it.
@@ -192,12 +180,15 @@ internal sealed partial class Slv3DeviceWatch
         _lossOpen = false;
         var found = _chains.Values.Where(c => c.Loss.InEvent).Select(c => c.Loss.FoundMs).DefaultIfEmpty(0).Max();
         var endMs = found == 0 ? nowMs : found;
-        if (_lossLogged)
-        {
-            log?.Invoke($"[slv3-loss] end durMs={endMs - _lossStartMs} at {WallStamp(endMs, nowMs)}, {nowMs - endMs} ms ago, endedBy={reason ?? (found == 0 ? "no traffic" : "echo")}: {LossContext?.Invoke(nowMs) ?? "no dongle state"}{LossChains(nowMs)}");
-        }
+        log?.Invoke($"[slv3-loss] end durMs={endMs - _lossStartMs} at {WallStamp(endMs, nowMs)}, {nowMs - endMs} ms ago, endedBy={reason ?? (found == 0 ? "no traffic" : "echo")}: {LossDetail(nowMs)}");
         foreach (var c in _chains.Values) c.Loss.InEvent = false;
     }
+
+    // Caller holds _gate.
+    private string LossDetail(long nowMs) => _lossDetail.Take(nowMs) ? LossState(nowMs) : LossClock?.Invoke(nowMs) ?? "no dongle state";
+
+    // Caller holds _gate.
+    private string LossState(long nowMs) => (LossContext?.Invoke(nowMs) ?? "no dongle state") + LossChains(nowMs);
 
     // Caller holds _gate. Records carry no signal strength, so the polls that missed a chain stand in for reception.
     private string LossChains(long nowMs)

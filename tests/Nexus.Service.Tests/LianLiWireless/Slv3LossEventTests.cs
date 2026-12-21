@@ -8,7 +8,7 @@ public class Slv3LossEventTests
     private const string B = "112233445577";
 
     private readonly List<string> _log = new();
-    private readonly Slv3DeviceWatch _watch = new() { LossContext = now => $"ctx@{now}" };
+    private readonly Slv3DeviceWatch _watch = new() { LossContext = now => $"ctx@{now}", LossClock = now => $"clock@{now}" };
     private long _now = 100_000;
     private int _idx;
 
@@ -77,19 +77,76 @@ public class Slv3LossEventTests
     }
 
     [Fact]
-    public void A_link_that_goes_down_closes_the_event_and_repeated_events_are_capped()
+    public void A_link_that_goes_down_closes_the_event()
     {
         Run(5_000, A, B);
         Run(8_000);
         _watch.Clear(_now, _log.Add);
         Assert.Contains("endedBy=link", Loss[^1]);
+    }
 
-        for (var i = 0; i < 20; i++)
+    [Fact]
+    public void Every_event_keeps_its_start_and_end_with_the_transmitter_clock_when_the_detail_is_spent()
+    {
+        for (var i = 0; i < 40; i++)
         {
             Run(5_000, A, B);
             Run(5_000);
         }
-        Assert.Equal(10, Loss.Count(l => l.Contains(" start ", StringComparison.Ordinal)));
+        Run(5_000, A, B);
+
+        var starts = Loss.Where(l => l.Contains(" start ", StringComparison.Ordinal)).ToList();
+        var ends = Loss.Where(l => l.Contains(" end ", StringComparison.Ordinal)).ToList();
+        Assert.Equal((40, 40), (starts.Count, ends.Count));
+        Assert.All(starts.Concat(ends), l => Assert.True(l.Contains("ctx@", StringComparison.Ordinal) || l.Contains(": clock@", StringComparison.Ordinal), l));
+        Assert.Equal(15, Loss.Count(l => l.Contains("ctx@", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Eight_chains_dropping_all_the_time_stay_within_the_log_limit()
+    {
+        const int Hours = 2;
+        const long MaxBytesPerDay = 14_000_000;
+        var macs = Enumerable.Range(0, 8).Select(i => $"1122334455{0x60 + i:X2}").ToArray();
+        var context = new string('x', 520);
+        var watch = new Slv3DeviceWatch { LossContext = _ => context, LossClock = _ => context[..70], WedgeContext = _ => context[..260] };
+        var bytes = new Dictionary<string, long>();
+        var counts = new Dictionary<string, int>();
+        void Log(string l)
+        {
+            var tag = l[..(l.IndexOf(']', StringComparison.Ordinal) + 1)] + (l.Contains(" start ", StringComparison.Ordinal) ? " start" : l.Contains(" end ", StringComparison.Ordinal) ? " end" : "");
+            // The log adds a time and level prefix.
+            bytes[tag] = bytes.GetValueOrDefault(tag) + l.Length + 35;
+            counts[tag] = counts.GetValueOrDefault(tag) + 1;
+        }
+        var id = 0;
+        long now = 100_000;
+        // The shortest cycle that opens and closes an event: a loss just past the stuck threshold, a revert, then three echoes.
+        for (var end = now + Hours * 3_600_000L; now < end;)
+        {
+            for (var step = 0; step < 14; step++, now += 360)
+            {
+                foreach (var mac in macs)
+                {
+                    var idx = $"99{++id:X6}";
+                    watch.NoteSent(mac, idx, now, Log, live: true);
+                    if (step < 4) watch.NoteReported(mac, idx, now + 100, Log);
+                    if (step == 8)
+                    {
+                        watch.NoteRescueStart(mac, idx, now);
+                        watch.NoteRescueUpload(mac, idx, now, Log);
+                    }
+                    if (step == 11) watch.NoteReported(mac, "00000000", now + 100, Log);
+                }
+                watch.Check(now + 200, _ => true, Log);
+                watch.CheckLoss(now + 200, _ => true, Log);
+            }
+        }
+
+        Assert.True(counts["[slv3-loss] start"] > Hours * 600, $"only {counts["[slv3-loss] start"]} events");
+        Assert.InRange(counts["[slv3-loss] start"] - counts["[slv3-loss] end"], 0, 1);
+        var perDay = bytes.Where(b => b.Key.StartsWith("[slv3-loss]", StringComparison.Ordinal) || b.Key.StartsWith("[slv3-rescue]", StringComparison.Ordinal) || b.Key.StartsWith("[slv3-wedge]", StringComparison.Ordinal)).Sum(b => b.Value) * 24 / Hours;
+        Assert.True(perDay < MaxBytesPerDay, $"{perDay} bytes a day");
     }
 
     [Fact]

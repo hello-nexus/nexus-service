@@ -77,6 +77,9 @@ internal sealed class Slv3LinkDiag : IDisposable
     internal const int StuckDumpsFast = 12;
     private const int StuckRawDumpCount = 12;
     private const int StuckLeanRecords = 3;
+    // Over all chains, so stuck dumps cannot push older evidence out of the rotated files.
+    private readonly Slv3LineBudget _stuckFull = new(2);
+    private readonly Slv3LineBudget _stuckLean = new(30);
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Chain> _chains = new(StringComparer.OrdinalIgnoreCase);
@@ -257,7 +260,7 @@ internal sealed class Slv3LinkDiag : IDisposable
         }
     }
 
-    /// <summary>Dumps each chain that is stuck or wedged, at most once per <see cref="StuckDumpFastMs"/> and then once per <see cref="StuckDumpSlowMs"/>.</summary>
+    /// <summary>Dumps each chain that is stuck or wedged, at most once per <see cref="StuckDumpFastMs"/> and then once per <see cref="StuckDumpSlowMs"/>, within a limit over all chains.</summary>
     public void OnStuck(long nowMs, IReadOnlyList<(string Mac, long StuckMs)> stuck)
     {
         lock (_gate)
@@ -295,12 +298,12 @@ internal sealed class Slv3LinkDiag : IDisposable
                 c.StuckDumps++;
                 c.NextStuckDumpMs = nowMs + (c.StuckDumps < StuckDumpsFast ? StuckDumpFastMs : StuckDumpSlowMs);
                 var reason = string.Create(CultureInfo.InvariantCulture, $"stuck stuckMs={stuckMs} stuckChains={stuck.Count}");
-                if (c.StuckDumps == 1 || nowMs - c.LastFullStuckDumpMs >= StuckFullDumpMs)
+                if ((c.StuckDumps == 1 || nowMs - c.LastFullStuckDumpMs >= StuckFullDumpMs) && _stuckFull.Take(nowMs))
                 {
                     c.LastFullStuckDumpMs = nowMs;
                     DumpLocked(c, nowMs, reason, 0, StuckRawDumpCount, decode: true);
                 }
-                else
+                else if (_stuckLean.Take(nowMs))
                 {
                     LeanDumpLocked(c, nowMs, reason);
                 }
@@ -625,7 +628,7 @@ internal sealed class Slv3LinkDiag : IDisposable
             + (decode ? DescribeRecord(c.Raw.AsSpan(x * Chain.RecordBytes, Chain.RecordBytes)) + " " : "") + hex;
     }
 
-    /// <summary>Record bytes 14 to 17 as hex (meaning unconfirmed), the four port RPMs in decimal and the effect idx (bytes 20 to 23) as hex.</summary>
+    /// <summary>The count bytes as hex (meaning unconfirmed), the port RPMs in decimal and the effect idx as hex.</summary>
     internal static string DescribeRecord(ReadOnlySpan<byte> rec)
     {
         var sb = new StringBuilder("cnt=");
