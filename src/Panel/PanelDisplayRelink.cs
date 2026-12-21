@@ -112,7 +112,21 @@ internal static class PanelDisplayRelink
             if (candidates.Count != 1) continue;
             Move(plan, orphan, candidates[0], weak: true);
         }
+
+        DropMovesOntoHeld(plan.Moves, records);
         return plan;
+    }
+
+    /// <summary>A record that does not move still holds its display, so nothing moves onto it (a swap applies whole or not at all).</summary>
+    internal static void DropMovesOntoHeld(List<RelinkMove> moves, IReadOnlyList<RelinkRecord> records)
+    {
+        var dropped = true;
+        while (dropped)
+        {
+            var moving = moves.Select(m => m.RecordId).ToHashSet(StringComparer.Ordinal);
+            var held = records.Where(r => !moving.Contains(r.RecordId)).Select(r => r.DisplayId).ToHashSet(StringComparer.Ordinal);
+            dropped = moves.RemoveAll(m => held.Contains(m.NewDisplayId)) > 0;
+        }
     }
 
     /// <summary>Strong fingerprints shared by several attached monitors (placeholder serial text) identify none of them.</summary>

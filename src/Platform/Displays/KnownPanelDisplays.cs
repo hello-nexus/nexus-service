@@ -103,9 +103,9 @@ public static class KnownPanelDisplays
         return MeridianKindKnown(native) && IsMeridianPanel(native) != recordIsMeridian;
     }
 
-    /// <summary>The native facts tell a Meridian from an LMK100 monitor.</summary>
+    /// <summary>The display's own facts tell a Meridian from an LMK100 monitor; the touch digitizer is machine-wide, so it does not count.</summary>
     internal static bool MeridianKindKnown(DisplayNativeFacts? native) =>
-        native is not null && (native.HasSize || native.MeridianTouchPresent || ContainsIgnoreCase(native.ProductName, Lmk100NameFragment));
+        native is not null && (native.HasSize || ContainsIgnoreCase(native.ProductName, Lmk100NameFragment));
 
     private const int Y60NativeWidth = 1920;
     private const int Y60NativeHeight = 515;

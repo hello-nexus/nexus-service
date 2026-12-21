@@ -243,6 +243,14 @@ public sealed class PanelDeviceRegistry
     // In memory only: record id -> (target display id, first time this exact plan was seen).
     private Dictionary<string, (string Target, long FirstSeenMs)> _pendingWeak = new(StringComparer.Ordinal);
 
+    private HashSet<string> _unappliedMoves = new(StringComparer.Ordinal);
+
+    /// <summary>The last scan planned a relink of the record that has not applied yet (a weak move awaiting confirmation, or half of a swap).</summary>
+    internal bool RelinkPending(string recordId)
+    {
+        lock (_pendingLock) return _unappliedMoves.Contains(recordId);
+    }
+
     /// <summary>
     /// Keeps display-bound records attached to their physical monitor: stamps a
     /// hardware fingerprint on records that lack one, and rewrites the
@@ -292,13 +300,19 @@ public sealed class PanelDeviceRegistry
             pending = next.Count > 0;
         }
         if (precheck.Backfills.Count == 0 && precheck.SiblingUpdates.Count == 0 && allowed.Count == 0)
+        {
+            lock (_pendingLock) _unappliedMoves = precheck.Moves.Select(m => m.RecordId).ToHashSet(StringComparer.Ordinal);
             return (Array.Empty<(string, string, string)>(), pending);
+        }
 
         var applied = new List<(string RecordId, string OldDisplayId, string NewDisplayId)>();
         var fingerprinted = new List<string>();
         _store.Update(s =>
         {
-            var plan = PanelDisplayRelink.Plan(Snapshot(s.PanelDevices.Values), attached);
+            var records = Snapshot(s.PanelDevices.Values);
+            var plan = PanelDisplayRelink.Plan(records, attached);
+            plan.Moves.RemoveAll(m => !allowed.Contains((m.RecordId, m.NewDisplayId)));
+            PanelDisplayRelink.DropMovesOntoHeld(plan.Moves, records);
             foreach (var (recordId, fingerprint) in plan.Backfills)
             {
                 if (s.PanelDevices.TryGetValue(recordId, out var record))
@@ -313,7 +327,6 @@ public sealed class PanelDeviceRegistry
             }
             foreach (var move in plan.Moves)
             {
-                if (!allowed.Contains((move.RecordId, move.NewDisplayId))) continue;
                 if (!s.PanelDevices.TryGetValue(move.RecordId, out var record)) continue;
                 record.DisplayId = move.NewDisplayId;
                 record.DisplayFingerprint = move.Fingerprint;
@@ -325,6 +338,11 @@ public sealed class PanelDeviceRegistry
                     + $"(fingerprint {move.Fingerprint.Manufacturer}:{move.Fingerprint.Product} serial {move.Fingerprint.Serial})");
             }
         });
+        lock (_pendingLock)
+        {
+            _unappliedMoves = precheck.Moves.Select(m => m.RecordId)
+                .Where(id => !applied.Any(a => a.RecordId == id)).ToHashSet(StringComparer.Ordinal);
+        }
         if (applied.Count > 0) _store.FlushNow();
         if (fingerprinted.Count > 0) FingerprintsChanged?.Invoke(fingerprinted);
         return (applied, pending);

@@ -416,6 +416,8 @@ public sealed class DisplayTopologyService : IDisposable
             {
                 var record = _panelRegistry.FindByDisplayId(info.Id);
                 if (record is null || !PanelHosting.IsOn(record)) continue;
+                // A record waiting to follow its monitor keeps its kind, or the move it waits for is no longer planned.
+                if (_panelRegistry.RelinkPending(record.Id)) continue;
                 if (record.Capabilities?.Surface is { } surface && surface != PanelSurfaces.Monitor) continue;
                 var caps = BuildPromotedCapabilities(
                     info.Manufacturer, info.Model, info.Name,

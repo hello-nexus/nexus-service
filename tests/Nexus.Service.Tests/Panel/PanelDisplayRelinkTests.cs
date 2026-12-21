@@ -243,6 +243,73 @@ public class PanelDisplayRelinkTests
         Assert.Empty(plan.Backfills);
     }
 
+    [Fact]
+    public void Half_a_swap_never_moves_a_record_onto_a_display_another_one_keeps()
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var plan = PanelDisplayRelink.Plan(
+            new[]
+            {
+                new RelinkRecord("m", "A", fp, new[] { "B" }, KnownPanelDisplays.MeridianFamily),
+                new RelinkRecord("l", "B", fp, new[] { "A" }),
+            },
+            new[]
+            {
+                new RelinkDisplay("A", fp, false, 1280, 720, new() { Width = 1280, Height = 440 }),
+                new RelinkDisplay("B", fp, false, 1920, 1080, new() { Width = 1920, Height = 440 }),
+                new RelinkDisplay("C", fp, false, 1920, 1080, new()),
+            });
+
+        Assert.Empty(plan.Moves);
+    }
+
+    [Fact]
+    public void The_touch_digitizer_alone_never_releases_a_record()
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var plan = PanelDisplayRelink.Plan(
+            new[] { new RelinkRecord("l", "A", fp) },
+            new[]
+            {
+                new RelinkDisplay("A", fp, false, 1280, 720, new() { MeridianTouchPresent = true }),
+                new RelinkDisplay("C", fp, false, 1280, 720, new() { Width = 1280, Height = 440 }),
+            });
+
+        Assert.Empty(plan.Moves);
+    }
+
+    [Fact]
+    public void Registry_applies_a_swap_whole_after_the_confirming_scan_and_holds_it_back_until_then()
+    {
+        var store = new InMemoryConfigStore();
+        var clock = 0L;
+        var registry = new PanelDeviceRegistry(store) { ClockMs = () => clock };
+        var (m, _) = registry.AllocateForDisplay("A", null, null);
+        var (l, _) = registry.AllocateForDisplay("B", null, null);
+        var fp = Fp(0, null, "DEL", "D0E6");
+        store.Update(s =>
+        {
+            s.PanelDevices[m.Id].Capabilities = new PanelDeviceCapabilities { Family = KnownPanelDisplays.MeridianFamily };
+            foreach (var r in s.PanelDevices.Values) r.DisplayFingerprint = fp;
+        });
+        var swapped = new[]
+        {
+            new RelinkDisplay("A", fp, false, 1280, 720, new() { Width = 1280, Height = 440 }),
+            new RelinkDisplay("B", fp, false, 1920, 1080, new() { Width = 1920, Height = 440 }),
+        };
+
+        Assert.Empty(registry.ReconcileDisplayFingerprints(swapped).Applied);
+        Assert.True(registry.RelinkPending(m.Id));
+        Assert.True(registry.RelinkPending(l.Id));
+        clock = 5000;
+        var applied = registry.ReconcileDisplayFingerprints(swapped).Applied;
+
+        Assert.Equal(2, applied.Count);
+        Assert.Equal("B", store.Load().PanelDevices[m.Id].DisplayId);
+        Assert.Equal("A", store.Load().PanelDevices[l.Id].DisplayId);
+        Assert.False(registry.RelinkPending(m.Id));
+    }
+
     [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 0)]
