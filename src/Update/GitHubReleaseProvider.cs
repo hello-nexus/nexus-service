@@ -7,6 +7,7 @@ using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Update;
@@ -65,14 +66,17 @@ public sealed class GitHubReleaseProvider : IUpdateSource
         if (asset is null) return null;
 
         var (sha256, fromSumsFile) = await ResolveHashAsync(client, release, asset, ct);
+        var signature = await ResolveSignatureAsync(client, release, asset, ct);
 
         return new UpdateManifest
         {
             Version = release.TagName ?? "",
             Notes = release.Body ?? "",
+            AssetName = asset.Name ?? "",
             AssetUrl = asset.BrowserDownloadUrl ?? "",
             Sha256 = sha256,
             Sha256IsFromSumsFile = fromSumsFile,
+            Signature = signature,
             AssetSize = asset.Size,
             PublishedAt = release.PublishedAt,
         };
@@ -181,6 +185,50 @@ public sealed class GitHubReleaseProvider : IUpdateSource
         }
 
         return (null, false);
+    }
+
+    private const long MaxSignatureAssetBytes = 4096;
+
+    internal static async Task<string?> ResolveSignatureAsync(
+        HttpClient client,
+        GitHubRelease release,
+        GitHubReleaseAsset asset,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(asset.Name))
+        {
+            return null;
+        }
+
+        var sigName = asset.Name + ".sig";
+        var sigAsset = release.Assets.FirstOrDefault(a =>
+            string.Equals(a.Name, sigName, StringComparison.OrdinalIgnoreCase));
+
+        if (sigAsset is null || string.IsNullOrEmpty(sigAsset.BrowserDownloadUrl))
+        {
+            return null;
+        }
+
+        if (sigAsset.Size > MaxSignatureAssetBytes)
+        {
+            ServiceLog.Warn($"[update] ignoring oversized signature asset {sigName} ({sigAsset.Size} bytes)");
+            return null;
+        }
+
+        try
+        {
+            var text = (await client.GetStringAsync(sigAsset.BrowserDownloadUrl, ct)).Trim();
+            if (text.Length == 0 || text.Length > MaxSignatureAssetBytes)
+            {
+                return null;
+            }
+            return text;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[update] {sigName} fetch failed: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>

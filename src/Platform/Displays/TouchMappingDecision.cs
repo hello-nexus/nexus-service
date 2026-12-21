@@ -21,6 +21,9 @@ public enum TouchMappingTier
     Generic,
 }
 
+/// <summary>One catalog family's digitizer presence, its attached panel display identities, and those its present digitizer belongs to.</summary>
+public sealed record PanelTouchPresence(bool? Present, IReadOnlyList<string> Displays, IReadOnlyList<string> DigitizerDisplays);
+
 public sealed record TouchMappingRepairPlan(
     string DigitizerInterfacePath,
     string PanelDisplayId,
@@ -131,6 +134,57 @@ public static class TouchMappingDecision
         if (!matchedDigitizer) return (TouchMappingOutcome.NoDigitizer, plans);
         if (ambiguous) return (TouchMappingOutcome.Ambiguous, plans);
         return (TouchMappingOutcome.AlreadyCorrect, plans);
+    }
+
+    /// <summary>
+    /// Per catalog family whose panel display is attached: true when a
+    /// matching digitizer is enumerated, false when it is absent, null when
+    /// absence cannot be judged (pointer query failed, an unnamed touch
+    /// pointer, or touch input switched off, all of which empty the digitizer
+    /// list without a drop). Same candidate rules as <see cref="Decide"/>.
+    /// Also names the attached display identities ("family:EDID fragment")
+    /// and those a present digitizer belongs to: those it is associated with,
+    /// or, with one identity attached, that one while it is unassociated.
+    /// </summary>
+    public static Dictionary<string, PanelTouchPresence> PanelDigitizerPresence(TouchMapSnapshot snapshot)
+    {
+        var judgeable = snapshot.PointerQueryOk && snapshot.UnnamedTouchPointers == 0 && snapshot.TouchInputEnabled;
+        var present = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var displays = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var associated = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var unassociated = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var display in snapshot.Displays)
+        {
+            if (TouchPanelCatalog.MatchDisplayFragment(display.MonitorInterfacePath, display.Width, display.Height) is not { } match) continue;
+            var family = match.Entry.Family;
+            var identity = family + ":" + match.Fragment;
+            if (!displays.TryGetValue(family, out var ids))
+            {
+                displays[family] = ids = new List<string>();
+                associated[family] = new List<string>();
+                unassociated[family] = false;
+                present[family] = false;
+            }
+            if (!ids.Contains(identity)) ids.Add(identity);
+            foreach (var candidate in snapshot.Digitizers)
+            {
+                if (!TouchPanelCatalog.MatchesDigitizer(match.Entry, candidate)) continue;
+                if (!match.Entry.IsCompanionScoped && TouchPanelCatalog.IsClaimedByCompanionScopedEntry(candidate)) continue;
+                present[family] = true;
+                if (string.IsNullOrEmpty(candidate.AssociatedDisplayId)) unassociated[family] = true;
+                else if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal) && !associated[family].Contains(identity))
+                    associated[family].Add(identity);
+            }
+        }
+        var result = new Dictionary<string, PanelTouchPresence>(StringComparer.Ordinal);
+        foreach (var (family, ids) in displays)
+        {
+            var isPresent = present[family];
+            // A digitizer associated with another display (a third-party monitor sharing a generic id) credits nothing.
+            var seenOn = !isPresent ? new List<string>() : ids.Count == 1 && unassociated[family] ? ids : associated[family];
+            result[family] = new PanelTouchPresence(isPresent ? true : (judgeable ? false : null), ids, seenOn);
+        }
+        return result;
     }
 
     /// <summary>

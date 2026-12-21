@@ -30,8 +30,19 @@ public static class OpenAppRoute
                 or '/' or '-' or '_' or '.' or '~' or '?' or '=';
             if (!ok) return null;
         }
-        return route;
+        return Canonical(route);
     }
+
+    // The Devices page moved off /system/devices, which is an API GET; a route saved before the move opens the page.
+    private const string MovedDevicesPage = "/system/devices";
+    private const string DevicesPage = "/system/hardware";
+
+    /// <summary>The path a dashboard page lives at now, for a route saved under a page path that moved.</summary>
+    public static string Canonical(string route) =>
+        route.StartsWith(MovedDevicesPage, StringComparison.OrdinalIgnoreCase)
+        && (route.Length == MovedDevicesPage.Length || route[MovedDevicesPage.Length] is '/' or '?')
+            ? DevicesPage + route[MovedDevicesPage.Length..]
+            : route;
 
     /// <summary>The local dashboard URL for a normalized route, or the app root when null.</summary>
     public static string LocalUrl(int servicePort, string? normalizedRoute)

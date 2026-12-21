@@ -236,7 +236,7 @@ public sealed class Preferences
     public DiagnosticsSettings Diagnostics { get; set; } = new();
     public int StartupDelaySeconds { get; set; }
     public bool DisableGpuMonitoring { get; set; }
-    public bool ReadRamTemperatures { get; set; } = true;
+    public bool ReadRamTemperatures { get; set; }
     public bool PowerMonitorsEnabled { get; set; } = true;
     public bool AmdGpuLighting { get; set; }
     /// <summary>Read-only: true on Linux, where <see cref="AmdGpuLighting"/> has an effect. Ignored on write.</summary>

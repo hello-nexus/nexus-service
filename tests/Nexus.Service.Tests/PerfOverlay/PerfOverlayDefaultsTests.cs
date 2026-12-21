@@ -29,19 +29,19 @@ public sealed class PerfOverlayDefaultsTests : IDisposable
     [Fact]
     public void The_overlay_is_off_on_a_new_install()
     {
-        Assert.False(new PerfOverlaySettings().Enabled);
-        Assert.False(PerfOverlayRules.Normalized(new PerfOverlaySettings()).Enabled);
-        Assert.False(new NexusSettings().PerfOverlay.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeOff, new PerfOverlaySettings().Mode);
+        Assert.Equal(PerfOverlayRules.ModeOff, PerfOverlayRules.Normalized(new PerfOverlaySettings()).Mode);
+        Assert.Equal(PerfOverlayRules.ModeOff, new NexusSettings().PerfOverlay.Mode);
     }
 
     [Fact]
     public void The_overlay_stays_off_on_an_install_whose_settings_never_had_the_block()
     {
         var raw = LoadRaw("");
-        Assert.False(raw.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeOff, raw.Mode);
         var s = PerfOverlayRules.Normalized(raw);
-        Assert.False(s.Enabled);
-        Assert.False(PerfOverlayRoutes_State(raw).Enabled);
+        Assert.Equal(PerfOverlayRules.ModeOff, s.Mode);
+        Assert.Equal(PerfOverlayRules.ModeOff, PerfOverlayRoutes_State(raw).Mode);
     }
 
     private static Nexus.Service.Models.PerfOverlay.PerfOverlayStateDto PerfOverlayRoutes_State(PerfOverlaySettings raw) =>
@@ -90,7 +90,7 @@ public sealed class PerfOverlayDefaultsTests : IDisposable
             + " \"items\": [{ \"id\": \"gpu.temp\", \"on\": false }] }");
         // The file loaded (no .corrupt, no throw) and normalization gives a valid, off, standard config.
         var s = PerfOverlayRules.Normalized(raw);
-        Assert.False(s.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeOff, s.Mode);
         Assert.Equal("standard", s.Preset);
         Assert.True(PerfOverlayRules.SameLook(PerfOverlayRules.LookOf(s), PerfOverlayPresets.BuiltIn("standard")!));
         Assert.Empty(s.PresetOverrides);
@@ -106,7 +106,7 @@ public sealed class PerfOverlayDefaultsTests : IDisposable
     {
         var edited = Nexus.Service.Routes.PerfOverlayRoutes.Apply(null, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch
         {
-            Preset = "detailed", Enabled = true, Corner = "top-right", OffsetX = 12, ScalePercent = 120, ValueColor = "#00FF00",
+            Preset = "detailed", Mode = PerfOverlayRules.ModeAlways, Corner = "top-right", OffsetX = 12, ScalePercent = 120, ValueColor = "#00FF00",
         });
         var path = Path.Combine(_dir, "new-shape.json");
         using (var store = new JsonConfigStore(path))
@@ -117,7 +117,7 @@ public sealed class PerfOverlayDefaultsTests : IDisposable
         using var reread = new JsonConfigStore(path);
         var s = PerfOverlayRules.Normalized(reread.Load().PerfOverlay);
         Assert.Equal("detailed", s.Preset);
-        Assert.True(s.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeAlways, s.Mode);
         Assert.Equal(("top-right", 12, 120, "#00FF00"), (s.Corner, s.OffsetX, s.ScalePercent, s.ValueColor));
         Assert.Equal(PerfOverlayRules.LookOf(edited).Items.Select(i => i.Id), s.Items!.Select(i => i.Id));
         Assert.Equal(70, s.PlateOpacity);

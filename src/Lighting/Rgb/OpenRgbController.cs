@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -26,7 +27,7 @@ namespace Nexus.Service.Lighting.Rgb;
 ///
 /// AOT: pure System.Net.Sockets + ArrayPool, zero reflection.
 /// </summary>
-public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, IOpenRgbWriteHealthTransport
+public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, IOpenRgbWriteHealthTransport, IOpenRgbDpiTransport
 {
     private const string ClientName = "nexus";
     private const uint ClientFlags = OpenRgbProtocol.ClientFlagSupportsRgbController
@@ -41,6 +42,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
 
     private readonly string _host;
     private readonly int _port;
+    private readonly Func<string?>? _authTokenProvider;
     private readonly SemaphoreSlim _requestLock = new(1, 1);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     // Handlers run off the reader, so a slow subscriber can never stop the socket
@@ -90,10 +92,11 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         public readonly TaskCompletionSource<(byte[]? body, uint status)> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    public OpenRgbController(string host = "127.0.0.1", int port = 6742)
+    public OpenRgbController(string host = "127.0.0.1", int port = 6742, Func<string?>? authTokenProvider = null)
     {
         _host = host;
         _port = port;
+        _authTokenProvider = authTokenProvider;
         _ = Task.Run(DispatchEventsAsync);
     }
 
@@ -164,6 +167,18 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
 
             try
             {
+                var authToken = _authTokenProvider?.Invoke();
+                if (!string.IsNullOrEmpty(authToken))
+                {
+                    var (_, authStatus) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusAuth, 0,
+                        OpenRgbProtocol.BuildAuthBody(authToken), reply: null, replyOnly: false, ct).ConfigureAwait(false);
+                    if (authStatus != OpenRgbProtocol.StatusOk)
+                    {
+                        CloseSession();
+                        return false;
+                    }
+                }
+
                 var (versionBody, _) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RequestProtocolVersion, 0,
                     OpenRgbProtocol.BuildProtocolVersionBody(OpenRgbProtocol.CurrentProtocolVersion),
                     OpenRgbProtocol.PacketId.RequestProtocolVersion, replyOnly: true, ct).ConfigureAwait(false);
@@ -337,13 +352,31 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         await WaitRequestLockAsync(ct).ConfigureAwait(false);
         try
         {
+            var generation = ConnectionGeneration;
             var addresses = await ReadAddressesLockedAsync(session, ct).ConfigureAwait(false);
             var devices = new List<RgbDevice>(addresses.Count);
             var dataBody = OpenRgbProtocol.BuildRequestControllerDataBody(OpenRgbProtocol.CurrentProtocolVersion);
             for (var i = 0; i < addresses.Count; i++)
             {
-                var (body, _) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RequestControllerData, (uint)addresses[i],
-                    dataBody, OpenRgbProtocol.PacketId.RequestControllerData, replyOnly: false, ct).ConfigureAwait(false);
+                byte[]? body;
+                try
+                {
+                    (body, _) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RequestControllerData, (uint)addresses[i],
+                        dataBody, OpenRgbProtocol.PacketId.RequestControllerData, replyOnly: false, ct, dropOnTimeout: false).ConfigureAwait(false);
+                }
+                catch (ControllerReplyTimeoutException)
+                {
+                    // The daemon answers each controller from its own queue, so one stuck behind a slow device write leaves the rest readable.
+                    // Its last description keeps it, and every later device's slot, in place for this refresh.
+                    var kept = generation == _lastDevicesGeneration && _lastDevices.TryGetValue(addresses[i], out var last) ? last : null;
+                    ServiceLog.Warn($"[openrgb] controller id={addresses[i]} did not answer within {IoTimeout.TotalSeconds:F0}s; {(kept is null ? "skipped" : "kept its last description")} this refresh");
+                    if (kept is not null)
+                    {
+                        kept.Index = i;
+                        devices.Add(kept);
+                    }
+                    continue;
+                }
                 if (body is null)
                 {
                     // Removed between the count and this request.
@@ -360,6 +393,8 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                     ServiceLog.Warn($"[openrgb] failed to parse controller id={addresses[i]} ({body.Length}B): {ex.GetType().Name}: {ex.Message}");
                 }
             }
+            _lastDevices = devices.ToDictionary(d => d.Address);
+            _lastDevicesGeneration = generation;
             return devices;
         }
         finally
@@ -587,6 +622,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     }
 
     private int _connectionGeneration;
+    // Last GetDevicesAsync result by daemon address, for the connection it was read on; guarded by _requestLock.
+    private Dictionary<int, RgbDevice> _lastDevices = new();
+    private int _lastDevicesGeneration = -1;
 
     public int ConnectionGeneration => Volatile.Read(ref _connectionGeneration);
 
@@ -627,6 +665,80 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         catch (IOException)
         {
             return failed;
+        }
+    }
+
+    public async Task<OpenRgbDpiInfoResult> GetDpiInfoAsync(int address, CancellationToken ct = default)
+    {
+        var failed = new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.Failed, null);
+        var session = Volatile.Read(ref _session);
+        if (session is null || session.Closed || !session.Ready)
+        {
+            return failed;
+        }
+        try
+        {
+            await WaitRequestLockAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var (body, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusDpiGetInfo, (uint)address,
+                    null, OpenRgbProtocol.PacketId.NexusDpiGetInfo, replyOnly: false, ct).ConfigureAwait(false);
+                if (status == OpenRgbProtocol.StatusInvalidId)
+                {
+                    return new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.UnknownController, null);
+                }
+                if (status == OpenRgbProtocol.StatusUnsupported)
+                {
+                    return new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.Unsupported, null);
+                }
+                if (status != OpenRgbProtocol.StatusOk || body is null || !NexusDpiProtocol.TryParseInfo(body, out var info))
+                {
+                    return failed;
+                }
+                return new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.Ok, info);
+            }
+            finally
+            {
+                _requestLock.Release();
+            }
+        }
+        catch (IOException)
+        {
+            return failed;
+        }
+    }
+
+    public async Task<OpenRgbDpiOutcome> SetDpiStagesAsync(int address, IReadOnlyList<DpiStage> stages, CancellationToken ct = default)
+    {
+        var session = Volatile.Read(ref _session);
+        if (session is null || session.Closed || !session.Ready)
+        {
+            return OpenRgbDpiOutcome.Failed;
+        }
+        try
+        {
+            await WaitRequestLockAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusDpiSetStages, (uint)address,
+                    NexusDpiProtocol.BuildSetStagesBody(stages), reply: null, replyOnly: false, ct).ConfigureAwait(false);
+                return status switch
+                {
+                    OpenRgbProtocol.StatusOk => OpenRgbDpiOutcome.Ok,
+                    OpenRgbProtocol.StatusUnsupported => OpenRgbDpiOutcome.Unsupported,
+                    OpenRgbProtocol.StatusInvalidData => OpenRgbDpiOutcome.InvalidData,
+                    OpenRgbProtocol.StatusInvalidId => OpenRgbDpiOutcome.UnknownController,
+                    _ => OpenRgbDpiOutcome.Failed,
+                };
+            }
+            finally
+            {
+                _requestLock.Release();
+            }
+        }
+        catch (IOException)
+        {
+            return OpenRgbDpiOutcome.Failed;
         }
     }
 
@@ -679,9 +791,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         return body is null ? Array.Empty<int>() : OpenRgbProtocol.ParseControllerAddresses(body, OpenRgbProtocol.CurrentProtocolVersion);
     }
 
-    /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection.</summary>
+    /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection unless <paramref name="dropOnTimeout"/> is false.</summary>
     private async Task<(byte[]? body, uint status)> RequestLockedAsync(Session session, OpenRgbProtocol.PacketId request, uint address,
-        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null)
+        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null, bool dropOnTimeout = true)
     {
         if (session.ExitRequested && request != OpenRgbProtocol.PacketId.NexusGracefulExit)
         {
@@ -699,6 +811,11 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
             }
             catch (TimeoutException)
             {
+                if (!dropOnTimeout)
+                {
+                    // A late reply or ACK for this address finds no matching Pending and is discarded by Dispatch.
+                    throw new ControllerReplyTimeoutException();
+                }
                 CloseSession(session);
                 throw new IOException($"OpenRGB read timed out after {IoTimeout.TotalSeconds:F0}s");
             }
@@ -898,6 +1015,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                 // Server name, progress, profile/log broadcasts: nothing to act on.
                 return;
         }
+    }
+
+    private sealed class ControllerReplyTimeoutException : IOException
+    {
     }
 
     private static bool IsFrame(OpenRgbProtocol.PacketId id)

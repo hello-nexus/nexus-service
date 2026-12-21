@@ -131,7 +131,7 @@ public sealed class WindowsActiveSessionUserSource : IActiveSessionUserSource, I
             }
             if (!same)
             {
-                ServiceLog.Info($"[profiles] console user changed to {changedTo?.DisplayName ?? "nobody"} (admin={changedTo?.IsAdmin == true})");
+                ServiceLog.Info($"[profiles] console user changed to {(changedTo is null ? "nobody" : ServiceLog.Redactable("user", changedTo.DisplayName))} (admin={changedTo?.IsAdmin == true})");
                 try { Changed?.Invoke(changedTo); }
                 catch { /* a subscriber must not break the session watch */ }
             }

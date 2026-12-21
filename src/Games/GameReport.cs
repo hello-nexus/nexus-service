@@ -161,7 +161,7 @@ public sealed class GameReportAccumulator
 
     /// <summary>
     /// Builds the report. A step spans enough sample slots to fit <see cref="GameReportBuilder.MaxSteps"/> over the run
-    /// (a multiple of the merge width); steps average their samples, except the 1% low, which keeps its lowest.
+    /// (a multiple of the merge width); steps average their samples, except the 1% low, which keeps its lowest, and the worst frame time, which keeps its highest.
     /// A step with no samples (the machine slept) has no reading, and away bands use the real sample times.
     /// </summary>
     public GameReport Build(GameReportSummary head)
@@ -181,8 +181,16 @@ public sealed class GameReportAccumulator
         var sum = new double[ids.Length, steps];
         var count = new int[ids.Length, steps];
         var min = new float[ids.Length, steps];
+        var max = new float[ids.Length, steps];
+        var frameMax = Array.IndexOf(ids, "frametime.max");
         for (var s = 0; s < ids.Length; s++)
-            for (var k = 0; k < steps; k++) min[s, k] = float.PositiveInfinity;
+        {
+            for (var k = 0; k < steps; k++)
+            {
+                min[s, k] = float.PositiveInfinity;
+                max[s, k] = float.NegativeInfinity;
+            }
+        }
         foreach (var b in _buckets)
         {
             var k = (int)(b.Slot / step);
@@ -191,13 +199,14 @@ public sealed class GameReportAccumulator
                 sum[s, k] += b.Sum[s];
                 count[s, k] += b.Count[s];
                 min[s, k] = Math.Min(min[s, k], b.Min[s]);
+                max[s, k] = Math.Max(max[s, k], b.Max[s]);
             }
         }
         for (var s = 0; s < ids.Length; s++)
         {
             var values = new float?[steps];
             for (var k = 0; k < steps; k++)
-                if (count[s, k] > 0) values[k] = (float)Math.Round(s == low1 ? min[s, k] : sum[s, k] / count[s, k], 1);
+                if (count[s, k] > 0) values[k] = (float)Math.Round(s == low1 ? min[s, k] : s == frameMax ? max[s, k] : sum[s, k] / count[s, k], 1);
             report.Series[ids[s]] = values;
         }
 
@@ -234,10 +243,10 @@ public sealed class GameReportAccumulator
 
 public static class GameReportBuilder
 {
-    /// <summary>The series a report records, in row order; all are perf-overlay catalog ids.</summary>
+    /// <summary>The series a report records, in row order. Most are perf-overlay catalog ids; the recorder fills the frame-time series itself.</summary>
     public static readonly string[] SeriesIds =
     {
-        "fps", "fps.low1",
+        "fps", "fps.low1", "frametime", "frametime.max",
         "cpu.load", "cpu.temp", "cpu.clock", "cpu.power",
         "gpu.load", "gpu.temp", "gpu.clock", "gpu.power", "gpu.vram",
         "ram.used",

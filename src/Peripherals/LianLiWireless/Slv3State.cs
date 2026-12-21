@@ -31,6 +31,15 @@ public sealed class Slv3State
     /// has run yet or one stopped being made (control gate off, teardown).
     /// </summary>
     public string LinkStatus { get; set; } = Slv3LinkStatus.Unknown;
+
+    private volatile string? _busyHolder;
+
+    /// <summary>Display name of the vendor app likely holding the dongle; null unless <see cref="LinkStatus"/> is busy.</summary>
+    public string? BusyHolder
+    {
+        get => LinkStatus == Slv3LinkStatus.Busy ? _busyHolder : null;
+        set => _busyHolder = value;
+    }
 }
 
 /// <summary>

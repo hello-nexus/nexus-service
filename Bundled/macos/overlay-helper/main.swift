@@ -26,6 +26,14 @@ import WebKit
 import Foundation
 import IOKit.hid
 
+/// Builds a loopback request to nexus-service carrying the service bearer token.
+func makeServiceRequest(url: URL, token: String, method: String = "GET") -> URLRequest {
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    return request
+}
+
 // MARK: - CLI parsing
 
 struct Options {
@@ -661,9 +669,9 @@ final class KioskController {
         c.host = "localhost"
         c.port = opts.port
         c.path = "/displays/assignments"
-        c.queryItems = [URLQueryItem(name: "token", value: opts.token)]
         guard let url = c.url else { completion(nil); return }
-        let task = URLSession.shared.dataTask(with: url) { data, response, _ in
+        let request = makeServiceRequest(url: url, token: opts.token)
+        let task = URLSession.shared.dataTask(with: request) { data, response, _ in
             guard let data = data,
                   let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -766,12 +774,10 @@ final class KioskController {
         c.host = "localhost"
         c.port = opts.port
         c.path = "/displays/touch-routing"
-        c.queryItems = [URLQueryItem(name: "token", value: opts.token)]
         guard let url = c.url,
               let body = try? JSONSerialization.data(withJSONObject: ["displayId": routeTargetId, "state": state])
         else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        var request = makeServiceRequest(url: url, token: opts.token, method: "POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         URLSession.shared.dataTask(with: request) { [weak self] _, response, _ in

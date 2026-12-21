@@ -29,11 +29,13 @@ public sealed class OpenRgbLightingDeviceProvider : ILightingDeviceProvider, IDe
 {
     private readonly RgbBridge _bridge;
     private readonly IConfigStore _store;
+    private readonly Nexus.Service.Lighting.Scene.LightingSceneStore? _sceneStore;
 
-    public OpenRgbLightingDeviceProvider(RgbBridge bridge, IConfigStore store)
+    public OpenRgbLightingDeviceProvider(RgbBridge bridge, IConfigStore store, Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null)
     {
         _bridge = bridge;
         _store = store;
+        _sceneStore = sceneStore;
     }
 
     public bool IsConnected => _bridge.IsConnected;
@@ -67,6 +69,12 @@ public sealed class OpenRgbLightingDeviceProvider : ILightingDeviceProvider, IDe
             _store.Update(s => SplitMotherboardDeviceMigration.Apply(s, devices));
             settings = _store.Load();
         }
+        if (Msi761JafRemovedMigration.NeedsApply(settings, devices))
+        {
+            _store.Update(s => Msi761JafRemovedMigration.Apply(s, devices));
+            settings = _store.Load();
+        }
+        Msi761JafRemovedMigration.ApplyScene(_sceneStore, devices, settings.Devices.Msi761JafRemovedRemapped);
         var structures = new List<DeviceStructure>(devices.Count);
         foreach (var d in devices)
         {

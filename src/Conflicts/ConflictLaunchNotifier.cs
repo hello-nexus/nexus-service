@@ -58,8 +58,9 @@ public sealed class ConflictLaunchNotifier : BackgroundService
         }
 
         // The unfiltered ids are read first: an app that starts between the two reads then shows up in the list as new, not as running all along.
+        // Background-service-only matches are excluded: TrayBootstrap only announces window apps (IsAppRunning), and a service running at boot must not suppress the notice when the user opens the window app.
         var runningIds = new HashSet<string>(_detector.RunningIds, StringComparer.OrdinalIgnoreCase);
-        var running = _detector.GetConflicts();
+        var running = _detector.GetConflicts().Where(a => !a.ServiceProcessOnly).ToList();
         // Loaded after the scan, which can take a while: a whitelist change landing during it must silence the notice.
         var ui = _store.Load().Ui;
         _tracker.Seed(running.Where(a => _previousRunning.Contains(a.Id)).Select(a => a.Id));
@@ -68,10 +69,13 @@ public sealed class ConflictLaunchNotifier : BackgroundService
         // Inside the kill window the startup shutdown ends the app and says so in its own notice.
         var killWindow = _startupShutdown?.InLaunchKillWindow == true;
         var windowOpen = _startupShutdown?.LaunchWindowOpen == true;
-        bool Silent(DetectedConflict app) =>
-            killWindow
-            || (windowOpen && ConflictWatcher.FindById(app.Id)?.AlwaysEnded == true)
-            || ui.ConflictAutoKillExclusions.Exists(id => string.Equals(id, app.Id, StringComparison.OrdinalIgnoreCase));
+        bool Silent(DetectedConflict app)
+        {
+            var def = ConflictWatcher.FindById(app.Id);
+            return (killWindow && (def is null || _detector.CanAutoEnd(def)))
+                || (windowOpen && def?.AlwaysEnded == true)
+                || ui.ConflictAutoKillExclusions.Exists(id => string.Equals(id, app.Id, StringComparison.OrdinalIgnoreCase));
+        }
 
         foreach (var app in _tracker.Observe(running, nowMs, Silent))
         {

@@ -46,15 +46,18 @@
   <!-- AOT size-reduction feature switches. EventSourceSupport=false is safe:
        the FPS provider consumes OS ETW via TraceEventSession, not managed
        EventSource; it does disable dotnet-counters/dotnet-trace on this
-       process. Hot-reload, debugger-attach, and HTTP trace-header propagation
-       are unused in the shipped service. StackTraceSupport and
-       UseSystemResourceKeys are left at their defaults so field logs keep
-       exception stack traces and readable framework messages. -->
+       process. Hot-reload, debugger-attach, managed Metrics/Meter, network
+       XML DTD resolution, and HTTP trace-header propagation are unused in the
+       shipped service. StackTraceSupport and UseSystemResourceKeys are left at
+       their defaults so field logs keep exception stack traces and readable
+       framework messages. -->
   <PropertyGroup>
     <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
     <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
     <DebuggerSupport>false</DebuggerSupport>
     <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
   </PropertyGroup>
 
   <!-- TraceEvent ships DIA/ETL symbol+relog native helpers: msdia140.dll +
@@ -208,12 +211,13 @@
     <PackageReference Include="SIPSorcery" Version="10.0.16" />
     <TrimmerRootDescriptor Include="TrimmerRoots.xml" />
   </ItemGroup>
-  <!-- Drops SIPSorcery's embedded sample media NativeAOT runs
-       no ILLink pass, and the SDK has no item for ILC substitution files, so
-       the flag is added to the ILC response file directly. -->
+  <!-- Drops unused embedded resources (SIPSorcery sample media, System.Private.Xml
+       XHTML/RSS DTDs). NativeAOT runs no ILLink pass, and the SDK has no item for
+       ILC substitution files, so the flags are added to the ILC response file directly. -->
   <Target Name="AddIlcSubstitutions" BeforeTargets="WriteIlcRspFileForCompilation">
     <ItemGroup>
       <IlcArg Include="--substitution:$(MSBuildThisFileDirectory)ILLink.Substitutions.SIPSorcery.xml" />
+      <IlcArg Include="--substitution:$(MSBuildThisFileDirectory)ILLink.Substitutions.Xml.xml" />
     </ItemGroup>
   </Target>
 
@@ -329,6 +333,87 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <!-- Strip formatting whitespace from embedded JSON resources at build time so
+       committed data/*.json files stay readable while the AOT binary drops
+       indentation and parses them faster at startup. -->
+  <UsingTask TaskName="MinifyEmbeddedJsonTask" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Inputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OutputDir ParameterType="System.String" Required="true" />
+      <Outputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        static byte[] MinifyJsonBytes(byte[] src)
+        {
+            var dst = new byte[src.Length];
+            var w = 0;
+            var inString = false;
+            var escaped = false;
+            for (var i = 0; i < src.Length; i++)
+            {
+                var b = src[i];
+                if (inString)
+                {
+                    dst[w++] = b;
+                    if (escaped) escaped = false;
+                    else if (b == (byte)'\\') escaped = true;
+                    else if (b == (byte)'"') inString = false;
+                }
+                else if (b == (byte)'"')
+                {
+                    inString = true;
+                    dst[w++] = b;
+                }
+                else if (b != (byte)' ' && b != (byte)'\t' && b != (byte)'\r' && b != (byte)'\n')
+                {
+                    dst[w++] = b;
+                }
+            }
+            if (inString) throw new InvalidDataException("Unterminated JSON string literal.");
+            var result = new byte[w];
+            Buffer.BlockCopy(dst, 0, result, 0, w);
+            return result;
+        }
+        var results = new List<Microsoft.Build.Framework.ITaskItem>(Inputs.Length);
+        foreach (var item in Inputs)
+        {
+            var src = item.GetMetadata("FullPath");
+            var logical = item.GetMetadata("LogicalName");
+            var rel = (string.IsNullOrEmpty(logical) ? Path.GetFileName(src) : logical).Replace('\\', '/');
+            var dest = Path.Combine(OutputDir, rel.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            var minified = MinifyJsonBytes(File.ReadAllBytes(src));
+            if (!File.Exists(dest) || !File.ReadAllBytes(dest).SequenceEqual(minified))
+            {
+                File.WriteAllBytes(dest, minified);
+            }
+            var outItem = new Microsoft.Build.Utilities.TaskItem(dest);
+            item.CopyMetadataTo(outItem);
+            results.Add(outItem);
+        }
+        Outputs = results.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="MinifyEmbeddedJson" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_JsonEmbedded Include="@(EmbeddedResource)" Condition="'%(Extension)' == '.json'" />
+    </ItemGroup>
+    <MinifyEmbeddedJsonTask Inputs="@(_JsonEmbedded)" OutputDir="$(IntermediateOutputPath)minified-json" Condition="'@(_JsonEmbedded)' != ''">
+      <Output TaskParameter="Outputs" ItemName="_MinifiedJsonEmbedded" />
+    </MinifyEmbeddedJsonTask>
+    <ItemGroup Condition="'@(_MinifiedJsonEmbedded)' != ''">
+      <EmbeddedResource Remove="@(_JsonEmbedded)" />
+      <EmbeddedResource Include="@(_MinifiedJsonEmbedded)" />
+      <FileWrites Include="@(_MinifiedJsonEmbedded)" />
+    </ItemGroup>
+  </Target>
+
   <!-- GLSL fragment shaders: one file per animate effect under
        src/Lighting/Engine/Gpu/Shaders/. Loaded at runtime from the assembly
        manifest by ShaderLibrary.cs so AOT single-file publish works.
@@ -431,6 +516,18 @@
   <Target Name="EnsureFirmwareBundle" BeforeTargets="BeforeBuild" Condition="'$(_IsPublishing)' == 'true' AND '$(NexusClientToken)' != ''">
     <Error Condition="'$(_NexusFirmwareDir)' == ''"
            Text="Official publish without bundled firmware images: none of NexusFirmwareDir / NEXUS_FIRMWARE_DIR ('$(NexusFirmwareDir)'), data/firmware, ../firmware, ../../firmware exists. Point NEXUS_FIRMWARE_DIR at the private firmware directory, or publish without a client token for a local-only build." />
+  </Target>
+
+  <!-- An official Linux publish must pin at least one ECDSA P-256 public key
+       in UpdateSignature.TrustedPublicKeysSpki; shipping with an empty array
+       would permanently block OTA on every Linux host that installs it. -->
+  <Target Name="EnsureLinuxUpdateSigningKeyPinned" BeforeTargets="BeforeBuild" Condition="'$(_IsPublishing)' == 'true' AND '$(NexusClientToken)' != '' AND $(RuntimeIdentifier.StartsWith('linux'))">
+    <PropertyGroup>
+      <_UpdateSigSource>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)src\Update\UpdateSignature.cs'))</_UpdateSigSource>
+      <_HasPinnedLinuxKey>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_UpdateSigSource)', '"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9+/=]{60,}"'))</_HasPinnedLinuxKey>
+    </PropertyGroup>
+    <Error Condition="'$(_HasPinnedLinuxKey)' != 'True'"
+           Text="Official Linux publish blocked: UpdateSignature.TrustedPublicKeysSpki in src/Update/UpdateSignature.cs has no pinned ECDSA P-256 SPKI public key. Generate the signing key, store it in release-signing secret LINUX_UPDATE_SIGNING_KEY, and pin its SPKI before shipping." />
   </Target>
 
   <!-- macOS status bar icons (template images that adapt to dark/light menu bar) -->
@@ -929,6 +1026,8 @@
     <Compile Remove="src/Activity/WasapiLoopbackBeatsProvider.cs" />
     <Compile Remove="src/Activity/WindowsShortcutsProvider.cs" />
     <Compile Remove="src/Platform/Radios/WindowsRadioProvider.cs" />
+    <Compile Remove="src/Assist/Identity/WindowsDeviceIdentityKeyStore.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/WindowsClipboardSurface.cs" />
   </ItemGroup>
 
   <!-- Foreign-platform providers are dropped from a published single-RID binary
@@ -977,6 +1076,7 @@
     <Compile Remove="src/Peripherals/Hid/MacHidEnumerator.cs" />
     <Compile Remove="src/Peripherals/Hid/MacHidNative.cs" />
     <Compile Remove="src/Sensors/MacSensorProvider.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/MacClipboardSurface.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('linux'))">
@@ -992,6 +1092,7 @@
     <Compile Remove="src/Cooling/Nvml.cs" />
     <Compile Remove="src/Devices/Detection/LinuxUsbEnumerator.cs" />
     <Compile Remove="src/Lifecycle/LinuxStartupProvider.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/LinuxClipboardSurface.cs" />
     <Compile Remove="src/Panel/LinuxDesktopWallpaperProvider.cs" />
     <Compile Remove="src/Lighting/Capture/LinuxScreenCastHelper.cs" />
     <Compile Remove="src/Lighting/Capture/LinuxScreenCastPortal.cs" />

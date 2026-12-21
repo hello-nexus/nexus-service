@@ -253,10 +253,6 @@ public class DeckActionRoutesTests
     [Fact]
     public async Task OpenTaskManager_requires_auth()
     {
-        // OpenTaskManager has no injectable provider seam (same as
-        // OpenUrlAsync/OpenPathAsync/OpenSettingsAsync) - it shells out to the
-        // real OS on a successful dispatch, so only the auth gate is exercised
-        // here rather than a real request with a valid token.
         var (factory, _) = Boot();
         using (factory)
         {

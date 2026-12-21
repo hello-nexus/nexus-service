@@ -23,8 +23,8 @@ public sealed class DeckAction
     /// <summary>
     /// launchApp | openFile | openFolder | openUrl | system | hotkey | text |
     /// power | audioOutput | audioInput | nexus | sequence | toggle | page |
-    /// pageIndicator | deckBrightness | deckSleep | hotkeySwitch | monitoring |
-    /// weather | playAudio.
+    /// pageIndicator | panelPage | deckBrightness | deckSleep | hotkeySwitch |
+    /// monitoring | weather | playAudio | soundpad.
     /// </summary>
     public string Type { get; set; } = "";
 
@@ -44,7 +44,7 @@ public sealed class DeckAction
     /// <summary>lock | sleep | shutdown | restart | logout.</summary>
     public string? PowerAction { get; set; }
 
-    /// <summary>audioOutput / audioInput device id.</summary>
+    /// <summary>audioOutput / audioInput device id, or panelPage target panel device id (unset targets the panel the deck sits on).</summary>
     public string? DeviceId { get; set; }
 
     public List<DeckSequenceStep>? Steps { get; set; }
@@ -55,10 +55,12 @@ public sealed class DeckAction
     public DeckAction? Off { get; set; }
     public DeckToggleState? State { get; set; }
 
-    /// <summary>page: next | prev | goto. deckBrightness: set | up | down.</summary>
+    /// <summary>page: next | prev | goto. panelPage: goto | next | prev. deckBrightness: set | up | down. soundpad: play | stop.</summary>
     public string? Op { get; set; }
     /// <summary>page goto: 0-based target page index.</summary>
     public int? Target { get; set; }
+    /// <summary>panelPage goto: stable PanelPage.id (never a positional index).</summary>
+    public string? PageId { get; set; }
     /// <summary>deckBrightness set: target percent, 0-100.</summary>
     public int? Value { get; set; }
     /// <summary>deckBrightness up/down: step percent; unset falls back to DeckActionExecutor.DeckBrightnessStep.</summary>
@@ -103,6 +105,9 @@ public sealed class DeckAction
 
     /// <summary>playAudio: playback volume percent, 0-100. Unset falls back to AudioFilePlayer's default.</summary>
     public int? Volume { get; set; }
+
+    /// <summary>soundpad play: 1-based index in Soundpad's "All sounds" list; Path holds the sound's file so a shifted index is re-found.</summary>
+    public int? SoundIndex { get; set; }
 }
 
 public sealed class DeckSystemAction
@@ -136,13 +141,13 @@ public sealed class DeckNexusAction
     /// rgbEffect | lightingBrightness | lightingPreset | fanProfile |
     /// coolingPreset | y70Power | y70Brightness | y70Rotation | toggleWindow |
     /// lightingPowerToggle | lightingBrightnessStep | displayPreset | perfOverlayToggle |
-    /// perfOverlayNextPreset.
+    /// perfOverlayNextPreset | tryxSource | deviceSetting.
     /// Op ids are the stored wire contract; nexus-web labels rgbEffect
     /// "Lighting effect" and fanProfile "Cooling mode".
     /// </summary>
     public string Op { get; set; } = "";
 
-    /// <summary>rgbEffect: animate | gif | screen. Absent means animate.</summary>
+    /// <summary>rgbEffect: animate | gif | screen. Absent means animate. tryxSource: gallery | presets | toggle. deviceSetting: set | toggle | step, absent means set.</summary>
     public string? Mode { get; set; }
     /// <summary>rgbEffect, mode animate.</summary>
     public string? Effect { get; set; }
@@ -150,11 +155,15 @@ public sealed class DeckNexusAction
     public string? PresetId { get; set; }
     /// <summary>fanProfile: off | silent | balanced | turbo | max | custom.</summary>
     public string? Profile { get; set; }
-    /// <summary>lightingBrightness (0..1), y70Brightness (0..100), lightingBrightnessStep (signed fraction of full scale added to the master level).</summary>
+    /// <summary>lightingBrightness (0..1), y70Brightness (0..100), lightingBrightnessStep (signed fraction of full scale added to the master level). deviceSetting: the int value to set, or the signed step.</summary>
     public double? Value { get; set; }
-    /// <summary>displayPreset: the panel device record id whose preset is activated.</summary>
+    /// <summary>displayPreset: the panel device record id whose preset is activated. deviceSetting: the settings device id.</summary>
     public string? DeviceId { get; set; }
-    /// <summary>y70Power.</summary>
+    /// <summary>tryxSource: a specific clip name (gallery) or preset id (presets); absent picks the last one shown. deviceSetting, enum field: the option to set.</summary>
+    public string? Item { get; set; }
+    /// <summary>deviceSetting: the field name within the device's own settings (see GET /devices/settings).</summary>
+    public string? SettingId { get; set; }
+    /// <summary>y70Power. deviceSetting, bool field, mode set: the value.</summary>
     public bool? On { get; set; }
     /// <summary>y70Rotation.</summary>
     public string? Orientation { get; set; }

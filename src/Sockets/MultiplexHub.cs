@@ -158,21 +158,16 @@ public sealed class MultiplexHub
     {
         PanelTopics.PairCodeRequest,
         PanelTopics.Hotkeys,
+        PanelTopics.ClipboardHistory,
     };
 
     public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, CancellationToken cancellationToken = default)
         => HandleClientAsync(socket, phoneSessionId, ClientTransport.Lan, cancellationToken);
 
-    /// <summary>
-    /// Accept a multiplexed WebSocket. When <paramref name="phoneSessionId"/>
-    /// is non-null, this client is treated as a Pair Remote session and can
-    /// be force-closed by <see cref="KickPhoneSessionsAsync"/> /
-    /// <see cref="KickAllPhoneAsync"/>. Local desktop / panel-kiosk callers
-    /// pass null and stay unkickable. <paramref name="transport"/> records the
-    /// wire the client reached us on (LAN /ws vs the relay bridge) so the
-    /// sessions list can report it; defaults to LAN.
-    /// </summary>
-    public async Task HandleClientAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken = default)
+    public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken = default)
+        => HandleClientCoreAsync(socket, phoneSessionId, transport, cancellationToken);
+
+    private async Task HandleClientCoreAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid();
         var client = new SubscribedClient(socket, phoneSessionId, transport);

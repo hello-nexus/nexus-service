@@ -109,6 +109,8 @@ public sealed class PanelDeviceRecord : IPanelPersonalization, System.Text.Json.
     public List<PanelGaugeGradientStop>? GaugeGradient { get; set; }
     public double? WidgetOpacity { get; set; }
     public bool? WidgetLabels { get; set; }
+    /// <summary>Grow a round single-widget panel's tile to the display's sides. Null = off; ignored elsewhere.</summary>
+    public bool? FitToSpace { get; set; }
     /// <summary>Percent 0-200. Null is unset; the client applies its own default.</summary>
     public double? WidgetPadding { get; set; }
     /// <summary>Widget text colour: "adaptive" (light or dark per widget from its backdrop), "theme", or "custom". Null is unset; the client applies its own default.</summary>
@@ -351,6 +353,7 @@ public interface IPanelPersonalization
     double? WidgetOpacity { get; set; }
     bool? WidgetLabels { get; set; }
     double? WidgetPadding { get; set; }
+    bool? FitToSpace { get; set; }
     string? TextColorMode { get; set; }
     string? TextColor { get; set; }
     string? Font { get; set; }
@@ -409,6 +412,7 @@ public sealed class PanelPreset : IAppBoundPreset, IPanelPersonalization
     public double? WidgetOpacity { get; set; }
     public bool? WidgetLabels { get; set; }
     public double? WidgetPadding { get; set; }
+    public bool? FitToSpace { get; set; }
     public string? TextColorMode { get; set; }
     public string? TextColor { get; set; }
     public string? Font { get; set; }
@@ -446,6 +450,15 @@ public sealed class PanelPresetNameBody
     public string Name { get; set; } = "";
     /// <summary>Create the preset with the clean-install starter layout instead of snapshotting the live one. Only the create routes read it.</summary>
     public bool Fresh { get; set; }
+}
+
+/// <summary>POST /panel/devices/{id}/page body: switch active page by stable id or step next/prev.</summary>
+public sealed class PanelPageSwitchBody
+{
+    /// <summary>goto | next | prev.</summary>
+    public string Op { get; set; } = "goto";
+    /// <summary>Stable PanelPage.id for op "goto".</summary>
+    public string? PageId { get; set; }
 }
 
 /// <summary>
@@ -551,6 +564,7 @@ public sealed class PanelDevicePatch
     public double? WidgetOpacity { get; set; }
     public bool? WidgetLabels { get; set; }
     public double? WidgetPadding { get; set; }
+    public bool? FitToSpace { get; set; }
     public string? TextColorMode { get; set; }
     public string? TextColor { get; set; }
     public string? Font { get; set; }

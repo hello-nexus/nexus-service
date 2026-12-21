@@ -3,9 +3,9 @@ namespace Nexus.Service.Peripherals.AsiahorseUmbra;
 // Immutable; swapped whole under the hub lock. Readers take the reference once.
 public sealed class UmbraSnapshot
 {
-    public static readonly UmbraSnapshot Empty = new("", "", true, true, EmptyPorts(), 765, -1);
+    public static readonly UmbraSnapshot Empty = new("", "", true, true, EmptyPorts(), 765, -1, 0);
 
-    public UmbraSnapshot(string deviceId, string firmware, bool bootMemory, bool selfCheck, UmbraPort[] ports, int brightnessCap, int fanDuty)
+    public UmbraSnapshot(string deviceId, string firmware, bool bootMemory, bool selfCheck, UmbraPort[] ports, int brightnessCap, int fanDuty, int productId = 0)
     {
         DeviceId = deviceId;
         Firmware = firmware;
@@ -14,6 +14,7 @@ public sealed class UmbraSnapshot
         Ports = ports;
         BrightnessCap = brightnessCap;
         FanDuty = fanDuty;
+        ProductId = productId;
     }
 
     public string DeviceId { get; }
@@ -24,9 +25,10 @@ public sealed class UmbraSnapshot
     public int BrightnessCap { get; }
     // Last duty written, -1 until the first write.
     public int FanDuty { get; }
+    public int ProductId { get; }
 
-    public UmbraSnapshot With(string? deviceId = null, string? firmware = null, bool? bootMemory = null, bool? selfCheck = null, UmbraPort[]? ports = null, int? fanDuty = null) =>
-        new(deviceId ?? DeviceId, firmware ?? Firmware, bootMemory ?? BootMemory, selfCheck ?? SelfCheck, ports ?? Ports, BrightnessCap, fanDuty ?? FanDuty);
+    public UmbraSnapshot With(string? deviceId = null, string? firmware = null, bool? bootMemory = null, bool? selfCheck = null, UmbraPort[]? ports = null, int? fanDuty = null, int? productId = null) =>
+        new(deviceId ?? DeviceId, firmware ?? Firmware, bootMemory ?? BootMemory, selfCheck ?? SelfCheck, ports ?? Ports, BrightnessCap, fanDuty ?? FanDuty, productId ?? ProductId);
 
     public int TotalLeds()
     {

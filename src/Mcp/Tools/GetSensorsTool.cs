@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Nexus.Service.Mcp.History;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Models.Sensors;
+using Nexus.Service.Persistence;
 using Nexus.Service.Sensors;
 using Nexus.Service.Serialization;
 
@@ -14,8 +15,13 @@ namespace Nexus.Service.Mcp.Tools;
 public sealed class GetSensorsTool : IMcpTool
 {
     private readonly ISensorProvider _sensors;
+    private readonly IConfigStore? _store;
 
-    public GetSensorsTool(ISensorProvider sensors) => _sensors = sensors;
+    public GetSensorsTool(ISensorProvider sensors, IConfigStore? store = null)
+    {
+        _sensors = sensors;
+        _store = store;
+    }
 
     public string Name => "get_sensors";
     public string Title => "Sensors";
@@ -82,7 +88,10 @@ public sealed class GetSensorsTool : IMcpTool
                     $"Unknown device '{device}'. Expected one of: cpu, gpu, memory, motherboard, storage."));
         }
 
-        var result = new McpSensorsResult { Device = device, Sensors = sensors };
+        var note = device == "memory" && _store is not null && !_store.Load().ReadRamTemperatures
+            ? "RAM temperature reading is off. Turn on Read RAM temperatures in Settings > Monitoring to read per-module temperatures."
+            : null;
+        var result = new McpSensorsResult { Device = device, Sensors = sensors, Note = note };
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpSensorsResult);
         return Task.FromResult(McpToolExecutionResult.Ok(json));
     }

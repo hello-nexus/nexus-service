@@ -273,7 +273,7 @@ public sealed class WindowsShortcutsProvider : IShortcutsProvider
             psi.ArgumentList.Add($"shell:appsFolder\\{shortcut.Path}");
 
             Nexus.Service.Platform.Windows.LaunchFocus.Arm();
-            using var proc = Process.Start(psi);
+            using var proc = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             proc?.WaitForExit(5000);
             return true;
         }

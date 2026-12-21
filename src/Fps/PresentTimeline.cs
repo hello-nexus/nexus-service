@@ -52,14 +52,16 @@ internal sealed class PresentTimeline
             _count++;
     }
 
-    /// <summary>Copies the timestamps within <paramref name="windowTicks"/> of the newest into <paramref name="dest"/>, oldest first; returns how many.</summary>
-    public int CopyWindow(long windowTicks, long[] dest)
+    /// <summary>Copies the timestamps within <paramref name="windowTicks"/> of the newest into <paramref name="dest"/>, oldest first; returns how many. <paramref name="withAnchor"/> adds the present before the window, so the interval crossing the window start is measured too.</summary>
+    public int CopyWindow(long windowTicks, long[] dest, bool withAnchor = false)
     {
         if (_count == 0)
             return 0;
         var newest = At(_count - 1);
         var first = _count - 1;
         while (first > 0 && newest - At(first - 1) <= windowTicks)
+            first--;
+        if (withAnchor && first > 0)
             first--;
         var n = Math.Min(_count - first, dest.Length);
         var start = _count - n;

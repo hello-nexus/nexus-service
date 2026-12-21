@@ -17,6 +17,7 @@ public sealed class BulkPanelHub : IDisposable
     private IBulkUsbPipe? _pipe;
     private IHidDevice? _hid;
     private volatile bool _attached;
+    private int _attachGeneration;
     private int _width;
     private int _height;
     private bool _disposed;
@@ -52,6 +53,9 @@ public sealed class BulkPanelHub : IDisposable
     }
 
     public bool IsConnected => _attached;
+
+    /// <summary>Monotonically incremented on each successful attach so loops can detect a detach/re-attach that completes between ticks.</summary>
+    public int AttachGeneration => Volatile.Read(ref _attachGeneration);
 
     /// <summary>True while the last open of a present panel failed because the OS denied access.</summary>
     public bool OpenAccessDenied => _openAccessDenied;
@@ -118,6 +122,10 @@ public sealed class BulkPanelHub : IDisposable
             if (!_attached)
             {
                 DetachLocked();
+            }
+            else
+            {
+                Interlocked.Increment(ref _attachGeneration);
             }
             return _attached;
         }

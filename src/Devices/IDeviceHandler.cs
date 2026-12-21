@@ -86,4 +86,7 @@ public sealed class UsbDeviceEntry
     public string Speed { get; init; } = "";
     public string Driver { get; init; } = "";
     public string HardwareId { get; init; } = "";
+
+    /// <summary>Serial of the composite interface node this device node replaced in the enumeration dedupe, else empty.</summary>
+    public string InterfaceNodeSerial { get; init; } = "";
 }

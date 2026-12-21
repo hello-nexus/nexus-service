@@ -11,6 +11,7 @@ using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 
+using Nexus.Service.Auth;
 namespace Nexus.Service.Routes;
 
 public sealed class Slv3LcdScreenDto
@@ -350,7 +351,7 @@ public static class Slv3LcdRoutes
             return Results.Json(response, AppJsonContext.Default.Slv3LcdMediaListResponse);
         });
 
-        // First-frame thumbnail; auth via ?token= (ExtractBearerOrQueryToken) so
+        // First-frame thumbnail; auth via ?token= (AllowQueryToken) so
         // an <img src> can load it without a header.
         app.MapGet("/devices/lianli-wireless/media/{id}/thumb", async (string id, Slv3LcdMediaLibrary library) =>
         {
@@ -369,7 +370,7 @@ public static class Slv3LcdRoutes
                 // check and the read.
                 return Results.NotFound();
             }
-        });
+        }).AllowQueryToken();
 
         app.MapDelete("/devices/lianli-wireless/media/{id}", (string id, Slv3LcdMediaLibrary library) =>
         {

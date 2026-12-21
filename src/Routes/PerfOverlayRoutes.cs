@@ -261,7 +261,7 @@ public static class PerfOverlayRoutes
         var s = PerfOverlayRules.Normalized(stored, sensorType);
         return new PerfOverlayStateDto
         {
-            Enabled = s.Enabled && OperatingSystem.IsWindows(),
+            Mode = OperatingSystem.IsWindows() ? s.Mode : PerfOverlayRules.ModeOff,
             DisplayId = s.DisplayId,
             HideFromCapture = s.HideFromCapture,
             Corner = s.Corner,
@@ -312,9 +312,9 @@ public static class PerfOverlayRoutes
     internal static PerfOverlaySettings NextPreset(PerfOverlaySettings? current)
     {
         var s = PerfOverlayRules.Normalized(current);
-        if (!s.Enabled)
+        if (!PerfOverlayRules.IsActive(s.Mode))
         {
-            s.Enabled = true;
+            s.Mode = PerfOverlayRules.NormalizedLastOnMode(s.LastOnMode);
             return s;
         }
         var ids = new List<string>(PerfOverlayPresets.BuiltInIds);
@@ -334,7 +334,7 @@ public static class PerfOverlayRoutes
             PerfOverlayRules.ApplyLook(s, look);
             s.Preset = patch.Preset;
         }
-        if (patch.Enabled is { } enabled) s.Enabled = enabled;
+        if (patch.Mode is not null) s.Mode = patch.Mode;
         if (patch.DisplayId is not null) s.DisplayId = patch.DisplayId;
         if (patch.HideFromCapture is { } hide) s.HideFromCapture = hide;
         if (patch.Corner is not null) s.Corner = patch.Corner;
@@ -393,7 +393,7 @@ public static class PerfOverlayRoutes
         {
             Supported = OperatingSystem.IsWindows(),
             CaptureExclusionSupported = PerfOverlayRules.CaptureExclusionSupported(Environment.OSVersion),
-            Enabled = s.Enabled,
+            Mode = s.Mode,
             DisplayId = s.DisplayId,
             HideFromCapture = s.HideFromCapture,
             Corner = s.Corner,

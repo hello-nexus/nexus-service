@@ -12,6 +12,17 @@ public class PresentTimelineTests
     }
 
     [Fact]
+    public void An_anchored_window_adds_the_present_before_it()
+    {
+        var t = new PresentTimeline(8);
+        foreach (var x in new long[] { 10, 20, 30, 100 }) t.Add(x);
+        var dest = new long[8];
+        Assert.Equal(new long[] { 30, 100 }, dest[..t.CopyWindow(70, dest)]);
+        Assert.Equal(new long[] { 20, 30, 100 }, dest[..t.CopyWindow(70, dest, withAnchor: true)]);
+        Assert.Equal(new long[] { 10, 20, 30, 100 }, dest[..t.CopyWindow(1000, dest, withAnchor: true)]);
+    }
+
+    [Fact]
     public void In_order_presents_are_kept_oldest_first()
     {
         var t = new PresentTimeline(8);

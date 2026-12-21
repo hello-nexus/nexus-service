@@ -231,6 +231,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     private readonly Nexus.Service.Media.MediaLibrary _mediaLibrary;
     private readonly MultiplexHub _hub;
     private readonly DeckActionExecutor _executor;
+    private readonly FakeShellLauncher _launcher = new();
 
     public DeckActionExecutorTests()
     {
@@ -245,7 +246,7 @@ public sealed class DeckActionExecutorTests : IDisposable
 
         var system = new Nexus.Service.Actions.SystemActions(
             _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
-            new ServiceCollection().BuildServiceProvider());
+            new ServiceCollection().BuildServiceProvider(), _launcher);
         var displayBrightness = new DisplayBrightnessController(_displayProvider);
         _hub = new MultiplexHub();
 
@@ -433,16 +434,28 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task OpenUrl_HandsTheUrlToTheInjectedLauncher()
+    {
+        await Run(new DeckAction { Type = "openUrl", Url = "https://example.com/a" });
+        var psi = Assert.Single(_launcher.Started);
+#if LINUX
+        // Linux spawns xdg-open itself (wrapped in setpriv for a root daemon) with the URL as its last argument.
+        Assert.Contains("xdg-open", psi.ArgumentList.Prepend(psi.FileName));
+        Assert.Equal("https://example.com/a", psi.ArgumentList[^1]);
+        Assert.False(psi.UseShellExecute);
+#else
+        Assert.Equal("https://example.com/a", psi.FileName);
+        Assert.True(psi.UseShellExecute);
+#endif
+    }
+
+    [Fact]
     public async Task OpenFile_WithMissingPath_IsANoOp()
     {
         await Run(new DeckAction { Type = "openFile", Path = "" });
         // No exception, no crash - nothing else to assert without touching the real filesystem.
     }
 
-    // "taskManager" and "monitoringPage" call real OS launch paths (SystemActions
-    // has no injectable seam for them, matching OpenPathAsync/OpenUrlAsync above)
-    // - only the no-op presses are exercised here for the same reason
-    // OpenFile_WithMissingPath_IsANoOp avoids a real filesystem touch.
     [Fact]
     public async Task Monitoring_PressNone_IsANoOp()
     {
@@ -569,13 +582,25 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
-    public async Task Nexus_PerfOverlayToggle_FlipsTheSettingsSwitch()
+    public async Task Nexus_PerfOverlayToggle_FlipsBetweenOffAndLastNonOffMode()
     {
         var toggle = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "perfOverlayToggle" } };
         await Run(toggle);
-        Assert.True(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways, _store.Load().PerfOverlay.Mode);
         await Run(toggle);
-        Assert.False(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, _store.Load().PerfOverlay.Mode);
+
+        // Selecting games mode is remembered across toggle off and back on.
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(_store, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames }));
+        await Run(toggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, _store.Load().PerfOverlay.Mode);
+        await Run(toggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, _store.Load().PerfOverlay.Mode);
+
+        // Turning off via settings still remembers games mode for the next toggle.
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(_store, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff }));
+        await Run(toggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, _store.Load().PerfOverlay.Mode);
     }
 
     [Fact]
@@ -583,7 +608,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     {
         var next = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "perfOverlayNextPreset" } };
         await Run(next);
-        Assert.True(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways, _store.Load().PerfOverlay.Mode);
         Assert.Equal("standard", _store.Load().PerfOverlay.Preset);
 
         await Run(next);
@@ -601,16 +626,28 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
-    public async Task The_performance_overlay_hotkey_flips_the_persisted_setting()
+    public async Task The_performance_overlay_hotkey_flips_the_persisted_setting_and_remembers_last_mode()
     {
         var hotkeys = new Nexus.Service.Hotkeys.HotkeyService(_store, new Nexus.Service.Tests.Hotkeys.FakeHotkeyRegistrar(), _executor, _hub, macos: false, windows: true);
         hotkeys.SeedDefaults();
         await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
         _store.FlushNow();
         using (var reread = new JsonConfigStore(_store.SettingsPath))
-            Assert.True(reread.Load().PerfOverlay.Enabled);
+            Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways, reread.Load().PerfOverlay.Mode);
         await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
-        Assert.False(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, _store.Load().PerfOverlay.Mode);
+
+        // Remember games mode across a persisted round trip.
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(_store, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames }));
+        await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+        _store.FlushNow();
+        using (var rereadOff = new JsonConfigStore(_store.SettingsPath))
+        {
+            Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, rereadOff.Load().PerfOverlay.Mode);
+            Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, rereadOff.Load().PerfOverlay.LastOnMode);
+        }
+        await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, _store.Load().PerfOverlay.Mode);
     }
 
     [Fact]
@@ -710,11 +747,11 @@ public sealed class DeckActionExecutorTests : IDisposable
     // FeatureGates.AllEnabled (decoupled from _store), so it cannot observe
     // a gate flip - these tests build their own executor wired to a real
     // FeatureGates(_store) instead.
-    private DeckActionExecutor BuildExecutorWithRealGates()
+    private DeckActionExecutor BuildExecutorWithRealGates(Nexus.Service.Soundpad.SoundpadService? soundpad = null)
     {
         var system = new Nexus.Service.Actions.SystemActions(
             _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
-            new ServiceCollection().BuildServiceProvider());
+            new ServiceCollection().BuildServiceProvider(), new FakeShellLauncher());
         var displayBrightness = new DisplayBrightnessController(_displayProvider);
         return new DeckActionExecutor(
             system, _lightingDevices, _lighting, _fans, _store, _y70, displayBrightness, _media, new MultiplexHub(),
@@ -722,7 +759,115 @@ public sealed class DeckActionExecutorTests : IDisposable
             new Nexus.Service.Audio.AudioFilePlayer(),
             _mediaLibrary, bridge: null, _smart, _engine,
             new Nexus.Service.Panel.PanelDeviceRegistry(_store),
-            new Nexus.Service.Lifecycle.FeatureGates(_store));
+            new Nexus.Service.Lifecycle.FeatureGates(_store),
+            soundpad);
+    }
+
+    [Fact]
+    public async Task Soundpad_Play_SendsPlayCommandForTheBoundIndex()
+    {
+        var soundpad = new Nexus.Service.Tests.Soundpad.FakeSoundpad { Running = true };
+        var executor = BuildExecutorWithRealGates(soundpad);
+
+        await executor.ExecuteAsync(new DeckAction { Type = "soundpad", Op = "play", SoundIndex = 3 }, "dev", 0, "dev:0", CancellationToken.None);
+
+        Assert.Equal(("ok", (string?)null), executor.LastOutcome);
+        Assert.Equal("DoPlaySound(3, true, true)", soundpad.Sent.Last());
+    }
+
+    [Fact]
+    public async Task Soundpad_Stop_SendsStopCommand()
+    {
+        var soundpad = new Nexus.Service.Tests.Soundpad.FakeSoundpad { Running = true };
+        var executor = BuildExecutorWithRealGates(soundpad);
+
+        await executor.ExecuteAsync(new DeckAction { Type = "soundpad", Op = "stop" }, "dev", 0, "dev:0", CancellationToken.None);
+
+        Assert.Equal(("ok", (string?)null), executor.LastOutcome);
+        Assert.Equal(new[] { "DoStopSound()" }, soundpad.Sent);
+    }
+
+    [Fact]
+    public async Task Soundpad_NotRunning_FailsTheDispatchWithItsState()
+    {
+        var executor = BuildExecutorWithRealGates(new Nexus.Service.Tests.Soundpad.FakeSoundpad { Running = false });
+
+        await executor.ExecuteAsync(new DeckAction { Type = "soundpad", Op = "play", SoundIndex = 1 }, "dev", 0, "dev:0", CancellationToken.None);
+
+        Assert.Equal(("failed", (string?)"soundpad notRunning"), executor.LastOutcome);
+    }
+
+    private sealed class ScreenAdapter : Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter
+    {
+        public string Family => "fake";
+        public bool Screen { get; set; } = true;
+        public bool Present { get; set; } = true;
+        public bool Owns(string deviceId) => deviceId == "tryx";
+        public IReadOnlyList<Nexus.Service.Models.Mcp.McpDeviceSettingsDevice> Describe() => !Present
+            ? System.Array.Empty<Nexus.Service.Models.Mcp.McpDeviceSettingsDevice>()
+            : new[]
+            {
+                new Nexus.Service.Models.Mcp.McpDeviceSettingsDevice
+                {
+                    Id = "tryx", Name = "Tryx Panorama", Family = Family,
+                    Fields = { new Nexus.Service.Models.Mcp.McpDeviceSettingField(Nexus.Service.Mcp.McpCapability.Devices) { Name = "screen", Type = "bool", Value = Screen ? "true" : "false" } },
+                },
+            };
+        public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
+        {
+            Screen = value == "true";
+            return Task.FromResult<string?>(null);
+        }
+    }
+
+    private DeckActionExecutor BuildExecutorWithDeviceSettings(ScreenAdapter adapter)
+    {
+        var system = new Nexus.Service.Actions.SystemActions(
+            _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
+            new ServiceCollection().BuildServiceProvider(), _launcher);
+        return new DeckActionExecutor(
+            system, _lightingDevices, _lighting, _fans, _store, _y70, new DisplayBrightnessController(_displayProvider), _media, new MultiplexHub(),
+            new Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(() => _deckSurface),
+            new Nexus.Service.Audio.AudioFilePlayer(),
+            _mediaLibrary, bridge: null, _smart, _engine,
+            new Nexus.Service.Panel.PanelDeviceRegistry(_store),
+            deviceSettings: new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(new[] { adapter }, null));
+    }
+
+    private static DeckAction ScreenToggle() => new()
+    {
+        Type = "nexus",
+        NexusAction = new DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" },
+    };
+
+    [Fact]
+    public async Task Nexus_DeviceSetting_TogglesThroughTheAdapterRegistry()
+    {
+        var adapter = new ScreenAdapter();
+        var executor = BuildExecutorWithDeviceSettings(adapter);
+        await executor.ExecuteAsync(ScreenToggle(), "dev", 0, "dev:0", CancellationToken.None);
+        Assert.False(adapter.Screen);
+        await executor.ExecuteAsync(ScreenToggle(), "dev", 0, "dev:0", CancellationToken.None);
+        Assert.True(adapter.Screen);
+        Assert.Equal(("ok", (string?)null), executor.LastOutcome);
+    }
+
+    [Fact]
+    public async Task Nexus_DeviceSetting_WithTheDeviceGoneDoesNotThrowOrWrite()
+    {
+        var adapter = new ScreenAdapter { Present = false };
+        var executor = BuildExecutorWithDeviceSettings(adapter);
+        await executor.ExecuteAsync(ScreenToggle(), "dev", 0, "dev:0", CancellationToken.None);
+        Assert.True(adapter.Screen);
+        Assert.Equal("ok", executor.LastOutcome.Outcome);
+    }
+
+    [Fact]
+    public async Task Nexus_TryxSourceAndDeviceSetting_NoOpWhenTheServicesAreAbsent()
+    {
+        await Run(new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "tryxSource", Mode = "gallery" } });
+        await Run(ScreenToggle());
+        Assert.Equal("ok", _executor.LastOutcome.Outcome);
     }
 
     [Fact]

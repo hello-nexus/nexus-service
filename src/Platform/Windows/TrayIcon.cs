@@ -472,13 +472,13 @@ public static class TrayIcon
             }
 
             nid.hIcon = hIcon;
-            nid.szTip = "Nexus";
             // ByValTStr fields must be non-null before marshaling.
             nid.szInfo = string.Empty;
             nid.szInfoTitle = string.Empty;
 
             lock (_sync)
             {
+                nid.szTip = "Nexus";
                 _nid = nid;
                 _iconDataReady = true;
                 ApplyIconVisibilityNoThrow();
@@ -696,7 +696,7 @@ public static class TrayIcon
                     }
                     if (folder is not null && System.IO.Directory.Exists(folder))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = folder,
                             UseShellExecute = true,
@@ -766,13 +766,13 @@ public static class TrayIcon
                 }
                 else if (id == IDM_OPEN_DEVICES)
                 {
-                    OpenLocalWindow(servicePort: 0, path: "/system/devices");
+                    OpenLocalWindow(servicePort: 0, path: "/system/hardware");
                 }
                 else if (id == IDM_INSTALL_PROBLEM)
                 {
                     try
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = InstallProblemUrl,
                             UseShellExecute = true,
@@ -844,7 +844,7 @@ public static class TrayIcon
     private static void OpenDashboard(int servicePort = 0, string path = "/")
     {
         var port = ResolveDashboardPort(servicePort);
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = $"http://localhost:{port}{path}",
             UseShellExecute = true,
@@ -948,13 +948,33 @@ public static class TrayIcon
             }
 
             var url = $"http://localhost:{port}{path}";
-            // Isolated profile dir under ProgramData so Authenticated Users can
-            // read/write it without a roaming-profile redirect. Mirrors the
-            // panel-kiosk launcher's location convention.
-            var userDataDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "Nexus", "DashboardEdge");
-            try { System.IO.Directory.CreateDirectory(userDataDir); } catch { /* best-effort */ }
+            // Per-user scoped profile dir inside %ProgramData%\Nexus\DashboardEdge\<userSid>.
+            // Provisioned on demand by the service (non-inherited ACL: SYSTEM, Administrators,
+            // and this interactive user only) with zero access to protected parent files.
+            var dataRoot = Nexus.Service.Persistence.NexusDataPaths.NexusRoot();
+            string userDataDir;
+            var dirReady = true;
+            using (var currentIdentity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            {
+                var userSid = currentIdentity.User;
+                userDataDir = userSid is not null
+                    ? Nexus.Service.Platform.WindowsDirectorySecurity.DashboardEdgeDir(dataRoot, userSid)
+                    : System.IO.Path.Combine(dataRoot, "DashboardEdge");
+                if (userSid is not null
+                    && (Nexus.Service.Platform.WindowsDirectorySecurity.IsLocalSystem()
+                        || Nexus.Service.Platform.ProcessElevation.GetCurrent().IsElevated))
+                {
+                    dirReady = Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(dataRoot, userSid.Value);
+                }
+            }
+            if (!dirReady
+                || !System.IO.Directory.Exists(userDataDir)
+                || Nexus.Service.Platform.WindowsDirectorySecurity.IsReparsePoint(userDataDir))
+            {
+                DiagFile($"DashboardEdge dir unavailable ({userDataDir}), falling back to default browser");
+                OpenDashboard(port, path);
+                return;
+            }
 
             var psi = new System.Diagnostics.ProcessStartInfo
             {
@@ -980,14 +1000,14 @@ public static class TrayIcon
             psi.ArgumentList.Add("--disable-infobars");
             try
             {
-                var p = System.Diagnostics.Process.Start(psi);
+                var p = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
                 _lastSpawnUtc = DateTime.UtcNow;
                 DiagFile($"Edge --app spawned pid={p?.Id.ToString() ?? "null"}");
             }
             catch (Exception ex)
             {
                 DiagFile($"Edge --app failed: {ex.Message}, falling back to default browser");
-                OpenDashboard(port);
+                OpenDashboard(port, path);
             }
         }
     }

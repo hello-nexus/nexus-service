@@ -1,6 +1,7 @@
 using Nexus.Service.Activity;
 using Nexus.Service.Models.Activity;
 using Nexus.Service.Models.Sensors;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Fps;
 
@@ -13,10 +14,6 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private const string SensorName = "FPS";
     private const string FrameTimeName = "Frame Time";
     private const double CleanExitBackoffSeconds = 5;
-    private const double CleanExitBackoffCapSeconds = 300;
-    private const int CleanExitStreakCap = 6;
-    private const double HealthyRunSeconds = 60;
-    private const double FailureBackoffSeconds = 10;
     private const int LogIntervalSeconds = 30;
     // Interval between ETW buffer flushes while a live graph reads, so presents arrive in small batches instead of coarse ones.
     private const int LiveFlushMs = 15;
@@ -61,12 +58,17 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private DateTime _lastErrorLoggedUtc = DateTime.MinValue;
     private DateTime _captureStartedUtc = DateTime.MinValue;
     private readonly double _cleanExitBaseSeconds;
+    private readonly bool _isElevated;
     // Consecutive captures that ended on their own without delivering a
     // present or running a healthy stretch; doubles the restart backoff.
     private int _cleanExitStreak;
+    // Consecutive Access Denied failures while elevated; drives capped exponential backoff.
+    private int _accessDeniedStreak;
+    private ITimer? _retryTimer;
+    private bool _disposed;
 
     public WindowsFpsProvider(IScreenTimeProvider screenTime)
-        : this(screenTime, new EtwFpsTraceRunner(), CleanExitBackoffSeconds, TimeProvider.System)
+        : this(screenTime, new EtwFpsTraceRunner(), CleanExitBackoffSeconds, TimeProvider.System, IsProcessElevated())
     {
     }
 
@@ -74,12 +76,29 @@ public sealed class WindowsFpsProvider : IFpsProvider
         IScreenTimeProvider screenTime,
         IFpsTraceRunner runner,
         double cleanExitBaseSeconds,
-        TimeProvider time)
+        TimeProvider time,
+        bool isElevated = false)
     {
         _screenTime = screenTime;
         _runner = runner;
         _cleanExitBaseSeconds = cleanExitBaseSeconds;
         _time = time;
+        _isElevated = isElevated;
+    }
+
+    private static bool IsProcessElevated()
+    {
+        if (ProcessElevation.GetCurrent().IsElevated)
+            return true;
+
+        try
+        {
+            return OperatingSystem.IsWindows() && WindowsDirectorySecurity.IsLocalSystem();
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private DateTime Now() => _time.GetUtcNow().UtcDateTime;
@@ -127,11 +146,14 @@ public sealed class WindowsFpsProvider : IFpsProvider
     {
         CancellationTokenSource cts;
         string sessionName;
+        ITimer? oldRetryTimer;
         lock (_gate)
         {
-            if (_cts is not null || Now() < _nextStartAllowedUtc)
+            if (_disposed || _cts is not null || Now() < _nextStartAllowedUtc)
                 return;
 
+            oldRetryTimer = _retryTimer;
+            _retryTimer = null;
             cts = new CancellationTokenSource();
             _cts = cts;
             sessionName = NextSessionName();
@@ -140,6 +162,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
             ResetTargetLocked();
         }
 
+        oldRetryTimer?.Dispose();
         var focusTask = Task.Run(() => FocusLoopAsync(cts.Token), cts.Token);
         var traceTask = Task.Run(() => TraceLoop(cts, sessionName));
         var flushTask = Task.Run(() => FlushLoopAsync(sessionName, cts.Token));
@@ -154,30 +177,47 @@ public sealed class WindowsFpsProvider : IFpsProvider
         }
     }
 
-    private void StopCapture()
+    private void StopCapture(bool disposing = false)
     {
         CancellationTokenSource? cts;
         Task? focusTask;
         Task? traceTask;
         Task? flushTask;
         string? sessionName;
+        ITimer? retryTimer;
         lock (_gate)
         {
+            if (disposing)
+                _disposed = true;
+
+            retryTimer = _retryTimer;
+            _retryTimer = null;
             cts = _cts;
             if (cts is null)
-                return;
-
-            _cts = null;
-            focusTask = _focusTask;
-            traceTask = _traceTask;
-            flushTask = _flushTask;
-            _focusTask = null;
-            _traceTask = null;
-            _flushTask = null;
-            sessionName = _sessionName;
-            _sessionName = null;
-            ResetTargetLocked();
+            {
+                focusTask = null;
+                traceTask = null;
+                flushTask = null;
+                sessionName = null;
+            }
+            else
+            {
+                _cts = null;
+                focusTask = _focusTask;
+                traceTask = _traceTask;
+                flushTask = _flushTask;
+                _focusTask = null;
+                _traceTask = null;
+                _flushTask = null;
+                sessionName = _sessionName;
+                _sessionName = null;
+                ResetTargetLocked();
+            }
         }
+
+        retryTimer?.Dispose();
+        if (cts is null)
+            return;
 
         try { cts.Cancel(); } catch { }
         if (sessionName is not null)
@@ -279,7 +319,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         }
     }
 
-    public void Dispose() => StopCapture();
+    public void Dispose() => StopCapture(disposing: true);
 
     private async Task FocusLoopAsync(CancellationToken token)
     {
@@ -337,7 +377,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            FailCapture(cts, ex.Message, cleanExit: false, permanent: ex is UnauthorizedAccessException);
+            FailCapture(cts, ex.Message, cleanExit: false, accessDenied: ex is UnauthorizedAccessException);
         }
         finally
         {
@@ -364,6 +404,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
                 return;
 
             _cleanExitStreak = 0;
+            _accessDeniedStreak = 0;
             _fps = _calculator.AddFrameTicks(ticks);
             _timeline.Add(ticks);
             _hasValue = _calculator.Count >= 2;
@@ -427,6 +468,32 @@ public sealed class WindowsFpsProvider : IFpsProvider
             {
                 System.Buffers.ArrayPool<float>.Shared.Return(scratch);
             }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<long>.Shared.Return(stamps);
+        }
+    }
+
+    public bool TryReadFrameStats(TimeSpan window, out FrameStats? stats)
+    {
+        stats = null;
+        var stamps = System.Buffers.ArrayPool<long>.Shared.Rent(PresentTimeline.DefaultCapacity);
+        try
+        {
+            int count;
+            lock (_gate)
+            {
+                var isFresh = _cts is not null && _hasValue
+                    && (Now() - _lastPresentUtc).TotalMilliseconds <= StaleFrameMs;
+                if (!isFresh)
+                    return false;
+                count = _timeline.CopyWindow(window.Ticks, stamps, withAnchor: true);
+            }
+            if (FramePacingMath.FrameTimes(new ReadOnlySpan<long>(stamps, 0, count)) is not { } t)
+                return false;
+            stats = new FrameStats { AvgMs = t.AvgMs, MaxMs = t.MaxMs };
+            return true;
         }
         finally
         {
@@ -502,13 +569,17 @@ public sealed class WindowsFpsProvider : IFpsProvider
     }
 
     // Only the capture that is still current may fail it: a stale task's late
-    // error must not tear down a newer capture. Access denied backs off
-    // permanently; a clean exit doubles its backoff per
-    // consecutive occurrence up to a cap, so a logger that keeps ending
-    // immediately is not recreated every few seconds forever.
-    private void FailCapture(CancellationTokenSource cts, string reason, bool cleanExit, bool permanent = false)
+    // error must not tear down a newer capture. Access denied latches off
+    // permanently only when not elevated; when elevated/LocalSystem it backs
+    // off exponentially up to a cap and schedules a one-shot retry while demand
+    // remains, so callers that only assert SetDemand once still recover.
+    private void FailCapture(CancellationTokenSource cts, string reason, bool cleanExit, bool accessDenied = false)
     {
         string? sessionName;
+        ITimer? oldRetryTimer = null;
+        string? logLine = null;
+        bool useAccessDeniedLogPolicy = false;
+        bool shouldLogAccessDenied = false;
         lock (_gate)
         {
             if (!ReferenceEquals(_cts, cts))
@@ -517,33 +588,107 @@ public sealed class WindowsFpsProvider : IFpsProvider
             _cts = null;
             _focusTask = null;
             _traceTask = null;
+            _flushTask = null;
             sessionName = _sessionName;
             _sessionName = null;
-            double backoffSeconds = FailureBackoffSeconds;
-            if (cleanExit)
-            {
-                if ((Now() - _captureStartedUtc).TotalSeconds >= HealthyRunSeconds)
-                {
-                    _cleanExitStreak = 0;
-                }
 
-                backoffSeconds = Math.Min(
-                    CleanExitBackoffCapSeconds,
-                    _cleanExitBaseSeconds * (1 << Math.Min(_cleanExitStreak, CleanExitStreakCap)));
-                _cleanExitStreak++;
+            var now = Now();
+            if ((now - _captureStartedUtc).TotalSeconds >= EtwRetryPolicy.HealthyRunSeconds)
+            {
+                _cleanExitStreak = 0;
+                _accessDeniedStreak = 0;
+            }
+
+            bool permanent = false;
+            double backoffSeconds = EtwRetryPolicy.FailureBackoffSeconds;
+            if (accessDenied)
+            {
+                useAccessDeniedLogPolicy = true;
+                var streakBefore = _accessDeniedStreak;
+                var decision = EtwRetryPolicy.EvaluateAccessDenied(_isElevated, streakBefore);
+                permanent = decision.Permanent;
+                backoffSeconds = decision.BackoffSeconds;
+                _accessDeniedStreak = decision.NextStreak;
+                shouldLogAccessDenied = EtwRetryPolicy.ShouldLogAccessDenied(streakBefore, now - _lastErrorLoggedUtc);
+                if (shouldLogAccessDenied)
+                    _lastErrorLoggedUtc = now;
+
+                logLine = permanent
+                    ? $"[fps] ETW capture unavailable: {reason}"
+                    : $"[fps] ETW capture unavailable: {reason} (elevated; retrying in {backoffSeconds:0}s)";
+            }
+            else if (cleanExit)
+            {
+                backoffSeconds = EtwRetryPolicy.ComputeExponentialBackoff(_cleanExitBaseSeconds, _cleanExitStreak);
+                _cleanExitStreak = Math.Min(_cleanExitStreak + 1, EtwRetryPolicy.StreakCap);
+                logLine = $"[fps] ETW capture unavailable: {reason}";
+            }
+            else
+            {
+                logLine = $"[fps] ETW capture unavailable: {reason}";
             }
 
             _nextStartAllowedUtc = permanent
                 ? DateTime.MaxValue
-                : Now().AddSeconds(backoffSeconds);
+                : now.AddSeconds(backoffSeconds);
             ResetTargetLocked();
+
+            oldRetryTimer = _retryTimer;
+            _retryTimer = null;
+            if (!permanent && !_disposed && _demands.Count > 0)
+            {
+                _retryTimer = _time.CreateTimer(
+                    OnRetryTimer,
+                    null,
+                    TimeSpan.FromSeconds(backoffSeconds),
+                    Timeout.InfiniteTimeSpan);
+            }
         }
 
+        oldRetryTimer?.Dispose();
         try { cts.Cancel(); } catch { }
         if (sessionName is not null)
             _runner.Stop(sessionName);
 
-        LogLimited($"[fps] ETW capture unavailable: {reason}");
+        if (useAccessDeniedLogPolicy)
+        {
+            if (shouldLogAccessDenied && logLine is not null)
+                Console.Error.WriteLine(logLine);
+        }
+        else if (logLine is not null)
+        {
+            LogLimited(logLine);
+        }
+    }
+
+    private void OnRetryTimer(object? _)
+    {
+        lock (_transitionGate)
+        {
+            ITimer? oldTimer;
+            bool shouldStart = false;
+            lock (_gate)
+            {
+                oldTimer = _retryTimer;
+                _retryTimer = null;
+                if (!_disposed && _cts is null && _demands.Count > 0)
+                {
+                    var remaining = _nextStartAllowedUtc - Now();
+                    if (remaining > TimeSpan.Zero)
+                    {
+                        _retryTimer = _time.CreateTimer(OnRetryTimer, null, remaining, Timeout.InfiniteTimeSpan);
+                    }
+                    else
+                    {
+                        shouldStart = true;
+                    }
+                }
+            }
+
+            oldTimer?.Dispose();
+            if (shouldStart)
+                StartCapture();
+        }
     }
 
     // One shared limiter for every [fps] error line, so a persistently

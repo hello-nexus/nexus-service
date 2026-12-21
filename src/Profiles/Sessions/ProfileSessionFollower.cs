@@ -28,7 +28,10 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
     private readonly TimeSpan _debounce;
     private readonly DebounceScheduler _scheduler;
     private readonly object _timerLock = new();
+    // Evaluate runs from the source event and the debounce timer; one at a time, so the second sees the first's switch.
+    private readonly object _evalLock = new();
     private IDisposable? _timer;
+    private bool _disposed;
     private bool _warnedAllAssigned;
 
     /// <param name="onSwitched">Runs after the follower switches the active profile (broadcast the new state).</param>
@@ -110,14 +113,19 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         _profiles.ConsoleUserId = null;
         lock (_timerLock)
         {
+            _disposed = true;
             _timer?.Dispose();
             _timer = null;
         }
+        // Waits out an Evaluate already past the flag check, so no switch follows Dispose.
+        lock (_evalLock) { }
     }
 
     private void OnSessionChanged(SessionUser? user)
     {
         NotifyViewChanged();
+        // Switch before the trailing re-check: the unlock fade-in must not light the previous user's profile.
+        Evaluate();
         Schedule();
     }
 
@@ -137,7 +145,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         }
     }
 
-    /// <summary>Re-evaluates after the debounce window, so a burst of session events switches once.</summary>
+    /// <summary>Re-evaluates after the debounce window, so a burst of session events settles on the final user.</summary>
     public void Schedule()
     {
         if (_debounce <= TimeSpan.Zero)
@@ -147,6 +155,10 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         }
         lock (_timerLock)
         {
+            if (_disposed)
+            {
+                return;
+            }
             _timer?.Dispose();
             _timer = _scheduler(_debounce, Evaluate);
         }
@@ -154,6 +166,19 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
 
     /// <summary>Applies the switching rules now. Calls SwitchProfile directly: the follower is the policy, not a request the guard screens.</summary>
     public void Evaluate()
+    {
+        lock (_evalLock)
+        {
+            // A switch that was in flight when shutdown began must not be followed by another.
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+            EvaluateLocked();
+        }
+    }
+
+    private void EvaluateLocked()
     {
         try
         {

@@ -28,8 +28,14 @@ public interface IConflictDetector
     /// <summary>Every competing app currently running that matters under the current pillars, for callers that report the set rather than test one id.</summary>
     IReadOnlyList<DetectedConflict> GetConflicts();
 
-    /// <summary>Ids of every catalog app running at the last scan, before the pillar filter; a consumer tracking launches uses it to tell an app that was running all along from one that just started.</summary>
-    IReadOnlyCollection<string> RunningIds => GetConflicts().Select(c => c.Id).ToArray();
+    /// <summary>Every catalog app currently running, before pillar and device-presence filters, for diagnostics and exit detection.</summary>
+    IReadOnlyList<DetectedConflict> GetAllRunning();
+
+    /// <summary>Whether an automatic end path may terminate <paramref name="def"/> right now (always true for non-handler-gated apps; for dedicated-device apps, requires a connected device with Nexus Control on).</summary>
+    bool CanAutoEnd(ConflictAppDefinition def);
+
+    /// <summary>Ids of every catalog window app (or setting/installer) running at the last scan, before the pillar filter and excluding background-service-only matches; a consumer tracking launches uses it to tell an app that was running all along from one that just started.</summary>
+    IReadOnlyCollection<string> RunningIds => GetConflicts().Where(c => !c.ServiceProcessOnly).Select(c => c.Id).ToArray();
 
     /// <summary>False until the first process scan completes, so callers do not treat "not yet scanned" as "no apps running".</summary>
     bool DetectionReady { get; }
@@ -55,6 +61,7 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     private readonly FeatureGates _gates;
     private readonly Func<string, bool>? _displayInUse;
     private readonly Func<string, bool>? _handlerInUse;
+    private readonly Func<string, bool>? _handlerPresent;
     private readonly Func<Dictionary<string, List<(int Pid, string? Path)>>>? _processIndex;
     private readonly ConflictSignerGate _signerGate;
     private readonly Func<WindowsDynamicLightingState> _dynamicLighting;
@@ -81,8 +88,11 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     /// </summary>
     private volatile byte[]? _cachedEnvelope;
 
-    /// <summary>Every catalog app running at the last scan, before the pillar filter.</summary>
+    /// <summary>Every catalog window app (or setting/installer) running at the last scan, before the pillar filter. Excludes background-service-only matches.</summary>
     private volatile IReadOnlyList<DetectedConflict> _all = Array.Empty<DetectedConflict>();
+
+    /// <summary>Background-service-only matches (no window app running), gated to driven handlers in <see cref="Filtered"/>.</summary>
+    private volatile IReadOnlyList<DetectedConflict> _serviceOnly = Array.Empty<DetectedConflict>();
 
     /// <summary>Set of conflict ids currently detected. Used to detect changes.</summary>
     private string[] _lastDetectedIds = Array.Empty<string>();
@@ -105,8 +115,14 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     private readonly object _scanLock = new();
     private long _lastScanTicks = long.MinValue / 2;
 
-    public ConflictWatcher(MultiplexHub hub, OpenRgbProcessManager? openRgb = null, FeatureGates? gates = null, Func<string, bool>? displayInUse = null, Func<string, bool>? handlerInUse = null)
-        : this(hub, openRgb, gates, displayInUse, null, handlerInUse)
+    public ConflictWatcher(
+        MultiplexHub hub,
+        OpenRgbProcessManager? openRgb = null,
+        FeatureGates? gates = null,
+        Func<string, bool>? displayInUse = null,
+        Func<string, bool>? handlerInUse = null,
+        Func<string, bool>? handlerPresent = null)
+        : this(hub, openRgb, gates, displayInUse, null, handlerInUse, null, null, handlerPresent)
     {
     }
 
@@ -118,13 +134,15 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         Func<Dictionary<string, List<(int Pid, string? Path)>>>? processIndex,
         Func<string, bool>? handlerInUse = null,
         ConflictSignerGate? signerGate = null,
-        Func<WindowsDynamicLightingState>? dynamicLighting = null)
+        Func<WindowsDynamicLightingState>? dynamicLighting = null,
+        Func<string, bool>? handlerPresent = null)
     {
         // An injected process index means a test is driving the scan, which must not read the host's registry.
         _dynamicLighting = dynamicLighting
             ?? (processIndex is null && WindowsDynamicLighting.IsSupported() ? ReadDynamicLighting : () => new WindowsDynamicLightingState());
         _signerGate = signerGate ?? ConflictSignerGate.Default;
         _handlerInUse = handlerInUse;
+        _handlerPresent = handlerPresent;
         _hub = hub;
         _openRgb = openRgb;
         _gates = gates ?? FeatureGates.AllEnabled;
@@ -140,7 +158,25 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         return Filtered();
     }
 
-    /// <summary>Unfiltered, like <see cref="IsAppRunning"/>.</summary>
+    /// <summary>Unfiltered running catalog apps, for diagnostics and exit recovery.</summary>
+    public IReadOnlyList<DetectedConflict> GetAllRunning()
+    {
+        EnsureFresh();
+        return _all;
+    }
+
+    /// <summary>Whether an automatic end path may terminate <paramref name="def"/> right now.</summary>
+    public bool CanAutoEnd(ConflictAppDefinition def)
+    {
+        if (def.Handlers.Length == 0) return true;
+        lock (_filterLock)
+        {
+            var handlers = HandlerSnapshot();
+            return ConflictAppCatalog.CanAutoEnd(def, h => handlers.TryGetValue("h:" + h, out var inUse) && inUse);
+        }
+    }
+
+    /// <summary>Unfiltered window-app ids, like <see cref="IsAppRunning"/>; excludes background-service-only matches so a window launch still fires a notice.</summary>
     public IReadOnlyCollection<string> RunningIds
     {
         get
@@ -156,8 +192,13 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     /// <summary>How long the display- and handler-in-use answers are reused, since each can cost a USB enumeration. Tests set 0.</summary>
     internal long HandlerCacheMs { get; set; } = 2000;
 
-    private static readonly string[] DisplayHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.DisplayHandlers).Distinct().ToArray();
-    private static readonly string[] AlsoHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.AlsoHandlers).Distinct().ToArray();
+    private static readonly string[] DisplayHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.DisplayHandlers).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    private static readonly string[] HandlerIds = ConflictAppCatalog.All
+        .SelectMany(a => a.Handlers.Concat(a.AlsoHandlers).Concat(a.DisplayHandlers))
+        .Concat(Devices.DeviceControlPolicy.AllHandlersByApp().SelectMany(g => g))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+    private static readonly string[] PresentHandlerIds = ConflictAppCatalog.All.SelectMany(a => a.Handlers).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     private readonly object _filterLock = new();
     private Dictionary<string, bool> _handlerCache = new();
     private long _handlerCacheAt = long.MinValue / 2;
@@ -171,9 +212,14 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         {
             snapshot["d:" + id] = _displayInUse?.Invoke(id) == true;
         }
-        foreach (var id in AlsoHandlerIds)
+        foreach (var id in HandlerIds)
         {
             snapshot["h:" + id] = _handlerInUse?.Invoke(id) == true;
+        }
+        var presentProbe = _handlerPresent ?? _handlerInUse;
+        foreach (var id in PresentHandlerIds)
+        {
+            snapshot["p:" + id] = presentProbe?.Invoke(id) == true;
         }
         _handlerCache = snapshot;
         _handlerCacheAt = now;
@@ -186,17 +232,26 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         {
             var lighting = _gates.Lighting;
             var cooling = _gates.Cooling;
-            // Handler state only matters while a pillar is off; with both on nothing is filtered.
-            var handlers = lighting && cooling ? null : HandlerSnapshot();
             var all = _all;
-            var kept = new List<DetectedConflict>(all.Count);
+            var serviceOnly = _serviceOnly;
+            // Lazily snapshotted so USB enumeration only runs when a running app actually checks handler state.
+            Dictionary<string, bool>? handlers = null;
+            bool DisplayInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("d:" + h, out var inUse) && inUse;
+            bool HandlerInUse(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("h:" + h, out var inUse) && inUse;
+            bool HandlerPresent(string h) => (handlers ??= HandlerSnapshot()).TryGetValue("p:" + h, out var present) && present;
+            var kept = new List<DetectedConflict>(all.Count + serviceOnly.Count);
             foreach (var d in all)
             {
                 if (FindById(d.Id) is { } def
-                    && ConflictAppCatalog.Competes(
-                        def, lighting, cooling,
-                        h => handlers is not null && handlers.TryGetValue("d:" + h, out var inUse) && inUse,
-                        h => handlers is not null && handlers.TryGetValue("h:" + h, out var inUse) && inUse))
+                    && ConflictAppCatalog.Competes(def, lighting, cooling, DisplayInUse, HandlerInUse, HandlerPresent))
+                {
+                    kept.Add(d);
+                }
+            }
+            foreach (var d in serviceOnly)
+            {
+                if (FindById(d.Id) is { } def
+                    && ConflictAppCatalog.CompetesForServiceProcess(def, HandlerInUse))
                 {
                     kept.Add(d);
                 }
@@ -331,8 +386,9 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
 
     private void ScanAndPublish()
     {
-        var detected = DetectRunningConflicts();
+        var (detected, serviceOnly) = DetectRunningConflicts();
         _all = detected;
+        _serviceOnly = serviceOnly;
         var visible = Filtered();
 
         var ids = ChangeKey(visible);
@@ -418,56 +474,81 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
         });
     }
 
-    private List<DetectedConflict> DetectRunningConflicts()
+    private enum MatchTier
+    {
+        WindowApp,
+        BackgroundService,
+        BackOffOnly,
+    }
+
+    private (List<DetectedConflict> Apps, List<DetectedConflict> ServiceOnly) DetectRunningConflicts()
     {
         var byName = _processIndex?.Invoke() ?? BuildProcessNameIndex();
 
         var bundledOpenRgbPath = _openRgb?.ExePath;
         var result = new List<DetectedConflict>();
+        var serviceOnly = new List<DetectedConflict>();
 
         foreach (var def in ConflictAppCatalog.All)
         {
             DetectedConflict? best = null;
-            // An ended-able process always wins over a back-off-only one, so the sweep still sees the app.
-            foreach (var procName in def.ProcessNames.Concat(def.BackOffOnlyProcessNames))
+            MatchTier? bestTier = null;
+            // Window app wins over background service, which wins over a back-off-only installer.
+            void Consider(string[] names, MatchTier tier)
             {
-                var backOffOnly = Array.IndexOf(def.BackOffOnlyProcessNames, procName) >= 0;
-                if (!byName.TryGetValue(procName, out var hits))
-                    continue;
-
-                foreach (var hit in hits)
+                foreach (var procName in names)
                 {
-                    if (IsOurOwnOpenRgb(def.Id, hit.Pid, bundledOpenRgbPath))
+                    if (!byName.TryGetValue(procName, out var hits))
                         continue;
 
-                    // A bare name collides across vendors; a signer-pinned entry
-                    // also needs the exe's identity to match.
-                    if (!_signerGate.Matches(def, hit.Pid, hit.Path))
-                        continue;
-
-                    // Keep the lowest pid as canonical for the catalog id so
-                    // the SPA shows a deterministic value across renders.
-                    if (best is null || (best.BackOffOnly && !backOffOnly) || (best.BackOffOnly == backOffOnly && hit.Pid < best.Pid))
+                    foreach (var hit in hits)
                     {
-                        best = new DetectedConflict
+                        if (IsOurOwnOpenRgb(def.Id, hit.Pid, bundledOpenRgbPath))
+                            continue;
+
+                        // A bare name collides across vendors; a signer-pinned entry
+                        // also needs the exe's identity to match.
+                        if (!_signerGate.Matches(def, hit.Pid, hit.Path))
+                            continue;
+
+                        // Keep the highest-priority tier, and lowest pid within a tier,
+                        // so the SPA shows a deterministic value across renders.
+                        if (best is null || tier < bestTier || (tier == bestTier && hit.Pid < best.Pid))
                         {
-                            Id = def.Id,
-                            DisplayName = def.DisplayName,
-                            Category = def.Category,
-                            ProcessName = procName,
-                            Pid = hit.Pid,
-                            BackOffOnly = backOffOnly,
-                            DeviceOverlapKnown = ConflictDeviceOwnership.DeviceOverlapKnown(def),
-                            ClaimsAllRgb = def.ClaimsAllRgb,
-                        };
+                            bestTier = tier;
+                            best = new DetectedConflict
+                            {
+                                Id = def.Id,
+                                DisplayName = def.DisplayName,
+                                Category = def.Category,
+                                ProcessName = procName,
+                                Pid = hit.Pid,
+                                BackOffOnly = tier == MatchTier.BackOffOnly,
+                                ServiceProcessOnly = tier == MatchTier.BackgroundService,
+                                DeviceOverlapKnown = ConflictDeviceOwnership.DeviceOverlapKnown(def),
+                                ClaimsAllRgb = def.ClaimsAllRgb,
+                            };
+                        }
                     }
                 }
             }
+            Consider(def.ProcessNames, MatchTier.WindowApp);
+            Consider(def.ServiceProcessNames, MatchTier.BackgroundService);
+            Consider(def.BackOffOnlyProcessNames, MatchTier.BackOffOnly);
             if (best is not null)
-                result.Add(best);
+            {
+                if (best.ServiceProcessOnly)
+                {
+                    serviceOnly.Add(best);
+                }
+                else
+                {
+                    result.Add(best);
+                }
+            }
         }
         AddDynamicLighting(result);
-        return result;
+        return (result, serviceOnly);
     }
 
     /// <summary>
