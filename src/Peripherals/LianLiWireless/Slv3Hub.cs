@@ -469,6 +469,10 @@ public sealed partial class Slv3Hub : IDisposable
     private const long ChainExpiryMs = 30_000;
     // Unseen this long = telemetry is last-known, surfaced as Stale.
     private const long ChainStaleMs = 3_500;
+    // Records of a running chain read zero fans, fans_type intact, for up to 5 s in field logs. Without this hold the
+    // chain leaves lighting and every rolling chain is planned again.
+    internal const long ZeroFanCountHoldMs = 10_000;
+    private readonly Dictionary<string, (byte Type, int Count, long SeenMs)> _lastFanCounts = new(StringComparer.Ordinal);
     private long? _blindSinceMs;
     private long _blindTotalMs;
     // PWM frames to a chain whose record cannot confirm them (RX blind, or the
@@ -1011,6 +1015,7 @@ public sealed partial class Slv3Hub : IDisposable
         _lastFanRecords = new List<Slv3DeviceRecord>();
         _anyAioBound = false;
         _knownChains.Clear();
+        _lastFanCounts.Clear();
         DeviceWatch.Clear(_nowMs(), ServiceLog.Info);
         _unconfirmedChains.Clear();
         _bindingLogs.Clear();
@@ -3117,6 +3122,7 @@ public sealed partial class Slv3Hub : IDisposable
                 _userBoundWired.Remove(key);
                 DeviceWatch.Remove(key, nowMs, ServiceLog.Info);
                 _knownChains.Remove(key);
+                _lastFanCounts.Remove(key);
                 _intents.Remove(key);
                 _unboundHere.Remove(key);
                 _conflictCounts.Remove(key);
@@ -3161,11 +3167,28 @@ public sealed partial class Slv3Hub : IDisposable
         {
             var chain = _knownChains[key];
             records.Add(chain.Record);
-            fans.Add(ToFanInfo(chain.Record, stale: nowMs - chain.LastSeenMs > ChainStaleMs));
+            fans.Add(ToFanInfo(chain.Record, HeldFanCountLocked(key, chain.Record, nowMs), stale: nowMs - chain.LastSeenMs > ChainStaleMs));
         }
         _lastFanRecords = records;
         _anyAioBound = records.Exists(r => r.IsHydroShift && IsBoundToUsLocked(r));
         State.Fans = fans.ToArray();
+    }
+
+    // The last nonzero count while a fan chain briefly reports none; a changed fans_type or a lasting zero is a real removal.
+    private int HeldFanCountLocked(string key, Slv3DeviceRecord record, long nowMs)
+    {
+        if (record.IsStrimer || record.IsHydroShift || record.IsLancool217)
+        {
+            return record.FanCount;
+        }
+        if (record.FanCount > 0)
+        {
+            _lastFanCounts[key] = (record.EffectiveFanType, record.FanCount, nowMs);
+            return record.FanCount;
+        }
+        return _lastFanCounts.TryGetValue(key, out var last) && last.Type == record.EffectiveFanType && nowMs - last.SeenMs < ZeroFanCountHoldMs
+            ? last.Count
+            : record.FanCount;
     }
 
     // A corrupt RX copy of a real chain: same MAC with some bytes zeroed.
@@ -3466,7 +3489,7 @@ public sealed partial class Slv3Hub : IDisposable
     internal static string DescribeBinding(Slv3DeviceRecord record, byte[] masterMac) =>
         $"master {Convert.ToHexString(record.MasterMac)} slot {record.RxType} ch {record.Channel} {(IsBoundTo(record, masterMac) ? "bound" : "unbound")}";
 
-    private Slv3FanInfo ToFanInfo(Slv3DeviceRecord record, bool stale) => new()
+    private Slv3FanInfo ToFanInfo(Slv3DeviceRecord record, int fanCount, bool stale) => new()
     {
         Mac = Convert.ToHexString(record.Mac),
         MasterMac = Slv3Protocol.MacIsZero(record.MasterMac) ? "" : Convert.ToHexString(record.MasterMac),
@@ -3475,7 +3498,7 @@ public sealed partial class Slv3Hub : IDisposable
         Slot = record.RxType,
         DevType = record.DevType,
         FanType = record.EffectiveFanType,
-        FanCount = record.FanCount,
+        FanCount = fanCount,
         Rpm = (int[])record.Rpm.Clone(),
         Pwm = (int[])record.Pwm.Clone(),
         EffectIndex = Convert.ToHexString(record.EffectIndex),

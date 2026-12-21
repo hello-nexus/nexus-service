@@ -84,6 +84,46 @@ public class Slv3RollingRunTests
     }
 
     [Fact]
+    public async Task A_brief_zero_fan_count_changes_nothing_that_is_sent()
+    {
+        using var rig = new Slv3RollingRig();
+        var chain = rig.Net.Fans[3];
+
+        await rig.Run(12_000);
+        chain.FanCount = 0;
+        await rig.Run(5_000);
+        chain.FanCount = 3;
+        await rig.Run(13_000);
+
+        Assert.Equal(LossFreeRun.ReplaceLineEndings("\n").Trim(), Describe(rig).Trim());
+    }
+
+    [Fact]
+    public async Task A_lasting_zero_fan_count_or_a_changed_fan_type_takes_the_chain_out()
+    {
+        using var rig = new Slv3RollingRig(chains: 2);
+        var chain = rig.Net.Fans[1];
+        int Published() => rig.Hub.State.Fans.Single(f => f.Mac == Convert.ToHexString(chain.Mac)).FanCount;
+
+        chain.FanCount = 0;
+        await rig.Run((int)Slv3Hub.ZeroFanCountHoldMs - 1_000);
+        Assert.Equal(3, Published());
+        await rig.Run(2_000);
+        Assert.Equal(0, Published());
+        var from = rig.NowMs;
+        await rig.Run(10_000);
+        Assert.DoesNotContain(rig.Parts, p => p.Ms > from && p.Mac == Convert.ToHexString(chain.Mac));
+
+        chain.FanCount = 3;
+        await rig.Run(1_000);
+        Assert.Equal(3, Published());
+        chain.FanCount = 0;
+        chain.FansType = 0;
+        await rig.Run(1_000);
+        Assert.Equal(0, Published());
+    }
+
+    [Fact]
     public async Task One_lost_window_is_resent_before_the_chain_reverts()
     {
         using var rig = new Slv3RollingRig();
