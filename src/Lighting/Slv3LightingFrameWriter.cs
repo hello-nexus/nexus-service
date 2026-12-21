@@ -515,6 +515,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public double RecoveryStartMs;
         public int RecoveryWindows;
         public int RecoveryEchoBase;
+        public int RecoveryReturnBase;
         public double RecoverySentMs;
         // Sent recovery windows since entry; an echo ends recovery, so this only counts unechoed ones.
         public int RecoverySent;
@@ -1246,6 +1247,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                     st.RecoveryLoggedMs = nowMs;
                     st.RecoveryWindowId = prior;
                     st.RecoveryEchoBase = _hub.DeviceWatch.WindowEchoCount(macHex);
+                    st.RecoveryReturnBase = _hub.DeviceWatch.LiveReturnCount(macHex);
                     ServiceLog.Info($"[slv3-recovery] chain {macHex} entered recovery after revert {RecoveryState(macHex, st)}");
                 }
             }
@@ -1286,6 +1288,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             return;
         }
+        EndBackoffOnReturn(macHex, st);
         if (_hub.TxThrottled || st.Upload is not null || st.ForceResend)
         {
             return;
@@ -1297,6 +1300,24 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         st.ForceResend = true;
         st.ForcePriority = true;
         st.UploadedWindowId = long.MinValue;
+    }
+
+    // Only an echo after a silence counts: a chain that echoes live frames all along but ignores windows keeps its backoff.
+    private void EndBackoffOnReturn(string macHex, ChainRolling st)
+    {
+        var returns = _hub.DeviceWatch.LiveReturnCount(macHex);
+        if (returns == st.RecoveryReturnBase)
+        {
+            return;
+        }
+        st.RecoveryReturnBase = returns;
+        if (RecoveryIntervalMs(st.RecoverySent) <= Slv3DeviceWatch.ResendMinIntervalMs)
+        {
+            return;
+        }
+        ServiceLog.Info($"[slv3-recovery] chain {macHex} echoed a live frame again, backoff of {(long)RecoveryIntervalMs(st.RecoverySent)} ms ended after {st.RecoverySent} windows");
+        st.RecoverySent = 0;
+        st.RecoveryLoggedSent = 0;
     }
 
     // Three windows at the resend interval, then 4, 8, 16 s and 30 s until an echo, so a chain that ignores windows is not hammered.

@@ -1484,6 +1484,49 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void A_live_echo_after_a_silence_ends_the_backoff_but_not_the_least_interval()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 7; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.RecoverySentMs = 50_000;
+        hub.DeviceWatch.NoteSent(mac, "72000001", 48_000, NoLog, live: true);
+        writer.TickRecovery(mac, st, 51_900);
+        Assert.False(st.ForceResend);
+
+        hub.DeviceWatch.NoteReported(mac, "72000001", 52_000, NoLog);
+        writer.TickRecovery(mac, st, 50_000 + Slv3DeviceWatch.ResendMinIntervalMs - 1);
+        Assert.False(st.ForceResend);
+        Assert.Equal(0, st.RecoverySent);
+        writer.TickRecovery(mac, st, 50_000 + Slv3DeviceWatch.ResendMinIntervalMs);
+        Assert.True(st.ForceResend);
+        Assert.True(st.ForcePriority);
+        Assert.True(st.Recovering);
+    }
+
+    [Fact]
+    public void A_chain_that_echoes_live_frames_all_along_but_ignores_windows_keeps_its_backoff()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 7; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.RecoverySentMs = 50_000;
+        hub.DeviceWatch.NoteSent(mac, "02080811", 50_000, NoLog);
+
+        // The first live frame goes out only once the ignored window has played out.
+        for (var t = 56_000; t < 79_000; t += 1_000)
+        {
+            hub.DeviceWatch.NoteSent(mac, $"72{t:X6}", t, NoLog, live: true);
+            hub.DeviceWatch.NoteReported(mac, $"72{t:X6}", t + 400, NoLog);
+            writer.TickRecovery(mac, st, t + 400);
+            Assert.False(st.ForceResend);
+        }
+        Assert.Equal(7, st.RecoverySent);
+    }
+
+    [Fact]
     public void Same_tick_window_echo_then_revert_re_enters_recovery_and_revert_then_echo_exits_cleanly()
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();

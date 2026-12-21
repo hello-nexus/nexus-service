@@ -58,6 +58,9 @@ internal sealed class Slv3DeviceWatch
         public int WindowEchoes;
         public readonly string[] WindowSent = { "", "", "" };
         public int WindowSentNext;
+        // First live frame since the last echo, and how often a live echo ended a silence of the stuck threshold.
+        public long LiveUnechoedSinceMs;
+        public int LiveReturns;
         public long LatencySum, LatencyMax;
         public string OldestIdx = "";
         public bool GapOpen;
@@ -145,6 +148,10 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.Sent++;
+            if (live && c.LiveUnechoedSinceMs == 0)
+            {
+                c.LiveUnechoedSinceMs = nowMs;
+            }
             if (!live)
             {
                 c.WindowSent[c.WindowSentNext] = idxHex;
@@ -308,6 +315,12 @@ internal sealed class Slv3DeviceWatch
         }
     }
 
+    /// <summary>Times a live frame's echo ended a silence of <see cref="StuckAfterMs"/> or more: the chain hears us again.</summary>
+    internal int LiveReturnCount(string mac)
+    {
+        lock (_gate) return _chains.TryGetValue(mac, out var c) ? c.LiveReturns : 0;
+    }
+
     /// <summary>Count of window uploads the chain has echoed; a rise means the chain plays a window again.</summary>
     internal int WindowEchoCount(string mac)
     {
@@ -440,6 +453,11 @@ internal sealed class Slv3DeviceWatch
                 }
                 return;
             }
+            if (c.RingLive[slot] && c.LiveUnechoedSinceMs != 0 && nowMs - c.LiveUnechoedSinceMs >= StuckAfterMs)
+            {
+                c.LiveReturns++;
+            }
+            c.LiveUnechoedSinceMs = 0;
             var latency = nowMs - c.RingMs[slot];
             LogEcho(c, mac, "ok", c.Ring[slot], c.RingMs[slot], nowMs, log, latency);
             c.Confirmed++;
