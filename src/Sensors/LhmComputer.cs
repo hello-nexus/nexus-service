@@ -299,6 +299,10 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <summary>True while DIMM reads are paused; the sticks' sensors hold their last value, so callers must not publish them.</summary>
     internal bool DimmReadsPaused => _dimmBackoff.Paused;
 
+    /// <summary>True for a RAM stick whose last read was refused or whose reads are paused; one stick's refusal leaves the others live.</summary>
+    internal bool IsDimmReadBlocked(IHardware hw) =>
+        hw is LibreHardwareMonitor.Hardware.Memory.ISpdDimmStatus stick && _dimmBackoff.Blocks(stick.LastReadTimedOut, _walkWatch.SpdQuiesced);
+
     private void OnWalkStalled(TimeSpan age)
     {
         var inside = _walkWatch.CurrentItem is { } at ? $", inside {at.Item}" : "";

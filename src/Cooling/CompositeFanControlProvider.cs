@@ -192,6 +192,13 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         return Call(source, "a sensor read", () => source.ReadTemperature(sensorId), (float?)null);
     }
 
+    public float? ReadTemperature(string sensorId, out bool ramReadsBlocked)
+    {
+        var source = Route(sensorId);
+        (var value, ramReadsBlocked) = Call(source, "a sensor read", () => (source.ReadTemperature(sensorId, out var blocked), blocked), ((float?)null, false));
+        return value;
+    }
+
     // The single fan-write chokepoint: every duty that reaches hardware - from a
     // curve apply, a direct speed call, or a plugin-guided write - is clamped to
     // [0,100] here, so no caller can drive a fan out of range.

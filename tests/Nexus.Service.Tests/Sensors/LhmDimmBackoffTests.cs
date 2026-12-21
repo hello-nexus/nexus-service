@@ -147,4 +147,33 @@ public class LhmDimmBackoffTests
         Walk(b, 30);
         Assert.False(b.Paused);
     }
+
+    [Fact]
+    public void A_refused_stick_is_blocked_alone_and_a_pause_blocks_every_stick()
+    {
+        var b = NewBackoff();
+        Assert.False(b.Blocks(stickTimedOut: false, quiesced: false));
+        Assert.True(b.Blocks(stickTimedOut: false, quiesced: true));
+
+        b.BeginWalk();
+        b.RecordStick(1_500, timedOut: true);
+        b.RecordStick(30);
+        b.EndWalk();
+        Assert.True(b.Blocks(stickTimedOut: true, quiesced: false));
+        Assert.False(b.Blocks(stickTimedOut: false, quiesced: false));
+
+        var paused = NewPaused();
+        Assert.True(paused.Blocks(stickTimedOut: false, quiesced: false));
+        _now += LhmDimmBackoff.PauseMs;
+        Walk(paused, 30);
+        Assert.False(paused.Blocks(stickTimedOut: false, quiesced: false));
+    }
+
+    [Fact]
+    public void A_slow_read_that_succeeded_is_not_blocked()
+    {
+        var b = NewBackoff();
+        Walk(b, 4_000);
+        Assert.False(b.Blocks(stickTimedOut: false, quiesced: false));
+    }
 }

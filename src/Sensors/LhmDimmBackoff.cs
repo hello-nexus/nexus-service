@@ -4,7 +4,7 @@ namespace Nexus.Service.Sensors;
 
 /// <summary>
 /// Pauses DIMM SPD reads when they keep taking seconds, which means another process holds the global SMBus mutex
-/// and every stick burns the mutex wait. Walks are serialized by the caller, so no locking; only Paused is read from other threads, hence its volatile backing field.
+/// and every stick burns the mutex wait. Walks are serialized by the caller, so no locking; only Paused and Blocks are read from other threads, hence their volatile backing fields.
 /// Free of LibreHardwareMonitor types so it tests on every platform.
 /// </summary>
 internal sealed class LhmDimmBackoff
@@ -37,6 +37,9 @@ internal sealed class LhmDimmBackoff
 
     /// <summary>True from a guard timeout or pause until a walk reads the sticks fast, so readings published meanwhile would be stale.</summary>
     internal bool Paused => _probing || _lastWalkTimedOut;
+
+    /// <summary>True when one stick's value is not a current reading: its own last read was refused, or no stick is being read.</summary>
+    internal bool Blocks(bool stickTimedOut, bool quiesced) => stickTimedOut || quiesced || _probing;
 
     /// <summary>Longest stick read in the walk that just ended; for the log line.</summary>
     internal long LastSlowestMs { get; private set; }

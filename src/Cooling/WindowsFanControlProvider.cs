@@ -162,14 +162,23 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         return sources;
     }
 
-    public float? ReadTemperature(string sensorId)
+    public float? ReadTemperature(string sensorId) => ReadTemperature(sensorId, out _);
+
+    public float? ReadTemperature(string sensorId, out bool ramReadsBlocked)
     {
+        ramReadsBlocked = false;
         _lhm.Update();
 
         foreach (var hw in _lhm.Instance.Hardware)
         {
             var sensor = FindSensorById(hw, sensorId);
             if (sensor is null) continue;
+
+            if (_lhm.IsDimmReadBlocked(hw))
+            {
+                ramReadsBlocked = true;
+                return null;
+            }
 
             return IsHubDrivenKraken(hw) ? KrakenLhmSensors.Liquid(_kraken!) : LhmWalkWatch.Shared.Read(sensor.Value, sensor.Identifier.ToString());
         }
