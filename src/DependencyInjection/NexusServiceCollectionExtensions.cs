@@ -1514,7 +1514,7 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdHub(
                 flexScreenDiscovery,
 #if WINDOWS
-                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName),
+                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName, port.Serial),
 #else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdTransport(port.PortName),
 #endif
