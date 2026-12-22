@@ -144,6 +144,8 @@ public sealed partial class Slv3Hub : IDisposable
     private bool _forcedDarkLastPass;
     // A direct save (manual, unbind-prep, restore) that came while held; flushed by the schedule once released.
     private string? _pendingHeldSave;
+    // A bind of ours landed (it lives in the chains' RAM) and no SaveCfg has gone out since.
+    private bool _bindingsUnsaved;
 
     // With several unbound HydroShift IIs listed, the USB one cannot be told apart by MAC.
     private bool _soleUnboundHydroShift;
@@ -1537,7 +1539,8 @@ public sealed partial class Slv3Hub : IDisposable
         _usbAioMac = usbAioMac;
         _usbAioPresent = ReadUsbAioPresent();
         ExpireSuspendLatch();
-        var usbAioLockDark = (_anyAioControlled || _anyAioBound) && ReadUsbAioLockDark();
+        // A held save still needs the lock state after its AIO dropped off the list.
+        var usbAioLockDark = (_anyAioControlled || _anyAioBound || Volatile.Read(ref _saveHeld)) && ReadUsbAioLockDark();
         _usbAioLockDark = usbAioLockDark;
         if (usbAioMac is not null)
         {
@@ -2064,6 +2067,10 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _bindSaveArmed = true;
             }
+            if (intent.Sends > 0 || intent.Manual)
+            {
+                _bindingsUnsaved = true;
+            }
             intent.Sends = 0;
             intent.NextSendMs = 0;
             intent.Confirmed = true;
@@ -2512,7 +2519,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         if (_aioControl.Count == 0 && (screens is null || screens.Count == 0))
         {
-            _aioForcedDark.Clear();
+            _aioForcedDark.RemoveWhere(k => !IsUnheardLockDarkLocked(k));
             UpdateSaveHoldLocked();
             return;
         }
@@ -2582,12 +2589,18 @@ public sealed partial class Slv3Hub : IDisposable
                 : _lockSleep is not null && _lockSleep.IsSleeping(key, () => shown.SleepWhenLocked);
             // One screen can carry two schedule keys (this one and its streamed panel's); the panel's applies while it owns the glass.
             var level = !panelOwnsGlass && scaled is not null && scaled.TryGetValue(key, out var capped) ? (byte)capped : shown.Brightness;
+            var seen = _aioLockSlept.ContainsKey(key);
             var brightness = _suspendZeroAioBrightness
                 ? (byte)0
                 : AioLockBrightness(key, level, sleeping, instantDrop: panelOwnsGlass);
             shown = shown with { Brightness = brightness };
             if (brightness < level)
             {
+                // Not held means the last pass sent every screen its real level, so this save cannot store a dark one.
+                if (_bindingsUnsaved && seen && !_saveHeld && _aioForcedDark.Count == 0)
+                {
+                    SendSaveCfgLocked("before-dark");
+                }
                 _aioForcedDark.Add(key);
             }
             else
@@ -2601,7 +2614,7 @@ public sealed partial class Slv3Hub : IDisposable
             var payload = Slv3Protocol.BuildAioParams(record.Mac, _masterMac, record.RxType, record.Channel, BindOrdinalLocked(record.Mac), block);
             SendRfPayloadLocked(record.Channel, record.RxType, payload);
         }
-        _aioForcedDark.RemoveWhere(k => bound is null || !bound.Contains(k));
+        _aioForcedDark.RemoveWhere(k => (bound is null || !bound.Contains(k)) && !IsUnheardLockDarkLocked(k));
         UpdateSaveHoldLocked();
         // A screen that left (unbound, unplugged, expired) forgets its lock state, so the next sight of
         // it counts as a first sight and goes straight to the state, not along a stale ramp.
@@ -2682,6 +2695,11 @@ public sealed partial class Slv3Hub : IDisposable
         }
         return sleeping ? (byte)0 : user;
     }
+
+    // An AIO that dropped off the list while dark still has the 0 in RAM and may hear a broadcast save, so it keeps the hold until the lock ends.
+    private bool IsUnheardLockDarkLocked(string key) =>
+        !_lastFanRecords.Exists(r => Convert.ToHexString(r.Mac) == key)
+        && (_suspendZeroAioBrightness || _usbAioLockDark || _lockSleep?.IsSleeping(key, () => false) == true);
 
     private bool UsbPanelOwnsGlass(string key, bool nexusWidgets)
     {
@@ -2878,6 +2896,12 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _pendingHeldSave = held;
             }
+            else if (_bindSaveArmed && AllOwnedStableLocked())
+            {
+                // This save carried the settled bindings; a bind-save would only repeat it.
+                _bindSaveArmed = false;
+                _bindSaveStablePolls = 0;
+            }
             return;
         }
         var now = _nowMs();
@@ -2913,6 +2937,10 @@ public sealed partial class Slv3Hub : IDisposable
         var forced = _aioForcedDark.Count > 0;
         _saveHeld = forced || _forcedDarkLastPass;
         _forcedDarkLastPass = forced;
+        if (_saveHeld && _bindingsUnsaved)
+        {
+            _pendingHeldSave ??= "bind";
+        }
     }
 
     // Sends now, or leaves the save pending for the schedule while held.
@@ -3036,6 +3064,7 @@ public sealed partial class Slv3Hub : IDisposable
         if (sent)
         {
             _lastSaveSentMs = _lastSaveMs;
+            _bindingsUnsaved = false;
             ServiceLog.Info($"[lianli-wireless] SaveCfg sent ({reason})");
         }
         else
@@ -4923,7 +4952,8 @@ public sealed partial class Slv3Hub : IDisposable
     /// returned background task; the call waits only for the first attempt, and at
     /// most <see cref="SuspendFirstSendCapMs"/>, so a stuck write cannot hold the
     /// caller. The lock is never held across a wait, a send that finds it busy is
-    /// skipped, and a down link or disposed hub ends the sequence at once.
+    /// skipped, and a down link or disposed hub ends the sequence at once. While a
+    /// HydroShift II is forced dark no send goes out; if none did, one is owed after release.
     /// </summary>
     public Task OnSystemSuspending()
     {
@@ -4957,7 +4987,7 @@ public sealed partial class Slv3Hub : IDisposable
                             break;
                         }
                     }
-                    var result = TrySuspendSaveCfg(i);
+                    var result = TrySuspendSaveCfg(i, sent > 0);
                     firstAttempted.TrySetResult();
                     if (result == SuspendSend.Down)
                     {
@@ -4982,7 +5012,7 @@ public sealed partial class Slv3Hub : IDisposable
         return sequence;
     }
 
-    private enum SuspendSend { Sent, Skipped, Failed, Down }
+    private enum SuspendSend { Sent, Skipped, Held, Failed, Down }
 
     private bool IsCurrentSuspendGeneration(int suspendGen)
     {
@@ -5068,7 +5098,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    private SuspendSend TrySuspendSaveCfg(int number)
+    private SuspendSend TrySuspendSaveCfg(int number, bool alreadySent)
     {
         if (!Monitor.TryEnter(_lock, SuspendLockWaitMs))
         {
@@ -5080,6 +5110,15 @@ public sealed partial class Slv3Hub : IDisposable
             if (_disposed || !IsConnected || _tx is not { IsOpen: true })
             {
                 return SuspendSend.Down;
+            }
+            // Checked under the lock that every dark brightness is sent under, so none can land between the check and the save.
+            if (SaveCfgHeldLocked())
+            {
+                if (!alreadySent)
+                {
+                    _pendingHeldSave ??= "suspend";
+                }
+                return SuspendSend.Held;
             }
             return SendSaveCfgLocked("suspend") ? SuspendSend.Sent : SuspendSend.Failed;
         }

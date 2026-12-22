@@ -4734,7 +4734,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async System.Threading.Tasks.Task A_second_suspend_without_resume_clears_the_latch_before_its_savecfg_and_zeroes_after_it()
+    public async System.Threading.Tasks.Task A_second_suspend_without_resume_saves_nothing_while_the_last_brightness_sent_is_zero()
     {
         var (hub, tx, _) = SuspendAioHub();
         await hub.OnSystemSuspending();
@@ -4744,9 +4744,13 @@ public partial class Slv3HubTests
         tx.SentFrames.Clear();
         await hub.OnSystemSuspending();
 
-        Assert.Equal(3, RfFrames(tx, Slv3Protocol.RfSaveCfg).Count);
-        Assert.Equal(0, RfFrames(tx, Slv3Protocol.RfAioParams)[^1][47]);
-        Assert.True(IndexOfLastRf(tx, Slv3Protocol.RfAioParams) > IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnSystemResumed();
+        Ticks(hub, 4);
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        AssertEverySaveFollowsTheUserLevel(tx);
     }
 
     [Fact]
@@ -4807,6 +4811,241 @@ public partial class Slv3HubTests
 
         Assert.Equal(sentBefore, sentDuring);
         Assert.Contains(busy, log, StringComparison.Ordinal);
+    }
+
+    // The last brightness the AIO was sent before each SaveCfg is what that save stores.
+    private static void AssertEverySaveFollowsTheUserLevel(FakeTxTransport tx, int level = 30)
+    {
+        int? last = null;
+        foreach (var f in tx.SentFrames)
+        {
+            if (f.Length <= 47 || f[0] != Slv3Protocol.UsbSendRf || f[1] != 0 || f[4] != Slv3Protocol.RfFrameType)
+            {
+                continue;
+            }
+            if (f[5] == Slv3Protocol.RfAioParams)
+            {
+                last = f[47];
+            }
+            else if (f[5] == Slv3Protocol.RfSaveCfg)
+            {
+                Assert.Equal(level, last);
+            }
+        }
+    }
+
+    // The unlock ramp needs time to land on the user's level.
+    private static void TicksThroughUnlockFade(Slv3Hub hub, ManualClock clock, int ticks)
+    {
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        Ticks(hub, ticks);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Lock_and_sleep_together_skips_every_suspend_save_after_the_dark_send()
+    {
+        var dark = false;
+        Slv3Hub? target = null;
+        var (hub, tx, clock) = SuspendAioHub(sleepMs: _ =>
+        {
+            dark = true;
+            Assert.True(target!.DriveTick());
+        });
+        target = hub;
+        hub.UsbAioLockDark = () => dark;
+
+        await hub.OnSystemSuspending();
+
+        // Save 1 beat the dark send; 2 and 3 came after it.
+        Assert.Single(SaveCfgFrames(tx));
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnSystemResumed();
+        dark = false;
+        TicksThroughUnlockFade(hub, clock, 4);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_suspend_save_waiting_on_an_in_flight_dark_send_is_skipped()
+    {
+        var dark = false;
+        var (hub, tx, _) = SuspendAioHub(suspendLockWaitMs: 10_000);
+        hub.UsbAioLockDark = () => dark;
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        tx.OnSend = f =>
+        {
+            if (f.Length > 47 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfAioParams && f[47] == 0 && !entered.IsSet)
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        dark = true;
+        var tick = System.Threading.Tasks.Task.Run(() => hub.DriveTick());
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+
+        // The burst starts while the 0 is on its way out and the pass has not recorded the hold yet.
+        var suspend = hub.OnSystemSuspending();
+        Assert.Empty(SaveCfgFrames(tx));
+        release.Set();
+        Assert.True(await tick);
+        await suspend;
+
+        Assert.Empty(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Lock_then_sleep_later_saves_nothing_while_dark_and_unlock_pays_one_save()
+    {
+        var dark = true;
+        var (hub, tx, clock) = SuspendAioHub();
+        hub.UsbAioLockDark = () => dark;
+        Ticks(hub, 3);
+        clock.AdvanceMs(60_000);
+
+        await hub.OnSystemSuspending();
+        hub.OnSystemResumed();
+        Ticks(hub, 5);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        dark = false;
+        TicksThroughUnlockFade(hub, clock, 20);
+        Assert.Single(SaveCfgFrames(tx));
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, 20);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Sleep_without_a_lock_still_sends_three_saves_before_the_dark_send_and_owes_none()
+    {
+        var (hub, tx, _) = SuspendAioHub();
+
+        await hub.OnSystemSuspending();
+
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        Assert.True(IndexOfLastRf(tx, Slv3Protocol.RfAioParams) > IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnSystemResumed();
+        Ticks(hub, 20);
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void A_lock_saves_an_unsaved_binding_before_going_dark_and_a_lock_with_nothing_unsaved_does_not()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        setDark(false);
+        Ticks(hub, 4);
+        Assert.True(hub.State.Fans.First(f => f.Mac == Convert.ToHexString(FanMac)).BoundToUs);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(true);
+        Assert.True(hub.DriveTick());
+
+        // One pass: the save, then the dark frame.
+        Assert.Single(SaveCfgFrames(tx));
+        Assert.Equal(0, LastAioBrightness(tx));
+        Ticks(hub, 5);
+        Assert.Single(SaveCfgFrames(tx));
+
+        setDark(false);
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks * 2);
+        var settled = SaveCfgFrames(tx).Count;
+        setDark(true);
+        Ticks(hub, 5);
+        Assert.Equal(settled, SaveCfgFrames(tx).Count);
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void A_failed_save_before_dark_stays_owed_until_unlock()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        setDark(false);
+        Ticks(hub, 4);
+        tx.FailSaveCfg = true;
+        setDark(true);
+        Ticks(hub, 3);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        tx.FailSaveCfg = false;
+        tx.SentFrames.Clear();
+        Ticks(hub, 5);
+        Assert.Empty(SaveCfgFrames(tx));
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void A_binding_changed_while_dark_is_saved_exactly_once_after_unlock()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.True(hub.State.Fans.First(f => f.Mac == Convert.ToHexString(FanMac)).BoundToUs);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks * 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void An_aio_that_drops_off_the_list_while_dark_keeps_the_owed_save_held()
+    {
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        var aio = net.Fans.Single(f => f.DevType == 10);
+        net.Fans.Remove(aio);
+        for (var i = 0; i < 60; i++)
+        {
+            clock.AdvanceMs(1000);
+            Assert.True(hub.DriveTick());
+        }
+        Assert.DoesNotContain(hub.State.Fans, f => f.Mac == Convert.ToHexString(aio.Mac));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        net.Fans.Add(aio);
+        Ticks(hub, 5);
+        Assert.Empty(SaveCfgFrames(tx));
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_hub_with_no_hydroshift_keeps_its_suspend_burst_and_writes_nothing_on_lock()
+    {
+        var (hub, _, tx, _, _) = CreateRebindHub();
+        hub.UsbAioLockDark = () => true;
+        hub.SleepBlackoutEnabled = () => true;
+        Ticks(hub, 4);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        await hub.OnSystemSuspending();
+
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
     }
 
     [Fact]
