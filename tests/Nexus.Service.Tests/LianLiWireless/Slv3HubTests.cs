@@ -4589,7 +4589,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_stuck_forced_dark_key_is_dropped_when_its_aio_loses_screen_and_pump_control()
+    public void A_dark_aio_that_loses_screen_and_pump_control_is_lit_before_the_next_save_and_then_let_go()
     {
         var otherMac = Convert.FromHexString("223344556677");
         var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: true);
@@ -4609,8 +4609,15 @@ public partial class Slv3HubTests
         tx.SentFrames.Clear();
         PassPeriodicSaveDue(hub, clock);
         Assert.True(hub.DriveTick());
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
 
+        state.Set(false);
+        TicksThroughUnlockFade(hub, clock, 3);
         Assert.NotEmpty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        AssertEverySaveFollowsTheUserLevel(tx, Slv3AioScreen.Default.Brightness);
+        tx.SentFrames.Clear();
+        Ticks(hub, 3);
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
     }
 
     [Fact]
@@ -4995,12 +5002,15 @@ public partial class Slv3HubTests
         Assert.Single(SaveCfgFrames(tx));
 
         setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
         clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
         Ticks(hub, BindSaveTicks * 2);
-        var settled = SaveCfgFrames(tx).Count;
+        // The save before the dark carried the binding, so no bind-save repeats it.
+        Assert.Single(SaveCfgFrames(tx));
         setDark(true);
         Ticks(hub, 5);
-        Assert.Equal(settled, SaveCfgFrames(tx).Count);
+        Assert.Single(SaveCfgFrames(tx));
         AssertEverySaveFollowsTheUserLevel(tx);
     }
 
@@ -5066,6 +5076,136 @@ public partial class Slv3HubTests
         TicksThroughUnlockFade(hub, clock, 3);
         Assert.Single(SaveCfgFrames(tx));
         AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    private static void TicksOneSecondApart(Slv3Hub hub, ManualClock clock, int ticks)
+    {
+        for (var i = 0; i < ticks; i++)
+        {
+            clock.AdvanceMs(1000);
+            Assert.True(hub.DriveTick());
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task An_aio_missing_after_a_resume_to_lock_still_goes_dark_when_it_returns()
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs, state);
+        var aio = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 };
+        net.Fans.Add(aio);
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: true, nexusWidgets: false),
+        };
+        hub.SleepBlackoutEnabled = () => true;
+        Ticks(hub, 2);
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        await hub.OnSystemSuspending();
+        Assert.Equal(0, LastAioBrightness(tx));
+        // Off the list before the lock is first read for it.
+        net.Fans.Clear();
+        TicksOneSecondApart(hub, clock, 50);
+        Assert.Empty(hub.State.Fans);
+        state.Set(true);
+        hub.OnSystemResumed();
+        Ticks(hub, 3);
+
+        net.Fans.Add(aio);
+        tx.SentFrames.Clear();
+        Ticks(hub, 3);
+        Assert.NotEmpty(RfFrames(tx, Slv3Protocol.RfAioParams));
+        Assert.All(RfFrames(tx, Slv3Protocol.RfAioParams), f => Assert.Equal(0, f[47]));
+
+        state.Set(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void An_aio_missing_at_unlock_holds_the_owed_save_until_it_is_sent_its_level_again()
+    {
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        var aio = net.Fans.Single(f => f.DevType == 10);
+        net.Fans.Remove(aio);
+        TicksOneSecondApart(hub, clock, 60);
+        setDark(false);
+        TicksOneSecondApart(hub, clock, 60);
+        Assert.DoesNotContain(hub.State.Fans, f => f.Mac == Convert.ToHexString(aio.Mac));
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        net.Fans.Add(aio);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void An_aio_gone_for_good_stops_holding_the_owed_save_after_the_pass_limit()
+    {
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        net.Fans.Remove(net.Fans.Single(f => f.DevType == 10));
+
+        // The limit does not run while the PC is still locked.
+        TicksOneSecondApart(hub, clock, Slv3Hub.DarkUnreachedMaxPasses + 60);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        TicksOneSecondApart(hub, clock, Slv3Hub.DarkUnreachedMaxPasses - 1);
+        Assert.Empty(SaveCfgFrames(tx));
+        TicksOneSecondApart(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void A_failing_screen_settings_read_while_dark_never_lets_a_save_carry_the_zero()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        var good = hub.AioScreens!;
+        var failing = false;
+        hub.AioScreens = () => failing ? throw new System.IO.IOException("settings locked") : good();
+        Ticks(hub, BindSaveTicks);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        failing = true;
+        Ticks(hub, BindSaveTicks);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        // Unlocked with the read still failing: the last good settings bring the level back.
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void An_aio_whose_screen_settings_go_away_while_dark_is_lit_again_before_any_save()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>();
+        Ticks(hub, BindSaveTicks);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx, Slv3AioScreen.Default.Brightness);
+
+        // Lit again, so it is let go.
+        tx.SentFrames.Clear();
+        Ticks(hub, 3);
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
     }
 
     [Fact]

@@ -161,6 +161,10 @@ public sealed partial class Slv3Hub : IDisposable
     internal const long SuspendLatchTimeoutMs = 60_000;
     // HydroShift IIs whose last sent brightness is below the user's level (lock-dark, fade or suspend latch); SaveCfg would persist it.
     private readonly HashSet<string> _aioForcedDark = new(StringComparer.Ordinal);
+    // Drive passes a forced-dark HydroShift II could not be sent anything since the dark ended. Passes, not time: a sleep must not run it out.
+    private readonly Dictionary<string, int> _aioDarkUnreached = new(StringComparer.Ordinal);
+    // About 5 minutes at one drive pass a second.
+    internal const int DarkUnreachedMaxPasses = 300;
     private bool _saveHoldLogged;
     // Set once per pass from _aioForcedDark; stays set one pass past release so the restored brightness is re-sent before a save (RF has no ack).
     private bool _saveHeld;
@@ -827,7 +831,7 @@ public sealed partial class Slv3Hub : IDisposable
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
-            _diagLockState = lockState;
+            _lockState = lockState;
             lockState.Changed += OnLockDiag;
         }
     }
@@ -838,7 +842,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Reception counters since the previous call, on the hub clock the polls were stamped with.</summary>
     internal Slv3ReceptionHealth.Summary TakeReception() => Reception.Take(_nowMs());
 
-    private readonly Nexus.Service.Lighting.LcdLockState? _diagLockState;
+    private readonly Nexus.Service.Lighting.LcdLockState? _lockState;
 
     private void OnLockDiag(bool locked) => Diag.EventWhileLinked(locked ? "lock" : "unlock");
 
@@ -2643,9 +2647,8 @@ public sealed partial class Slv3Hub : IDisposable
     // so a screen-only AIO gets the default pump speed.
     private void SyncAioLocked(Slv3AioSensors sensors, IReadOnlyDictionary<string, Slv3AioScreen>? screens, IReadOnlyDictionary<string, int>? scaled)
     {
-        if (_aioControl.Count == 0 && (screens is null || screens.Count == 0))
+        if (_aioControl.Count == 0 && (screens is null || screens.Count == 0) && _aioForcedDark.Count == 0)
         {
-            _aioForcedDark.RemoveWhere(k => !IsUnheardLockDarkLocked(k));
             UpdateSaveHoldLocked();
             return;
         }
@@ -2670,11 +2673,12 @@ public sealed partial class Slv3Hub : IDisposable
             (bound ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
             Slv3AioScreen screen = default;
             var screenSet = screens is not null && screens.TryGetValue(key, out screen);
+            // One still dark is driven on until its brightness is back, even with nothing left to hold.
+            var owesLevel = _aioForcedDark.Contains(key);
             if (!_aioControl.TryGetValue(key, out var control))
             {
-                if (!screenSet)
+                if (!screenSet && !owesLevel)
                 {
-                    _aioForcedDark.Remove(key);
                     continue;
                 }
                 control = new Slv3AioControl();
@@ -2682,11 +2686,10 @@ public sealed partial class Slv3Hub : IDisposable
                 _anyAioControlled = true;
                 ServiceLog.Info($"[lianli-wireless] HydroShift II {key} screen held by Nexus");
             }
-            else if (control.Percent is null && !screenSet)
+            else if (control.Percent is null && !screenSet && !owesLevel)
             {
                 _aioControl.Remove(key);
                 _anyAioControlled = _aioControl.Count > 0;
-                _aioForcedDark.Remove(key);
                 continue;
             }
             if (!control.Switched)
@@ -2723,24 +2726,24 @@ public sealed partial class Slv3Hub : IDisposable
             if (brightness < level)
             {
                 // Not held means the last pass sent every screen its real level, so this save cannot store a dark one.
-                if (_bindingsUnsaved && seen && !_saveHeld && _aioForcedDark.Count == 0)
+                if (_bindingsUnsaved && seen && !_saveHeld && _aioForcedDark.Count == 0
+                    && SendSaveCfgLocked("before-dark"))
                 {
-                    SendSaveCfgLocked("before-dark");
+                    RetireCarriedBindSaveLocked();
                 }
                 _aioForcedDark.Add(key);
-            }
-            else
-            {
-                _aioForcedDark.Remove(key);
             }
             var block = Slv3Protocol.BuildAioParamBlock(
                 sensors, Slv3Protocol.HydroShiftPumpTimer(rpm, record.DevType),
                 shown,
                 RadiatorFanRpm(record));
             var payload = Slv3Protocol.BuildAioParams(record.Mac, _masterMac, record.RxType, record.Channel, BindOrdinalLocked(record.Mac), block);
-            SendRfPayloadLocked(record.Channel, record.RxType, payload);
+            if (SendRfPayloadLocked(record.Channel, record.RxType, payload) && brightness >= level)
+            {
+                _aioForcedDark.Remove(key);
+            }
         }
-        _aioForcedDark.RemoveWhere(k => (bound is null || !bound.Contains(k)) && !IsUnheardLockDarkLocked(k));
+        ExpireUnreachedDarkLocked(bound);
         UpdateSaveHoldLocked();
         // A screen that left (unbound, unplugged, expired) forgets its lock state, so the next sight of
         // it counts as a first sight and goes straight to the state, not along a stale ramp.
@@ -2822,10 +2825,39 @@ public sealed partial class Slv3Hub : IDisposable
         return sleeping ? (byte)0 : user;
     }
 
-    // An AIO that dropped off the list while dark still has the 0 in RAM and may hear a broadcast save, so it keeps the hold until the lock ends.
-    private bool IsUnheardLockDarkLocked(string key) =>
-        !_lastFanRecords.Exists(r => Convert.ToHexString(r.Mac) == key)
-        && (_suspendZeroAioBrightness || _usbAioLockDark || _lockSleep?.IsSleeping(key, () => false) == true);
+    // A forced-dark AIO that left the list or our binding still has the 0 in RAM and may hear a broadcast save,
+    // so it keeps the hold until it is sent its level again, or until DarkUnreachedMaxPasses after the dark ended.
+    private void ExpireUnreachedDarkLocked(HashSet<string>? bound)
+    {
+        if (_aioForcedDark.Count == 0)
+        {
+            _aioDarkUnreached.Clear();
+            return;
+        }
+        // Reads the lock itself: asking _lockSleep would record this AIO's decision for the whole lock.
+        var stillDark = _suspendZeroAioBrightness || _usbAioLockDark || _lockState?.IsLocked == true;
+        foreach (var key in _aioForcedDark.ToList())
+        {
+            if (bound is not null && bound.Contains(key))
+            {
+                _aioDarkUnreached.Remove(key);
+                continue;
+            }
+            if (stillDark)
+            {
+                continue;
+            }
+            var passes = _aioDarkUnreached.GetValueOrDefault(key) + 1;
+            if (passes < DarkUnreachedMaxPasses)
+            {
+                _aioDarkUnreached[key] = passes;
+                continue;
+            }
+            _aioDarkUnreached.Remove(key);
+            _aioForcedDark.Remove(key);
+            ServiceLog.Warn($"[lianli-wireless] HydroShift II {key} not reachable for {passes} passes after its screen was forced dark, SaveCfg no longer held for it");
+        }
+    }
 
     private bool UsbPanelOwnsGlass(string key, bool nexusWidgets)
     {
@@ -2901,16 +2933,21 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
+    // The last good read stands in for a failed one, so a failure neither drops a held screen nor sends it the defaults.
+    private volatile IReadOnlyDictionary<string, Slv3AioScreen>? _lastAioScreens;
+
     private IReadOnlyDictionary<string, Slv3AioScreen>? ReadAioScreens()
     {
         try
         {
-            return AioScreens?.Invoke();
+            var screens = AioScreens?.Invoke();
+            _lastAioScreens = screens;
+            return screens;
         }
         catch (Exception ex)
         {
             ServiceLog.Warn($"[lianli-wireless] AIO screen settings read failed: {ex.Message}");
-            return null;
+            return _lastAioScreens;
         }
     }
 
@@ -3022,11 +3059,9 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _pendingHeldSave = held;
             }
-            else if (_bindSaveArmed && AllOwnedStableLocked())
+            else
             {
-                // This save carried the settled bindings; a bind-save would only repeat it.
-                _bindSaveArmed = false;
-                _bindSaveStablePolls = 0;
+                RetireCarriedBindSaveLocked();
             }
             return;
         }
@@ -3056,6 +3091,16 @@ public sealed partial class Slv3Hub : IDisposable
         }
         _saveCfgDueMs = 0;
         SendSaveCfgLocked("config-change");
+    }
+
+    // A save that just went out carried the settled bindings; a bind-save would only repeat it.
+    private void RetireCarriedBindSaveLocked()
+    {
+        if (_bindSaveArmed && AllOwnedStableLocked())
+        {
+            _bindSaveArmed = false;
+            _bindSaveStablePolls = 0;
+        }
     }
 
     private void UpdateSaveHoldLocked()
@@ -5644,7 +5689,7 @@ public sealed partial class Slv3Hub : IDisposable
             }
             _disposed = true;
             try { DisplayWatch?.Dispose(); } catch { /* best effort */ }
-            _diagLockState?.Changed -= OnLockDiag;
+            _lockState?.Changed -= OnLockDiag;
             DisconnectLocked();
             if (_unbindsAwaitingRelease.Count > 0)
             {
