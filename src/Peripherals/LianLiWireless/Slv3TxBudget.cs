@@ -17,8 +17,8 @@ internal sealed class Slv3TxBudget
     // The TX accepts writes far faster than the air carries them and drops the excess: two chains sustaining 258/s
     // lost every window, 193/s landed (Y70 USBPcap, 2026-10-04). Seven chains sent 313/s at once after a busy spell
     // and the receiver went deaf (weebba_, 2026-12-09).
-    // The limit is for lighting payloads. Control frames (bind, fan speed, clock sync, AIO) are not limited and never wait;
-    // those already written take room from lighting, those that follow come on top.
+    // The limit is for lighting payloads. Control frames (bind, fan speed, clock sync, AIO) are counted separately, are not
+    // limited and never wait, so the total can be higher. Only the stricter limit near a resend counts both.
     internal const int PayloadsPerSecond = 180;
     internal const int WindowMs = 1000;
     // Room a resend leaves for control frames.
@@ -28,8 +28,8 @@ internal sealed class Slv3TxBudget
     private readonly Func<long> _nowMs;
     private readonly Queue<(long Ms, int Count)> _sends = new();
     private int _sum;
-    // Every admission also counts the payloads really written, control frames included, plus those started sends still
-    // owe. The counts above are booked when a send is decided, so late passes leave them before they leave the air.
+    // Every admission also counts the lighting payloads really written, plus those started sends still owe. The counts
+    // above are booked when a send is decided, so late passes leave them before they leave the air.
     private readonly Queue<(long Ms, bool Control)> _writes = new();
     // The queue head fits the booked count but not the payloads written, so it waits for those to age out.
     private bool _heldByWrites;
@@ -151,9 +151,8 @@ internal sealed class Slv3TxBudget
         {
             WrittenLocked();
             _writes.Enqueue((_nowMs(), control));
-            var controls = ControlsLocked();
-            _lightingMax = Math.Max(_lightingMax, _writes.Count - controls);
-            _controlMax = Math.Max(_controlMax, controls);
+            _lightingMax = Math.Max(_lightingMax, LightingLocked());
+            _controlMax = Math.Max(_controlMax, ControlsLocked());
         }
     }
 
@@ -196,8 +195,7 @@ internal sealed class Slv3TxBudget
     // payloads age out meanwhile.
     private bool WritesFitLocked(int cost, bool upload, bool latePasses)
     {
-        WrittenLocked();
-        var room = PayloadsPerSecond - _reserved - ClaimedLocked(long.MaxValue) - _writes.Count;
+        var room = PayloadsPerSecond - _reserved - ClaimedLocked(long.MaxValue) - LightingLocked();
         if (cost <= room) return true;
         if (!upload || _paces.Count == 0) return false;
         var pace = _paces.Min();
@@ -205,7 +203,6 @@ internal sealed class Slv3TxBudget
         var k = 0;
         foreach (var write in _writes)
         {
-            // The next round of control frames has replaced it by the time it ages out.
             if (write.Control) continue;
             // The first payload that finds no room must be written after this one has aged out.
             k = room + aged + 1;
@@ -229,6 +226,8 @@ internal sealed class Slv3TxBudget
 
     private int ControlsLocked() => _writes.Count(w => w.Control);
 
+    private int LightingLocked() => WrittenLocked() - ControlsLocked();
+
     private int ClaimedLocked(long beforeSeq)
     {
         var sum = 0;
@@ -250,8 +249,9 @@ internal sealed class Slv3TxBudget
             var now = _nowMs();
             var known = _claims.TryGetValue(macHex, out var own) && own.UntilMs >= now;
             var seq = known ? own.Seq : _nextSeq++;
-            var used = WrittenLocked() + _reserved;
-            if (used + ClaimedLocked(seq) + cost <= (ResendRecentLocked() ? ResendLimit : PayloadsPerSecond) || used == 0)
+            var (written, limit) = ResendRecentLocked() ? (WrittenLocked(), ResendLimit) : (LightingLocked(), PayloadsPerSecond);
+            var used = written + _reserved;
+            if (used + ClaimedLocked(seq) + cost <= limit || used == 0)
             {
                 _claims.Remove(macHex);
                 return true;
@@ -396,12 +396,12 @@ internal sealed class Slv3TxBudget
             untilAgeOutMs = _sends.Count > 0 ? _sends.Peek().Ms + WindowMs + 1 - _nowMs() : maxMs;
             if (CountsWritesLocked() || _heldByWrites)
             {
-            WrittenLocked();
-            if (_writes.Count > 0) untilAgeOutMs = Math.Min(untilAgeOutMs, _writes.Peek().Ms + WindowMs + 1 - _nowMs());
-            foreach (var claim in _claims.Values)
-            {
-                if (claim.UntilMs >= _nowMs()) untilAgeOutMs = Math.Min(untilAgeOutMs, claim.UntilMs + 1 - _nowMs());
-            }
+                WrittenLocked();
+                if (_writes.Count > 0) untilAgeOutMs = Math.Min(untilAgeOutMs, _writes.Peek().Ms + WindowMs + 1 - _nowMs());
+                foreach (var claim in _claims.Values)
+                {
+                    if (claim.UntilMs >= _nowMs()) untilAgeOutMs = Math.Min(untilAgeOutMs, claim.UntilMs + 1 - _nowMs());
+                }
             }
         }
         var delayMs = (int)Math.Clamp(untilAgeOutMs, 1, Math.Max(maxMs, 1));
@@ -442,8 +442,8 @@ internal sealed class Slv3TxBudget
         {
             var stats = new Stats(_airMax, _lightingMax, _controlMax, _waitMaxMs, _recoveryWaitMaxMs, _queuedMax, _timedOut, _framesHeld);
             _airMax = Count();
+            _lightingMax = LightingLocked();
             _controlMax = ControlsLocked();
-            _lightingMax = WrittenLocked() - _controlMax;
             _waitMaxMs = _recoveryWaitMaxMs = 0;
             _queuedMax = _queue.Count;
             _timedOut = _framesHeld = 0;

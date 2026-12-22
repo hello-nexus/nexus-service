@@ -26,7 +26,7 @@ internal sealed class Slv3RollingRig : IDisposable
     internal readonly record struct Sent(long Ms, string Mac, bool Window, bool Lost, int Part, int Parts, string Index, int DataHash);
 
     // Window frames follow their own tick; live frames are constant, since the engine renders them on the real clock.
-    private sealed class SweepEffect(bool large, bool strimer) : IClockOnlyEffect
+    private sealed class SweepEffect(bool large, bool strimer, int noise, int cableLit) : IClockOnlyEffect
     {
         public string Name => "sweep";
         public void RenderFrame(CanvasBuffer canvas, double tickMs)
@@ -36,12 +36,13 @@ internal sealed class Slv3RollingRig : IDisposable
             {
                 for (var x = 0; x < canvas.Width; x++)
                 {
-                    if (large || strimer)
+                    if (strimer || (large && x * 7 % 32 < noise))
                     {
                         // The cable lies along one row: noise in y would be averaged away and the windows compress too well.
                         var (cx, cy) = strimer ? (x, 0) : (x, y);
                         var h = unchecked(((uint)(cx * 73856093) ^ (uint)(cy * 19349663) ^ (uint)(step * 83492791)) * 2654435761u);
                         h ^= h >> 15;
+                        if (strimer && x * 1000 / canvas.Width >= cableLit) h = 0;
                         canvas.SetPixel(x, y, (byte)(h >> 3), (byte)(h >> 11), (byte)(h >> 19));
                         continue;
                     }
@@ -131,8 +132,9 @@ internal sealed class Slv3RollingRig : IDisposable
 
     /// <summary>With a <paramref name="preset"/> the last <paramref name="presets"/> chains play that stored effect and the others roll windows; <paramref name="large"/> makes those compress badly.
     /// <paramref name="strimer"/> replaces the chains by one 132 LED cable and one bound chain without fans, with the write
-    /// time, echo delay and revert time a hardware run measured for them.</summary>
-    internal Slv3RollingRig(int chains = 7, string? preset = null, bool large = false, bool strimer = false, int presets = 1)
+    /// time, echo delay and revert time a hardware run measured for them. <paramref name="noise"/> (of 32 columns) and
+    /// <paramref name="cableLit"/> (thousandths of the cable) set how badly the windows compress.</summary>
+    internal Slv3RollingRig(int chains = 7, string? preset = null, bool large = false, bool strimer = false, int presets = 1, int noise = 32, int cableLit = 1000)
     {
         _strimer = strimer;
         if (strimer)
@@ -169,7 +171,7 @@ internal sealed class Slv3RollingRig : IDisposable
         var frames = provider.BuildFrames(0).ToArray();
         Engine = new LightingEngine
         {
-            Pins = _pins, FrameIntervalMs = 5, PinLookTag = _ => "t", PinEffectFactory = (_, _) => new SweepEffect(large, strimer),
+            Pins = _pins, FrameIntervalMs = 5, PinLookTag = _ => "t", PinEffectFactory = (_, _) => new SweepEffect(large, strimer, noise, cableLit),
             StaticPinEffectFactory = _ => new FlatColorEffect(0, 0, 255),
         };
         Engine.UpdateDevices(frames);
@@ -337,6 +339,15 @@ internal sealed class Slv3RollingRig : IDisposable
                 .Append(upload.Count()).Append('/').Append(first.Parts).Append(' ').Append(hash.ToString("X8")).Append('\n');
         }
         return sb.ToString();
+    }
+
+    /// <summary>FNV over the time of every payload and the <see cref="Describe"/> lines.</summary>
+    internal string TrafficHash()
+    {
+        var h = 2166136261u;
+        foreach (var p in Payloads) h = unchecked((h ^ (uint)(p.Ms - StartMs)) * 16777619u);
+        foreach (var c in Describe()) h = unchecked((h ^ c) * 16777619u);
+        return h.ToString("X8");
     }
 
     /// <summary>Most RF payloads written within a sliding second of virtual time, over all of them or only those a resend falls in.</summary>

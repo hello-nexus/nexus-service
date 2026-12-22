@@ -150,13 +150,16 @@ public class Slv3TxBudgetTests
     }
 
     [Fact]
-    public void Control_frames_are_counted_apart_from_lighting_and_take_its_room()
+    public void Control_frames_are_counted_apart_from_lighting_and_take_no_room_from_it()
     {
         var budget = Create();
         Write(budget, 100);
         for (var i = 0; i < 90; i++) budget.NoteWrite(control: true);
 
-        Assert.False(budget.TryFrame("A", 1));
+        Assert.True(budget.TryFrame("A", 80));
+        Assert.True(budget.YieldFrame(80));
+        Assert.True(budget.TryAdmit(budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false), 80));
+        Assert.False(budget.TryFrame("A", 81));
         var stats = budget.TakeStats();
         Assert.Equal((100, 90), (stats.LightingMax, stats.ControlMax));
     }
