@@ -47,6 +47,13 @@ public interface IFanControlProvider
     /// <summary>Read current temperature by sensor ID. Returns null if sensor not found.</summary>
     float? ReadTemperature(string sensorId);
 
+    /// <summary><see cref="ReadTemperature(string)"/>, with <paramref name="ramReadsBlocked"/> true when it is null because reads of that RAM stick are refused or paused, not because the sensor is missing.</summary>
+    float? ReadTemperature(string sensorId, out bool ramReadsBlocked)
+    {
+        ramReadsBlocked = false;
+        return ReadTemperature(sensorId);
+    }
+
     /// <summary>Set duty cycle (0-100) on a fan channel as a user-intent manual
     /// override. Recorded in Cooling.ManualSpeeds so it survives a restart and
     /// counts toward "user broke out of the preset" detection.</summary>
