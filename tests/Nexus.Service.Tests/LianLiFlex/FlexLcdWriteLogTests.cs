@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Nexus.Service.Peripherals.LianLiFlex;
 using Xunit;
 
@@ -45,17 +46,50 @@ public class FlexLcdWriteLogTests
     }
 
     [Fact]
+    public void FailuresReportedByARecovery_AreNotCountedAgain()
+    {
+        var log = Log();
+        for (var i = 0; i < 6; i++)
+        {
+            log.Failed("S1", Timeout);
+        }
+        Assert.EndsWith(" after 6 failed", log.Succeeded("S1"));
+
+        _now += 30_000;
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Null(log.Failed("S1", Timeout));
+        }
+        _now += 30_000;
+        Assert.EndsWith(" suppressed=3", log.Failed("S1", Timeout));
+        Assert.EndsWith(" after 1 failed", log.Succeeded("S1"));
+
+        _now += 60_000;
+        Assert.EndsWith(" wait_expired=yes", log.Failed("S1", Timeout));
+    }
+
+    [Fact]
     public void AlternatingFailureAndSuccess_StaysWithinOnePairPerMinute()
     {
         var log = Log();
-        var lines = 0;
+        var lines = new List<string>();
         for (var i = 0; i < 120; i++)
         {
-            lines += log.Failed("S1", Timeout) is null ? 0 : 1;
-            lines += log.Succeeded("S1") is null ? 0 : 1;
+            if (log.Failed("S1", Timeout) is { } failed)
+            {
+                lines.Add(failed);
+            }
+            if (log.Succeeded("S1") is { } recovered)
+            {
+                lines.Add(recovered);
+            }
             _now += 1000;
         }
-        Assert.Equal(4, lines);
+        Assert.Collection(lines,
+            l => Assert.EndsWith(" wait_expired=yes", l),
+            l => Assert.EndsWith(" after 1 failed", l),
+            l => Assert.EndsWith(" suppressed=59", l),
+            l => Assert.EndsWith(" after 1 failed", l));
     }
 
     [Fact]

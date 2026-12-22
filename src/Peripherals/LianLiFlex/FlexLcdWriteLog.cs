@@ -15,7 +15,8 @@ internal sealed class FlexLcdWriteLog
 {
     private readonly object _lock = new();
     private readonly LogGate _gate;
-    private readonly Dictionary<string, int> _failedSinceLogged = new(StringComparer.Ordinal);
+    // Run counts failures since a logged one with no success between; Withheld counts failures since the last line of either kind.
+    private readonly Dictionary<string, (int Run, int Withheld)> _counts = new(StringComparer.Ordinal);
 
     public FlexLcdWriteLog(Func<long>? nowMs = null) => _gate = new LogGate(TimeSpan.FromSeconds(60), nowMs);
 
@@ -25,15 +26,14 @@ internal sealed class FlexLcdWriteLog
         int suppressed;
         lock (_lock)
         {
-            var emit = _gate.Check(serial, "", out suppressed);
-            if (emit || _failedSinceLogged.ContainsKey(serial))
+            var (run, withheld) = _counts.GetValueOrDefault(serial);
+            if (!_gate.Check(serial, "", out _))
             {
-                _failedSinceLogged[serial] = _failedSinceLogged.GetValueOrDefault(serial) + 1;
-            }
-            if (!emit)
-            {
+                _counts[serial] = (run > 0 ? run + 1 : 0, withheld + 1);
                 return null;
             }
+            _counts[serial] = (run + 1, 0);
+            suppressed = withheld;
         }
         return $"[lianli-flex] screen {serial} write failed: cmd={f.Command} pipe=0x{f.Pipe:X2} win32={f.Error} "
             + $"sent={f.Sent}/{f.Requested} elapsed={f.ElapsedMs}ms wait_expired={(f.WaitExpired ? "yes" : "no")}{LogGate.Suffix(suppressed)}";
@@ -45,10 +45,12 @@ internal sealed class FlexLcdWriteLog
         int failed;
         lock (_lock)
         {
-            if (!_failedSinceLogged.Remove(serial, out failed))
+            failed = _counts.GetValueOrDefault(serial).Run;
+            if (failed == 0)
             {
                 return null;
             }
+            _counts.Remove(serial);
         }
         return $"[lianli-flex] screen {serial} writes succeed again after {failed} failed";
     }
