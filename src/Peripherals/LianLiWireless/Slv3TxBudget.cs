@@ -47,6 +47,7 @@ internal sealed class Slv3TxBudget
     private TaskCompletionSource _headChanged = NewSignal();
 
     private int _airMax;
+    private int _writtenMax;
     private long _waitMaxMs;
     private long _recoveryWaitMaxMs;
     private int _queuedMax;
@@ -142,6 +143,7 @@ internal sealed class Slv3TxBudget
         {
             WrittenLocked();
             _writes.Enqueue(_nowMs());
+            _writtenMax = Math.Max(_writtenMax, _writes.Count);
         }
     }
 
@@ -382,15 +384,17 @@ internal sealed class Slv3TxBudget
         lock (_lock) return _queuedByMac.ContainsKey(macHex);
     }
 
-    internal readonly record struct Stats(int AirMax, long WaitMaxMs, long RecoveryWaitMaxMs, int QueuedMax, int TimedOut, int FramesHeld);
+    /// <summary><c>AirMax</c> counts late passes when they are admitted, so it can read higher than <c>WrittenMax</c>, the payloads really handed to the TX in a second.</summary>
+    internal readonly record struct Stats(int AirMax, int WrittenMax, long WaitMaxMs, long RecoveryWaitMaxMs, int QueuedMax, int TimedOut, int FramesHeld);
 
-    /// <summary>Peaks since the last take; the air peak restarts from the current second.</summary>
+    /// <summary>Peaks since the last take; the air peaks restart from the current second.</summary>
     internal Stats TakeStats()
     {
         lock (_lock)
         {
-            var stats = new Stats(_airMax, _waitMaxMs, _recoveryWaitMaxMs, _queuedMax, _timedOut, _framesHeld);
+            var stats = new Stats(_airMax, _writtenMax, _waitMaxMs, _recoveryWaitMaxMs, _queuedMax, _timedOut, _framesHeld);
             _airMax = Count();
+            _writtenMax = WrittenLocked();
             _waitMaxMs = _recoveryWaitMaxMs = 0;
             _queuedMax = _queue.Count;
             _timedOut = _framesHeld = 0;

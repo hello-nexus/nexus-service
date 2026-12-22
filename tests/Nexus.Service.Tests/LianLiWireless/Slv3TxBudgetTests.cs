@@ -171,8 +171,8 @@ public class Slv3TxBudgetTests
         budget.Leave(gaveUp, timedOut: true);
 
         var stats = budget.TakeStats();
-        Assert.Equal(new Slv3TxBudget.Stats(120, 1100, 1100, 1, 1, 0), stats);
-        Assert.Equal(new Slv3TxBudget.Stats(0, 0, 0, 0, 0, 0), budget.TakeStats());
+        Assert.Equal(new Slv3TxBudget.Stats(120, 120, 1100, 1100, 1, 1, 0), stats);
+        Assert.Equal(new Slv3TxBudget.Stats(0, 0, 0, 0, 0, 0, 0), budget.TakeStats());
     }
 
     [Fact]

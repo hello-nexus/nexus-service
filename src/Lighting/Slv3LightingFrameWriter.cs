@@ -575,6 +575,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     // Echo wait before an unechoed upload is rescued: regular echoes later than this are rare, so earlier would mostly be spurious.
     internal const long RescueMinAgeMs = 1500;
     // The firmware reverts a fixed time after a lost upload, so a rescue later than this lands after the revert.
+    // A single upload over 43 data packets (a 24-pin Strimer on a busy effect) gets no rescue: its late passes wait for the next second, so its loss is proven only after this.
     internal const long RescueMaxAgeMs = 2300;
 
     /// <summary>Sees each upload task as it starts; tests wait on it.</summary>
@@ -1035,7 +1036,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={air.AirMax} airWaitMaxMs={air.WaitMaxMs} recoveryWaitMaxMs={air.RecoveryWaitMaxMs} queuedMax={air.QueuedMax} airTimeouts={air.TimedOut} framesHeld={air.FramesHeld} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airWrittenMax={air.WrittenMax} airBookedMax={air.AirMax} airWaitMaxMs={air.WaitMaxMs} recoveryWaitMaxMs={air.RecoveryWaitMaxMs} queuedMax={air.QueuedMax} airTimeouts={air.TimedOut} framesHeld={air.FramesHeld} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
         _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = 0;

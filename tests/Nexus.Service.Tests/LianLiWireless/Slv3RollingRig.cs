@@ -26,7 +26,7 @@ internal sealed class Slv3RollingRig : IDisposable
     internal readonly record struct Sent(long Ms, string Mac, bool Window, bool Lost, int Part, int Parts, string Index, int DataHash);
 
     // Window frames follow their own tick; live frames are constant, since the engine renders them on the real clock.
-    private sealed class SweepEffect(bool large) : IClockOnlyEffect
+    private sealed class SweepEffect(bool large, bool strimer) : IClockOnlyEffect
     {
         public string Name => "sweep";
         public void RenderFrame(CanvasBuffer canvas, double tickMs)
@@ -36,9 +36,11 @@ internal sealed class Slv3RollingRig : IDisposable
             {
                 for (var x = 0; x < canvas.Width; x++)
                 {
-                    if (large)
+                    if (large || strimer)
                     {
-                        var h = unchecked(((uint)(x * 73856093) ^ (uint)(y * 19349663) ^ (uint)(step * 83492791)) * 2654435761u);
+                        // The cable lies along one row: noise in y would be averaged away and the windows compress too well.
+                        var (cx, cy) = strimer ? (x, 0) : (x, y);
+                        var h = unchecked(((uint)(cx * 73856093) ^ (uint)(cy * 19349663) ^ (uint)(step * 83492791)) * 2654435761u);
                         h ^= h >> 15;
                         canvas.SetPixel(x, y, (byte)(h >> 3), (byte)(h >> 11), (byte)(h >> 19));
                         continue;
@@ -70,6 +72,7 @@ internal sealed class Slv3RollingRig : IDisposable
                 if (_rgb) rig.Hash(frame.Slice(4));
                 return true;
             }
+            if (rig._strimer) Volatile.Write(ref rig._nowMs, rig.NowMs + 2 + rig._writes++ % 2);
             rig.Payloads.Add((rig.NowMs, rig.Hub.TxBudget.LastResendMs == rig.NowMs));
             _rgb = frame[5] == Slv3Protocol.RfRgbSync && rig.IsKnown(frame);
             return _rgb ? rig.OnRgbPart(frame, inner) : inner.RfSend(frame);
@@ -99,6 +102,15 @@ internal sealed class Slv3RollingRig : IDisposable
     private readonly Dictionary<string, long> _revertDueMs = new();
     private readonly Dictionary<string, bool> _playsWindow = new();
     private readonly DevicePinTracker _pins = new();
+    private readonly bool _strimer;
+    private int _writes;
+    private int _windowsLanded;
+    private string _strimerIndex = "";
+    private readonly List<(long AtMs, Slv3TestHub.SimulatedFan Fan, byte[] Index)> _echoes = new();
+    // Measured from an upload's first burst to the poll that shows it; about one in twenty comes only after the next upload.
+    private static readonly int[] StrimerEchoMs = { 1_100, 1_100, 1_450, 800, 1_100, 1_450, 900, 1_100, 1_550, 2_000 };
+    // A lost upload drops the chain to its stored effect this long after it was sent.
+    private const int StrimerLostRevertMs = 1_900;
 
     internal long NowMs => Volatile.Read(ref _nowMs);
     internal long ElapsedMs => NowMs - StartMs;
@@ -117,10 +129,18 @@ internal sealed class Slv3RollingRig : IDisposable
     internal Func<long, bool> ListGap { get; set; } = _ => false;
     internal InMemoryConfigStore Store { get; } = new();
 
-    /// <summary>With a <paramref name="preset"/> the last chain plays that stored effect and the others roll windows; <paramref name="large"/> makes those compress badly.</summary>
-    internal Slv3RollingRig(int chains = 7, string? preset = null, bool large = false)
+    /// <summary>With a <paramref name="preset"/> the last chain plays that stored effect and the others roll windows; <paramref name="large"/> makes those compress badly.
+    /// <paramref name="strimer"/> replaces the chains by one 132 LED cable and one bound chain without fans, with the write
+    /// time, echo delay and revert time a hardware run measured for them.</summary>
+    internal Slv3RollingRig(int chains = 7, string? preset = null, bool large = false, bool strimer = false)
     {
-        for (var i = 0; i < chains; i++)
+        _strimer = strimer;
+        if (strimer)
+        {
+            Net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = Convert.FromHexString("112233445560"), MasterMac = Net.MasterMac, RxType = 2, DevType = 2, FanCount = 0 });
+            Net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = Convert.FromHexString("112233445561"), MasterMac = Net.MasterMac, RxType = 1, FanCount = 0 });
+        }
+        for (var i = 0; !strimer && i < chains; i++)
         {
             Net.Fans.Add(new Slv3TestHub.SimulatedFan
             {
@@ -144,10 +164,12 @@ internal sealed class Slv3RollingRig : IDisposable
         Store.Load().FeaturesOnboardingCompleted = true;
         var identify = new Np50IdentifyTracker();
         var provider = new Slv3LightingDeviceProvider(Hub, Store, identify);
+        // Across the whole canvas, so neighbouring LEDs do not share a pixel and the windows compress as badly as measured.
+        if (strimer) Store.Load().Lighting.DeviceLayouts[provider.BuildFrames(0).Single().Id] = new DeviceLayout { X = 0, Y = 0, W = 1280, H = 720 };
         var frames = provider.BuildFrames(0).ToArray();
         Engine = new LightingEngine
         {
-            Pins = _pins, FrameIntervalMs = 5, PinLookTag = _ => "t", PinEffectFactory = (_, _) => new SweepEffect(large),
+            Pins = _pins, FrameIntervalMs = 5, PinLookTag = _ => "t", PinEffectFactory = (_, _) => new SweepEffect(large, strimer),
             StaticPinEffectFactory = _ => new FlatColorEffect(0, 0, 255),
         };
         Engine.UpdateDevices(frames);
@@ -180,6 +202,7 @@ internal sealed class Slv3RollingRig : IDisposable
         }
         Parts.Add(new Sent(NowMs, mac, window, lost, frame[22], frame[23], index, 0));
         Hash(frame.Slice(24));
+        if (_strimer && window) return OnStrimerWindow(fan, mac, index, lost);
         if (lost) return true;
         if (frame[22] == 0)
         {
@@ -188,6 +211,21 @@ internal sealed class Slv3RollingRig : IDisposable
         }
         _playsWindow[mac] = window;
         return inner.RfSend(frame);
+    }
+
+    private bool OnStrimerWindow(Slv3TestHub.SimulatedFan fan, string mac, string index, bool lost)
+    {
+        if (_strimerIndex == index) return true;
+        _strimerIndex = index;
+        if (lost)
+        {
+            _revertDueMs[mac] = NowMs + StrimerLostRevertMs;
+            return true;
+        }
+        _echoes.Add((NowMs + StrimerEchoMs[_windowsLanded++ % StrimerEchoMs.Length], fan, Convert.FromHexString(index)));
+        _revertDueMs[mac] = long.MaxValue;
+        _playsWindow[mac] = true;
+        return true;
     }
 
     // FNV over the data bytes, stable across processes and platforms.
@@ -251,7 +289,7 @@ internal sealed class Slv3RollingRig : IDisposable
             Volatile.Write(ref _nowMs, Math.Max(NowMs, next.DueMs));
             next.Due.SetResult();
         }
-        Volatile.Write(ref _nowMs, target);
+        Volatile.Write(ref _nowMs, Math.Max(NowMs, target));
     }
 
     /// <summary>Runs the writer for <paramref name="ms"/> of virtual time.</summary>
@@ -263,6 +301,11 @@ internal sealed class Slv3RollingRig : IDisposable
             Advance(TickMs - (int)(ElapsedMs % TickMs));
             _tick++;
             Net.RxBusy = ListGap(ElapsedMs);
+            foreach (var echo in _echoes.Where(e => e.AtMs <= NowMs).ToArray())
+            {
+                echo.Fan.EffectIndex = echo.Index;
+                _echoes.Remove(echo);
+            }
             foreach (var fan in Net.Fans)
             {
                 var mac = Convert.ToHexString(fan.Mac);
