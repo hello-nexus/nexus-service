@@ -1036,7 +1036,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airWrittenMax={air.WrittenMax} airBookedMax={air.AirMax} airWaitMaxMs={air.WaitMaxMs} recoveryWaitMaxMs={air.RecoveryWaitMaxMs} queuedMax={air.QueuedMax} airTimeouts={air.TimedOut} framesHeld={air.FramesHeld} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airLightingMax={air.LightingMax} airControlMax={air.ControlMax} airBookedMax={air.AirMax} airWaitMaxMs={air.WaitMaxMs} recoveryWaitMaxMs={air.RecoveryWaitMaxMs} queuedMax={air.QueuedMax} airTimeouts={air.TimedOut} framesHeld={air.FramesHeld} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
         _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = 0;
@@ -1783,7 +1783,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _presetBaseSent.Remove(macHex);
             _lastPushTicks[macHex] = _nowTicks();
         }
-        // Refused while a resend holds the air: the chain stays listed and the next tick sends the same frame.
+        // Refused while the air is full: the chain stays listed and the next tick sends the same frame.
         else if (_hub.TxBudget.HasClaim(macHex))
         {
             st.Visited = true;
@@ -2185,7 +2185,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         else if (_hub.TxBudget.HasClaim(macHex))
         {
-            // Waiting for room behind a resend, not a failed send.
+            // Waiting for room, not a failed send.
             _presetRetryTicks[macHex] = nowTicks + PresetRetryMs * TimeSpan.TicksPerMillisecond;
             return true;
         }

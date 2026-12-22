@@ -2985,6 +2985,11 @@ public partial class Slv3HubTests
         hub.TakeLatePassCounts(mac);
         hub.TxBudget.TakeStats();
 
+        // Late-pass gaps on the hub clock too, so a busy machine does not stretch them.
+        hub.TxBudget.Wait = async (signal, ms) =>
+        {
+            for (var due = hub.NowMs + ms; hub.NowMs < due && signal is not { IsCompleted: true };) await Task.Delay(1);
+        };
         var cycleMs = (int)Math.Ceiling(plan.CycleMs / 20) * 20;
         var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
         var peak = 0;
@@ -3097,9 +3102,9 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_live_frame_that_yields_to_uploads_is_held_while_the_air_is_spent_and_a_one_shot_frame_is_not()
+    public void A_live_frame_and_a_one_shot_frame_wait_while_the_air_is_spent_and_the_one_shot_frame_goes_first()
     {
-        var (hub, net, tx, _, _, _) = CreateClockedHubCountingRxOpens();
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
         Assert.True(hub.DriveTick());
         var mac = Convert.ToHexString(FanMac);
@@ -3108,9 +3113,14 @@ public partial class Slv3HubTests
         tx.SentFrames.Clear();
 
         Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _, yieldToUploads: true));
+        Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _));
         Assert.Empty(tx.SentFrames);
-        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        Assert.True(hub.TxBudget.HasClaim(mac));
         Assert.Equal(1, hub.TxBudget.TakeStats().FramesHeld);
+
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        Assert.False(hub.TxBudget.HasClaim(mac));
     }
 
     private static async Task WaitUntil(Func<bool> condition)

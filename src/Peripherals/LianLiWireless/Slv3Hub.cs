@@ -671,7 +671,7 @@ public sealed partial class Slv3Hub : IDisposable
     private const int WindowHeaderRepeatsThrottled = RgbHeaderRepeats;
     private const int WindowDataPasses = 2;
     private const int WindowLatePasses = 2;
-    private const int WindowLateGapMs = 60;
+    internal const int WindowLateGapMs = 60;
 
     /// <summary>False while the upload plan leaves no air for late passes; they are then not sent at all.</summary>
     internal volatile bool WindowLatePassesPlanned = true;
@@ -4216,6 +4216,7 @@ public sealed partial class Slv3Hub : IDisposable
                     {
                         _uploadsInFlight++;
                         uploadCounted = true;
+                        var burstMs = _nowMs();
                         for (var i = 0; i < headerRepeats; i++)
                         {
                             if (!SendRfPayloadLocked(channel, rxType, packets[0]))
@@ -4235,6 +4236,7 @@ public sealed partial class Slv3Hub : IDisposable
                                 }
                             }
                         }
+                        TxBudget.NoteBurst(headerRepeats + WindowDataPasses * (packets.Length - 1), _nowMs() - burstMs);
                         NoteConfigChangedLocked();
                         firstPassesWritten = true;
                         _admitWaitMs[macHex] = _nowMs() - startMs;
@@ -4655,7 +4657,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return false;
         }
-        TxBudget.NoteWrite();
+        TxBudget.NoteWrite(control: payload[1] != Slv3Protocol.RfRgbSync);
         _txPayloads.Add(_nowMs());
         var sent = true;
         foreach (var frame in Slv3Protocol.BuildUsbSendRf(channel, rxType, payload))

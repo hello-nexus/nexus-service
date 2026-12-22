@@ -17,18 +17,25 @@ internal sealed class Slv3TxBudget
     // The TX accepts writes far faster than the air carries them and drops the excess: two chains sustaining 258/s
     // lost every window, 193/s landed (Y70 USBPcap, 2026-10-04). Seven chains sent 313/s at once after a busy spell
     // and the receiver went deaf (weebba_, 2026-12-09).
+    // The limit is for lighting payloads. Control frames (bind, fan speed, clock sync, AIO) are not limited and never wait;
+    // those already written take room from lighting, those that follow come on top.
     internal const int PayloadsPerSecond = 180;
     internal const int WindowMs = 1000;
-    // Room a resend leaves for control frames (bind, fan speed, clock sync, AIO), which never wait.
+    // Room a resend leaves for control frames.
     internal const int ResendReserve = 20;
 
     private readonly object _lock;
     private readonly Func<long> _nowMs;
     private readonly Queue<(long Ms, int Count)> _sends = new();
     private int _sum;
-    // While a resend is in the last second, every admission counts the payloads really written, control frames included,
-    // plus those started sends still owe. The counts above are booked when a send is decided, so they lag the TX.
-    private readonly Queue<long> _writes = new();
+    // Every admission also counts the payloads really written, control frames included, plus those started sends still
+    // owe. The counts above are booked when a send is decided, so late passes leave them before they leave the air.
+    private readonly Queue<(long Ms, bool Control)> _writes = new();
+    // The queue head fits the booked count but not the payloads written, so it waits for those to age out.
+    private bool _heldByWrites;
+    // Write time per payload of the latest bursts. The fastest one is assumed, so a slow spell does not admit too much.
+    private readonly Queue<double> _paces = new();
+    private const int PacesKept = 8;
     private int _reserved;
     private int _resendReserved;
     private long _lastResendMs = long.MinValue / 2;
@@ -47,7 +54,8 @@ internal sealed class Slv3TxBudget
     private TaskCompletionSource _headChanged = NewSignal();
 
     private int _airMax;
-    private int _writtenMax;
+    private int _lightingMax;
+    private int _controlMax;
     private long _waitMaxMs;
     private long _recoveryWaitMaxMs;
     private int _queuedMax;
@@ -132,18 +140,20 @@ internal sealed class Slv3TxBudget
             _reserved -= reservation.Left;
             if (reservation.Resend) _resendReserved -= reservation.Left;
             reservation.Left = 0;
-            if (CountsWritesLocked()) SignalLocked();
+            if (CountsWritesLocked() || _heldByWrites) SignalLocked();
         }
     }
 
     /// <summary>One RF payload of any kind was handed to the TX.</summary>
-    internal void NoteWrite()
+    internal void NoteWrite(bool control = false)
     {
         lock (_lock)
         {
             WrittenLocked();
-            _writes.Enqueue(_nowMs());
-            _writtenMax = Math.Max(_writtenMax, _writes.Count);
+            _writes.Enqueue((_nowMs(), control));
+            var controls = ControlsLocked();
+            _lightingMax = Math.Max(_lightingMax, _writes.Count - controls);
+            _controlMax = Math.Max(_controlMax, controls);
         }
     }
 
@@ -162,7 +172,7 @@ internal sealed class Slv3TxBudget
     private int WrittenLocked()
     {
         var cutoff = _nowMs() - WindowMs;
-        while (_writes.Count > 0 && _writes.Peek() < cutoff) _writes.Dequeue();
+        while (_writes.Count > 0 && _writes.Peek().Ms < cutoff) _writes.Dequeue();
         return _writes.Count;
     }
 
@@ -173,14 +183,51 @@ internal sealed class Slv3TxBudget
     private const int ResendLimit = PayloadsPerSecond - ResendReserve;
 
     // A burst over the whole budget is admitted once the second holds nothing but room for it.
-    private bool FitsLocked(int cost, bool resend = false)
+    private bool FitsLocked(int cost, bool resend = false, bool upload = false, bool latePasses = false)
     {
         if (!resend && !ResendRecentLocked())
         {
-            return Count() + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond;
+            return Count() + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond && WritesFitLocked(Math.Min(cost, ResendLimit), upload, latePasses);
         }
         return WrittenLocked() + _reserved + Math.Min(cost, ResendLimit) + ClaimedLocked(long.MaxValue) <= ResendLimit;
     }
+
+    // Whether lighting stays within the limit in every second while the burst is written: an upload takes time, and older
+    // payloads age out meanwhile.
+    private bool WritesFitLocked(int cost, bool upload, bool latePasses)
+    {
+        WrittenLocked();
+        var room = PayloadsPerSecond - _reserved - ClaimedLocked(long.MaxValue) - _writes.Count;
+        if (cost <= room) return true;
+        if (!upload || _paces.Count == 0) return false;
+        var pace = _paces.Min();
+        var aged = 0;
+        var k = 0;
+        foreach (var write in _writes)
+        {
+            // The next round of control frames has replaced it by the time it ages out.
+            if (write.Control) continue;
+            // The first payload that finds no room must be written after this one has aged out.
+            k = room + aged + 1;
+            if (k > cost) return true;
+            var atMs = _nowMs() + (k - 1) * pace + (latePasses ? Slv3Hub.WindowLateGapMs * (k * 2 > cost ? 2 : 1) : 0);
+            if (k < 1 || atMs - write.Ms <= WindowMs) return false;
+            aged++;
+        }
+        return cost <= room + aged;
+    }
+
+    /// <summary>An upload's first passes took <paramref name="ms"/> to write.</summary>
+    internal void NoteBurst(int payloads, long ms)
+    {
+        lock (_lock)
+        {
+            _paces.Enqueue(ms / (double)payloads);
+            if (_paces.Count > PacesKept) _paces.Dequeue();
+        }
+    }
+
+    private int ControlsLocked() => _writes.Count(w => w.Control);
 
     private int ClaimedLocked(long beforeSeq)
     {
@@ -193,9 +240,8 @@ internal sealed class Slv3TxBudget
     }
 
     /// <summary>
-    /// Whether a frame that is sent once (a stored effect, a freeze frame) may go now. Only a recent resend holds it back;
-    /// it then claims the room ahead of every queued upload and live frame, so a caller that retries waits at most until
-    /// the last second has aged out.
+    /// Whether a frame that is sent once (a stored effect, a freeze frame) may go now. A refused one claims the room ahead
+    /// of every queued upload and live frame, so a caller that retries waits until enough of the last second has aged out.
     /// </summary>
     internal bool TryFrame(string macHex, int cost)
     {
@@ -205,7 +251,7 @@ internal sealed class Slv3TxBudget
             var known = _claims.TryGetValue(macHex, out var own) && own.UntilMs >= now;
             var seq = known ? own.Seq : _nextSeq++;
             var used = WrittenLocked() + _reserved;
-            if (!ResendRecentLocked() || used + ClaimedLocked(seq) + cost <= ResendLimit || used == 0)
+            if (used + ClaimedLocked(seq) + cost <= (ResendRecentLocked() ? ResendLimit : PayloadsPerSecond) || used == 0)
             {
                 _claims.Remove(macHex);
                 return true;
@@ -264,7 +310,9 @@ internal sealed class Slv3TxBudget
                 return false;
             }
             var resend = ticket.Priority == Slv3UploadPriority.Recovery;
-            if (!FitsLocked(cost, resend))
+            var fits = FitsLocked(cost, resend, upload: true, ticket.LatePasses);
+            _heldByWrites = !fits && Count() + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond;
+            if (!fits)
             {
                 // Late passes are optional copies that give up on their own, so live frames do not wait for them.
                 if (!ticket.LatePasses) _headNeed = Math.Min(cost, PayloadsPerSecond);
@@ -346,14 +394,14 @@ internal sealed class Slv3TxBudget
             Count();
             signal = _headChanged.Task;
             untilAgeOutMs = _sends.Count > 0 ? _sends.Peek().Ms + WindowMs + 1 - _nowMs() : maxMs;
-            if (CountsWritesLocked())
+            if (CountsWritesLocked() || _heldByWrites)
             {
-                WrittenLocked();
-                if (_writes.Count > 0) untilAgeOutMs = Math.Min(untilAgeOutMs, _writes.Peek() + WindowMs + 1 - _nowMs());
-                foreach (var claim in _claims.Values)
-                {
-                    if (claim.UntilMs >= _nowMs()) untilAgeOutMs = Math.Min(untilAgeOutMs, claim.UntilMs + 1 - _nowMs());
-                }
+            WrittenLocked();
+            if (_writes.Count > 0) untilAgeOutMs = Math.Min(untilAgeOutMs, _writes.Peek().Ms + WindowMs + 1 - _nowMs());
+            foreach (var claim in _claims.Values)
+            {
+                if (claim.UntilMs >= _nowMs()) untilAgeOutMs = Math.Min(untilAgeOutMs, claim.UntilMs + 1 - _nowMs());
+            }
             }
         }
         var delayMs = (int)Math.Clamp(untilAgeOutMs, 1, Math.Max(maxMs, 1));
@@ -384,17 +432,18 @@ internal sealed class Slv3TxBudget
         lock (_lock) return _queuedByMac.ContainsKey(macHex);
     }
 
-    /// <summary><c>AirMax</c> counts late passes when they are admitted, so it can read higher than <c>WrittenMax</c>, the payloads really handed to the TX in a second.</summary>
-    internal readonly record struct Stats(int AirMax, int WrittenMax, long WaitMaxMs, long RecoveryWaitMaxMs, int QueuedMax, int TimedOut, int FramesHeld);
+    /// <summary><c>AirMax</c> counts late passes when they are admitted, so it can read higher than <c>LightingMax</c>, the lighting payloads really handed to the TX in a second. <c>ControlMax</c> counts the control frames, which are not limited.</summary>
+    internal readonly record struct Stats(int AirMax, int LightingMax, int ControlMax, long WaitMaxMs, long RecoveryWaitMaxMs, int QueuedMax, int TimedOut, int FramesHeld);
 
     /// <summary>Peaks since the last take; the air peaks restart from the current second.</summary>
     internal Stats TakeStats()
     {
         lock (_lock)
         {
-            var stats = new Stats(_airMax, _writtenMax, _waitMaxMs, _recoveryWaitMaxMs, _queuedMax, _timedOut, _framesHeld);
+            var stats = new Stats(_airMax, _lightingMax, _controlMax, _waitMaxMs, _recoveryWaitMaxMs, _queuedMax, _timedOut, _framesHeld);
             _airMax = Count();
-            _writtenMax = WrittenLocked();
+            _controlMax = ControlsLocked();
+            _lightingMax = WrittenLocked() - _controlMax;
             _waitMaxMs = _recoveryWaitMaxMs = 0;
             _queuedMax = _queue.Count;
             _timedOut = _framesHeld = 0;

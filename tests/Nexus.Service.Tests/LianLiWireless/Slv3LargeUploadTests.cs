@@ -10,7 +10,7 @@ public class Slv3LargeUploadTests
     private const string Cable = "112233445560";
 
     [Fact]
-    public void The_health_line_reports_the_payloads_written_per_second_beside_the_booked_count()
+    public void The_health_line_reports_lighting_and_control_payloads_written_per_second_beside_the_booked_count()
     {
         using var rig = new Slv3RollingRig(strimer: true);
         rig.Run(30_000);
@@ -32,8 +32,9 @@ public class Slv3LargeUploadTests
 
         var line = Assert.Single(lines);
         int Field(string name) => int.Parse(Regex.Match(line, $@"\b{name}=(\d+)").Groups[1].Value);
-        Assert.Equal(rig.PeakPerSecond(), Field("airWrittenMax"));
-        Assert.InRange(Field("airWrittenMax"), 110, 160);
+        Assert.Equal(rig.LightingPeakPerSecond(), Field("airLightingMax"));
+        Assert.InRange(Field("airLightingMax"), 110, 160);
+        Assert.InRange(Field("airControlMax"), 1, 20);
         // Late passes booked at once while the first ones still count, and renders that wait out their deadline.
         Assert.Equal(Slv3TxBudget.PayloadsPerSecond, Field("airBookedMax"));
         Assert.InRange(Field("ok"), 28, 32);

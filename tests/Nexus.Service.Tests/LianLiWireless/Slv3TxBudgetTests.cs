@@ -118,13 +118,18 @@ public class Slv3TxBudgetTests
     }
 
     [Fact]
-    public void A_one_time_frame_is_held_only_near_a_resend_and_then_goes_ahead_of_the_queue()
+    public void A_one_time_frame_waits_for_room_and_then_goes_ahead_of_the_queue()
     {
         var budget = Create();
-        Write(budget, 170);
+        // Near a resend the stricter limit would refuse this one.
+        Write(budget, 60);
         Assert.True(budget.TryFrame("A", 116));
+        Write(budget, 110);
+        Assert.False(budget.TryFrame("A", 116));
+        Assert.True(budget.HasClaim("A"));
 
         _nowMs += Slv3TxBudget.WindowMs + 1;
+        Assert.True(budget.TryFrame("A", 116));
         AdmitResend(budget, 100);
         Assert.False(budget.TryFrame("A", 116));
         Assert.True(budget.HasClaim("A"));
@@ -142,6 +147,47 @@ public class Slv3TxBudgetTests
         _nowMs += 1;
         Assert.True(budget.TryFrame("A", 116));
         Assert.False(budget.HasClaim("A"));
+    }
+
+    [Fact]
+    public void Control_frames_are_counted_apart_from_lighting_and_take_its_room()
+    {
+        var budget = Create();
+        Write(budget, 100);
+        for (var i = 0; i < 90; i++) budget.NoteWrite(control: true);
+
+        Assert.False(budget.TryFrame("A", 1));
+        var stats = budget.TakeStats();
+        Assert.Equal((100, 90), (stats.LightingMax, stats.ControlMax));
+    }
+
+    [Fact]
+    public void Late_copies_count_from_when_they_are_written_not_from_when_they_are_booked()
+    {
+        var budget = Create();
+        budget.Add(100);
+        _nowMs += 400;
+        for (var i = 0; i < 100; i++) budget.NoteWrite();
+        _nowMs += Slv3TxBudget.WindowMs - 399;
+        Assert.Equal(0, budget.Count());
+        var upload = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false);
+
+        Assert.False(budget.TryAdmit(upload, 100));
+        Assert.True(budget.TryAdmit(upload, 80));
+    }
+
+    [Theory]
+    [InlineData(100, true)]
+    [InlineData(10, false)]
+    public void An_upload_may_count_on_payloads_that_age_out_while_it_is_written(int burstMs, bool admitted)
+    {
+        var budget = Create();
+        budget.NoteBurst(100, burstMs);
+        for (var i = 0; i < 100; i++) budget.NoteWrite();
+        _nowMs += Slv3TxBudget.WindowMs - 70;
+        var upload = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false);
+
+        Assert.Equal(admitted, budget.TryAdmit(upload, 100));
     }
 
     [Fact]
@@ -171,8 +217,8 @@ public class Slv3TxBudgetTests
         budget.Leave(gaveUp, timedOut: true);
 
         var stats = budget.TakeStats();
-        Assert.Equal(new Slv3TxBudget.Stats(120, 120, 1100, 1100, 1, 1, 0), stats);
-        Assert.Equal(new Slv3TxBudget.Stats(0, 0, 0, 0, 0, 0, 0), budget.TakeStats());
+        Assert.Equal(new Slv3TxBudget.Stats(120, 120, 0, 1100, 1100, 1, 1, 0), stats);
+        Assert.Equal(new Slv3TxBudget.Stats(0, 0, 0, 0, 0, 0, 0, 0), budget.TakeStats());
     }
 
     [Fact]

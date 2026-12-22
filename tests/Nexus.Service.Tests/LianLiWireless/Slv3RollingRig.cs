@@ -73,7 +73,7 @@ internal sealed class Slv3RollingRig : IDisposable
                 return true;
             }
             if (rig._strimer) Volatile.Write(ref rig._nowMs, rig.NowMs + 2 + rig._writes++ % 2);
-            rig.Payloads.Add((rig.NowMs, rig.Hub.TxBudget.LastResendMs == rig.NowMs));
+            rig.Payloads.Add((rig.NowMs, rig.Hub.TxBudget.LastResendMs == rig.NowMs, frame[5] == Slv3Protocol.RfRgbSync));
             _rgb = frame[5] == Slv3Protocol.RfRgbSync && rig.IsKnown(frame);
             return _rgb ? rig.OnRgbPart(frame, inner) : inner.RfSend(frame);
         }
@@ -120,7 +120,7 @@ internal sealed class Slv3RollingRig : IDisposable
     internal Slv3LightingFrameWriter Writer { get; }
     internal List<Sent> Parts { get; } = new();
     /// <summary>Every RF payload written to the TX, of any kind, and whether it belongs to a resend.</summary>
-    internal List<(long Ms, bool Resend)> Payloads { get; } = new();
+    internal List<(long Ms, bool Resend, bool Lighting)> Payloads { get; } = new();
     /// <summary>Virtual times at which a chain fell back to its stored effect.</summary>
     internal List<(long Ms, string Mac)> Reverts { get; } = new();
     /// <summary>Decides once per upload whether the air loses it: chain, is a window, virtual ms.</summary>
@@ -129,10 +129,10 @@ internal sealed class Slv3RollingRig : IDisposable
     internal Func<long, bool> ListGap { get; set; } = _ => false;
     internal InMemoryConfigStore Store { get; } = new();
 
-    /// <summary>With a <paramref name="preset"/> the last chain plays that stored effect and the others roll windows; <paramref name="large"/> makes those compress badly.
+    /// <summary>With a <paramref name="preset"/> the last <paramref name="presets"/> chains play that stored effect and the others roll windows; <paramref name="large"/> makes those compress badly.
     /// <paramref name="strimer"/> replaces the chains by one 132 LED cable and one bound chain without fans, with the write
     /// time, echo delay and revert time a hardware run measured for them.</summary>
-    internal Slv3RollingRig(int chains = 7, string? preset = null, bool large = false, bool strimer = false)
+    internal Slv3RollingRig(int chains = 7, string? preset = null, bool large = false, bool strimer = false, int presets = 1)
     {
         _strimer = strimer;
         if (strimer)
@@ -144,7 +144,7 @@ internal sealed class Slv3RollingRig : IDisposable
         {
             Net.Fans.Add(new Slv3TestHub.SimulatedFan
             {
-                Mac = Convert.FromHexString($"1122334455{0x60 + i:X2}"), MasterMac = Net.MasterMac, RxType = (byte)(i + 1), FanCount = 3, FansType = (byte)(preset is not null && i == chains - 1 ? 36 : 34),
+                Mac = Convert.FromHexString($"1122334455{0x60 + i:X2}"), MasterMac = Net.MasterMac, RxType = (byte)(i + 1), FanCount = 3, FansType = (byte)(preset is not null && i >= chains - presets ? 36 : 34),
             });
         }
         var tx = new RecordingTx(this, new Slv3TestHub.FakeTxTransport(Net));
@@ -158,7 +158,7 @@ internal sealed class Slv3RollingRig : IDisposable
 
         if (preset is not null)
         {
-            Store.Load().Devices.LianLiWireless.Chains[Convert.ToHexString(Net.Fans[^1].Mac)] = new LianLiWirelessChainLighting { Mode = preset };
+            foreach (var fan in Net.Fans.TakeLast(presets)) Store.Load().Devices.LianLiWireless.Chains[Convert.ToHexString(fan.Mac)] = new LianLiWirelessChainLighting { Mode = preset };
         }
         Store.Load().Features.Lighting = true;
         Store.Load().FeaturesOnboardingCompleted = true;
@@ -340,16 +340,21 @@ internal sealed class Slv3RollingRig : IDisposable
     }
 
     /// <summary>Most RF payloads written within a sliding second of virtual time, over all of them or only those a resend falls in.</summary>
-    internal int PeakPerSecond(bool aroundResends = false)
+    internal int PeakPerSecond(bool aroundResends = false) => Peak(Payloads, aroundResends);
+
+    /// <summary>The same without control frames, which the limit does not hold back.</summary>
+    internal int LightingPeakPerSecond() => Peak(Payloads.FindAll(p => p.Lighting), aroundResends: false);
+
+    private static int Peak(List<(long Ms, bool Resend, bool Lighting)> payloads, bool aroundResends)
     {
         var peak = 0;
         var resends = 0;
-        for (int lo = 0, hi = 0; hi < Payloads.Count; hi++)
+        for (int lo = 0, hi = 0; hi < payloads.Count; hi++)
         {
-            if (Payloads[hi].Resend) resends++;
-            for (; Payloads[hi].Ms - Payloads[lo].Ms > Slv3TxBudget.WindowMs; lo++)
+            if (payloads[hi].Resend) resends++;
+            for (; payloads[hi].Ms - payloads[lo].Ms > Slv3TxBudget.WindowMs; lo++)
             {
-                if (Payloads[lo].Resend) resends--;
+                if (payloads[lo].Resend) resends--;
             }
             if (!aroundResends || resends > 0) peak = Math.Max(peak, hi - lo + 1);
         }
