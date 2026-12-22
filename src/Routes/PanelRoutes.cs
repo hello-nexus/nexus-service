@@ -44,7 +44,9 @@ public static class PanelRoutes
     {
         if (string.IsNullOrWhiteSpace(acceptLanguage)
             || !Microsoft.Net.Http.Headers.StringWithQualityHeaderValue.TryParseList(acceptLanguage.Split(','), out var ranges))
+        {
             return PairingNotArmedUserMessage;
+        }
         foreach (var range in ranges.Where(r => r.Quality is not 0).OrderByDescending(r => r.Quality ?? 1))
         {
             var tag = range.Value.Value ?? "";
