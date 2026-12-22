@@ -467,25 +467,25 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     {
         // Fence off further LHM sensor walks so nothing touches the SMBus after the shutdown reset.
         _shuttingDown = true;
+        var clock = Stopwatch.StartNew();
+        // A detection pass switches SPD pages and the process exits after this, so its slot in progress must finish first.
+        if (!LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(budget))
+        {
+            Console.WriteLine("[lhm] RAM detection still running at the end of the shutdown budget");
+        }
         if (!_spdActive)
         {
             return 0;
         }
-        var clock = Stopwatch.StartNew();
-        // Open() and ApplySpdGate rebuild the DIMM set under these; MemoryGroup's retry thread does not take them and is stopped below.
-        if (!_openTask.Wait(budget) || !Monitor.TryEnter(_updateLock, budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero))
+        TimeSpan Left() => budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero;
+        // Open() and ApplySpdGate rebuild the DIMM set under these; MemoryGroup's retry thread does not take them and is stopped above.
+        if (!_openTask.Wait(Left()) || !Monitor.TryEnter(_updateLock, Left()))
         {
             Console.WriteLine("[lhm] DIMM SPD page reset skipped: LHM busy past the shutdown budget");
             return 0;
         }
         try
         {
-            // A re-detection pass switches SPD pages and the process exits after this, so its slot in progress must finish first.
-            var untilDetection = budget - clock.Elapsed;
-            if (!LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(untilDetection > TimeSpan.Zero ? untilDetection : TimeSpan.Zero))
-            {
-                Console.WriteLine("[lhm] RAM detection still running at the end of the shutdown budget");
-            }
             var remaining = budget - clock.Elapsed;
             if (remaining <= TimeSpan.Zero)
             {
