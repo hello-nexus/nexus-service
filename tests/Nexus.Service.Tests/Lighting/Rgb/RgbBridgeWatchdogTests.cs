@@ -573,11 +573,28 @@ public class RgbBridgeWatchdogTests : IDisposable
         _walkMs = 10_000;
         _bridge.WalkWatch = new LhmWalkWatch(() => Volatile.Read(ref _walkMs), _deadlines.Create);
         _bridge.SelfRestartQuiesceWait = TimeSpan.Zero;
+        _bridge.SmbusKillActive = () => false;
         _bridge.SelfRestart = context =>
         {
             _selfRestarts.Add(context);
             return true;
         };
+    }
+
+    [Fact]
+    public async Task Self_restart_is_refused_while_our_own_conflict_kill_holds_the_mutex()
+    {
+        UseFakeClock();
+        await ActivateAndSettleAsync();
+        WireSelfRestart();
+        await ResumeAndWaitForBounceAsync(1);
+
+        _bridge.SmbusKillActive = () => true;
+        Assert.False(_bridge.MaybeSelfRestart("test"));
+        Assert.Empty(_selfRestarts);
+
+        _bridge.SmbusKillActive = () => false;
+        Assert.True(_bridge.MaybeSelfRestart("test"));
     }
 
     [Fact]

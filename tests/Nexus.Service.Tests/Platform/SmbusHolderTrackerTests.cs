@@ -36,7 +36,7 @@ public class SmbusHolderTrackerTests
         now = 2_600;
 
         var detail = tracker.DescribeCurrent();
-        Assert.Contains("in-process active=none (likely another process)", detail);
+        Assert.Contains("in-process active=none (likely another process, or our untracked RAM re-detection)", detail);
         Assert.Contains("last=lhm-open", detail);
         Assert.Contains("500ms ago", detail);
     }

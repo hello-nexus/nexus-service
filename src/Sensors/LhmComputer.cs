@@ -456,7 +456,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     private static readonly TimeSpan SpdLiveResetBudget = TimeSpan.FromMilliseconds(750);
 
     /// <inheritdoc />
-    public void FenceWalks() => _shuttingDown = true;
+    public void FenceWalks()
+    {
+        _shuttingDown = true;
+        LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
+    }
 
     /// <inheritdoc />
     public int ResetSpdPages(TimeSpan budget)
@@ -468,8 +472,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var clock = Stopwatch.StartNew();
-        // Open() and ApplySpdGate rebuild the DIMM set under these. MemoryGroup's retry thread can also
-        // rebuild the bus list, but only while it has no DIMM, and the reset reads buses only for DIMMs.
+        // Open() and ApplySpdGate rebuild the DIMM set under these; MemoryGroup's retry thread does not take them and is stopped below.
         if (!_openTask.Wait(budget) || !Monitor.TryEnter(_updateLock, budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero))
         {
             Console.WriteLine("[lhm] DIMM SPD page reset skipped: LHM busy past the shutdown budget");
@@ -477,6 +480,12 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         }
         try
         {
+            // A re-detection pass switches SPD pages and the process exits after this, so its slot in progress must finish first.
+            var untilDetection = budget - clock.Elapsed;
+            if (!LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(untilDetection > TimeSpan.Zero ? untilDetection : TimeSpan.Zero))
+            {
+                Console.WriteLine("[lhm] RAM detection still running at the end of the shutdown budget");
+            }
             var remaining = budget - clock.Elapsed;
             if (remaining <= TimeSpan.Zero)
             {

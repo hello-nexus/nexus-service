@@ -169,7 +169,7 @@ internal sealed class SmbusHolderTracker
         }
         else
         {
-            sb.Append("in-process active=none (likely another process)");
+            sb.Append("in-process active=none (likely another process, or our untracked RAM re-detection)");
             if (_last is { } last)
             {
                 var agoMs = Math.Max(0, now - (last.ReleasedAtMs ?? last.AcquiredAtMs));

@@ -124,8 +124,8 @@ internal static partial class SmbusMutexReclaimer
     /// <summary>
     /// Takes the shared SMBus mutex on a dedicated thread with a bounded wait, runs <paramref name="action"/>
     /// while holding it so a hard kill never lands mid-transaction, and releases it on the same thread.
-    /// If the OS mutex is owned by our own process (queried via <c>NtQueryMutant</c>), kills without waiting
-    /// or warning. If a foreign holder keeps the lock past <paramref name="waitTimeout"/>, logs a WARN and runs
+    /// If the OS mutex is owned by our own process (queried via <c>NtQueryMutant</c>), waits at most
+    /// <see cref="WaitTimeout"/> for that hold to end, then kills without warning. If a foreign holder keeps the lock past <paramref name="waitTimeout"/>, logs a WARN and runs
     /// <paramref name="action"/> anyway. If owner lookup fails and the wait times out while an in-process scope
     /// is active, logs at INFO naming that scope instead of WARN.
     /// </summary>
@@ -164,6 +164,18 @@ internal static partial class SmbusMutexReclaimer
         var selfPid = currentPid ?? Environment.ProcessId;
         var acquired = false;
         ExceptionDispatchInfo? captured = null;
+        bool TryTake(Mutex target, TimeSpan wait)
+        {
+            try
+            {
+                return target.WaitOne(wait);
+            }
+            catch (AbandonedMutexException)
+            {
+                holderTracker.RecordAbandoned("smbus-kill-lock");
+                return true;
+            }
+        }
         var worker = new Thread(() =>
         {
             Mutex? mutex = null;
@@ -171,30 +183,20 @@ internal static partial class SmbusMutexReclaimer
             {
                 if (Mutex.TryOpenExisting(name, out mutex))
                 {
-                    try
-                    {
-                        acquired = mutex.WaitOne(0);
-                    }
-                    catch (AbandonedMutexException)
-                    {
-                        acquired = true;
-                        holderTracker.RecordAbandoned("smbus-kill-lock");
-                    }
+                    acquired = TryTake(mutex, TimeSpan.Zero);
 
                     if (!acquired)
                     {
                         var ownerPid = ownerProbe(mutex);
+                        if (ownerPid == selfPid)
+                        {
+                            // Our own holds are short; once one ends, the app being killed can take the mutex next.
+                            acquired = TryTake(mutex, WaitTimeout);
+                            ownerPid = acquired ? selfPid : ownerProbe(mutex);
+                        }
                         if (ownerPid != selfPid)
                         {
-                            try
-                            {
-                                acquired = mutex.WaitOne(waitTimeout);
-                            }
-                            catch (AbandonedMutexException)
-                            {
-                                acquired = true;
-                                holderTracker.RecordAbandoned("smbus-kill-lock");
-                            }
+                            acquired = TryTake(mutex, waitTimeout);
 
                             if (!acquired)
                             {

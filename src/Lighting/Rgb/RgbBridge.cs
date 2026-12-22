@@ -1509,6 +1509,8 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Whether the OS is going down; replaceable so a test need not flip the process-wide flag.</summary>
     internal Func<bool> OsShuttingDown { get; set; } = () => Lifecycle.HostShutdown.IsOsShutdown;
 
+    internal Func<bool> SmbusKillActive { get; set; } = () => SmbusKillGate.Shared.IsActive;
+
     /// <summary>Waits for any in-flight SMBus conflict kill to release the mutex before rescanning; replaceable in tests.</summary>
     internal Func<Task> WaitForSmbusKillGateAsync { get; set; } = () => SmbusKillGate.Shared.WaitIfActiveAsync();
 
@@ -1936,7 +1938,8 @@ public sealed class RgbBridge : IDisposable
         // One wait: a released mutex goes to its first waiter, so a holder with gaps would let the daemon's detection in. A timeout means a continuous hold.
         var state = SmbusMutexWait(SelfRestartMutexWindow);
         var walkAtEnd = LhmWalkSummary(WalkWatch);
-        var held = state == "held";
+        // Our own conflict kill holds the mutex for as long as the app takes to die.
+        var held = state == "held" && !SmbusKillActive();
         MutexWaitSummary = $"smbus mutex wait {SelfRestartMutexWindow.TotalSeconds:F1}s: {state} (restart={held}); walk at start: {walkAtStart}; at end: {walkAtEnd}";
         if (Interlocked.Exchange(ref _heldDiagResume, resume) != resume)
         {
