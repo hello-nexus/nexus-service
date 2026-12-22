@@ -1537,7 +1537,7 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdHub(
                 flexScreenDiscovery,
 #if WINDOWS
-                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName),
+                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName, port.Serial),
 #else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdTransport(port.PortName),
 #endif
@@ -2782,6 +2782,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IBeatsProvider, StubBeatsProvider>();
 #endif
         services.AddSingleton<IAlbumArtHdResolver, AlbumArtHdResolver>();
+        services.AddSingleton<ILyricsResolver, LyricsResolver>();
         services.AddSingleton<ProcessIconCache>();
         services.AddSingleton<ProcessHashCache>();
         services.AddSingleton<IProcessDetailProvider, ProcessDetailProvider>();

@@ -484,6 +484,7 @@ Panel widgets add traffic only when mounted in the current panel layout.
 | Media widget | WS topic `media` via `useMedia()` | on change only, plus snapshot on subscribe | Active media sessions; no HTTP poll. |
 | Media widget | `GET /api/media/{source}/album-art` | on active song/source change | Album art blob. |
 | Media widget | `POST /api/media/{source}/control` | user action | Play/pause/next/previous. |
+| Media widget | `GET /api/media/{source}/lyrics` | on active song change | Synced lyrics; 404 while the lyrics opt-in is off (no outbound call) or on a miss. The service asks lrclib.net once per song and serves later requests from its disk cache; a failed request is retried after a short backoff. |
 | Weather widget | `GET /api/weather` | every `15 min` | Weather snapshot. |
 | Lighting Quick | `GET /lighting/current`, `/lighting/animate/settings`, `/lighting/static/settings` | every `4000 ms` | Hydrate mode/effect/color. |
 | Lighting Quick | `GET /lighting/effects/{key}/thumbnail.bmp` | one load per effect when not compact | Effect thumbnails. |

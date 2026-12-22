@@ -652,14 +652,12 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         out LoopbackPeerInfo? peer)
     {
         peer = null;
-        var isV4 = clientIp.AddressFamily == AddressFamily.InterNetwork;
-        var procFile = isV4 ? "/proc/net/tcp" : "/proc/net/tcp6";
-        if (!TryFindLinuxProcNetTcpEntry(procFile, clientIp, clientPort, serverIp, serverPort, out var uid, out var inode))
+        if (!TryFindLinuxPeerSocket("/proc/net/tcp", "/proc/net/tcp6", clientIp, clientPort, serverIp, serverPort, out var uid, out var inode))
         {
             return false;
         }
 
-        var (pid, exePath) = TryFindPidForSocketInode(inode);
+        var (pid, exePath) = TryFindPidForSocketInode(inode, uid);
         var myUid = geteuid();
         var isServiceUser = uid == myUid;
         var isAdmin = Nexus.Service.Platform.Linux.LinuxSession.IsRootDaemon
@@ -668,6 +666,19 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
 
         peer = new LoopbackPeerInfo(pid, uid.ToString(CultureInfo.InvariantCulture), -1, isAdmin, isServiceUser, exePath);
         return true;
+    }
+
+    internal static bool TryFindLinuxPeerSocket(
+        string procNetTcpPath, string procNetTcp6Path,
+        IPAddress clientIp, int clientPort,
+        IPAddress serverIp, int serverPort,
+        out uint uid, out string inode)
+    {
+        if (clientIp.AddressFamily != AddressFamily.InterNetwork)
+            return TryFindLinuxProcNetTcpEntry(procNetTcp6Path, clientIp, clientPort, serverIp, serverPort, out uid, out inode);
+        // A dual-mode IPv6 client (.NET TcpClient/HttpClient) connected to an IPv4 address is listed only in tcp6, as ::ffff:a.b.c.d.
+        return TryFindLinuxProcNetTcpEntry(procNetTcpPath, clientIp, clientPort, serverIp, serverPort, out uid, out inode)
+            || TryFindLinuxProcNetTcpEntry(procNetTcp6Path, clientIp.MapToIPv6(), clientPort, serverIp.MapToIPv6(), serverPort, out uid, out inode);
     }
 
     internal static bool TryFindLinuxProcNetTcpEntry(
@@ -689,6 +700,7 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
                 // parts[1] = local_address, parts[2] = rem_address, parts[3] = st, parts[7] = uid, parts[9] = inode
                 if (string.Equals(parts[1], wantLocal, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(parts[2], wantRemote, StringComparison.OrdinalIgnoreCase) &&
+                    parts[9] != "0" && // TIME_WAIT rows carry uid 0 and inode 0
                     uint.TryParse(parts[7], NumberStyles.Integer, CultureInfo.InvariantCulture, out uid))
                 {
                     inode = parts[9];
@@ -720,7 +732,7 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         return $"{w0:X8}{w1:X8}{w2:X8}{w3:X8}:{port:X4}";
     }
 
-    private static (int Pid, string? ExePath) TryFindPidForSocketInode(string inode)
+    private static (int Pid, string? ExePath) TryFindPidForSocketInode(string inode, uint socketUid)
     {
         if (string.IsNullOrEmpty(inode) || inode == "0") return (0, null);
         var target = $"socket:[{inode}]";
@@ -736,9 +748,12 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
                 {
                     foreach (var fdLink in Directory.EnumerateFileSystemEntries(fdDir))
                     {
-                        var link = File.ResolveLinkTarget(fdLink, returnFinalTarget: false)?.FullName;
+                        var link = new FileInfo(fdLink).LinkTarget; // raw readlink text; ResolveLinkTarget().FullName prefixes the fd directory
                         if (string.Equals(link, target, StringComparison.Ordinal))
                         {
+                            // An inherited fd can sit in another user's process; only a holder owned by the socket's uid names the caller.
+                            if (LinuxProcessEffectiveUid(procDir) != socketUid)
+                                break;
                             string? exe = null;
                             try { exe = File.ResolveLinkTarget(Path.Combine(procDir, "exe"), returnFinalTarget: true)?.FullName; }
                             catch { }
@@ -751,6 +766,17 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         }
         catch { }
         return (0, null);
+    }
+
+    private static uint? LinuxProcessEffectiveUid(string procDir)
+    {
+        foreach (var line in File.ReadLines(Path.Combine(procDir, "status")))
+        {
+            if (!line.StartsWith("Uid:", StringComparison.Ordinal)) continue;
+            var f = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return f.Length > 2 && uint.TryParse(f[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var euid) ? euid : null;
+        }
+        return null;
     }
 
     internal static bool IsLinuxAdminUid(uint uid)

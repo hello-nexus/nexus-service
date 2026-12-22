@@ -6,6 +6,8 @@ using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Transfer;
 using Nexus.Service.Auth;
+using Nexus.Service.Security;
+using System.Linq;
 
 namespace Nexus.Service.Routes;
 
@@ -18,10 +20,16 @@ public static class AiRoutes
 {
     public static void MapAiEndpoints(this WebApplication app)
     {
-        app.MapGet("/ai/status", (IConfigStore store, McpServerHost host) =>
-            BuildStatus(store.Load().AiIntegration, host));
+        app.MapGet("/ai/status", (IConfigStore store, McpServerHost host, LocalHttpsCertificateHolder tls) =>
+            BuildStatus(store.Load().AiIntegration, host, tls));
 
-        app.MapPost("/ai/config", async (AiConfigPatch body, IConfigStore store, McpServerHost host, IMcpAuditSink audit, TransferInbox notifier) =>
+        // Public half only: the file another machine imports to trust remote MCP.
+        app.MapGet("/ai/certificate", (LocalHttpsCertificateHolder tls) =>
+            tls.Certificate is { } cert
+                ? Results.File(System.Text.Encoding.ASCII.GetBytes(cert.ExportCertificatePem()), "application/x-x509-ca-cert", "nexus-local.crt")
+                : Results.NotFound());
+
+        app.MapPost("/ai/config", async (AiConfigPatch body, IConfigStore store, McpServerHost host, IMcpAuditSink audit, TransferInbox notifier, LocalHttpsCertificateHolder tls) =>
         {
             var before = store.Load().AiIntegration;
             var wasEnabled = before.Enabled;
@@ -81,14 +89,14 @@ public static class AiRoutes
             {
                 await host.ApplyConfiguredStateAsync();
             }
-            return BuildStatus(store.Load().AiIntegration, host);
+            return BuildStatus(store.Load().AiIntegration, host, tls);
         });
 
-        app.MapPost("/ai/token/rotate", (IConfigStore store, McpServerHost host, IMcpAuditSink audit) =>
+        app.MapPost("/ai/token/rotate", (IConfigStore store, McpServerHost host, IMcpAuditSink audit, LocalHttpsCertificateHolder tls) =>
         {
             store.Update(s => s.AiIntegration.Token = MintToken());
             RecordLifecycleEvent(audit, "ai_token_rotated");
-            return BuildStatus(store.Load().AiIntegration, host);
+            return BuildStatus(store.Load().AiIntegration, host, tls);
         });
     }
 
@@ -99,17 +107,21 @@ public static class AiRoutes
     private static void RecordLifecycleEvent(IMcpAuditSink audit, string name) =>
         audit.Record(new McpAuditEntry(name, "{}", true, null, DateTimeOffset.UtcNow, AuditEntryKinds.Lifecycle));
 
-    private static AiStatusResponse BuildStatus(AiIntegrationSettings settings, McpServerHost host)
+    private static AiStatusResponse BuildStatus(AiIntegrationSettings settings, McpServerHost host, LocalHttpsCertificateHolder tls)
     {
         var port = host.BoundPort ?? settings.Port;
-        var scheme = (host.Running ? host.BoundHttps : settings.AllowRemote) ? "https" : "http";
+        var cert = tls.Certificate;
         return new AiStatusResponse
         {
             Enabled = settings.Enabled,
             Running = host.Running,
             Port = port,
             AllowRemote = settings.AllowRemote,
-            Endpoint = $"{scheme}://127.0.0.1:{port}/mcp",
+            Endpoint = $"http://127.0.0.1:{port}/mcp",
+            RemoteEndpoints = settings.AllowRemote && cert is not null
+                ? LocalHttpsCertificate.RemoteHostNames(cert).Select(h => $"https://{h}:{port}/mcp").ToArray()
+                : [],
+            CertificateSha256 = cert is not null ? LocalHttpsCertificate.ComputeSha256Fingerprint(cert) : "",
             Token = settings.Token,
             LastError = host.LastError,
             Capabilities = new AiCapabilitiesDto

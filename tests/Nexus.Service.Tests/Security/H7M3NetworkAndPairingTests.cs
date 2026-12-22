@@ -29,12 +29,18 @@ public class H7M3NetworkAndPairingTests
 {
     private const string PhoneUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
 
-    private static PanelPhonePairingService NewPairing(InMemoryConfigStore? store = null, MultiplexHub? hub = null) =>
-        new(store ?? new InMemoryConfigStore(), hub ?? new MultiplexHub())
+    // Discovery defaults to "always", which arms Wi-Fi pairing; arming tests start from "never" unless they pass null.
+    private static PanelPhonePairingService NewPairing(InMemoryConfigStore? store = null, MultiplexHub? hub = null, string? broadcast = "never")
+    {
+        var pairing = new PanelPhonePairingService(store ?? new InMemoryConfigStore(), hub ?? new MultiplexHub())
         {
             PublicLinkHost = "",
             SpkiFingerprint = "fp-h7-m3-test",
         };
+        if (broadcast is not null)
+            pairing.SetPairBroadcast(broadcast, 0);
+        return pairing;
+    }
 
     private static DefaultHttpContext MakeCtx(
         string remoteIp,
@@ -227,6 +233,163 @@ public class H7M3NetworkAndPairingTests
         Assert.False(AuthRequestPolicy.IsAllowedHostHeader(ctx));
     }
 
+    [Theory]
+    [InlineData("hytey70.lan", "192.168.1.212", true)]           // router domain
+    [InlineData("hytey70.tail1234.ts.net", "100.101.1.2", true)] // Tailscale MagicDNS, v4 + v6 records
+    [InlineData("pc.example.com.", "192.168.1.212", true)]       // public FQDN matching the PTR of the arrival address
+    [InlineData("rebind-loopback.attacker.net", "127.0.0.1", false)]
+    [InlineData("rebind-lan.attacker.net", "192.168.1.212", false)] // attacker domain rebound to the LAN IP: public, no PTR match
+    [InlineData("mixed.lan", "192.168.1.212", false)]            // one foreign record
+    [InlineData("hytey70.lan", "100.101.1.2", false)]            // arrived on an address the name does not resolve to
+    [InlineData("unknown.lan", "192.168.1.212", false)]          // resolution fails
+    public async Task HostAllowlist_DnsNameMustResolveOnlyToThisMachine(string name, string local, bool allowed)
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+            ["hytey70.tail1234.ts.net"] = [IPAddress.Parse("100.101.1.2"), IPAddress.Parse("fd7a:115c:a1e0::1")],
+            ["pc.example.com"] = [IPAddress.Parse("192.168.1.212")],
+            ["rebind-loopback.attacker.net"] = [IPAddress.Loopback],
+            ["rebind-lan.attacker.net"] = [IPAddress.Parse("192.168.1.212")],
+            ["mixed.lan"] = [IPAddress.Parse("192.168.1.212"), IPAddress.Parse("203.0.113.5")],
+        };
+        await WithHostNameSeams(records, async _ =>
+        {
+            var ctx = MakeCtx("192.168.1.88", $"{name}:9400", isHttps: false);
+            ctx.Connection.LocalIpAddress = IPAddress.Parse(local);
+            Assert.Equal(allowed, await AuthRequestPolicy.IsAllowedHostHeaderAsync(ctx));
+        });
+    }
+
+    [Fact]
+    public async Task HostAllowlist_DnsLookupsAreCachedForTheTtl()
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+        };
+        await WithHostNameSeams(records, async lookups =>
+        {
+            var local = IPAddress.Parse("::ffff:192.168.1.212");
+            for (var i = 0; i < 5; i++)
+            {
+                Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+                Assert.False(await HostNameOwnership.NamesThisMachineAsync("missing.lan", local));
+                Assert.False(await HostNameOwnership.NamesThisMachineAsync($"random{i}.attacker.net", local));
+            }
+            // One forward lookup per private name and one PTR for the arrival address; public names never resolve forward.
+            Assert.Equal(["hytey70.lan", "missing.lan", "ptr:192.168.1.212"], lookups.Order().ToArray());
+        });
+    }
+
+    [Fact]
+    public async Task HostAllowlist_FloodOfUnknownNamesNeverLocksOutAKnownName()
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+            ["pc2.lan"] = [IPAddress.Parse("192.168.1.212")],
+        };
+        await WithHostNameSeams(records, async _ =>
+        {
+            var local = IPAddress.Parse("192.168.1.212");
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+            for (var i = 0; i < 200; i++)
+                Assert.False(await HostNameOwnership.NamesThisMachineAsync($"flood{i}.lan", local));
+            Assert.Equal(0, HostNameOwnership.LookupsInFlight); // answered lookups free their slots before returning
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
+        });
+    }
+
+    [Fact]
+    public async Task HostAllowlist_HungLookupsHoldTheirSlotsAndKnownNamesKeepTheirLastAnswer()
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+            ["pc2.lan"] = [IPAddress.Parse("192.168.1.212")],
+        };
+        var now = DateTime.UtcNow;
+        await WithHostNameSeams(records, async _ =>
+        {
+            HostNameOwnership.UtcNow = () => now;
+            var local = IPAddress.Parse("192.168.1.212");
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+
+            var hung = new TaskCompletionSource<IPAddress[]>();
+            var resolve = HostNameOwnership.Resolve;
+            HostNameOwnership.Resolve = (n, ct) => n.StartsWith("hang", StringComparison.Ordinal) ? hung.Task : resolve(n, ct);
+            var hangs = Enumerable.Range(0, 4).Select(i => HostNameOwnership.NamesThisMachineAsync($"hang{i}.lan", local).AsTask()).ToArray();
+            Assert.All(await Task.WhenAll(hangs), Assert.False);
+
+            // All four slots stay held by the unfinished lookups: a new name fails closed, a known one keeps its answer past its TTL.
+            Assert.False(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
+            now += HostNameOwnership.Ttl + TimeSpan.FromSeconds(1);
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("hytey70.lan", local));
+
+            hung.SetResult([]);
+            Assert.True(SpinWait.SpinUntil(() => HostNameOwnership.LookupsInFlight == 0, TimeSpan.FromSeconds(5)));
+            Assert.True(await HostNameOwnership.NamesThisMachineAsync("pc2.lan", local));
+        });
+    }
+
+    [Theory]
+    [InlineData(null, "192.168.1.212:9400", false, true)]                           // native client, no Origin
+    [InlineData("http://192.168.1.212:9400", "192.168.1.212:9400", false, true)]  // listed service origin
+    [InlineData("http://hytey70.lan:9400", "hytey70.lan:9400", false, true)]      // page's own origin, private suffix
+    [InlineData("https://hytey70.tail1234.ts.net:9443", "hytey70.tail1234.ts.net:9443", true, true)]
+    [InlineData("http://rebind-lan.attacker.net:9400", "rebind-lan.attacker.net:9400", false, false)] // own origin, Host rule fails
+    [InlineData("http://hytey70.lan:9400", "192.168.1.212:9400", false, false)]   // cross-origin, not listed
+    [InlineData("https://hytey70.lan:9400", "hytey70.lan:9400", false, false)]    // scheme differs
+    [InlineData("http://hytey70.lan:9401", "hytey70.lan:9400", false, false)]     // port differs
+    [InlineData("http://evil.example.com", "hytey70.lan:9400", false, false)]
+    public async Task WebSocketOrigin_FollowsTheHostRule(string? origin, string host, bool isHttps, bool allowed)
+    {
+        var records = new Dictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hytey70.lan"] = [IPAddress.Parse("192.168.1.212")],
+            ["hytey70.tail1234.ts.net"] = [IPAddress.Parse("192.168.1.212")],
+            ["rebind-lan.attacker.net"] = [IPAddress.Parse("192.168.1.212")],
+        };
+        var listed = new HashSet<string>(["http://192.168.1.212:9400"], StringComparer.OrdinalIgnoreCase);
+        await WithHostNameSeams(records, async _ =>
+        {
+            var ctx = MakeCtx("192.168.1.88", host, isHttps);
+            ctx.Connection.LocalIpAddress = IPAddress.Parse("192.168.1.212");
+            if (origin is not null)
+                ctx.Request.Headers.Origin = origin;
+            Assert.Equal(allowed, await AuthRequestPolicy.IsAllowedWebSocketOriginAsync(ctx, listed));
+        });
+    }
+
+    private static async Task WithHostNameSeams(Dictionary<string, IPAddress[]> records, Func<List<string>, Task> body)
+    {
+        var lookups = new List<string>();
+        var (resolve, reverse, own, clock) = (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses, HostNameOwnership.UtcNow);
+        HostNameOwnership.ResetForTests();
+        HostNameOwnership.Resolve = (n, _) =>
+        {
+            lock (lookups) lookups.Add(n);
+            return records.TryGetValue(n, out var a) ? Task.FromResult(a) : Task.FromException<IPAddress[]>(new System.Net.Sockets.SocketException(11001));
+        };
+        HostNameOwnership.ResolveReverse = (a, _) =>
+        {
+            lock (lookups) lookups.Add($"ptr:{a}");
+            return a.Equals(IPAddress.Parse("192.168.1.212")) ? Task.FromResult("pc.example.com") : Task.FromResult(a.ToString());
+        };
+        HostNameOwnership.OwnAddresses = () => [IPAddress.Parse("192.168.1.212"), IPAddress.Parse("100.101.1.2"), IPAddress.Parse("fd7a:115c:a1e0::1")];
+        try
+        {
+            await body(lookups);
+        }
+        finally
+        {
+            (HostNameOwnership.Resolve, HostNameOwnership.ResolveReverse, HostNameOwnership.OwnAddresses, HostNameOwnership.UtcNow) = (resolve, reverse, own, clock);
+            HostNameOwnership.ResetForTests();
+        }
+    }
+
     [Fact]
     public void HostAllowlist_RejectsMissingHostHeader()
     {
@@ -325,6 +488,28 @@ public class H7M3NetworkAndPairingTests
     }
 
     [Fact]
+    public void InitiatePairWifi_DefaultAlwaysBroadcast_IsArmedAndStillSingleFlight()
+    {
+        var pairing = NewPairing(broadcast: null);
+        Assert.Equal("always", pairing.GetPairBroadcast().Mode);
+        Assert.True(pairing.IsWifiPairingArmed());
+
+        var phone = MakeCtx("192.168.1.98", "192.168.1.10:9443", isHttps: true);
+        var ok = pairing.InitiatePairWifi("User iPhone", phone);
+        Assert.True(ok.Accepted);
+        Assert.False(string.IsNullOrEmpty(ok.RequestId));
+
+        // A second LAN host cannot raise another prompt while the first is pending.
+        var other = MakeCtx("192.168.1.97", "192.168.1.10:9443", isHttps: true);
+        Assert.Equal("code-in-use", pairing.InitiatePairWifi("Other", other).Error);
+
+        pairing.HostDecisionPairCode(ok.RequestId!, false);
+        pairing.SetPairBroadcast("never", 0);
+        Assert.False(pairing.IsWifiPairingArmed());
+        Assert.Equal("pairing-not-armed", pairing.InitiatePairWifi("User iPhone", phone).Error);
+    }
+
+    [Fact]
     public void InitiatePairWifi_UnarmedSpam_HitsRateLimit()
     {
         var pairing = NewPairing();
@@ -372,6 +557,7 @@ public class H7M3NetworkAndPairingTests
             s.AddSingleton<IStartupFilter>(new FixedRemoteIpStartupFilter(IPAddress.Parse("192.168.1.66")))));
         var pairing = factory.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.SpkiFingerprint = "fp-route-test";
+        pairing.SetPairBroadcast("never", 0);
         using var client = factory.CreateClient();
 
         async Task<(HttpStatusCode Status, JsonElement Body)> PostWifiInitiate()
@@ -407,6 +593,20 @@ public class H7M3NetworkAndPairingTests
         Assert.False(string.IsNullOrEmpty(okBody.GetProperty("requestId").GetString()));
         Assert.False(okBody.TryGetProperty("errorCode", out _));
     }
+
+    [Theory]
+    [InlineData("de-DE,de;q=0.9,en;q=0.8", "Fernbedienung koppeln")]
+    [InlineData("pt-BR", "Parear remoto")]
+    [InlineData("pt-PT,pt;q=0.9", "Emparelhar remoto")]
+    [InlineData("zh-Hant-TW", "配對遙控器")]
+    [InlineData("zh-Hans-CN", "配对遥控器")]
+    [InlineData("sv-SE, fr;q=0.5", "Associer la télécommande")]
+    [InlineData("en;q=0.2, ja;q=0.9", "リモコンをペアリング")]
+    [InlineData("sv-SE", "Pair remote")]
+    [InlineData("", "Pair remote")]
+    [InlineData(null, "Pair remote")]
+    public void PairingNotArmedMessage_FollowsAcceptLanguage(string? acceptLanguage, string pairRemoteLabel)
+        => Assert.Contains(pairRemoteLabel, PanelRoutes.PairingNotArmedMessageFor(acceptLanguage));
 
     [Fact]
     public void SubmitPairCode_WrongCodesWhileOpen_StillLockOutAfterFiveAttempts()
@@ -447,6 +647,7 @@ public class H7M3NetworkAndPairingTests
             s.AddSingleton<IStartupFilter>(new FixedRemoteIpStartupFilter(IPAddress.Parse("192.168.1.103")))));
         var pairing = factory.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.SpkiFingerprint = "fp-flood-test";
+        pairing.SetPairBroadcast("never", 0);
         using var client = factory.CreateClient();
 
         async Task<(HttpStatusCode Status, JsonElement Body)> PostClosed()
@@ -592,6 +793,7 @@ public class H7M3NetworkAndPairingTests
     {
         using var factory = new Nexus.Service.Tests.Integration.NexusAppFactory();
         var pairing = factory.Services.GetRequiredService<PanelPhonePairingService>();
+        pairing.SetPairBroadcast("never", 0);
         var token = factory.Services.GetRequiredService<TokenService>().Token;
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);

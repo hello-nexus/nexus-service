@@ -91,6 +91,67 @@ public sealed class H3CallerIdentityTests
         Assert.False(string.IsNullOrWhiteSpace(peer.UserId));
     }
 
+    // Kestrel's ListenAnyIP is a dual-mode [::] socket; HttpClient and new TcpClient() connect from dual-mode sockets.
+    [Theory]
+    [InlineData(false, "ipv4")]
+    [InlineData(false, "dual-mode")]
+    [InlineData(true, "ipv4")]
+    [InlineData(true, "dual-mode")]
+    [InlineData(true, "ipv6")]
+    public async Task OsLoopbackPeerResolver_ResolvesEveryLoopbackSocketFamily(bool dualModeListener, string client)
+    {
+        using var listener = dualModeListener
+            ? new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true }
+            : new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(dualModeListener ? IPAddress.IPv6Any : IPAddress.Loopback, 0));
+        listener.Listen();
+        var serverPort = ((IPEndPoint)listener.LocalEndPoint!).Port;
+
+        using var clientSocket = client switch
+        {
+            "ipv4" => new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp),
+            "dual-mode" => new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true },
+            _ => new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp),
+        };
+        var connectTask = clientSocket.ConnectAsync(client == "ipv6" ? IPAddress.IPv6Loopback : IPAddress.Loopback, serverPort);
+        using var serverSocket = await listener.AcceptAsync();
+        await connectTask;
+
+        var remoteEp = (IPEndPoint)serverSocket.RemoteEndPoint!;
+        var localEp = (IPEndPoint)serverSocket.LocalEndPoint!;
+        var ok = OsLoopbackPeerResolver.TryResolveEndpoint(remoteEp.Address, remoteEp.Port, localEp.Address, localEp.Port, out var peer);
+
+        Assert.True(ok, $"resolver missed a {client} client on a {(dualModeListener ? "dual-mode" : "IPv4")} listener (peer {remoteEp})");
+        Assert.Equal(Environment.ProcessId, peer!.Pid);
+        Assert.True(peer.IsServiceUser);
+    }
+
+#if LINUX
+    [Fact]
+    public void LinuxPeerSocket_FindsDualModeIpv4ClientInTcp6AsMappedAddress()
+    {
+        var dir = Directory.CreateTempSubdirectory("nexus-proc-net-");
+        try
+        {
+            const string header = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+            var tcp = Path.Combine(dir.FullName, "tcp");
+            var tcp6 = Path.Combine(dir.FullName, "tcp6");
+            File.WriteAllText(tcp, header + "\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 111 1 0000000000000000 100 0 0 10 0\n"
+                + "   1: 0100007F:A636 0100007F:1F90 06 00000000:00000000 03:00000F9A 00000000     0        0 0 3 0000000000000000\n"); // stale TIME_WAIT row for the same endpoints
+            File.WriteAllText(tcp6, header + "\n   0: 0000000000000000FFFF00000100007F:A636 0000000000000000FFFF00000100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 123456 1 0000000000000000 20 4 30 10 -1\n");
+
+            Assert.True(OsLoopbackPeerResolver.TryFindLinuxPeerSocket(tcp, tcp6, IPAddress.Loopback, 0xA636, IPAddress.Loopback, 0x1F90, out var uid, out var inode));
+            Assert.Equal(1000u, uid);
+            Assert.Equal("123456", inode);
+            Assert.False(OsLoopbackPeerResolver.TryFindLinuxPeerSocket(tcp, tcp6, IPAddress.Loopback, 0xA637, IPAddress.Loopback, 0x1F90, out _, out _));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+#endif
+
     [Fact]
     public async Task Pair_DeniesUnverifiedLoopbackCaller_AndNeverExposesStaticToken()
     {
@@ -147,6 +208,8 @@ public sealed class H3CallerIdentityTests
         // 1. Non-interactive Session 0 process belonging to User B -> refused.
         resolver.NextPeer = new LoopbackPeerInfo(200, "S-1-5-21-1002", SessionId: 0, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _, out var session0Unverified));
+        Assert.False(session0Unverified);
 
         // 2. User B in Session 2 (not active console, no verified helper) -> refused.
         resolver.NextPeer = new LoopbackPeerInfo(201, "S-1-5-21-1002", SessionId: 2, IsAdmin: false, IsServiceUser: false, ExecutablePath: @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
@@ -155,8 +218,12 @@ public sealed class H3CallerIdentityTests
         // 3. Unverified process (curl.exe, python.exe, temp-dir spoofed msedge.exe) even on console Session 1 -> refused!
         resolver.NextPeer = new LoopbackPeerInfo(202, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Windows\System32\curl.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _, out var curlUnverified));
+        Assert.True(curlUnverified);
         resolver.NextPeer = new LoopbackPeerInfo(203, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Users\Alice\AppData\Local\Temp\msedge.exe");
         Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _));
+        Assert.False(authority.TryPair(MakeLoopbackContext(), out _, out _, out var tempUnverified));
+        Assert.False(tempUnverified);
 
         // 4. User A (UAC-filtered admin) in Session 1 via nexus-overlay.exe -> paired with machine control.
         resolver.NextPeer = new LoopbackPeerInfo(100, "S-1-5-21-1001", SessionId: 1, IsAdmin: true, IsServiceUser: false, ExecutablePath: @"C:\Program Files\Nexus\overlay\nexus-overlay.exe");

@@ -78,7 +78,8 @@ public sealed class UsbMonitorPanelMigrationTests : IDisposable
 
     private static NexusSettings Prior(bool monitor)
     {
-        var s = new NexusSettings();
+        // A beta install ran its Lian Li monitor; v34 clears one only after a locking stable build.
+        var s = new NexusSettings { Update = { LastRunVersion = "v3.1.8-beta.1" } };
         s.PanelDevices[UsbId] = Usb(monitor);
         s.PanelDevices["virtual-record"] = Virtual();
         return s;

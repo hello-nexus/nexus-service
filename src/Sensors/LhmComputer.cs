@@ -299,6 +299,10 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <summary>True while DIMM reads are paused; the sticks' sensors hold their last value, so callers must not publish them.</summary>
     internal bool DimmReadsPaused => _dimmBackoff.Paused;
 
+    /// <summary>True for a RAM stick whose last read was refused or whose reads are paused; one stick's refusal leaves the others live.</summary>
+    internal bool IsDimmReadBlocked(IHardware hw) =>
+        hw is LibreHardwareMonitor.Hardware.Memory.ISpdDimmStatus stick && _dimmBackoff.Blocks(stick.LastReadTimedOut, _walkWatch.SpdQuiesced);
+
     private void OnWalkStalled(TimeSpan age)
     {
         var inside = _walkWatch.CurrentItem is { } at ? $", inside {at.Item}" : "";
@@ -445,7 +449,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var clock = Stopwatch.StartNew();
-        // Open() and ApplySpdGate rebuild the bus list and the DIMM set under these.
+        // Open() and ApplySpdGate rebuild the DIMM set under these. MemoryGroup's retry thread can also
+        // rebuild the bus list, but only while it has no DIMM, and the reset reads buses only for DIMMs.
         if (!_openTask.Wait(budget) || !Monitor.TryEnter(_updateLock, budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero))
         {
             Console.WriteLine("[lhm] DIMM SPD page reset skipped: LHM busy past the shutdown budget");
@@ -774,7 +779,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 }
                 if (isDimm)
                 {
-                    _dimmBackoff.RecordStick(ms);
+                    var timedOut = hw is LibreHardwareMonitor.Hardware.Memory.ISpdDimmStatus spdStatus && spdStatus.LastReadTimedOut;
+                    _dimmBackoff.RecordStick(ms, timedOut);
                 }
             }
         }

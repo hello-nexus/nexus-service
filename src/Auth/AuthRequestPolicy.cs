@@ -143,6 +143,42 @@ public static class AuthRequestPolicy
         return true;
     }
 
+    /// <summary>
+    /// <see cref="IsAllowedHostHeader"/>, plus DNS names (router domains, Tailscale MagicDNS, FQDNs)
+    /// that <see cref="HostNameOwnership"/> confirms name this machine on the address the request arrived on.
+    /// </summary>
+    public static async ValueTask<bool> IsAllowedHostHeaderAsync(HttpContext ctx)
+    {
+        if (IsAllowedHostHeader(ctx))
+            return true;
+        var name = (ctx.Request.Host.HasValue ? ctx.Request.Host.Host : "").TrimEnd('.');
+        if (name.Length == 0 || name.Length > 253 || name.StartsWith('['))
+            return false;
+        return await HostNameOwnership.NamesThisMachineAsync(name, ctx.Connection.LocalIpAddress);
+    }
+
+    /// <summary>
+    /// WebSocket Origin check: no Origin (native clients), a listed service origin, or the request's own
+    /// origin when its Host passes <see cref="IsAllowedHostHeaderAsync"/>.
+    /// </summary>
+    public static async ValueTask<bool> IsAllowedWebSocketOriginAsync(HttpContext ctx, IReadOnlySet<string> listedOrigins)
+    {
+        var origin = ctx.Request.Headers.Origin.ToString();
+        if (origin.Length == 0 || listedOrigins.Contains(origin))
+            return true;
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var page) || !ctx.Request.Host.HasValue)
+            return false;
+        var host = ctx.Request.Host;
+        var requestPort = host.Port ?? (ctx.Request.IsHttps ? 443 : 80);
+        if (!string.Equals(page.Scheme, ctx.Request.Scheme, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(page.Host.TrimEnd('.'), host.Host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
+            || page.Port != requestPort)
+        {
+            return false;
+        }
+        return await IsAllowedHostHeaderAsync(ctx);
+    }
+
     public static bool IsSpaShellFallbackAllowed(HttpContext ctx)
     {
         if (!IsGet(ctx.Request.Method))
