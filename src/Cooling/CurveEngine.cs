@@ -44,6 +44,7 @@ public sealed class CurveEngine : BackgroundService
     // current temperature.
     private readonly Dictionary<string, TriggerCurveState> _triggerStates = new();
     private readonly Dictionary<string, AutoCurveState> _autoStates = new();
+    private readonly RamReadFloor _ramFloor = new();
 
     // Last duty written per channel + timestamp. Skips a write when the duty
     // is unchanged, and gates the minimum interval between hardware writes per
@@ -282,6 +283,7 @@ public sealed class CurveEngine : BackgroundService
         {
             _guard.NotifyCoolingOff();
             ReleaseIfPending();
+            _ramFloor.Clear();
             ForgetWritesNotOwned(null);
             ClearManualReplayed();
             _guardOverriddenManual.Clear();
@@ -440,6 +442,7 @@ public sealed class CurveEngine : BackgroundService
         // curve may drive, so evaluate in dependency order.
         var rawByCurve = new Dictionary<string, double>(StringComparer.Ordinal);
         var fellBack = new HashSet<string>(StringComparer.Ordinal);
+        var ramLosses = new Dictionary<string, RamLoss>(StringComparer.Ordinal);
 
         foreach (var curveDoc in CurveOrdering.Sort(snapshot))
         {
@@ -450,11 +453,12 @@ public sealed class CurveEngine : BackgroundService
                 // Flat curves do not need a reading to evaluate, but they still
                 // carry a sensor binding that the curve stream reports.
                 float? temp = null;
+                var ramBlocked = false;
                 // A route or MCP edit can reshape the live Outputs list mid-tick.
                 var curveOutputs = CoolingSnapshots.Outputs(curveDoc);
                 if (curveDoc.Input.Id.Length > 0)
                 {
-                    temp = _fans.ReadTemperature(curveDoc.Input.Id);
+                    temp = _fans.ReadTemperature(curveDoc.Input.Id, out ramBlocked);
                 }
                 // A source that reads nothing (hub unplugged, not detected yet) holds the curve's fans at the
                 // last duty for a few ticks, which covers a stalled read, a start-up gap and a one-tick null.
@@ -463,6 +467,11 @@ public sealed class CurveEngine : BackgroundService
                 // guard still owns the final duty below, so it wins over this.
                 var unreadable = (temp is null && NeedsTemperature(curveDoc.Type))
                     || (curveDoc.Type == "Mixed" && NoMemberEvaluated(curveDoc.Mixed, rawByCurve));
+                var ramLoss = ObserveRamLoss(curveDoc, temp is not null, ramBlocked, ramLosses, rawByCurve);
+                if (ramLoss != RamLoss.None || _ramFloor.Tracks(curveDoc.Id))
+                {
+                    TrackRamFloor(curveDoc, ramLoss, unreadable, curveOutputs, channelDuty);
+                }
                 var missingSource = false;
                 if (unreadable)
                 {
@@ -472,12 +481,15 @@ public sealed class CurveEngine : BackgroundService
                         misses = _missingTicks.GetValueOrDefault(curveDoc.Id) + 1;
                         _missingTicks[curveDoc.Id] = misses;
                     }
-                    if (misses < MissingSourceGraceTicks)
+                    if (misses < MissingSourceGraceTicks && ramLoss != RamLoss.Floored)
                     {
                         continue;
                     }
                     missingSource = true;
-                    fellBack.Add(curveDoc.Id);
+                    if (ramLoss != RamLoss.Floored)
+                    {
+                        fellBack.Add(curveDoc.Id);
+                    }
                 }
                 else
                 {
@@ -519,8 +531,11 @@ public sealed class CurveEngine : BackgroundService
                 double smoothedSpeed;
                 if (missingSource)
                 {
-                    _lastSpeed[curveDoc.Id] = modifiedSpeed;
-                    smoothedSpeed = modifiedSpeed;
+                    // A blocked RAM read keeps a faster speed, so alternating reads do not restart the smoothing from the safe duty.
+                    smoothedSpeed = ramLoss == RamLoss.Floored
+                        ? Math.Max(modifiedSpeed, _lastSpeed.GetValueOrDefault(curveDoc.Id))
+                        : modifiedSpeed;
+                    _lastSpeed[curveDoc.Id] = smoothedSpeed;
                 }
                 else
                 {
@@ -532,12 +547,14 @@ public sealed class CurveEngine : BackgroundService
                 // don't push redundant PWM commands at the firmware.
                 var outputStates = new List<CurveOutputState>();
                 var nowMs = Clock();
+                var ramReleaseStep = responseTime <= 0 ? double.PositiveInfinity : 100.0 / responseTime * (_intervalMs / 1000.0);
                 foreach (var output in curveOutputs)
                 {
                     var offset = offsets.TryGetValue(output.Id, out var off) ? off : 0;
                     var appliedSpeed = missingSource
                         ? CoolingSafety.ClampDuty((int)Math.Round(Math.Max(MissingSourceDuty, channelDuty.GetValueOrDefault(output.Id))))
                         : CoolingSafety.ClampDuty((int)Math.Round(smoothedSpeed) + offset);
+                    appliedSpeed = _ramFloor.Apply(curveDoc.Id, output.Id, appliedSpeed, ramReleaseStep);
                     // The guard's floor / override is the last word on a guarded channel's
                     // duty; null means it forbids writing the channel this tick.
                     var guarded = plan.Apply(output.Id, appliedSpeed);
@@ -1089,6 +1106,90 @@ public sealed class CurveEngine : BackgroundService
             _missingTicks.Clear();
             _fallbackActive.Clear();
         }
+        _ramFloor.Clear();
+    }
+
+    /// <summary>
+    /// This curve's share of a blocked RAM read: its own source, or for a mix the worst of its members, so a mix inside a mix counts too.
+    /// A curve still holding its last output passes it on to the mixes that read it; with none to pass on, they take the floor at once.
+    /// </summary>
+    private RamLoss ObserveRamLoss(CurveDocument doc, bool read, bool blocked, Dictionary<string, RamLoss> losses, Dictionary<string, double> rawByCurve)
+    {
+        var loss = RamLoss.None;
+        if (doc.Type == "Mixed" && doc.Mixed is not null)
+        {
+            foreach (var id in doc.Mixed.CurveIds)
+            {
+                if (losses.TryGetValue(id, out var member) && member > loss)
+                {
+                    loss = member;
+                }
+            }
+        }
+        else if (NeedsTemperature(doc.Type))
+        {
+            bool readLastTick;
+            lock (_missingTicks) { readLastTick = !_missingTicks.ContainsKey(doc.Id); }
+            // Trigger and Auto need a response time of good reads to speed up, and Auto a tick per step to climb; the floor must not end first.
+            var recoveryTicks = Math.Max(ToTicks(RamReadFloor.RecoverySeconds), doc.Type switch
+            {
+                "Trigger" => ToTicks(doc.Trigger?.ResponseTime ?? 0),
+                "Auto" when doc.Auto is { } auto => ToTicks(auto.ResponseTime)
+                    + (auto.Step > 0 ? (int)Math.Min(100, Math.Ceiling(Math.Abs(auto.MaxSpeed - auto.MinSpeed) / auto.Step)) : 0),
+                _ => 0,
+            });
+            loss = _ramFloor.Observe(doc.Id, doc.Input.Id, read, blocked, readLastTick, MissingSourceGraceTicks,
+                holdTicks: ToTicks(RamReadFloor.RecoverySeconds), recoveryTicks, out var holdLast);
+            if (holdLast && PreviousRaw(doc.Id) is { } last)
+            {
+                rawByCurve[doc.Id] = last;
+            }
+            else if (loss == RamLoss.Held)
+            {
+                losses[doc.Id] = RamLoss.Floored;
+                return loss;
+            }
+        }
+        if (loss != RamLoss.None)
+        {
+            losses[doc.Id] = loss;
+        }
+        return loss;
+    }
+
+    private void TrackRamFloor(CurveDocument doc, RamLoss loss, bool unreadable, List<CurveOutputDocument> outputs, Dictionary<string, double> channelDuty)
+    {
+        var changed = _ramFloor.Track(doc.Id, loss, unreadable, outputs.Select(o => o.Id), id =>
+        {
+            // The channel's reported duty can come from a walk that began before the last write.
+            lock (_lastWrite)
+            {
+                return Math.Max(channelDuty.GetValueOrDefault(id), _lastWrite.TryGetValue(id, out var write) ? write.Duty : 0);
+            }
+        });
+        if (changed is null)
+        {
+            return;
+        }
+        if (outputs.Count > 0)
+        {
+            Console.Error.WriteLine($"[curve-engine] curve '{doc.Name}' ({doc.Id}): RAM temperature reads are " + (changed == true
+                ? $"blocked, keeping its fans at {MissingSourceDuty:0}% or more"
+                : "no longer blocked, resuming the curve"));
+        }
+        if (changed == false)
+        {
+            return;
+        }
+        // A slowdown counted before the gap must not finish on the first readings after it.
+        lock (_triggerStates)
+        {
+            if (_triggerStates.TryGetValue(doc.Id, out var trigger)) { trigger.ForgetProgressDown(); }
+        }
+        lock (_autoStates)
+        {
+            if (_autoStates.TryGetValue(doc.Id, out var auto)) { auto.ForgetProgressDown(); }
+        }
     }
 
     private void LogFallbackTransitions(HashSet<string> fellBack)
@@ -1107,6 +1208,10 @@ public sealed class CurveEngine : BackgroundService
                 if (fellBack.Contains(id))
                 {
                     return false;
+                }
+                if (_ramFloor.IsActive(id))
+                {
+                    return true;
                 }
                 Console.Error.WriteLine($"[curve-engine] curve '{id}' source reading is back, resuming the curve");
                 return true;
@@ -1236,9 +1341,14 @@ public sealed class CurveEngine : BackgroundService
         var live = new HashSet<string>(StringComparer.Ordinal);
         var liveTrigger = new HashSet<string>(StringComparer.Ordinal);
         var liveAuto = new HashSet<string>(StringComparer.Ordinal);
+        var liveTemperature = new HashSet<string>(StringComparer.Ordinal);
         foreach (var c in curves)
         {
             live.Add(c.Id);
+            if (NeedsTemperature(c.Type))
+            {
+                liveTemperature.Add(c.Id);
+            }
             if (c.Type == "Trigger")
             {
                 liveTrigger.Add(c.Id);
@@ -1248,6 +1358,8 @@ public sealed class CurveEngine : BackgroundService
                 liveAuto.Add(c.Id);
             }
         }
+
+        _ramFloor.Retain(live, liveTemperature);
 
         lock (_missingTicks)
         {

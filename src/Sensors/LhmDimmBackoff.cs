@@ -4,7 +4,7 @@ namespace Nexus.Service.Sensors;
 
 /// <summary>
 /// Pauses DIMM SPD reads when they keep taking seconds, which means another process holds the global SMBus mutex
-/// and every stick burns the mutex wait. Walks are serialized by the caller, so no locking; only Paused is read from other threads, hence its volatile backing field.
+/// and every stick burns the mutex wait. Walks are serialized by the caller, so no locking; only Paused and Blocks are read from other threads, hence their volatile backing fields.
 /// Free of LibreHardwareMonitor types so it tests on every platform.
 /// </summary>
 internal sealed class LhmDimmBackoff
@@ -23,9 +23,11 @@ internal sealed class LhmDimmBackoff
     private readonly Func<long> _nowMs;
     private long _pausedUntilMs;
     private volatile bool _probing;
+    private volatile bool _lastWalkTimedOut;
     private int _slowWalks;
     private long _walkSlowestMs;
     private bool _walkRead;
+    private bool _walkTimedOut;
     private bool _probeStickSlow;
 
     internal LhmDimmBackoff(Func<long> nowMs) => _nowMs = nowMs;
@@ -33,8 +35,11 @@ internal sealed class LhmDimmBackoff
     /// <summary>True while paused. Once the pause has run out this is false, so the next walk reads the sticks as a probe.</summary>
     internal bool ShouldSkip => (_pausedUntilMs != 0 && _nowMs() < _pausedUntilMs) || _probeStickSlow;
 
-    /// <summary>True from the pause until a probe walk has read the sticks fast, so readings published meanwhile would be stale.</summary>
-    internal bool Paused => _probing;
+    /// <summary>True from a guard timeout or pause until a walk reads the sticks fast, so readings published meanwhile would be stale.</summary>
+    internal bool Paused => _probing || _lastWalkTimedOut;
+
+    /// <summary>True when one stick's value is not a current reading: its own last read was refused, or no stick is being read.</summary>
+    internal bool Blocks(bool stickTimedOut, bool quiesced) => stickTimedOut || quiesced || _probing;
 
     /// <summary>Longest stick read in the walk that just ended; for the log line.</summary>
     internal long LastSlowestMs { get; private set; }
@@ -43,15 +48,21 @@ internal sealed class LhmDimmBackoff
     {
         _walkSlowestMs = 0;
         _walkRead = false;
+        _walkTimedOut = false;
         _probeStickSlow = false;
     }
 
-    internal void RecordStick(long ms)
+    internal void RecordStick(long ms, bool timedOut = false)
     {
         _walkRead = true;
-        _walkSlowestMs = Math.Max(_walkSlowestMs, ms);
+        if (timedOut)
+        {
+            _walkTimedOut = true;
+        }
+        var effectiveMs = timedOut ? Math.Max(ms, SlowStickMs) : ms;
+        _walkSlowestMs = Math.Max(_walkSlowestMs, effectiveMs);
         // A blocked probe costs one mutex wait, not one per stick.
-        _probeStickSlow = _probing && ms >= SlowStickMs;
+        _probeStickSlow = _probing && effectiveMs >= SlowStickMs;
     }
 
     internal Outcome EndWalk()
@@ -61,6 +72,7 @@ internal sealed class LhmDimmBackoff
             return Outcome.None;
         }
 
+        _lastWalkTimedOut = _walkTimedOut;
         LastSlowestMs = _walkSlowestMs;
         _probeStickSlow = false;
         var slow = _walkSlowestMs >= SlowStickMs;
