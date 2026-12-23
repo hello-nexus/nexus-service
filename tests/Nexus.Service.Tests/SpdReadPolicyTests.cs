@@ -11,6 +11,13 @@ public class SpdReadPolicyTests
 {
     private int _firstPass;
 
+    // Past the cap the sequence stops waiting for the first pass, so a starved thread pool may not have run it yet.
+    private void AssertFirstPassRan(int expected)
+    {
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref _firstPass) >= expected, TimeSpan.FromSeconds(5)));
+        Assert.Equal(expected, Volatile.Read(ref _firstPass));
+    }
+
     [Fact]
     public void ReadRamTemperatures_DefaultsFalse() => Assert.False(new NexusSettings().ReadRamTemperatures);
 
@@ -394,7 +401,7 @@ public class SpdReadPolicyTests
 
         Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
         Assert.False(resetCalled);
-        Assert.Equal(1, Volatile.Read(ref _firstPass));
+        AssertFirstPassRan(1);
     }
 
     [Fact]
@@ -418,7 +425,7 @@ public class SpdReadPolicyTests
         Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
         Assert.False(daemonStopped);
         Assert.False(resetCalled);
-        Assert.Equal(1, Volatile.Read(ref _firstPass));
+        AssertFirstPassRan(1);
     }
 
     [Fact]
@@ -427,21 +434,26 @@ public class SpdReadPolicyTests
         var clock = System.Diagnostics.Stopwatch.StartNew();
         using var release = new ManualResetEventSlim();
         var secondPass = false;
+        try
+        {
+            await ShutdownSpdSequence.RunAsync(
+                Task.CompletedTask,
+                Task.CompletedTask,
+                () => Task.CompletedTask,
+                () => { },
+                () => release.Wait(TimeSpan.FromSeconds(10)),
+                _ => secondPass = true,
+                () => clock.Elapsed,
+                teardownCap: TimeSpan.FromMilliseconds(300),
+                maxSpdBudget: TimeSpan.FromMilliseconds(1200)).WaitAsync(TimeSpan.FromSeconds(5));
 
-        await ShutdownSpdSequence.RunAsync(
-            Task.CompletedTask,
-            Task.CompletedTask,
-            () => Task.CompletedTask,
-            () => { },
-            () => release.Wait(TimeSpan.FromSeconds(10)),
-            _ => secondPass = true,
-            () => clock.Elapsed,
-            teardownCap: TimeSpan.FromMilliseconds(300),
-            maxSpdBudget: TimeSpan.FromMilliseconds(1200)).WaitAsync(TimeSpan.FromSeconds(5));
-
-        Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
-        Assert.True(secondPass);
-        release.Set();
+            Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
+            Assert.True(secondPass);
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     [Fact]
