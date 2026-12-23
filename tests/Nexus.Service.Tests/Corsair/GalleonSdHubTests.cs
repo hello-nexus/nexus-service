@@ -79,7 +79,8 @@ public class GalleonSdHubTests
 
     private long _clock;
 
-    private GalleonSdHub NewHub(ScriptedHid hid) => new(hid, () => _clock, matchOnLinux: true);
+    private GalleonSdHub NewHub(ScriptedHid hid, List<string>? logs = null) =>
+        new(hid, () => _clock, matchOnLinux: true, store: null, logSink: logs is null ? null : line => logs.Add(line));
 
     private static IEnumerable<byte[]> Commands(ScriptedDevice d, byte cmd) => d.Writes.Where(w => w[3] == cmd);
 
@@ -336,6 +337,279 @@ public class GalleonSdHubTests
         _clock += System.Diagnostics.Stopwatch.Frequency * 3;
         hub.WriteFrame(Enumerable.Repeat(new RgbColor(3, 3, 3), GalleonSdProtocol.LedCount).ToArray());
         Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst));
+    }
+
+    [Fact]
+    public void A_healthy_stream_never_rewrites_software_mode_after_the_first_frame()
+    {
+        _clock = 20_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = RejectStarts(() => false);
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+
+        for (var i = 1; i <= 130; i++)
+        {
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)i, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+        }
+
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.NotEmpty(Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst));
+    }
+
+    [Fact]
+    public void A_refused_start_re_enters_software_mode_after_the_backoff()
+    {
+        _clock = 21_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        var rejecting = false;
+        hid.Device.OnWrite = RejectStarts(() => rejecting);
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+
+        rejecting = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 11;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
+        rejecting = false;
+        _clock += System.Diagnostics.Stopwatch.Frequency / 2;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(3, 3, 3), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        _clock += System.Diagnostics.Stopwatch.Frequency * 3;
+        var blocks = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 2, 2), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
+        Assert.Equal(blocks + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+    }
+
+    // Windows input report as Web Hub's get 11 reply arrived on the customer's board: report id, then host byte 01.
+    private static byte[] ForeignReport(byte cmd)
+    {
+        var r = new byte[129];
+        r[3] = 0x01;
+        r[4] = cmd;
+        return r;
+    }
+
+    private static byte[] ModeReply(byte mode)
+    {
+        var r = new byte[128];
+        r[3] = GalleonSdProtocol.CmdGet;
+        r[5] = mode;
+        return r;
+    }
+
+    [Fact]
+    public void Web_hub_active_steps_aside_with_zero_mode_writes_readbacks_retakes_or_frames()
+    {
+        _clock = 24_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeHardware)
+            : null;
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        hid.Device.Writes.Clear();
+
+        for (var i = 0; i < 30; i++)
+        {
+            var foreign = ForeignReport(GalleonSdProtocol.CmdGet);
+            if (i % 2 == 1) foreign[6] = GalleonSdProtocol.ModeHardware;
+            hid.Device.Replies.Enqueue(foreign);
+            _clock += System.Diagnostics.Stopwatch.Frequency * 2;
+            Assert.True(hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)(i + 1), 0, 0), GalleonSdProtocol.LedCount).ToArray()));
+        }
+
+        Assert.Empty(hid.Device.Writes);
+        Assert.Empty(hid.Device.Replies);
+    }
+
+    [Fact]
+    public void A_hardware_readback_after_another_apps_report_re_enters_software_mode_at_most_once_per_gap()
+    {
+        _clock = 24_500_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeHardware)
+            : null;
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
+        _clock += System.Diagnostics.Stopwatch.Frequency * 4;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 2, 2), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(3, 3, 3), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
+
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(4, 4, 4), GalleonSdProtocol.LedCount).ToArray());
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(5, 5, 5), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
+
+        _clock += System.Diagnostics.Stopwatch.Frequency * 30;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(6, 6, 6), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Equal(3, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
+    }
+
+    [Fact]
+    public void Another_app_present_while_the_board_stays_in_software_mode_costs_a_readback_not_a_mode_write()
+    {
+        _clock = 26_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeSoftware)
+            : null;
+        hub.WriteFrame(Frame);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+
+        for (var i = 0; i < 10; i++)
+        {
+            hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+            _clock += System.Diagnostics.Stopwatch.Frequency * 2;
+            hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)(i + 1), 0, 0), GalleonSdProtocol.LedCount).ToArray());
+        }
+
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Equal(framesBefore, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(99, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+    }
+
+    [Fact]
+    public void A_hardware_mode_readback_after_another_apps_report_retakes_and_renegotiates_from_handle_0()
+    {
+        _clock = 27_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        var rejectHandle0 = true;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
+                return ModeReply(GalleonSdProtocol.ModeHardware);
+            var reply = new byte[128];
+            reply[3] = w[3];
+            if (rejectHandle0 && w[3] == GalleonSdProtocol.CmdStartTx && w[4] == 0) reply[4] = 3;
+            return reply;
+        };
+        hub.WriteFrame(Frame);
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdStartTx).Last()[4]);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Equal(framesBefore, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+
+        rejectHandle0 = false;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 2, 2), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
+        Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdStartTx).Last()[4]);
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+    }
+
+    [Fact]
+    public void An_unanswered_mode_readback_never_writes_the_mode()
+    {
+        _clock = 28_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Frame);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+        Assert.Equal(0, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+    }
+
+    [Fact]
+    public void A_stream_with_no_foreign_reports_sends_one_mode_write()
+    {
+        _clock = 25_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        for (var i = 0; i < 10; i++)
+        {
+            _clock += System.Diagnostics.Stopwatch.Frequency * 10;
+            hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)(i + 1), 0, 0), GalleonSdProtocol.LedCount).ToArray());
+        }
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+    }
+
+    [Fact]
+    public void Evidence_driven_re_entry_is_limited_to_one_mode_write_per_gap_on_a_flaky_link()
+    {
+        _clock = 22_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Frame);
+        var modeSets = Commands(hid.Device, GalleonSdProtocol.CmdSet).Count();
+
+        for (var i = 0; i < 20; i++)
+        {
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            hid.Device.FailWrites = i % 2 == 0;
+            hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)(i + 1), 0, 0), GalleonSdProtocol.LedCount).ToArray());
+        }
+
+        Assert.True(Commands(hid.Device, GalleonSdProtocol.CmdSet).Count() - modeSets <= 1);
+    }
+
+    [Fact]
+    public void Resume_re_enters_software_mode_on_the_next_frame()
+    {
+        _clock = 23_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+
+        hub.OnSystemResumed();
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(5, 5, 5), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
     }
 
     [Fact]
@@ -961,5 +1235,495 @@ public class GalleonSdHubTests
         Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdStopTx));
         Assert.DoesNotContain(hid.Device.Writes, w => w[3] is GalleonSdProtocol.CmdSize or GalleonSdProtocol.CmdRead);
         Assert.Equal(GalleonSdProtocol.ModeHardware, Commands(hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
+    }
+
+    private static byte[] Host00Reply(byte cmd, byte status = 0)
+    {
+        var r = new byte[129];
+        r[4] = cmd;
+        r[5] = status;
+        return r;
+    }
+
+    private static RgbColor[] FrameWith(byte v) =>
+        Enumerable.Repeat(new RgbColor(v, v, v), GalleonSdProtocol.LedCount).ToArray();
+
+    [Fact]
+    public void Unsolicited_host_00_vendor_reply_between_frames_steps_aside_and_logs_trigger()
+    {
+        _clock = 30_000_000_000;
+        var hid = new ScriptedHid();
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
+                return ModeReply(GalleonSdProtocol.ModeHardware);
+            return Reply(w[3]);
+        };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(FrameWith(1));
+        Assert.False(hub.IsAnotherAppActive);
+        hid.Device.Writes.Clear();
+
+        // Five unsolicited host-00 replies between frames: episode logs cap at 3, zero writes while active.
+        for (var i = 0; i < 5; i++)
+        {
+            hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdGet));
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            Assert.True(hub.WriteFrame(FrameWith((byte)(i + 2))));
+        }
+
+        Assert.True(hub.IsAnotherAppActive);
+        Assert.Empty(hid.Device.Writes);
+        Assert.Equal(3, logs.Count(l => l.StartsWith("[galleon-sd] another app detected (unsolicited) raw=")));
+
+        // After quiet period, reads mode once and retakes on hardware mode.
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        Assert.True(hub.WriteFrame(FrameWith(99)));
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst));
+    }
+
+    [Fact]
+    public void Mismatched_command_host_00_reply_in_exchange_steps_aside_without_reasserting()
+    {
+        _clock = 31_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var modeReply = GalleonSdProtocol.ModeHardware;
+        var injectMismatch = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
+                return ModeReply(modeReply);
+            if (injectMismatch && w[3] == GalleonSdProtocol.CmdStartTx)
+                return Host00Reply(GalleonSdProtocol.CmdBlockNext);
+            return Reply(w[3]);
+        };
+        hub.WriteFrame(FrameWith(1));
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        hid.Device.Writes.Clear();
+
+        // Trigger via mismatched 07 reply during start tx (exact pattern from alpha.3 Web Hub capture).
+        injectMismatch = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        Assert.True(hub.IsAnotherAppActive);
+        Assert.Single(logs, l => l.StartsWith("[galleon-sd] another app detected (unexpected-cmd:07/expected:0D) raw="));
+        // Only the single start tx that received the mismatched reply was sent; no mode re-assert, no block writes.
+        Assert.Single(hid.Device.Writes);
+        Assert.Empty(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Empty(Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst));
+
+        // Even past RejectBackoffMs (2 s), while another app remains active, zero mode writes or start tx retries occur.
+        injectMismatch = false;
+        for (var i = 0; i < 6; i++)
+        {
+            hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdGet));
+            _clock += System.Diagnostics.Stopwatch.Frequency * 2;
+            Assert.True(hub.WriteFrame(FrameWith((byte)(10 + i))));
+        }
+        Assert.Empty(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdStartTx));
+
+        // After quiet, reads mode once and retakes cleanly.
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        Assert.True(hub.WriteFrame(FrameWith(99)));
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+    }
+
+    [Fact]
+    public void Repeated_status_06_within_window_steps_aside()
+    {
+        _clock = 32_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var returnStatus06 = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
+                return ModeReply(GalleonSdProtocol.ModeSoftware);
+            if (returnStatus06 && w[3] == GalleonSdProtocol.CmdBlockFirst)
+                return Host00Reply(GalleonSdProtocol.CmdBlockFirst, GalleonSdProtocol.StatusHandleError);
+            return Reply(w[3]);
+        };
+        hub.WriteFrame(FrameWith(1));
+        Assert.False(hub.IsAnotherAppActive);
+
+        // First status 06 does not trigger.
+        returnStatus06 = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(FrameWith(2));
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+
+        // Second status 06 within 3 s window triggers step-aside.
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(FrameWith(3));
+        Assert.True(hub.IsAnotherAppActive);
+        Assert.Single(logs, l => l.StartsWith("[galleon-sd] another app detected (repeated-status-06) raw="));
+
+        // While active, no frames are sent.
+        returnStatus06 = false;
+        hid.Device.Writes.Clear();
+        _clock += System.Diagnostics.Stopwatch.Frequency * 2;
+        hub.WriteFrame(FrameWith(4));
+        Assert.Empty(hid.Device.Writes);
+
+        // After quiet, mode readback runs and streaming resumes.
+        _clock += System.Diagnostics.Stopwatch.Frequency * 3;
+        hub.WriteFrame(FrameWith(5));
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst));
+    }
+
+    [Fact]
+    public void Status_06_paired_with_unsolicited_reply_in_window_steps_aside()
+    {
+        _clock = 33_000_000_000;
+        var hid = new ScriptedHid();
+        var injectPair = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (injectPair && w[3] == GalleonSdProtocol.CmdBlockFirst)
+            {
+                // An unsolicited reply arrives first, then the expected 06 reply with status 06 in the same window.
+                hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdGet));
+                return Host00Reply(GalleonSdProtocol.CmdBlockFirst, GalleonSdProtocol.StatusHandleError);
+            }
+            return Reply(w[3]);
+        };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(FrameWith(1));
+        Assert.False(hub.IsAnotherAppActive);
+
+        injectPair = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(FrameWith(2));
+
+        Assert.True(hub.IsAnotherAppActive);
+        Assert.Contains(logs, l => l.StartsWith("[galleon-sd] another app detected (status-06+unsolicited) raw="));
+    }
+
+    [Fact]
+    public void Single_status_06_and_widely_spaced_status_06_do_not_trigger()
+    {
+        _clock = 34_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var status06Now = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (status06Now && w[3] == GalleonSdProtocol.CmdBlockFirst)
+            {
+                status06Now = false;
+                return Host00Reply(GalleonSdProtocol.CmdBlockFirst, GalleonSdProtocol.StatusHandleError);
+            }
+            return Reply(w[3]);
+        };
+        hub.WriteFrame(FrameWith(1));
+
+        // First status 06 at t+1s.
+        status06Now = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(FrameWith(2));
+        Assert.False(hub.IsAnotherAppActive);
+
+        // Second status 06 at t+5s (outside 3 s window).
+        status06Now = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 4;
+        hub.WriteFrame(FrameWith(3));
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+    }
+
+    [Fact]
+    public void Key_media_and_dial_input_reports_between_frames_never_trigger()
+    {
+        _clock = 35_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => Reply(w[3]);
+        hub.WriteFrame(FrameWith(1));
+        var blocksBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+
+        // Standard 8-byte key report, 4-byte media report, 65-byte Corsair event/dial report,
+        // 129-byte non-zero report id, 128-byte non-00-00 header, and 129-byte all-zero report.
+        hid.Device.Replies.Enqueue(new byte[] { 0, 0, 0, 0x04, 0, 0, 0, 0 });
+        hid.Device.Replies.Enqueue(new byte[] { 0x02, 0xE9, 0x00, 0x00 });
+        var dialEvent = new byte[65];
+        dialEvent[3] = 0x01;
+        hid.Device.Replies.Enqueue(dialEvent);
+        var nonZeroId = new byte[129];
+        nonZeroId[0] = 0x01;
+        nonZeroId[4] = GalleonSdProtocol.CmdGet;
+        hid.Device.Replies.Enqueue(nonZeroId);
+        var nonZeroHeader = new byte[128];
+        nonZeroHeader[1] = 0x01;
+        nonZeroHeader[3] = GalleonSdProtocol.CmdGet;
+        hid.Device.Replies.Enqueue(nonZeroHeader);
+        hid.Device.Replies.Enqueue(new byte[129]);
+
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(blocksBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+    }
+
+    [Fact]
+    public void Normal_healthy_long_stream_never_triggers_and_logs_zero_unsolicited_and_status06()
+    {
+        _clock = 36_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => Reply(w[3]);
+
+        for (var i = 0; i < 40; i++)
+        {
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            Assert.True(hub.WriteFrame(FrameWith((byte)((i % 200) + 1))));
+        }
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("foreign=0 unsolicited=0 status06=0"));
+    }
+
+    [Fact]
+    public void Sleep_and_resume_handshake_and_replies_never_trigger()
+    {
+        _clock = 37_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => Reply(w[3]);
+
+        hub.WriteFrame(FrameWith(1));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(FrameWith(2));
+
+        // System sleeps and resumes; board answers the resume mode-set + start/block/stop handshake normally.
+        hub.OnSystemResumed();
+        _clock += System.Diagnostics.Stopwatch.Frequency * 60;
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(4)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+    }
+
+    [Fact]
+    public void Block_next_07_replies_arriving_before_stop_tx_never_trigger()
+    {
+        // Real Galleon 100 SD hardware (bundle-1212) queues 00 00 00 00 07 replies for each block next packet,
+        // which are drained during the subsequent stop tx Exchange ahead of the 05 reply.
+        _clock = 38_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => Host00Reply(w[3]);
+
+        for (var i = 0; i < 40; i++)
+        {
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            Assert.True(hub.WriteFrame(FrameWith((byte)((i % 200) + 1))));
+        }
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("foreign=0 unsolicited=0 status06=0"));
+    }
+
+    [Fact]
+    public void Timeout_followed_by_late_reply_drained_between_frames_does_not_trigger()
+    {
+        _clock = 39_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var dropStopReply = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropStopReply && w[3] == GalleonSdProtocol.CmdStopTx)
+            {
+                dropStopReply = false;
+                return null;
+            }
+            return Host00Reply(w[3]);
+        };
+
+        // Frame 1 establishes baseline; frame 2 times out on stop tx.
+        hub.WriteFrame(FrameWith(1));
+        dropStopReply = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        // The timed-out stop tx reply arrives late and is drained between frames within LateReplyWindowMs.
+        hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdStopTx));
+        _clock += System.Diagnostics.Stopwatch.Frequency / 2;
+        var blocksBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(blocksBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+
+        // Roll stats window to verify late=1 and unsolicited=0.
+        _clock += System.Diagnostics.Stopwatch.Frequency * 31;
+        Assert.True(hub.WriteFrame(FrameWith(4)));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("unsolicited=0 status06=0 late=1"));
+    }
+
+    [Fact]
+    public void Timeout_followed_by_late_reply_arriving_in_next_exchange_does_not_trigger()
+    {
+        _clock = 40_000_000_000;
+        var hid = new ScriptedHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        var dropBlockFirst = false;
+        var deliverLateBlockFirstOnStop = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropBlockFirst && w[3] == GalleonSdProtocol.CmdBlockFirst)
+            {
+                dropBlockFirst = false;
+                deliverLateBlockFirstOnStop = true;
+                return null;
+            }
+            if (deliverLateBlockFirstOnStop && w[3] == GalleonSdProtocol.CmdStopTx)
+            {
+                deliverLateBlockFirstOnStop = false;
+                hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdBlockFirst));
+                return Host00Reply(GalleonSdProtocol.CmdStopTx);
+            }
+            return Host00Reply(w[3]);
+        };
+
+        hub.WriteFrame(FrameWith(1));
+        dropBlockFirst = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+
+        _clock += System.Diagnostics.Stopwatch.Frequency * 31;
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("unsolicited=0 status06=0 late=1"));
+    }
+
+    [Fact]
+    public void Timeout_followed_by_different_command_reply_still_triggers()
+    {
+        _clock = 41_000_000_000;
+        var hid = new ScriptedHid();
+        var dropStopReply = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropStopReply && w[3] == GalleonSdProtocol.CmdStopTx)
+            {
+                dropStopReply = false;
+                return null;
+            }
+            return Host00Reply(w[3]);
+        };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+
+        hub.WriteFrame(FrameWith(1));
+        dropStopReply = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+
+        // A host-00 reply for a different command (CmdGet, not the timed-out CmdStopTx) still triggers.
+        hid.Device.Replies.Enqueue(Host00Reply(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency / 2;
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+
+        Assert.True(hub.IsAnotherAppActive);
+        Assert.Single(logs, l => l.StartsWith("[galleon-sd] another app detected (unsolicited) raw="));
+    }
+
+    [Fact]
+    public void Unchecked_exchange_timeout_followed_by_late_reply_between_frames_does_not_trigger()
+    {
+        _clock = 42_000_000_000;
+        var hid = new ScriptedHid();
+        var dropModeReadback = false;
+        hid.Device.OnWrite = w =>
+        {
+            if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+            if (dropModeReadback && w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode)
+            {
+                dropModeReadback = false;
+                return null;
+            }
+            return Host00Reply(w[3]);
+        };
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+
+        // Stream frame 1, then trigger another-app episode so the quiet-time mode readback (check: false) runs.
+        hub.WriteFrame(FrameWith(1));
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(FrameWith(2)));
+        Assert.True(hub.IsAnotherAppActive);
+
+        // After quiet, the unchecked mode readback (CmdGet) times out with noReply; Nexus resumes streaming.
+        dropModeReadback = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 5;
+        Assert.True(hub.WriteFrame(FrameWith(3)));
+        Assert.False(hub.IsAnotherAppActive);
+        logs.Clear();
+
+        // The late CmdGet reply from the timed-out unchecked readback arrives between frames within LateReplyWindowMs.
+        hid.Device.Replies.Enqueue(ModeReply(GalleonSdProtocol.ModeSoftware));
+        _clock += System.Diagnostics.Stopwatch.Frequency / 2;
+        var blocksBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+        Assert.True(hub.WriteFrame(FrameWith(4)));
+
+        Assert.False(hub.IsAnotherAppActive);
+        Assert.Equal(blocksBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+        Assert.DoesNotContain(logs, l => l.Contains("another app detected"));
+
+        // Roll stats window to verify late=1 and unsolicited=0.
+        _clock += System.Diagnostics.Stopwatch.Frequency * 31;
+        Assert.True(hub.WriteFrame(FrameWith(5)));
+        Assert.Contains(logs, l => l.Contains("stream stats:") && l.Contains("unsolicited=0 status06=0 late=1"));
     }
 }

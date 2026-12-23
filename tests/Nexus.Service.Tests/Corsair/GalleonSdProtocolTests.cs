@@ -115,10 +115,70 @@ public class GalleonSdProtocolTests
     }
 
     [Fact]
+    public void Another_hosts_report_never_parses_as_a_reply_and_is_flagged_foreign()
+    {
+        // Captured on the customer's board while Web Hub ran (Windows, report id first).
+        var webHub = new byte[129];
+        new byte[] { 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x02, 0x03, 0x58 }.CopyTo(webHub, 0);
+        Assert.False(GalleonSdProtocol.ParseReply(GalleonSdProtocol.CmdGet, webHub).Parsed);
+        Assert.True(GalleonSdProtocol.IsForeignReport(webHub));
+
+        var ours = new byte[129];
+        new byte[] { 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x03, 0x58 }.CopyTo(ours, 0);
+        Assert.True(GalleonSdProtocol.ParseReply(GalleonSdProtocol.CmdGet, ours).Parsed);
+        Assert.False(GalleonSdProtocol.IsForeignReport(ours));
+
+        Assert.True(GalleonSdProtocol.IsForeignReport(webHub.AsSpan(1).ToArray()));
+        Assert.False(GalleonSdProtocol.IsForeignReport(new byte[128]));
+    }
+
+    [Fact]
     public void Hid_buffer_leads_with_report_id_zero()
     {
         var buf = GalleonSdProtocol.ToHidBuffer(GalleonSdProtocol.GetProperty(0x12));
         Assert.Equal(129, buf.Length);
         Assert.Equal(new byte[] { 0, 0, 1, 0, 0x02, 0x12 }, buf[..6]);
+    }
+
+    [Fact]
+    public void TryReadVendorReply_accepts_host_00_vendor_replies_and_rejects_input_and_non_vendor_reports()
+    {
+        var wire = new byte[128];
+        wire[3] = GalleonSdProtocol.CmdGet;
+        Assert.True(GalleonSdProtocol.TryReadVendorReply(wire, out var cmd));
+        Assert.Equal(GalleonSdProtocol.CmdGet, cmd);
+
+        var withId = new byte[129];
+        withId[4] = GalleonSdProtocol.CmdBlockNext;
+        Assert.True(GalleonSdProtocol.TryReadVendorReply(withId, out cmd));
+        Assert.Equal(GalleonSdProtocol.CmdBlockNext, cmd);
+
+        // Host != 0 belongs to IsForeignReport, not host-00 vendor reply.
+        var foreign = new byte[129];
+        foreign[3] = 0x01;
+        foreign[4] = GalleonSdProtocol.CmdGet;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(foreign, out _));
+
+        // All-zero reports carry no command byte.
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[128], out _));
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[129], out _));
+
+        // Non-zero report id or non-00-00 header.
+        var nonZeroReportId = new byte[129];
+        nonZeroReportId[0] = 0x01;
+        nonZeroReportId[4] = GalleonSdProtocol.CmdGet;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(nonZeroReportId, out _));
+
+        var nonZeroHeader = new byte[128];
+        nonZeroHeader[1] = 0x01;
+        nonZeroHeader[3] = GalleonSdProtocol.CmdGet;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(nonZeroHeader, out _));
+
+        // Normal key (8 B), media/consumer (4 B), and dial/event (65 B) input reports.
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[] { 0, 0, 0, 0x04, 0, 0, 0, 0 }, out _));
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(new byte[] { 0x02, 0xE9, 0x00, 0x00 }, out _));
+        var dialEvent = new byte[65];
+        dialEvent[3] = 0x01;
+        Assert.False(GalleonSdProtocol.TryReadVendorReply(dialEvent, out _));
     }
 }

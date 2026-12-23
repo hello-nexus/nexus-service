@@ -82,6 +82,11 @@ public class GalleonSdOnboardTests
         public void Elapse(int ms) => _quietMs = Math.Max(0, _quietMs - ms);
         public void InjectReply(byte[] reply) => _replies.Enqueue(reply);
         public Action? OnAnyWrite { get; set; }
+        /// <summary>Opens of these resources answer status 06 (handle error) and open nothing.</summary>
+        public HashSet<ushort> HandleErrorOnOpen { get; } = new();
+        public int HandleErrors { get; private set; }
+        /// <summary>A close that commits a write is answered by a late 07 continuation reply first, then the close reply.</summary>
+        public bool LateContinuationOnCommitClose { get; set; }
         public const byte NotFound = 1;
         public const byte Busy = 3;
         /// <summary>0B on an id that already exists; must never happen.</summary>
@@ -156,6 +161,12 @@ public class GalleonSdOnboardTests
             {
                 _wrote = true;
                 OnFirstWrite?.Invoke();
+            }
+            if (cmd == GalleonSdProtocol.CmdStartTx && HandleErrorOnOpen.Contains((ushort)(w[5] | (w[6] << 8))))
+            {
+                HandleErrors++;
+                _replies.Enqueue(Reply(cmd, GalleonSdProtocol.StatusHandleError));
+                return true;
             }
             var forced = ErrorStatusOn?.Invoke(cmd) == true;
             switch (cmd)
@@ -250,6 +261,7 @@ public class GalleonSdOnboardTests
                     }
                     if (_pending.TryGetValue(h, out var buf))
                     {
+                        if (LateContinuationOnCommitClose) _replies.Enqueue(Reply(GalleonSdProtocol.CmdBlockNext));
                         var data = buf.ToArray();
                         if (CorruptWrites && data.Length > 0) data[^1] ^= 0xFF;
                         Store[res] = data;
@@ -1826,5 +1838,184 @@ public class GalleonSdOnboardTests
         rig.Hub.SetSavedToDevice(true, frame);
         Assert.True(rig.Board.Writes.Count > seen);
         Assert.Contains(NewList, rig.Board.Written);
+    }
+
+    // ---- Nexus's own onboard traffic is never another app ----
+
+    private static GalleonSdDialsHub Dials(Rig rig, FakeLampArrayHid hid)
+    {
+        var dials = new GalleonSdDialsHub(hid, () => rig.Clock, sleep: _ => { }, logSink: null, keyboard: rig.Hub);
+        dials.Reconcile(true);
+        return dials;
+    }
+
+    private static RgbColor[] DialFrame(byte v) => Enumerable.Repeat(new RgbColor(v, v, v), 4).ToArray();
+
+    private static int DialRanges(FakeLampArrayHid hid) => hid.Device.Sets.Count(x => x[0] == FakeLampArrayDevice.Range);
+
+    [Fact]
+    public void Status_06_replies_to_its_own_onboard_transaction_do_not_mark_another_app_and_dials_keep_updating()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        // Two listed layers answer 06 within one transaction: optional reads the save continues past.
+        rig.Board.HandleErrorOnOpen.Add(UserLayers[0]);
+        rig.Board.HandleErrorOnOpen.Add(UserLayers[1]);
+
+        rig.Settle(Solid(Blue));
+
+        Assert.True(rig.Board.HandleErrors >= 2);
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+
+        var before = DialRanges(dialsHid);
+        for (var i = 0; i < 3; i++)
+        {
+            rig.Advance(1);
+            Assert.True(dials.WriteFrame(DialFrame((byte)(40 + i))));
+        }
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
+    public void A_late_continuation_reply_to_its_own_write_close_does_not_mark_another_app()
+    {
+        var rig = new Rig();
+        rig.Board.LateContinuationOnCommitClose = true;
+
+        rig.Settle(Solid(Blue));
+
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.Null(rig.Hub.SavedBlockedReason);
+        Assert.False(rig.Hub.IsAnotherAppActive);
+    }
+
+    [Fact]
+    public void Another_app_seen_while_saved_keeps_nexus_stepping_aside_after_save_is_turned_off_until_quiet()
+    {
+        var rig = new Rig();
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(false, undo: false);
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Board.Writes.Clear();
+        rig.Advance(0.1);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.DoesNotContain("SET:02", rig.Board.Tokens());
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.Contains($"GET:{GalleonSdProtocol.PropMode:X2}", rig.Board.Tokens());
+        Assert.Contains("SET:02", rig.Board.Tokens());
+        Assert.False(rig.Hub.IsAnotherAppActive);
+    }
+
+    [Fact]
+    public void Without_another_app_live_resumes_on_the_next_frame_after_save_is_turned_off()
+    {
+        var rig = new Rig();
+        rig.Settle(Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(false, undo: false);
+
+        rig.Board.Writes.Clear();
+        rig.Advance(0.1);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.Contains("SET:02", rig.Board.Tokens());
+        Assert.Contains("WRITE:h0", rig.Board.Tokens());
+    }
+
+    [Fact]
+    public void Another_app_seen_while_saved_steps_the_dials_aside_only_until_quiet_with_no_keyboard_mode_write()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Advance(1);
+        var before = DialRanges(dialsHid);
+        Assert.True(dials.WriteFrame(DialFrame(50)));
+        Assert.Equal(before, DialRanges(dialsHid));
+
+        rig.Board.Writes.Clear();
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        Assert.DoesNotContain(rig.Board.Tokens(), t => t.StartsWith("SET:", StringComparison.Ordinal) || t.StartsWith("GET:", StringComparison.Ordinal));
+
+        rig.Advance(1);
+        Assert.True(dials.WriteFrame(DialFrame(60)));
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
+    public void Turning_save_on_while_another_app_is_talking_keeps_the_dials_aside_until_quiet()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        rig.Board.InjectReply(foreign);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+        rig.Advance(1);
+        var before = DialRanges(dialsHid);
+        Assert.True(dials.WriteFrame(DialFrame(50)));
+        Assert.Equal(before, DialRanges(dialsHid));
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        rig.Advance(1);
+        Assert.True(dials.WriteFrame(DialFrame(60)));
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
+    public void Another_app_still_talking_while_saved_keeps_the_dials_aside()
+    {
+        var rig = new Rig();
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        for (var i = 0; i < 4; i++)
+        {
+            rig.Advance(2);
+            rig.Board.InjectReply(foreign);
+            rig.Hub.SetSavedToDevice(true, Solid(Blue));
+            Assert.True(rig.Hub.IsAnotherAppActive);
+        }
     }
 }

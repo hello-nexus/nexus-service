@@ -50,10 +50,23 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public bool HasLast { get; set; }
         public bool ModeTouched { get; set; }
         public bool SoftwareMode { get; set; }
+        public long NextReassertStamp { get; set; }
         public bool SavedMode { get; set; }
         public bool HardwareHeld { get; set; }
         public bool ProbeDone { get; set; }
         public bool ForeignHandle { get; set; }
+        public bool ForeignSeen { get; set; }
+        /// <summary>An onboard transaction of Nexus's own is on the wire; its status-06 replies are not another app's.</summary>
+        public bool OwnOnboardTx { get; set; }
+        public bool ForeignYielded { get; set; }
+        public long LastForeignStamp { get; set; }
+        public long NextForeignCheckStamp { get; set; }
+        public int EpisodeTriggerLogs { get; set; }
+        public long LastUnsolicitedStamp { get; set; }
+        public long LastStatus06Stamp { get; set; }
+        public int Status06InWindow { get; set; }
+        public int ModeCheckLogs { get; set; }
+        public int LastModeCheck { get; set; } = int.MinValue;
         public OnboardState Ob { get; } = new();
         public byte[] ParsedReply { get; } = new byte[GalleonSdProtocol.WireLength + 1];
         public int ParsedReplyLength { get; set; }
@@ -66,13 +79,17 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public string LastReplyHex { get; set; } = "";
         public int FramesSent { get; set; }
         public long LastSentStamp { get; set; }
-        public long LastModeStamp { get; set; }
         public long WindowStartStamp { get; set; }
         public int WindowFrames { get; set; }
         public int WindowSkipped { get; set; }
         public int WindowOk { get; set; }
         public int WindowErr { get; set; }
         public int WindowSilent { get; set; }
+        public int WindowForeign { get; set; }
+        public int WindowUnsolicited { get; set; }
+        public int WindowStatus06 { get; set; }
+        public int WindowLate { get; set; }
+        public List<(byte Cmd, long Stamp)> TimedOutReplies { get; } = new(4);
         public int RepliesEver { get; set; }
         public int ErrorLogs { get; set; }
     }
@@ -80,12 +97,18 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private const int ConsecutiveWriteFailureThreshold = 5;
     private const int ProbeFrames = 3;
     private const int MaxErrorLogs = 20;
+    private const int MaxEpisodeTriggerLogs = 3;
     private const int ProbeNegotiations = 3;
     private const int HandbackAfterFailures = 3;
     private const double MinFrameGapMs = 50;
     private const double KeepAliveMs = 10_000;
-    private const double ModeReassertMs = 30_000;
     private const double StatsWindowSec = 30;
+    private const double ReassertMinGapMs = 30_000;
+    internal const double ForeignQuietMs = 5_000;
+    internal const double Status06WindowMs = 3_000;
+    internal const int Status06TriggerCount = 2;
+    internal const double LateReplyWindowMs = 2_000;
+    private const int MaxTimedOutReplies = 8;
     private const double ProbeBudgetMs = 1200;
     private const int OpenReplyMs = 300;
     private const int MinProbeWaitMs = 20;
@@ -104,6 +127,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
 
     private readonly IHidEnumerator _hid;
     private readonly Func<long> _clock;
+    private readonly Action<string>? _logSink;
     private readonly object _io = new();
     private Slot? _slot;
     private GalleonSdAttached? _snapshot;
@@ -112,17 +136,24 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private volatile bool _stopRequested;
     private string? _openFailedPath;
     private volatile string? _savedBlocked;
+    private bool _anotherAppActive;
 
     private readonly bool _matchOnLinux;
 
     /// <param name="matchOnLinux">Lets the interface match run on Linux. Off in production; tests turn it on so the sequencing is exercised on every OS.</param>
     /// <param name="store">Where the onboard backup and owned layer ids persist per serial; null keeps them in memory only.</param>
     public GalleonSdHub(IHidEnumerator hid, Func<long>? clock = null, bool matchOnLinux = false, Nexus.Service.Persistence.IConfigStore? store = null)
+        : this(hid, clock, matchOnLinux, store, logSink: null)
+    {
+    }
+
+    internal GalleonSdHub(IHidEnumerator hid, Func<long>? clock, bool matchOnLinux, Nexus.Service.Persistence.IConfigStore? store, Action<string>? logSink)
     {
         _onboard = new GalleonOnboardStore(store);
         _matchOnLinux = matchOnLinux;
         _hid = hid;
         _clock = clock ?? Stopwatch.GetTimestamp;
+        _logSink = logSink;
     }
 
     public GalleonSdAttached? Attached => Volatile.Read(ref _snapshot);
@@ -130,6 +161,12 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     public bool IsConnected => Attached is not null;
 
     public int Version => Volatile.Read(ref _version);
+
+    /// <summary>True while another app (e.g. Corsair Web Hub) has been detected on the command interface and Nexus is stepping aside.</summary>
+    public bool IsAnotherAppActive => Volatile.Read(ref _anotherAppActive);
+
+    /// <summary>Raised outside the I/O lock when the quiet-time mode readback finds hardware mode and retakes the keyboard, so paired dial lamps can retake together.</summary>
+    public event Action? RetakeAfterForeignQuiet;
 
     /// <summary>Why saved colors cannot be written right now (<see cref="SavedBlockedForeignHost"/>, <see cref="SavedBlockedWriteFailed"/>, <see cref="SavedBlockedWriteCap"/>, <see cref="SavedBlockedAnimated"/>), else null. Read lock-free; cleared when saving is turned off, for a foreign host once handle 0 opens again, for write-cap once the window frees (<see cref="TryClearWriteCap"/>), and for animated once a frame holds still, no frame is passed, or the hardware hold is lost.</summary>
     public string? SavedBlockedReason => _savedBlocked;
@@ -258,59 +295,98 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     /// <summary>Streams one frame (<paramref name="leds"/> in <see cref="GalleonSdProtocol.KeyIds"/> order). False when not open or the write failed.</summary>
     public bool WriteFrame(ReadOnlySpan<RgbColor> leds)
     {
-        lock (_io)
+        var notifyRetake = false;
+        try
         {
-            var slot = _slot;
-            if (slot is null) return false;
-            if (slot.SavedMode) return true;
-            var now = _clock();
-            GalleonSdProtocol.EncodeDirect(leds, slot.Payload);
-            var sinceSent = StampsToMs(now - slot.LastSentStamp);
-            if (slot.LastSentStamp != 0)
+            lock (_io)
             {
-                var unchanged = slot.HasLast && slot.Payload.AsSpan().SequenceEqual(slot.LastPayload);
-                if (sinceSent < MinFrameGapMs || (unchanged && sinceSent < KeepAliveMs))
+                var slot = _slot;
+                if (slot is null) return false;
+                if (slot.SavedMode)
                 {
-                    slot.WindowSkipped++;
+                    ExpireForeignWhileSavedLocked(slot);
                     return true;
+                }
+                GalleonSdProtocol.EncodeDirect(leds, slot.Payload);
+                try
+                {
+                    DrainInput(slot, detectUnsolicited: true);
+                    var now = _clock();
+                    if (slot.ForeignSeen)
+                    {
+                        if (StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs || now < slot.NextForeignCheckStamp)
+                        {
+                            if (!slot.ForeignYielded)
+                            {
+                                slot.ForeignYielded = true;
+                                EmitInfo($"[galleon-sd] another app active, stepping aside until quiet for {ForeignQuietMs / 1000:F0}s");
+                            }
+                            slot.WindowSkipped++;
+                            return true;
+                        }
+                        notifyRetake = CheckModeAfterForeignLocked(slot, now);
+                        if (slot.ForeignSeen)
+                        {
+                            slot.WindowSkipped++;
+                            return true;
+                        }
+                    }
+                    var sinceSent = StampsToMs(now - slot.LastSentStamp);
+                    if (slot.LastSentStamp != 0)
+                    {
+                        var unchanged = slot.HasLast && slot.Payload.AsSpan().SequenceEqual(slot.LastPayload);
+                        if (sinceSent < MinFrameGapMs || (unchanged && slot.SoftwareMode && sinceSent < KeepAliveMs))
+                        {
+                            slot.WindowSkipped++;
+                            return true;
+                        }
+                    }
+                    var probe = slot.FramesSent < ProbeFrames;
+                    if (!slot.SoftwareMode && now < slot.NextNegotiateStamp)
+                    {
+                        slot.WindowSkipped++;
+                        return true;
+                    }
+                    if (!slot.SoftwareMode)
+                    {
+                        // Handle 0 was refused earlier; retried only when software mode is re-entered (failure, refused start or resume), so a healthy stream on a foreign handle does not retry it on its own.
+                        if (slot.ForeignHandle && slot.HandleSettled && slot.Handle != 0) slot.HandleSettled = false;
+                        if (!EnterSoftwareLocked(slot)) return RecordFailureLocked(slot, "software-mode");
+                        if (slot.ForeignSeen)
+                        {
+                            slot.WindowSkipped++;
+                            return true;
+                        }
+                    }
+                    if (!SendDirectLocked(slot, probe, now, out var sent)) return RecordFailureLocked(slot, "frame");
+                    if (!sent)
+                    {
+                        slot.WindowSkipped++;
+                        return true;
+                    }
+                    slot.Payload.CopyTo(slot.LastPayload, 0);
+                    slot.HasLast = true;
+                    slot.Failures = 0;
+                    Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteSuccess(slot.Info.DeviceId, GalleonSdProtocol.HandlerId);
+                    slot.LastSentStamp = now;
+                    slot.FramesSent++;
+                    slot.WindowFrames++;
+                    LogWindowLocked(slot, _clock());
+                    return true;
+                }
+                catch (ObjectDisposedException) { return false; }
+                catch (Exception ex)
+                {
+                    ServiceLog.Error($"[galleon-sd] frame write failed: {ex.GetType().Name}: {ex.Message}");
+                    return RecordFailureLocked(slot, ex.GetType().Name);
                 }
             }
-            try
+        }
+        finally
+        {
+            if (notifyRetake)
             {
-                var probe = slot.FramesSent < ProbeFrames;
-                if (!slot.SoftwareMode && now < slot.NextNegotiateStamp)
-                {
-                    slot.WindowSkipped++;
-                    return true;
-                }
-                if (!slot.SoftwareMode || StampsToMs(now - slot.LastModeStamp) >= ModeReassertMs)
-                {
-                    // Handle 0 was refused earlier; try it again so a host that let go is noticed.
-                    if (slot.ForeignHandle && slot.HandleSettled && slot.Handle != 0) slot.HandleSettled = false;
-                    if (!EnterSoftwareLocked(slot)) return RecordFailureLocked(slot, "software-mode");
-                    slot.LastModeStamp = now;
-                }
-                if (!SendDirectLocked(slot, probe, now, out var sent)) return RecordFailureLocked(slot, "frame");
-                if (!sent)
-                {
-                    slot.WindowSkipped++;
-                    return true;
-                }
-                slot.Payload.CopyTo(slot.LastPayload, 0);
-                slot.HasLast = true;
-                slot.Failures = 0;
-                Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteSuccess(slot.Info.DeviceId, GalleonSdProtocol.HandlerId);
-                slot.LastSentStamp = now;
-                slot.FramesSent++;
-                slot.WindowFrames++;
-                LogWindowLocked(slot, _clock());
-                return true;
-            }
-            catch (ObjectDisposedException) { return false; }
-            catch (Exception ex)
-            {
-                ServiceLog.Error($"[galleon-sd] frame write failed: {ex.GetType().Name}: {ex.Message}");
-                return RecordFailureLocked(slot, ex.GetType().Name);
+                try { RetakeAfterForeignQuiet?.Invoke(); } catch { /* subscriber failures shouldn't bubble */ }
             }
         }
     }
@@ -333,6 +409,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (slot is null) return;
             if (!saved)
             {
+                // A reassert gap the saved-mode hold set is dropped; another app's evidence is kept so the quiet check still runs.
+                if (slot.SavedMode) slot.NextReassertStamp = 0;
                 slot.SavedMode = false;
                 SetBlocked(null);
                 if (undo) UndoOnboardIfNeededLocked(slot);
@@ -386,6 +464,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     slot.Ob.RunActive = false;
                     ClearAnimatedBlock();
                 }
+                ExpireForeignWhileSavedLocked(slot);
             }
             catch (ObjectDisposedException) { return; }
             catch (Exception ex)
@@ -408,6 +487,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var slot = _slot;
             if (slot is null) return;
+            if (slot.SavedMode) slot.NextReassertStamp = 0;
             slot.SavedMode = false;
             slot.HasLast = false;
         }
@@ -443,6 +523,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         ReleaseLocked(slot);
         try { slot.Device.Dispose(); } catch { /* best effort */ }
         _slot = null;
+        Volatile.Write(ref _anotherAppActive, false);
         SetBlocked(null);
         Volatile.Write(ref _snapshot, null);
         Interlocked.Increment(ref _version);
@@ -669,6 +750,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (remaining <= 0) return default;
             var n = slot.Device.Read(buf, remaining);
             if (n <= 0) return default;
+            if (NoteForeign(slot, buf.AsSpan(0, n))) continue;
             slot.RepliesEver++;
             var reply = GalleonSdProtocol.ParseReply(GalleonSdProtocol.CmdStartTx, buf.AsSpan(0, n));
             ServiceLog.Info($"[galleon-sd] IN  {tag} open (late): {Hex(buf.AsSpan(0, n))} parsed={reply.Parsed} status={reply.Status:X2}");
@@ -756,7 +838,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (!SendWire(slot, chunks[i], $"block next {i}", log)) return false;
             PaceWait();
         }
-        Exchange(slot, GalleonSdProtocol.StopTransaction(slot.Handle), "stop tx", replyMs, log, check: true);
+        Exchange(slot, GalleonSdProtocol.StopTransaction(slot.Handle), "stop tx", replyMs, log, check: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext);
         sent = true;
         return true;
     }
@@ -773,11 +855,14 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
 
     private void NegotiationFailedLocked(Slot slot, long now, GalleonReply last)
     {
+        if (slot.ForeignSeen) return;
         slot.NegotiationFailures++;
         // Past the handback threshold the wait doubles per further rejection, so a Web Hub that keeps every handle busy costs one mode round trip per minute at most, not one per backoff.
         var doublings = Math.Clamp(slot.NegotiationFailures - HandbackAfterFailures + 1, 0, MaxBackoffDoublings);
         var backoffMs = Math.Min(MaxRejectBackoffMs, RejectBackoffMs * (1 << doublings));
         slot.NextNegotiateStamp = now + (long)(backoffMs * Stopwatch.Frequency / 1000);
+        // A refused start is the sign the board left software mode; re-enter it once the backoff ends.
+        RequestReassertLocked(slot, now);
         if (slot.ErrorLogs++ < MaxErrorLogs)
         {
             ServiceLog.Error($"[galleon-sd] start tx rejected (parsed={last.Parsed} status={last.Status:X2} raw={(slot.LastReplyHex.Length == 0 ? "(no reply)" : slot.LastReplyHex)}); frame skipped, failures={slot.NegotiationFailures}");
@@ -795,7 +880,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     }
 
     // drainFirst drops replies still queued from an earlier command, so a late answer is never taken for this command's answer.
-    private GalleonReply Exchange(Slot slot, byte[] wire, string label, int replyTimeoutMs, bool log, bool check = false, bool drainFirst = false)
+    // expectedContinuationCmd names a command (e.g. CmdBlockNext before CmdStopTx) whose queued replies belong to this transaction, not another app.
+    private GalleonReply Exchange(Slot slot, byte[] wire, string label, int replyTimeoutMs, bool log, bool check = false, bool drainFirst = false, byte expectedContinuationCmd = 0)
     {
         if (drainFirst) DrainInput(slot, log ? label : null);
         if (!SendWire(slot, wire, label, log)) throw new InvalidOperationException($"write failed: {label}");
@@ -816,21 +902,45 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             var remaining = (int)Math.Max(0, (deadline - _clock()) * 1000.0 / Stopwatch.Frequency);
             var n = slot.Device.Read(buf, remaining);
             if (n <= 0) break;
+            var span = buf.AsSpan(0, n);
+            if (NoteForeign(slot, span))
+            {
+                if (_clock() >= deadline) break;
+                continue;
+            }
+            if (GalleonSdProtocol.TryReadVendorReply(span, out var earlyCmd)
+                && earlyCmd != cmd
+                && earlyCmd != expectedContinuationCmd
+                && TryConsumeLateReplyLocked(slot, earlyCmd))
+            {
+                if (log) ServiceLog.Info($"[galleon-sd] IN  {label} (late {earlyCmd:X2}, dropped): {Hex(span)}");
+                if (_clock() >= deadline) break;
+                continue;
+            }
             gotAny = true;
             slot.RepliesEver++;
-            slot.LastReplyHex = Hex(buf.AsSpan(0, n));
-            var reply = GalleonSdProtocol.ParseReply(cmd, buf.AsSpan(0, n));
-            if (log) ServiceLog.Info($"[galleon-sd] IN  {label}: {Hex(buf.AsSpan(0, n))} parsed={reply.Parsed} status={reply.Status:X2}");
+            slot.LastReplyHex = Hex(span);
+            var reply = GalleonSdProtocol.ParseReply(cmd, span);
+            if (log) ServiceLog.Info($"[galleon-sd] IN  {label}: {Hex(span)} parsed={reply.Parsed} status={reply.Status:X2}");
             if (reply.Parsed)
             {
                 slot.ParsedReplyLength = Math.Min(n, slot.ParsedReply.Length);
-                buf.AsSpan(0, slot.ParsedReplyLength).CopyTo(slot.ParsedReply);
+                span.Slice(0, slot.ParsedReplyLength).CopyTo(slot.ParsedReply);
+                if (check && reply.Status == GalleonSdProtocol.StatusHandleError && !slot.OwnOnboardTx)
+                {
+                    NoteStatus06(slot, span);
+                }
                 result = reply;
                 break;
+            }
+            if (GalleonSdProtocol.TryReadVendorReply(span, out var replyCmd) && replyCmd != cmd && replyCmd != expectedContinuationCmd)
+            {
+                NoteUnsolicited(slot, span, $"unexpected-cmd:{replyCmd:X2}/expected:{cmd:X2}");
             }
             result = reply;
             if (_clock() >= deadline) break;
         }
+        if (!gotAny) RecordTimedOutReplyLocked(slot, cmd);
         if (check) CountReply(slot, label, gotAny, result, log);
         return result;
     }
@@ -847,14 +957,110 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         }
     }
 
-    private static void DrainInput(Slot slot, string? logLabel = null)
+    private void TriggerAnotherAppLocked(Slot slot, string reason, ReadOnlySpan<byte> report)
+    {
+        slot.ForeignSeen = true;
+        slot.LastForeignStamp = _clock();
+        Volatile.Write(ref _anotherAppActive, true);
+        if (slot.EpisodeTriggerLogs++ < MaxEpisodeTriggerLogs)
+        {
+            EmitInfo($"[galleon-sd] another app detected ({reason}) raw={Hex(report)}");
+        }
+    }
+
+    private bool NoteForeign(Slot slot, ReadOnlySpan<byte> report)
+    {
+        if (!GalleonSdProtocol.IsForeignReport(report)) return false;
+        slot.WindowForeign++;
+        TriggerAnotherAppLocked(slot, "foreign-host", report);
+        return true;
+    }
+
+    private void NoteUnsolicited(Slot slot, ReadOnlySpan<byte> report, string reason)
+    {
+        slot.WindowUnsolicited++;
+        slot.LastUnsolicitedStamp = _clock();
+        TriggerAnotherAppLocked(slot, reason, report);
+    }
+
+    private void NoteStatus06(Slot slot, ReadOnlySpan<byte> report)
+    {
+        var now = _clock();
+        slot.WindowStatus06++;
+        if (slot.LastStatus06Stamp != 0 && StampsToMs(now - slot.LastStatus06Stamp) <= Status06WindowMs)
+        {
+            slot.Status06InWindow++;
+        }
+        else
+        {
+            slot.Status06InWindow = 1;
+        }
+        slot.LastStatus06Stamp = now;
+
+        if (slot.Status06InWindow >= Status06TriggerCount)
+        {
+            TriggerAnotherAppLocked(slot, "repeated-status-06", report);
+        }
+        else if (slot.LastUnsolicitedStamp != 0 && StampsToMs(now - slot.LastUnsolicitedStamp) <= Status06WindowMs)
+        {
+            TriggerAnotherAppLocked(slot, "status-06+unsolicited", report);
+        }
+    }
+
+    private void RecordTimedOutReplyLocked(Slot slot, byte cmd)
+    {
+        var now = _clock();
+        PruneTimedOutRepliesLocked(slot, now);
+        if (slot.TimedOutReplies.Count >= MaxTimedOutReplies)
+        {
+            slot.TimedOutReplies.RemoveAt(0);
+        }
+        slot.TimedOutReplies.Add((cmd, now));
+    }
+
+    private bool TryConsumeLateReplyLocked(Slot slot, byte replyCmd)
+    {
+        if (slot.TimedOutReplies.Count == 0) return false;
+        PruneTimedOutRepliesLocked(slot, _clock());
+        for (var i = 0; i < slot.TimedOutReplies.Count; i++)
+        {
+            if (slot.TimedOutReplies[i].Cmd != replyCmd) continue;
+            slot.TimedOutReplies.RemoveAt(i);
+            slot.WindowLate++;
+            return true;
+        }
+        return false;
+    }
+
+    private static void PruneTimedOutRepliesLocked(Slot slot, long now)
+    {
+        while (slot.TimedOutReplies.Count > 0 && StampsToMs(now - slot.TimedOutReplies[0].Stamp) > LateReplyWindowMs)
+        {
+            slot.TimedOutReplies.RemoveAt(0);
+        }
+    }
+
+    private void DrainInput(Slot slot, string? logLabel = null, bool detectUnsolicited = false)
     {
         var buf = new byte[InputBufferBytes];
         for (var i = 0; i < 32; i++)
         {
             var n = slot.Device.Read(buf, 0);
             if (n <= 0) break;
-            if (logLabel is not null) ServiceLog.Info($"[galleon-sd] IN  {logLabel} (stale, dropped): {Hex(buf.AsSpan(0, n))}");
+            var span = buf.AsSpan(0, n);
+            if (!NoteForeign(slot, span) && GalleonSdProtocol.TryReadVendorReply(span, out var replyCmd))
+            {
+                if (TryConsumeLateReplyLocked(slot, replyCmd))
+                {
+                    if (logLabel is not null) ServiceLog.Info($"[galleon-sd] IN  {logLabel} (late {replyCmd:X2}, dropped): {Hex(span)}");
+                    continue;
+                }
+                if (detectUnsolicited)
+                {
+                    NoteUnsolicited(slot, span, "unsolicited");
+                }
+            }
+            if (logLabel is not null) ServiceLog.Info($"[galleon-sd] IN  {logLabel} (stale, dropped): {Hex(span)}");
         }
     }
 
@@ -870,6 +1076,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var n = slot.Device.Read(buf, SettleQuietMs);
             if (n <= 0) break;
+            NoteForeign(slot, buf.AsSpan(0, n));
             ServiceLog.Info($"[galleon-sd] IN  settle (stale, dropped): {Hex(buf.AsSpan(0, n))}");
         }
     }
@@ -879,18 +1086,108 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         if (slot.WindowStartStamp == 0) slot.WindowStartStamp = now;
         var windowMs = StampsToMs(now - slot.WindowStartStamp);
         if (windowMs < StatsWindowSec * 1000) return;
-        ServiceLog.Info($"[galleon-sd] stream stats: frames={slot.WindowFrames} skipped={slot.WindowSkipped} replyOk={slot.WindowOk} replyErr={slot.WindowErr} noReply={slot.WindowSilent} handle={slot.Handle} window={windowMs / 1000:F0}s");
+        EmitInfo($"[galleon-sd] stream stats: frames={slot.WindowFrames} skipped={slot.WindowSkipped} replyOk={slot.WindowOk} replyErr={slot.WindowErr} noReply={slot.WindowSilent} foreign={slot.WindowForeign} unsolicited={slot.WindowUnsolicited} status06={slot.WindowStatus06} late={slot.WindowLate} handle={slot.Handle} window={windowMs / 1000:F0}s");
         slot.WindowStartStamp = now;
         slot.WindowFrames = 0;
         slot.WindowSkipped = 0;
         slot.WindowOk = 0;
         slot.WindowErr = 0;
         slot.WindowSilent = 0;
+        slot.WindowForeign = 0;
+        slot.WindowUnsolicited = 0;
+        slot.WindowStatus06 = 0;
+        slot.WindowLate = 0;
+    }
+
+    // Another app (Web Hub) can switch the board out of software mode while every write here still succeeds.
+    // Once foreign traffic goes quiet for ForeignQuietMs, read the mode once; only a confirmed hardware-mode
+    // readback retakes the board, while software or unanswered readbacks send no mode write.
+    // Returns true when the quiet check is retaking from hardware mode.
+    private bool CheckModeAfterForeignLocked(Slot slot, long now)
+    {
+        slot.ForeignSeen = false;
+        slot.ForeignYielded = false;
+        slot.NextForeignCheckStamp = 0;
+        var reply = Exchange(slot, GalleonSdProtocol.GetProperty(GalleonSdProtocol.PropMode), "get mode (another app quiet)", ProbeReplyMs, log: slot.ModeCheckLogs < MaxErrorLogs, drainFirst: true);
+        if (slot.ForeignSeen)
+        {
+            slot.ForeignYielded = true;
+            return false;
+        }
+        var mode = reply.IsOk ? GalleonSdProtocol.GetReplyValue(slot.ParsedReply.AsSpan(0, slot.ParsedReplyLength)) : null;
+        // Logged on every change of outcome and every hardware readback, so a long Web Hub session cannot exhaust the log before a retake.
+        var outcome = reply.Parsed ? (mode ?? -1) : -2;
+        if (outcome != slot.LastModeCheck || mode == GalleonSdProtocol.ModeHardware)
+        {
+            slot.LastModeCheck = outcome;
+            slot.ModeCheckLogs++;
+            EmitInfo($"[galleon-sd] another app quiet, mode readback parsed={reply.Parsed} status={reply.Status:X2} mode={(mode is null ? "?" : mode.Value.ToString("X2"))}");
+        }
+        if (mode != GalleonSdProtocol.ModeHardware)
+        {
+            slot.EpisodeTriggerLogs = 0;
+            Volatile.Write(ref _anotherAppActive, false);
+            return false;
+        }
+        if (RequestReassertLocked(slot, now))
+        {
+            slot.HandleSettled = false;
+            slot.EpisodeTriggerLogs = 0;
+            Volatile.Write(ref _anotherAppActive, false);
+            return true;
+        }
+        slot.ForeignSeen = true;
+        slot.ForeignYielded = true;
+        slot.NextForeignCheckStamp = slot.NextReassertStamp;
+        return false;
+    }
+
+    // Saved mode holds hardware mode on purpose, so another app's episode ends on quiet alone, with no mode readback or write.
+    private void ExpireForeignWhileSavedLocked(Slot slot)
+    {
+        try { DrainInput(slot); }
+        catch (Exception) { return; }
+        if (!slot.ForeignSeen || StampsToMs(_clock() - slot.LastForeignStamp) < ForeignQuietMs) return;
+        slot.ForeignSeen = false;
+        slot.ForeignYielded = false;
+        slot.NextForeignCheckStamp = 0;
+        slot.EpisodeTriggerLogs = 0;
+        Volatile.Write(ref _anotherAppActive, false);
+        EmitInfo($"[galleon-sd] another app quiet for {ForeignQuietMs / 1000:F0}s while saved to device, dials resume");
+    }
+
+    private void EmitInfo(string line)
+    {
+        ServiceLog.Info(line);
+        _logSink?.Invoke(line);
+    }
+
+    // Each mode write reaches Windows as input, so evidence-driven re-entry is limited to one per gap.
+    private bool RequestReassertLocked(Slot slot, long now)
+    {
+        if (now < slot.NextReassertStamp) return false;
+        slot.SoftwareMode = false;
+        slot.NextReassertStamp = now + (long)(ReassertMinGapMs * Stopwatch.Frequency / 1000);
+        return true;
+    }
+
+    /// <summary>System resumed from sleep: the board may have reset to hardware mode without any error, so enter software mode again on the next frame.</summary>
+    public void OnSystemResumed()
+    {
+        lock (_io)
+        {
+            var slot = _slot;
+            if (slot is null) return;
+            slot.SoftwareMode = false;
+            slot.NextReassertStamp = 0;
+            slot.NextForeignCheckStamp = 0;
+        }
     }
 
     private bool RecordFailureLocked(Slot slot, string where)
     {
         var n = ++slot.Failures;
+        RequestReassertLocked(slot, _clock());
         Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteFailure(slot.Info.DeviceId, GalleonSdProtocol.HandlerId);
         if (n >= ConsecutiveWriteFailureThreshold)
         {
@@ -898,6 +1195,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             ReleaseLocked(slot);
             try { slot.Device.Dispose(); } catch { /* best effort */ }
             _slot = null;
+            Volatile.Write(ref _anotherAppActive, false);
             Volatile.Write(ref _snapshot, null);
             Interlocked.Increment(ref _version);
         }
