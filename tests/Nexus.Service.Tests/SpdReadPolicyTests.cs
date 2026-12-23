@@ -261,4 +261,228 @@ public class SpdReadPolicyTests
         Assert.True(backoff.ShouldSkip);
         Assert.True(backoff.Paused);
     }
+
+    [Fact]
+    public async Task ShutdownSpdSequence_RunsResetStrictlyAfterBlankAndDaemonStop()
+    {
+        var order = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var releaseLights = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var daemonStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDaemon = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TimeSpan? seenBudget = null;
+
+        var lightsOff = Task.Run(async () =>
+        {
+            await releaseLights.Task;
+            order.Enqueue("lightsOff");
+        });
+        var fanRelease = Task.Run(async () =>
+        {
+            await releaseFan.Task;
+            order.Enqueue("fanRelease");
+        });
+
+        var run = ShutdownSpdSequence.RunAsync(
+            lightsOff,
+            fanRelease,
+            async () =>
+            {
+                daemonStarted.SetResult();
+                await releaseDaemon.Task;
+                order.Enqueue("stopDaemon");
+            },
+            () => order.Enqueue("fenceWalks"),
+            budget =>
+            {
+                seenBudget = budget;
+                order.Enqueue("resetSpd");
+            },
+            () => TimeSpan.FromMilliseconds(300),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.False(daemonStarted.Task.IsCompleted);
+        releaseLights.SetResult();
+        releaseFan.SetResult();
+        await daemonStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(50);
+        Assert.Null(seenBudget);
+
+        releaseDaemon.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var events = order.ToArray();
+        Assert.Equal("fenceWalks", events[0]);
+        Assert.Equal("resetSpd", events[^1]);
+        Assert.Equal("stopDaemon", events[^2]);
+        Assert.Equal(TimeSpan.FromMilliseconds(1200), seenBudget);
+    }
+
+    [Fact]
+    public async Task ShutdownSpdSequence_ClampsToRemainingBudgetAndSurvivesDaemonError()
+    {
+        TimeSpan? seenBudget = null;
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => throw new InvalidOperationException("daemon stuck"),
+            () => { },
+            budget => seenBudget = budget,
+            () => TimeSpan.FromMilliseconds(3700),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.Equal(TimeSpan.FromMilliseconds(300), seenBudget);
+
+        var calledWhenExpired = false;
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => Task.CompletedTask,
+            () => { },
+            _ => calledWhenExpired = true,
+            () => TimeSpan.FromMilliseconds(4500),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.False(calledWhenExpired);
+    }
+
+    [Fact]
+    public async Task ShutdownSpdSequence_HungDaemonStop_ReturnsAtTheCapWithoutResetting()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var resetCalled = false;
+        var hung = new TaskCompletionSource();
+
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => hung.Task,
+            () => { },
+            _ => resetCalled = true,
+            () => clock.Elapsed,
+            teardownCap: TimeSpan.FromMilliseconds(300),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
+        Assert.False(resetCalled);
+    }
+
+    [Fact]
+    public async Task ShutdownSpdSequence_HungFanHandBack_ReturnsAtTheCapWithoutStoppingOrResetting()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var daemonStopped = false;
+        var resetCalled = false;
+
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            new TaskCompletionSource().Task,
+            () => { daemonStopped = true; return Task.CompletedTask; },
+            () => { },
+            _ => resetCalled = true,
+            () => clock.Elapsed,
+            teardownCap: TimeSpan.FromMilliseconds(300),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
+        Assert.False(daemonStopped);
+        Assert.False(resetCalled);
+    }
+
+    [Fact]
+    public void DaemonStopBudget_ReservesSpdResetBudget()
+    {
+        var cap = TimeSpan.FromSeconds(4);
+        var elapsed = TimeSpan.FromMilliseconds(500);
+        var withoutReserve = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, elapsed, TimeSpan.FromSeconds(10));
+        var withReserve = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(
+            cap,
+            elapsed,
+            TimeSpan.FromSeconds(10),
+            reserve: Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve);
+
+        Assert.NotNull(withoutReserve);
+        Assert.NotNull(withReserve);
+        Assert.Equal(Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve, withoutReserve!.Value - withReserve!.Value);
+        // No reserve (RAM temperatures off) keeps today's deadline.
+        Assert.Equal(withoutReserve, Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, elapsed, TimeSpan.FromSeconds(10), reserve: null));
+    }
+
+    [Fact]
+    public void SpdResetUnderLock_BusyLock_WritesNothing()
+    {
+        var resetRan = false;
+        TimeSpan? waited = null;
+        var logs = new List<string>();
+
+        var count = SpdResetUnderLock.Run(
+            () => { resetRan = true; return 2; },
+            TimeSpan.FromMilliseconds(400),
+            (Func<int> reset, out int result, TimeSpan timeout) => { waited = timeout; result = 0; return false; },
+            logs.Add);
+
+        Assert.Equal(0, count);
+        Assert.False(resetRan);
+        Assert.Equal(TimeSpan.FromMilliseconds(400), waited);
+        Assert.Contains(logs, l => l.Contains("SMBus lock busy"));
+    }
+
+    [Fact]
+    public void SpdResetUnderLock_RunsTheWholeResetInsideOneLockHold()
+    {
+        var inside = false;
+        var resetSawLock = false;
+
+        var count = SpdResetUnderLock.Run(
+            () => { resetSawLock = inside; return 2; },
+            TimeSpan.FromMilliseconds(400),
+            (Func<int> reset, out int result, TimeSpan timeout) =>
+            {
+                inside = true;
+                try { result = reset(); } finally { inside = false; }
+                return true;
+            },
+            _ => { });
+
+        Assert.Equal(2, count);
+        Assert.True(resetSawLock);
+    }
+
+    [Fact]
+    public void SpdResetUnderLock_NoBudgetLeft_NeitherWaitsNorWrites()
+    {
+        var lockTried = false;
+
+        var count = SpdResetUnderLock.Run(
+            () => 2,
+            TimeSpan.Zero,
+            (Func<int> reset, out int result, TimeSpan timeout) => { lockTried = true; result = reset(); return true; },
+            _ => { });
+
+        Assert.Equal(0, count);
+        Assert.False(lockTried);
+    }
+
+#if WINDOWS
+    [Fact]
+    public async Task LhmComputer_FenceWalks_StopsLaterSensorWalks()
+    {
+        Environment.SetEnvironmentVariable("NEXUS_TEST_HOST", "1");
+        var store = new InMemoryConfigStore();
+        using var lhm = new LhmComputer(store, new Nexus.Service.Devices.DeviceControlGate(store));
+        var openTask = (Task)typeof(LhmComputer).GetField("_openTask", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(lhm)!;
+        await openTask.WaitAsync(TimeSpan.FromSeconds(10));
+        var updateCore = typeof(LhmComputer).GetMethod("UpdateCore", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+        Assert.True((bool)updateCore.Invoke(lhm, new object?[] { SensorRefresh.Force, TimeSpan.FromSeconds(5) })!);
+
+        lhm.FenceWalks();
+
+        Assert.False((bool)updateCore.Invoke(lhm, new object?[] { SensorRefresh.Force, TimeSpan.FromSeconds(5) })!);
+        Assert.False((bool)updateCore.Invoke(lhm, new object?[] { SensorRefresh.Normal, TimeSpan.FromSeconds(5) })!);
+    }
+#endif
 }

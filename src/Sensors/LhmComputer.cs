@@ -118,6 +118,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     private volatile bool _spdActive;
     private volatile bool _settingSeen;
     private volatile bool _opened;
+    private volatile bool _shuttingDown;
     private volatile bool _disposed;
     private readonly bool _testHost = Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1";
     private readonly Dictionary<string, bool?> _rotational = new(StringComparer.Ordinal);
@@ -395,7 +396,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             lock (_updateLock)
             {
                 decision = SpdReadPolicy.Decide(_gate.IsEnabled(SmbusDramHandler.HandlerId), _config.Load().ReadRamTemperatures, _spdActive);
-                if (_disposed || !decision.Changed)
+                if (_shuttingDown || _disposed || !decision.Changed)
                 {
                     return;
                 }
@@ -442,8 +443,16 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     private static readonly TimeSpan SpdLiveResetBudget = TimeSpan.FromMilliseconds(750);
 
     /// <inheritdoc />
+    public bool SpdActive => _spdActive;
+
+    /// <inheritdoc />
+    public void FenceWalks() => _shuttingDown = true;
+
+    /// <inheritdoc />
     public int ResetSpdPages(TimeSpan budget)
     {
+        // No sensor walk may touch the SMBus after the shutdown reset.
+        _shuttingDown = true;
         if (!_spdActive)
         {
             return 0;
@@ -472,10 +481,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         }
     }
 
-    private int ResetLocked(TimeSpan budget) =>
-        SpdPageResetRunner.Run(_spdActive, expired => ResetDetectedDimms(expired), budget, Console.WriteLine);
+    private int ResetLocked(TimeSpan budget)
+    {
+        var clock = Stopwatch.StartNew();
+        return SpdPageResetRunner.Run(_spdActive, expired => ResetDetectedDimms(expired, budget - clock.Elapsed), budget, Console.WriteLine);
+    }
 
-    private int ResetDetectedDimms(Func<bool> expired)
+    private int ResetDetectedDimms(Func<bool> expired, TimeSpan lockWait)
     {
         var addresses = new List<byte>();
         CollectDimmAddresses(_computer.Hardware, addresses);
@@ -484,7 +496,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var buses = SMBusManager.RegisteredSMBuses.Select(b => (ISpdBus)new ToolkitSpdBus(b)).ToArray();
-        return SpdPageReset.Run(buses, addresses, expired);
+        // One lock hold for every page switch and restore, so another SMBus user cannot run between them.
+        return SpdResetUnderLock.Run(
+            () => SpdPageReset.Run(buses, addresses, expired),
+            lockWait,
+            (Func<int> reset, out int result, TimeSpan timeout) =>
+                LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.TryRun(reset, out result, timeout),
+            Console.WriteLine);
     }
 
     private static void CollectDimmAddresses(IEnumerable<IHardware> hardware, List<byte> addresses)
@@ -551,7 +569,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// </summary>
     private bool UpdateCore(SensorRefresh refresh, TimeSpan? walkWait)
     {
-        if (!_openTask.IsCompletedSuccessfully) return false;
+        if (_shuttingDown || _disposed || !_openTask.IsCompletedSuccessfully) return false;
 
         var floorMs = refresh == SensorRefresh.Fast ? FastFloorMs : NormalFloorMs;
         if (refresh != SensorRefresh.Force && Environment.TickCount64 - Interlocked.Read(ref _lastUpdateTicks) < floorMs)
@@ -572,9 +590,9 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         try
         {
             held = LhmWalkWatch.Acquire(_updateLock, refresh == SensorRefresh.Normal || _walkWatch.IsStale, walkWait);
-            if (!held)
+            if (!held || _shuttingDown || _disposed)
             {
-                return refresh == SensorRefresh.Normal;
+                return refresh == SensorRefresh.Normal && !_shuttingDown && !_disposed;
             }
 
             var now = Environment.TickCount64;

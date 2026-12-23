@@ -654,12 +654,13 @@ public sealed class RgbBridge : IDisposable
     internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
         bool osShutdown,
         TimeSpan elapsed,
-        Func<bool>? consumeReleaseMarker = null)
+        Func<bool>? consumeReleaseMarker = null,
+        TimeSpan? reserve = null)
     {
         var cap = osShutdown
             ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
             : Lifecycle.HostShutdown.FastTeardownBudget;
-        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline);
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline, reserve);
         var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
         return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
     }
