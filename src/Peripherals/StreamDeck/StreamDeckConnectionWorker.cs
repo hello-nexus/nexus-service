@@ -192,6 +192,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         public int SlotIndex;
         public DateTimeOffset StartedAt;
         public int LastFrameIndex = -1;
+        /// <summary>A held stacked dial on a deck without a touch strip: completing the hold shows the next stack entry, and nothing is drawn while it fills.</summary>
+        public bool StackCycle;
     }
 
     /// <summary>A fired blank-key hold-to-edit intent. Token is the creation epoch ms; the web dedupes the live frame against the boot GET on it.</summary>

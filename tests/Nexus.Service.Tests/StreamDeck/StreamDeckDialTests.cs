@@ -410,6 +410,100 @@ public sealed class StreamDeckDialTests : IDisposable
         Assert.DoesNotContain(_values.Writes, w => w.Key == "volume:own");
     }
 
+    [Theory]
+    [InlineData(0x2b18)]
+    [InlineData(0x00aa)]
+    public void Stack_WithoutATouchStrip_PressActsOnTheShownEntry(int productId)
+    {
+        Build(StreamDeckModels.ByProductId(productId)!, Dials(StackedDial));
+        _values.Set("volume:a", 10);
+
+        Press(0);
+
+        Assert.Equal(("volume:a", true), _values.Mutes.Single());
+        Assert.Equal(0, _worker!.DialStackIndexForTests(Serial, 0));
+    }
+
+    [Theory]
+    [InlineData(0x2b18)]
+    [InlineData(0x00aa)]
+    public void Stack_WithoutATouchStrip_HoldShowsTheNextEntryAndTheReleaseDoesNotAct(int productId)
+    {
+        Build(StreamDeckModels.ByProductId(productId)!, Dials(StackedDial));
+        _values.Set("volume:a", 10);
+        _values.Set("volume:b", 20);
+
+        _sim!.PokeDialPress(0, true);
+        Drain();
+        _clock.Advance(TimeSpan.FromMilliseconds(300));
+        _worker!.AnimateHolds();
+        Assert.Equal(0, _worker.DialStackIndexForTests(Serial, 0));
+        _clock.Advance(TimeSpan.FromMilliseconds(500));
+        _worker.AnimateHolds();
+        Assert.Equal(1, _worker.DialStackIndexForTests(Serial, 0));
+        Assert.False(_worker.TryGetPendingEdit(out _));
+
+        _sim.PokeDialPress(0, false);
+        Drain();
+        Assert.Empty(_values.Mutes);
+
+        Press(0);
+        Assert.Equal(("volume:b", true), _values.Mutes.Single());
+    }
+
+    [Fact]
+    public void Stack_WithoutATouchStrip_TurningWhileHeldNeitherSwitchesNorActs()
+    {
+        Build(Galleon, Dials(StackedDial));
+        _values.Set("volume:a", 10);
+
+        _sim!.PokeDialPress(0, true);
+        Drain();
+        _sim.PokeRotate(0, 1);
+        Drain();
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker!.AnimateHolds();
+        _sim.PokeDialPress(0, false);
+        Drain();
+
+        Assert.Equal(0, _worker.DialStackIndexForTests(Serial, 0));
+        Assert.Equal("volume:a", _values.Writes.Single().Key);
+        Assert.Empty(_values.Mutes);
+    }
+
+    [Fact]
+    public void Stack_WithoutATouchStrip_HoldDrawsNothingOverTheDial()
+    {
+        Build(Galleon, Dials(StackedDial));
+        var before = _sim!.ScreenRegions.Count;
+
+        _sim.PokeDialPress(0, true);
+        Drain();
+        _clock.Advance(TimeSpan.FromMilliseconds(300));
+        _worker!.AnimateHolds();
+
+        Assert.Equal(before, _sim.ScreenRegions.Count);
+    }
+
+    [Fact]
+    public void Stack_WithATouchStrip_LongPressStillOnlySwitches()
+    {
+        Build(Plus, Dials(StackedDial));
+        _values.Set("volume:a", 10);
+
+        _sim!.PokeDialPress(0, true);
+        Drain();
+        Assert.False(_worker!.HasActiveDialHold(Serial, 0));
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker.AnimateHolds();
+        Assert.Equal(0, _worker.DialStackIndexForTests(Serial, 0));
+        _sim.PokeDialPress(0, false);
+        Drain();
+
+        Assert.Equal(1, _worker.DialStackIndexForTests(Serial, 0));
+        Assert.Empty(_values.Mutes);
+    }
+
     [Fact]
     public void Stack_PositionIsDroppedWhenTheDeckDisconnects()
     {

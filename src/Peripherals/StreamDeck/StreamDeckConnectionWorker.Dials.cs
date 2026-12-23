@@ -245,10 +245,7 @@ public sealed partial class StreamDeckConnectionWorker
                 continue;
             }
             runtime.Down = false;
-            if (TryEndHoldEdit(surface.Serial, DialHoldKey(i)))
-            {
-                RestoreDialVisuals(surface, i);
-            }
+            EndDialHold(surface, i);
             if (!runtime.TurnedWhileHeld)
             {
                 ActivateDial(surface, i, fromTouch: false);
@@ -277,10 +274,7 @@ public sealed partial class StreamDeckConnectionWorker
             {
                 runtime.TurnedWhileHeld = true;
             }
-            if (TryEndHoldEdit(surface.Serial, DialHoldKey(i)))
-            {
-                RestoreDialVisuals(surface, i);
-            }
+            EndDialHold(surface, i);
             TurnDial(surface, i, ticks[i], runtime);
         }
     }
@@ -336,17 +330,20 @@ public sealed partial class StreamDeckConnectionWorker
     private static double DialStep(DeckDialAction action) =>
         action.Step is { } step and > 0 && double.IsFinite(step) ? step : DefaultDialStep;
 
-    /// <summary>The release of a dial press or a tap on its segment. A stacked dial advances on a press and acts on the shown entry for a tap.</summary>
+    /// <summary>
+    /// The release of a dial press or a tap on its segment. With a touch
+    /// strip a stacked dial advances on a press and acts on the shown entry
+    /// for a tap; without one the press acts and a hold advances (StackCycle).
+    /// </summary>
     private void ActivateDial(IStreamDeckSurface surface, int dialIndex, bool fromTouch)
     {
         var state = DialStateLocked(surface);
         var runtime = state.Dials[dialIndex];
         var dials = VisibleDialsLocked(surface, out var config, out _, out _);
         var dial = dials[dialIndex];
-        if (!fromTouch && dial?.Stack is { Count: >= 2 } stack)
+        if (!fromTouch && HasTouchStrip(surface.Model) && dial?.Stack is { Count: >= 2 })
         {
-            runtime.StackIndex = (runtime.StackIndex + 1) % stack.Count;
-            BeginFeedback(surface, dialIndex, runtime);
+            AdvanceStack(surface, dialIndex, runtime, dial);
             return;
         }
         var action = EffectiveDial(dial, runtime)?.Action;
@@ -723,10 +720,45 @@ public sealed partial class StreamDeckConnectionWorker
     private static bool ShowsDialHold(StreamDeckModel model) =>
         model.Encoders > 0 && (model.Screen is { Kind: not StreamDeckScreenKind.InfoScreen } || model.Screen is null && model.RingKind == StreamDeckRingKind.StudioReport);
 
-    /// <summary>Begins the hold spinner on an empty dial pressed down; bound dials, Recent Apps mode and decks with nothing to show are left alone. Caller holds _lock.</summary>
+    /// <summary>The only decks whose stacked dials act on a tap of the screen; any other deck acts on a press and switches entries on a hold.</summary>
+    private static bool HasTouchStrip(StreamDeckModel model) => model.Screen?.Kind == StreamDeckScreenKind.TouchStrip;
+
+    private void AdvanceStack(IStreamDeckSurface surface, int dialIndex, DialRuntime runtime, DeckDial dial)
+    {
+        runtime.StackIndex = (runtime.StackIndex + 1) % dial.Stack!.Count;
+        BeginFeedback(surface, dialIndex, runtime);
+    }
+
+    /// <summary>Ends a dial's hold on release or turn; only a hold-to-edit drew over the dial and needs it put back.</summary>
+    private void EndDialHold(IStreamDeckSurface surface, int dialIndex)
+    {
+        var cycle = _activeHolds.TryGetValue(surface.Serial, out var holds)
+            && holds.TryGetValue(DialHoldKey(dialIndex), out var hold) && hold.StackCycle;
+        if (TryEndHoldEdit(surface.Serial, DialHoldKey(dialIndex)) && !cycle)
+        {
+            RestoreDialVisuals(surface, dialIndex);
+        }
+    }
+
+    /// <summary>Begins the hold spinner on an empty dial pressed down, or the stack hold of a stacked dial on a deck without a touch strip; other dials, Recent Apps mode and decks with nothing to show are left alone. Caller holds _lock.</summary>
     private void StartDialHold(IStreamDeckSurface surface, int dialIndex)
     {
-        if (!ShowsDialHold(surface.Model) || IsRecentAppsMode(surface.Serial))
+        if (IsRecentAppsMode(surface.Serial))
+        {
+            return;
+        }
+        if (!HasTouchStrip(surface.Model) && VisibleDialsLocked(surface, out _, out _, out _)[dialIndex]?.Stack is { Count: >= 2 })
+        {
+            if (!_activeHolds.TryGetValue(surface.Serial, out var stackHolds))
+            {
+                stackHolds = new Dictionary<int, HoldEditState>();
+                _activeHolds[surface.Serial] = stackHolds;
+            }
+            stackHolds[DialHoldKey(dialIndex)] = new HoldEditState { StartedAt = _clock.GetUtcNow(), StackCycle = true };
+            _anyHoldActive = true;
+            return;
+        }
+        if (!ShowsDialHold(surface.Model))
         {
             return;
         }
@@ -758,6 +790,22 @@ public sealed partial class StreamDeckConnectionWorker
     /// <summary>One animation frame of a dial hold. True when the hold ended: completed and fired the editor intent, or the dial stopped being empty.</summary>
     private bool AdvanceDialHold(IStreamDeckSurface surface, int dialIndex, HoldEditState hold, float fraction)
     {
+        if (hold.StackCycle)
+        {
+            if (fraction < 1f)
+            {
+                return false;
+            }
+            var dial = VisibleDialsLocked(surface, out _, out _, out _)[dialIndex];
+            if (dial?.Stack is { Count: >= 2 })
+            {
+                // The hold took over the press: nothing else fires on release.
+                var runtime = DialStateLocked(surface).Dials[dialIndex];
+                runtime.TurnedWhileHeld = true;
+                AdvanceStack(surface, dialIndex, runtime, dial);
+            }
+            return true;
+        }
         if (!DialHoldAllowed(surface, dialIndex))
         {
             RestoreDialVisuals(surface, dialIndex);
