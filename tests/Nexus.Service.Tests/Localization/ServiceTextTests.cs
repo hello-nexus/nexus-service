@@ -75,7 +75,8 @@ public class ServiceTextTests
                 var text = ServiceText.For(locale, key);
                 var found = Placeholder.Matches(text).Select(m => m.Value).OrderBy(x => x, StringComparer.Ordinal).ToList();
                 Assert.True(expected.SequenceEqual(found), $"{locale} {key}: placeholders {string.Join(",", found)} differ from {string.Join(",", expected)}");
-                if (!SameAsEnglish.Contains((locale, key)))
+                // Key-cap names ("key.*") print the same as English on many keyboards.
+                if (!SameAsEnglish.Contains((locale, key)) && !key.StartsWith("key.", StringComparison.Ordinal))
                 {
                     Assert.NotEqual(english, text);
                 }
