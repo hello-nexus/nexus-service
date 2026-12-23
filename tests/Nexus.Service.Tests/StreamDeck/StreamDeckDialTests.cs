@@ -332,6 +332,64 @@ public sealed class StreamDeckDialTests : IDisposable
         Assert.Equal(new[] { "https://l", "https://l", "https://r", "https://r", "https://r" }, urls);
     }
 
+    // ── Media ──
+
+    private const string MediaDial = "{\"action\":{\"type\":\"media\"}}";
+
+    private string[] SystemOps() => _executor.Calls.Select(c => c.Action!.Type + ":" + c.Action.SystemAction?.Op).ToArray();
+
+    [Theory]
+    [InlineData(0x2b18)]
+    [InlineData(0x0084)]
+    [InlineData(0x00aa)]
+    public void MediaDial_TurnSkipsTracksOncePerTick_AndPressPlaysOrPauses(int productId)
+    {
+        Build(StreamDeckModels.ByProductId(productId)!, Dials(MediaDial));
+
+        _sim!.PokeRotate(0, 2);
+        Drain();
+        WaitForCalls(2);
+        _sim.PokeRotate(0, -1);
+        Drain();
+        WaitForCalls(3);
+        Press(0);
+        WaitForCalls(4);
+
+        Assert.Equal(new[] { "system:mediaNext", "system:mediaNext", "system:mediaPrev", "system:mediaPlayPause" }, SystemOps());
+    }
+
+    [Fact]
+    public void MediaDial_TapOnTheStripPlaysOrPauses()
+    {
+        Build(Plus, Dials(MediaDial));
+
+        _sim!.PokeTouch(StreamDeckTouchKind.Tap, 100, 50);
+        Drain();
+        WaitForCalls(1);
+
+        Assert.Equal(new[] { "system:mediaPlayPause" }, SystemOps());
+    }
+
+    [Fact]
+    public void MediaDial_InAGalleonStack_PressPlaysOrPausesAndHoldSwitches()
+    {
+        Build(Galleon, Dials("{\"stack\":[" + MediaDial + "," + Volume("a") + "]}"));
+        _values.Set("volume:a", 10);
+
+        Press(0);
+        WaitForCalls(1);
+        _sim!.PokeDialPress(0, true);
+        Drain();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        _worker!.AnimateHolds();
+        _sim.PokeDialPress(0, false);
+        Drain();
+        Press(0);
+
+        Assert.Equal(new[] { "system:mediaPlayPause" }, SystemOps());
+        Assert.Equal(("volume:a", true), _values.Mutes.Single());
+    }
+
     [Fact]
     public void CustomDial_PushRunsOnRelease_TapRunsTouch()
     {

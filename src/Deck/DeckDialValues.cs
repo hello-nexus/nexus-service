@@ -27,6 +27,8 @@ public static class DeckDialTypes
     public const string Page = "page";
     public const string Monitoring = "monitoring";
     public const string Custom = "custom";
+    /// <summary>Turn right is the next track, turn left the previous, press plays or pauses (<see cref="DeckDials.MediaAction"/>).</summary>
+    public const string Media = "media";
 
     /// <summary>Types whose turn moves a 0-100 value and whose press mutes.</summary>
     public static bool IsMuteType(string type) => type is Volume or MicVolume or AppVolume;

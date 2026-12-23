@@ -300,6 +300,10 @@ public sealed partial class StreamDeckConnectionWorker
                 BeginFeedback(surface, dialIndex, runtime);
                 return;
             }
+            case DeckDialTypes.Media:
+                RunDialTurnAction(surface.Serial, dialIndex, runtime, DeckDials.MediaAction(ticks > 0 ? "right" : "left"), ticks > 0, Math.Min(Math.Abs(ticks), MaxCustomTicksPerReport));
+                BeginFeedback(surface, dialIndex, runtime);
+                return;
             case DeckDialTypes.DeckBrightness:
             {
                 var delta = ticks * DialStep(action) * (runtime.Down ? HeldStepMultiplier : 1);
@@ -364,6 +368,9 @@ public sealed partial class StreamDeckConnectionWorker
                 break;
             case DeckDialTypes.Custom:
                 RunDialKeyAction(surface.Serial, dialIndex, fromTouch ? action.Touch ?? action.Push : action.Push, fromTouch ? "touch" : "push");
+                break;
+            case DeckDialTypes.Media:
+                RunDialKeyAction(surface.Serial, dialIndex, DeckDials.MediaAction("push"), fromTouch ? "touch" : "push");
                 break;
             default:
                 if (_dialValues is not null && DeckDialTypes.IsServiceValueType(action.Type))
@@ -1034,6 +1041,7 @@ public sealed partial class StreamDeckConnectionWorker
         DeckDialTypes.LightingBrightness => "Lighting",
         DeckDialTypes.Y70Brightness => "Y70",
         DeckDialTypes.Page => "Page",
+        DeckDialTypes.Media => "Media",
         _ => "",
     };
 
@@ -1046,6 +1054,7 @@ public sealed partial class StreamDeckConnectionWorker
         DeckDialTypes.Y70Brightness => "Monitor",
         DeckDialTypes.Page => "Layers",
         DeckDialTypes.Monitoring => "Activity",
+        DeckDialTypes.Media => "Music",
         _ => "Sliders",
     };
 
@@ -1118,10 +1127,11 @@ public sealed partial class StreamDeckConnectionWorker
             case DeckDialTypes.Monitoring:
                 return BuildMonitoringDialFrame(surface, index, effective, action, stackCount, runtime, state, page, snapshot, sources, sampleHistory, accent);
             case DeckDialTypes.Custom:
+            case DeckDialTypes.Media:
                 return new DialFrame(new DialSegmentInput
                 {
                     Kind = DialSegmentKind.Custom,
-                    Title = Title(""),
+                    Title = Title(DefaultDialTitle(action)),
                     Icon = effective.Icon,
                     IconName = DefaultDialIcon(action, false),
                     AccentHex = accent,
