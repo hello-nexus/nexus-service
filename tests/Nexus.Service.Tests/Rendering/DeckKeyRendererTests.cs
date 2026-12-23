@@ -131,6 +131,19 @@ public sealed class DeckKeyRendererTests : IDisposable
     }
 
     [Fact]
+    public void Render_HotkeyUnderAShownTitle_KeepsTheKeyboardGlyph()
+    {
+        var titled = Hotkey("ctrl+m");
+        titled.Label = "Mute";
+        titled.Title = new DeckTitleStyle { Show = true };
+        var glyph = Hotkey("ctrl+m", new DeckIcon { Kind = "lucide", Value = "Keyboard" });
+        glyph.Label = "Mute";
+        glyph.Title = new DeckTitleStyle { Show = true };
+
+        Assert.Equal(_renderer.Render(glyph, false, Mk2, 0), _renderer.Render(titled, false, Mk2, 0));
+    }
+
+    [Fact]
     public void Render_HotkeyWithNoKeysYet_KeepsTheKeyboardGlyph()
     {
         var keyboardGlyph = _renderer.Render(Hotkey("", new DeckIcon { Kind = "lucide", Value = "Keyboard" }), false, Mk2, 0);

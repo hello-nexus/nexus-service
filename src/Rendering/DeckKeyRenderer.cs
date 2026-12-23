@@ -364,7 +364,8 @@ public sealed class DeckKeyRenderer
             return;
         }
 
-        if (icon is null && action is { Type: "hotkey" } && DeckHotkeyFace.For(action.Keys, DeckHotkeyFace.HostPlatform, KeyWord) is { } face)
+        if (icon is null && action is { Type: "hotkey" } && !(!string.IsNullOrEmpty(display.Label) && ResolveTitleStyle(display.Title).Show)
+            && DeckHotkeyFace.For(action.Keys, DeckHotkeyFace.HostPlatform, KeyWord) is { } face)
         {
             PaintHotkeyFace(image, face, size);
             return;
@@ -401,11 +402,11 @@ public sealed class DeckKeyRenderer
 
     private static string KeyWord(string name) => ServiceText.Get("key." + name);
 
-    /// <summary>Modifier lines over the key at DeckHotkeyFace.Sizes, each shrunk to the key's width; matches nexus-web DeckGrid's .keyFace.</summary>
+    /// <summary>Modifier lines over the key lines at DeckHotkeyFace.Layout, each shrunk to the key's width; matches nexus-web DeckGrid's .keyFace.</summary>
     private static void PaintHotkeyFace(SKBitmap image, (IReadOnlyList<string> Mods, string Key) face, int size)
     {
         var maxWidth = size * 0.86f;
-        var (modsSize, keySize) = DeckHotkeyFace.Sizes(face.Mods, face.Key);
+        var layout = DeckHotkeyFace.Layout(face.Mods, face.Key);
         SKFont Fit(string text, float fraction)
         {
             var typeface = FaceTypeface(text);
@@ -421,26 +422,55 @@ public sealed class DeckKeyRenderer
             // A new font, not SKFont.Size: the bundled libSkiaSharp has no sk_font_set_size.
             return RenderKit.CreateFont(typeface, px, bold: true);
         }
-        var modsPx = size * modsSize;
-        var keyPx = size * keySize;
-        var gap = face.Mods.Count > 0 ? size * 0.04f : 0f;
-        var y = (size - face.Mods.Count * modsPx - gap - keyPx) / 2f;
+        var modsPitch = size * layout.ModsSize * LineHeight;
+        var keyPitch = size * layout.KeySize * LineHeight;
+        var gap = layout.Mods.Count > 0 ? size * 0.04f : 0f;
+        var y = (size - layout.Mods.Count * modsPitch - gap - layout.Key.Count * keyPitch) / 2f;
         using var canvas = new SKCanvas(image);
-        foreach (var mod in face.Mods)
+        foreach (var mod in layout.Mods)
         {
-            using var modFont = Fit(mod, modsSize);
-            RenderKit.DrawCentered(canvas, mod, modFont, SKColors.White, new SKPoint(size / 2f, y + modsPx / 2f));
-            y += modsPx;
+            using var font = Fit(mod, layout.ModsSize);
+            RenderKit.DrawCentered(canvas, mod, font, SKColors.White, new SKPoint(size / 2f, y + modsPitch / 2f));
+            y += modsPitch;
         }
-        using var keyFont = Fit(face.Key, keySize);
-        RenderKit.DrawCentered(canvas, face.Key, keyFont, SKColors.White, new SKPoint(size / 2f, y + gap + keyPx / 2f));
+        y += gap;
+        foreach (var line in layout.Key)
+        {
+            using var font = Fit(line, layout.KeySize);
+            RenderKit.DrawCentered(canvas, line, font, SKColors.White, new SKPoint(size / 2f, y + keyPitch / 2f));
+            y += keyPitch;
+        }
     }
 
-    // The macOS key glyphs (⌘ ⌥ ⇧ ⌃ ⎋ ...) are missing from the display font and Skia draws no fallback, so those lines use Apple Symbols.
-    private static SKTypeface FaceTypeface(string text) =>
-        OperatingSystem.IsMacOS() && text.Any(c => c is >= '\u2190' and <= '\u21FF' or >= '\u2300' and <= '\u23FF') && RenderKit.TryFamily("Apple Symbols") is { } symbols
-            ? symbols
-            : RenderKit.ResolveFont();
+    /// <summary>nexus-web's --leading-tight, which the face layout's fit assumes.</summary>
+    private const float LineHeight = 1.25f;
+
+    // Skia draws no fallback glyphs, so CJK key names need a CJK family and the macOS key glyphs (⌘ ⌥ ⇧ ⌃ ⎋) Apple Symbols.
+    private static SKTypeface FaceTypeface(string text)
+    {
+        if (text.Any(c => c >= '\u2E80'))
+        {
+            string[] families = ServiceText.Current() switch
+            {
+                "ko" => new[] { "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR" },
+                "zh-CN" => new[] { "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC" },
+                "zh-TW" => new[] { "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC" },
+                _ => new[] { "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP" },
+            };
+            foreach (var name in families)
+            {
+                if (RenderKit.TryFamily(name) is { } cjk)
+                {
+                    return cjk;
+                }
+            }
+        }
+        if (OperatingSystem.IsMacOS() && text.Any(c => c is >= '\u2190' and <= '\u21FF' or >= '\u2300' and <= '\u23FF') && RenderKit.TryFamily("Apple Symbols") is { } symbols)
+        {
+            return symbols;
+        }
+        return RenderKit.ResolveFont();
+    }
 
     private static void PaintEmoji(SKBitmap image, string emoji, int size, int target)
     {

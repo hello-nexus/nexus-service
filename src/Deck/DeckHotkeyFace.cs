@@ -52,7 +52,7 @@ public static class DeckHotkeyFace
     /// <summary>The host platform name the face is formatted for ("macos", "linux", "windows").</summary>
     public static string HostPlatform => OperatingSystem.IsMacOS() ? "macos" : OperatingSystem.IsLinux() ? "linux" : "windows";
 
-    /// <summary>One line per modifier (none on macOS, where glyphs prefix the key) and the key; null when the combo does not parse. <paramref name="word"/> maps a key name (ctrl, enter, numlock...) to its UI-language label.</summary>
+    /// <summary>One line per modifier (one line of glyphs on macOS) and the key; null when the combo does not parse. <paramref name="word"/> maps a key name (ctrl, enter, numlock...) to its UI-language label.</summary>
     public static (IReadOnlyList<string> Mods, string Key)? For(string? combo, string platform, Func<string, string> word)
     {
         if (string.IsNullOrEmpty(combo))
@@ -117,19 +117,39 @@ public static class DeckHotkeyFace
         var ordered = ModOrder.Where(mods.Contains).ToList();
         if (platform == "macos")
         {
-            return (Array.Empty<string>(), string.Concat(ordered.Select(m => MacMods[m])) + keyText);
+            return (ordered.Count > 0 ? new[] { string.Concat(ordered.Select(m => MacMods[m])) } : Array.Empty<string>(), keyText);
         }
         var labels = ordered.Select(m => m == "Meta" ? (platform == "windows" ? "Win" : "Super") : word(m.ToLowerInvariant())).ToList();
         return (labels, keyText);
     }
 
-    /// <summary>Font sizes as fractions of the key's side, matching nexus-web hotkeyFaceSizes.</summary>
-    public static (float Mods, float Key) Sizes(IReadOnlyList<string> mods, string key)
+    /// <summary>Lines and font sizes (fractions of the key's side) that fit the face in the key at a 1.25 line height; matches nexus-web hotkeyFaceLayout.</summary>
+    public static (IReadOnlyList<string> Mods, IReadOnlyList<string> Key, float ModsSize, float KeySize) Layout(IReadOnlyList<string> mods, string key)
     {
+        var keyLines = KeyLines(key);
         var lines = mods.Count;
-        var longest = Math.Max(1, mods.Select(m => m.EnumerateRunes().Count()).DefaultIfEmpty(1).Max());
-        var modsSize = lines > 0 ? Math.Min(0.18f, Math.Min(1.3f / longest, 0.54f / lines)) : 0f;
-        var keySize = Math.Min(0.44f, Math.Min(1.39f / Math.Max(1, key.EnumerateRunes().Count()), 0.88f - lines * modsSize - (lines > 0 ? 0.04f : 0f)));
-        return (modsSize, keySize);
+        var modsSize = lines > 0 ? Math.Min(0.18f, Math.Min(1.3f / Widest(mods), 0.44f / lines)) : 0f;
+        var keySize = Math.Min(0.44f, Math.Min(1.39f / Widest(keyLines), ((0.88f - (lines > 0 ? 0.04f : 0f)) / 1.25f - lines * modsSize) / keyLines.Count));
+        return (mods, keyLines, modsSize, keySize);
+    }
+
+    // East Asian and arrow/keyboard-symbol glyphs run about 1.6x a Latin letter's width.
+    private static float GlyphWidth(string text) =>
+        text.EnumerateRunes().Sum(r => (r.Value >= 0x2190 && r.Value <= 0x23FF) || r.Value >= 0x2E80 ? 1.6f : 1f);
+
+    private static float Widest(IEnumerable<string> texts) => Math.Max(1f, texts.Select(GlyphWidth).DefaultIfEmpty(1f).Max());
+
+    /// <summary>The key on one line, or two when it has a space, split at the space nearest its middle.</summary>
+    private static IReadOnlyList<string> KeyLines(string key)
+    {
+        var at = -1;
+        for (var i = key.IndexOf(' '); i >= 0; i = key.IndexOf(' ', i + 1))
+        {
+            if (at < 0 || Math.Abs(i - key.Length / 2f) < Math.Abs(at - key.Length / 2f))
+            {
+                at = i;
+            }
+        }
+        return at < 0 ? new[] { key } : new[] { key[..at], key[(at + 1)..] };
     }
 }
