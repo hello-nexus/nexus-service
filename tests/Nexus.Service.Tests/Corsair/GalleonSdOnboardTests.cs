@@ -2360,6 +2360,29 @@ public class GalleonSdOnboardTests
     }
 
     [Fact]
+    public void Turning_saving_off_undoes_a_still_saved_when_saving_began_straight_into_a_live_look()
+    {
+        var rig = new Rig();
+        rig.Hub.SetSavedToDevice(false);
+        rig.Hub.MarkAnimated();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        var owned = rig.Record!.Owned.Select(o => (ushort)o.Id).ToArray();
+        Assert.NotEmpty(owned);
+
+        rig.Advance(1);
+        rig.Hub.SetSavedToDevice(false);
+
+        Assert.All(owned, id => Assert.False(rig.Board.Store.ContainsKey(id)));
+        Assert.Empty(rig.Record!.Owned);
+
+        rig.Hub.MarkAnimated();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        Assert.NotEmpty(rig.Record!.Owned);
+    }
+
+    [Fact]
     public void Only_the_keyboard_card_offers_a_still()
     {
         var store = new InMemoryConfigStore();

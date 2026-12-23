@@ -235,7 +235,7 @@ public class GalleonSdWriterAndWorkerTests
         Assert.NotEmpty(Commands(rig.Hid.Device, GalleonSdProtocol.CmdBlockFirst));
         Assert.Equal(GalleonSdProtocol.ModeSoftware, Commands(rig.Hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
         Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
-        Assert.True(rig.Store.Load().Devices.SaveToDeviceLightingDevices.Contains(rig.Hub.Attached!.DeviceId));
+        Assert.Contains(rig.Hub.Attached!.DeviceId, rig.Store.Load().Devices.SaveToDeviceLightingDevices);
         rig.Hub.Dispose();
     }
 

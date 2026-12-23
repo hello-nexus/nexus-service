@@ -52,6 +52,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public bool SoftwareMode { get; set; }
         public long NextReassertStamp { get; set; }
         public bool SavedMode { get; set; }
+        /// <summary>Saving is on this toggle cycle and its onboard state was reset, even when the look went live first.</summary>
+        public bool SavingCycle { get; set; }
         public bool HardwareHeld { get; set; }
         public bool ProbeDone { get; set; }
         public bool ForeignHandle { get; set; }
@@ -412,12 +414,14 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                 // A reassert gap the saved-mode hold set is dropped; another app's evidence is kept so the quiet check still runs.
                 if (slot.SavedMode) slot.NextReassertStamp = 0;
                 slot.SavedMode = false;
+                slot.SavingCycle = false;
                 SetBlocked(null);
                 if (undo) UndoOnboardIfNeededLocked(slot);
                 return;
             }
             try
             {
+                slot.SavingCycle = true;
                 if (!slot.SavedMode)
                 {
                     slot.SavedMode = true;

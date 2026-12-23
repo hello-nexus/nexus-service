@@ -29,7 +29,19 @@ public sealed partial class GalleonSdHub
     internal bool StillSaveInProgress => Volatile.Read(ref _stillBusy) != 0;
 
     /// <summary>Enters the animated state at once for a look known to animate, before any frame has had time to change.</summary>
-    public void MarkAnimated() => SetBlocked(SavedBlockedAnimated, onlyIfClear: true);
+    public void MarkAnimated()
+    {
+        lock (_io)
+        {
+            // Saving can turn on straight into a live look; the cycle starts here so turning it off still undoes a saved still.
+            if (_slot is { SavingCycle: false } slot)
+            {
+                slot.SavingCycle = true;
+                slot.Ob.BeginSaved();
+            }
+        }
+        SetBlocked(SavedBlockedAnimated, onlyIfClear: true);
+    }
 
     /// <summary>Writer tick while an animated look streams live with saving on: holds the frame for a still. Unless <paramref name="lookAnimates"/>, a frame that holds still for the save debounce ends the animated state so saved mode resumes; a paused animated look never does.</summary>
     public void NoteLiveFrame(ReadOnlySpan<RgbColor> frame, bool lookAnimates)
