@@ -34,22 +34,39 @@ public sealed class DeckHotkeyFaceTests
     }
 
     [Fact]
-    public void MacOS_prefixes_glyphs_to_the_key()
+    public void MacOS_puts_the_modifier_glyphs_on_one_line_over_the_key()
     {
         var face = DeckHotkeyFace.For("ctrl+shift+escape", "macos", Word)!.Value;
-        Assert.Empty(face.Mods);
-        Assert.Equal("⌃⇧⎋", face.Key);
+        Assert.Equal(new[] { "⌃⇧" }, face.Mods);
+        Assert.Equal("⎋", face.Key);
+        Assert.Empty(DeckHotkeyFace.For("f13", "macos", Word)!.Value.Mods);
     }
 
     [Fact]
-    public void Sizes_fit_every_line_inside_the_key()
+    public void Layout_fits_every_line_inside_the_key_at_the_1_25_line_height()
     {
-        foreach (var (mods, key) in new[] { (System.Array.Empty<string>(), "0"), (new[] { "Strg", "Umschalt" }, "M"), (new[] { "Ctrl", "Alt", "Shift", "Win" }, "Num Lock") })
+        foreach (var (mods, key) in new[]
         {
-            var (modsSize, keySize) = DeckHotkeyFace.Sizes(mods, key);
-            Assert.True(mods.Length * modsSize + (mods.Length > 0 ? 0.04f : 0f) + keySize <= 0.8801f);
+            (System.Array.Empty<string>(), "0"),
+            (new[] { "Strg", "Umschalt" }, "M"),
+            (new[] { "Ctrl", "Alt", "Shift", "Win" }, "Retour arrière"),
+            (System.Array.Empty<string>(), "スペース"),
+        })
+        {
+            var l = DeckHotkeyFace.Layout(mods, key);
+            Assert.True(1.25f * (l.Mods.Count * l.ModsSize + l.Key.Count * l.KeySize) + (l.Mods.Count > 0 ? 0.04f : 0f) <= 0.8801f);
         }
-        Assert.Equal((0f, 0.44f), DeckHotkeyFace.Sizes(System.Array.Empty<string>(), "0"));
+        var zero = DeckHotkeyFace.Layout(System.Array.Empty<string>(), "0");
+        Assert.Equal((0f, 0.44f), (zero.ModsSize, zero.KeySize));
+    }
+
+    [Theory]
+    [InlineData("Num Lock", new[] { "Num", "Lock" })]
+    [InlineData("Impr. écran", new[] { "Impr.", "écran" })]
+    [InlineData("F13", new[] { "F13" })]
+    public void Layout_wraps_a_two_word_key_at_the_space_nearest_its_middle(string key, string[] lines)
+    {
+        Assert.Equal(lines, DeckHotkeyFace.Layout(System.Array.Empty<string>(), key).Key);
     }
 
     [Theory]
