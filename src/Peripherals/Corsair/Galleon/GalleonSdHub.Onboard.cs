@@ -23,8 +23,8 @@ public sealed partial class GalleonSdHub
     // A failed transaction is retried soon: the board's replies come back in order, so a stall clears quickly.
     private const double MinRetryMs = 1500;
     private const double TxBudgetMs = 6000;
-    // A frame still changing this long after its change run began is an animated effect, which then streams live.
-    private const double AnimatedMs = 5000;
+    // A frame still changing this long after its change run began animates; the writer marks known animated looks sooner.
+    private const double AnimatedMs = 15_000;
     private const int MaxOnboardFailures = 5;
     private const int MaxLogLines = 700;
     private const int MaxObjectBytes = 2048;

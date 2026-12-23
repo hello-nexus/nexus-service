@@ -458,7 +458,10 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                         probe = slot;
                     }
                 }
-                if (!frame.IsEmpty && slot.HardwareHeld) ServiceOnboardLocked(slot, frame);
+                if (!frame.IsEmpty && slot.HardwareHeld)
+                {
+                    ServiceOnboardLocked(slot, frame);
+                }
                 else
                 {
                     // No frame, or no hardware hold, ends the changing run: nothing is being judged, so an animated reason would be stale.
@@ -530,6 +533,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         _slot = null;
         Volatile.Write(ref _anotherAppActive, false);
         SetBlocked(null);
+        ForgetStillLocked();
         Volatile.Write(ref _snapshot, null);
         Interlocked.Increment(ref _version);
         ServiceLog.Info($"[galleon-sd] released serial={slot.Info.Serial} frames={slot.FramesSent}");

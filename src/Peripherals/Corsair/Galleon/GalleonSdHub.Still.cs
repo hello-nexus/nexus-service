@@ -11,10 +11,9 @@ public sealed record GalleonStillCapture(string Token, RgbColor[] Frame, List<Ga
 
 public enum GalleonStillCaptureError { None, NotConnected, NotLive, AllOff }
 
-public enum GalleonStillSaveResult { Saved, Unchanged, Busy, NotConnected, Expired, ForeignHost, WriteCap, WriteFailed }
+public enum GalleonStillSaveResult { Saved, Unchanged, Busy, NotConnected, Expired, NotLive, ForeignHost, WriteCap, WriteFailed }
 
-// "Save still to keyboard": with saving on and an animated effect, the effect streams live and the keyboard keeps a still
-// the user picked, shown once Nexus stops driving it. Written only on the user's confirm, never from the frame stream.
+// Saving on plus an animated look: the look streams live and the keyboard keeps a still written only on the user's confirm.
 public sealed partial class GalleonSdHub
 {
     // A live frame older than this is not what the keys show (blackout, no effect, writer stalled).
@@ -27,10 +26,13 @@ public sealed partial class GalleonSdHub
     private int _stillBusy;
 
     /// <summary>True while a still is being written.</summary>
-    public bool StillSaveInProgress => Volatile.Read(ref _stillBusy) != 0;
+    internal bool StillSaveInProgress => Volatile.Read(ref _stillBusy) != 0;
 
-    /// <summary>Writer tick while saving is on and an animated effect streams live: holds the frame for a still, and ends the animated state once the frame holds still for the save debounce, so saved mode resumes.</summary>
-    public void NoteLiveFrame(ReadOnlySpan<RgbColor> frame)
+    /// <summary>Enters the animated state at once for a look known to animate, before any frame has had time to change.</summary>
+    public void MarkAnimated() => SetBlocked(SavedBlockedAnimated, onlyIfClear: true);
+
+    /// <summary>Writer tick while an animated look streams live with saving on: holds the frame for a still. Unless <paramref name="lookAnimates"/>, a frame that holds still for the save debounce ends the animated state so saved mode resumes; a paused animated look never does.</summary>
+    public void NoteLiveFrame(ReadOnlySpan<RgbColor> frame, bool lookAnimates)
     {
         lock (_io)
         {
@@ -46,7 +48,7 @@ public sealed partial class GalleonSdHub
                 _liveChangedStamp = now;
             }
             _liveSeenStamp = now;
-            if (StampsToMs(now - _liveChangedStamp) >= DebounceMs) ClearAnimatedBlock();
+            if (!lookAnimates && StampsToMs(now - _liveChangedStamp) >= DebounceMs) ClearAnimatedBlock();
         }
     }
 
@@ -98,6 +100,8 @@ public sealed partial class GalleonSdHub
                 if (slot is null) return GalleonStillSaveResult.NotConnected;
                 var still = _still;
                 if (still is null || still.Token != token) return GalleonStillSaveResult.Expired;
+                // The look turned static after the preview: saved colors own the keyboard again.
+                if (SavedBlockedReason != SavedBlockedAnimated) return GalleonStillSaveResult.NotLive;
                 if (slot.NegotiationFailures > 0 || slot.ForeignHandle || IsAnotherAppActive) return GalleonStillSaveResult.ForeignHost;
                 var ob = slot.Ob;
                 if (ob.LastLayers is not null && SameLayers(still.Layers, ob.LastLayers))
@@ -119,6 +123,7 @@ public sealed partial class GalleonSdHub
                 // A profile switch undid the old layers first; the still goes onto the active profile now.
                 if (ok && ob.ReRun)
                 {
+                    if (!CapAllows(ob, _clock(), record: true)) return GalleonStillSaveResult.WriteCap;
                     ob.ReRun = false;
                     ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies)) && !ob.ReRun;
                 }
@@ -134,8 +139,7 @@ public sealed partial class GalleonSdHub
         }
     }
 
-    // Called under _io when saved mode starts after a live animated run: a frame that already held still keeps its age,
-    // so a static look is written on the same debounce as when saving started from it.
+    // Under _io as saved mode resumes from a live run: a frame that already held still keeps its age, so the debounce is unchanged.
     private void SeedFromLiveLocked(Slot slot, ReadOnlySpan<RgbColor> frame)
     {
         var live = _liveFrame;
@@ -144,5 +148,11 @@ public sealed partial class GalleonSdHub
         slot.Ob.LastFrame = live;
         slot.Ob.ChangedStamp = _liveChangedStamp;
         slot.Ob.FrameVersion++;
+    }
+
+    private void ForgetStillLocked()
+    {
+        _liveFrame = null;
+        _still = null;
     }
 }

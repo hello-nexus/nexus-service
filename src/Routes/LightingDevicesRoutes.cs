@@ -970,9 +970,8 @@ public static partial class DevicesRoutes
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
         // Per-device "Save colors to the keyboard" (Galleon 100 SD keyboard only). On keeps the board in
-        // hardware mode with no live frames, except an animated effect, which streams live; off returns to
-        // the live software-mode stream on the next writer tick. Keyed by the owning device id; broadcasts
-        // `lighting` so the card refetches.
+        // hardware mode with no live frames; off returns to the live software-mode stream on the next
+        // writer tick. Keyed by the owning device id; broadcasts `lighting` so the card refetches.
         app.MapPost("/devices/lighting-devices/save-to-device", (
             SetLightingDeviceSaveToDeviceBody body,
             Nexus.Service.Persistence.IConfigStore store,
@@ -1000,8 +999,7 @@ public static partial class DevicesRoutes
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
         });
-        // "Save still to keyboard" (Galleon 100 SD keyboard, saving on, animated effect streaming live). Preview reduces the
-        // frame on the keys to the layers save writes; save writes that exact capture once. Errors are stable codes in the body.
+        // Galleon "Save still to keyboard": save writes exactly the previewed capture, once. Errors are codes in the body.
         app.MapPost("/devices/lighting-devices/still/preview", (
             GalleonStillBody body,
             Nexus.Service.Persistence.IConfigStore store,
@@ -1059,6 +1057,7 @@ public static partial class DevicesRoutes
                 Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.Busy => new GalleonStillResponse { Error = "busy" },
                 Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.NotConnected => new GalleonStillResponse { Error = "not-connected" },
                 Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.Expired => new GalleonStillResponse { Error = "expired" },
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.NotLive => new GalleonStillResponse { Error = "not-live" },
                 Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.ForeignHost => new GalleonStillResponse { Error = "foreign-host" },
                 Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.WriteCap => new GalleonStillResponse { Error = "write-cap" },
                 _ => new GalleonStillResponse { Error = "write-failed" },

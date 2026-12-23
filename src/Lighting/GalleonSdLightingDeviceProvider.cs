@@ -129,7 +129,9 @@ public sealed class GalleonSdLightingDeviceProvider : ILightingDeviceProvider, I
         var (u, v) = Uv.Value;
         var savedByKey = new Dictionary<int, RgbColor>();
         foreach (var layer in capture.Layers)
+        {
             foreach (var key in layer.Keys) savedByKey[key] = layer.Color;
+        }
         var keys = new List<GalleonStillKeyDto>(GalleonSdProtocol.KeyIds.Length);
         for (var i = 0; i < GalleonSdProtocol.KeyIds.Length; i++)
         {

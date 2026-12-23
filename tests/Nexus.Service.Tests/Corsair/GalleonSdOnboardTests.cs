@@ -510,9 +510,9 @@ public class GalleonSdOnboardTests
     {
         var rig = new Rig();
 
-        Animate(rig, 3);
+        Animate(rig, 10);
         Assert.Null(rig.Hub.SavedBlockedReason);
-        Animate(rig, 3);
+        Animate(rig, 8);
 
         Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
         Assert.Empty(OnboardWrites(rig));
@@ -2040,17 +2040,17 @@ public class GalleonSdOnboardTests
     }
 
     // Saving on with an animated effect: what the writer does once the hub reports animated.
-    private static void StreamLive(Rig rig, RgbColor[] frame)
+    private static void StreamLive(Rig rig, RgbColor[] frame, bool lookAnimates = true)
     {
         rig.Hub.FallBackToLive();
-        rig.Hub.NoteLiveFrame(frame);
+        rig.Hub.NoteLiveFrame(frame, lookAnimates);
         rig.Hub.WriteFrame(frame);
     }
 
     private static Rig AnimatedRig()
     {
         var rig = new Rig();
-        Animate(rig, 6);
+        Animate(rig, 18);
         Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
         return rig;
     }
@@ -2203,18 +2203,18 @@ public class GalleonSdOnboardTests
     }
 
     [Fact]
-    public void A_live_frame_that_holds_still_returns_to_saved_colors_and_is_written_on_the_usual_debounce()
+    public void A_static_look_that_holds_still_returns_to_saved_colors_and_is_written_on_the_usual_debounce()
     {
         var rig = AnimatedRig();
-        StreamLive(rig, Wave(1));
+        StreamLive(rig, Wave(1), lookAnimates: false);
         rig.Advance(1);
-        StreamLive(rig, Solid(Blue));
+        StreamLive(rig, Solid(Blue), lookAnimates: false);
         rig.Advance(2.9);
-        StreamLive(rig, Solid(Blue));
+        StreamLive(rig, Solid(Blue), lookAnimates: false);
         Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
 
         rig.Advance(0.2);
-        StreamLive(rig, Solid(Blue));
+        StreamLive(rig, Solid(Blue), lookAnimates: false);
         Assert.Null(rig.Hub.SavedBlockedReason);
         Assert.Equal(0, Transactions(rig));
 
@@ -2235,7 +2235,7 @@ public class GalleonSdOnboardTests
         var writer = new GalleonSdLightingFrameWriter(engine, rig.Hub, rig.Store, new Np50IdentifyTracker());
         rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
 
-        for (var i = 0; i < 8; i++)
+        for (var i = 0; i < 18; i++)
         {
             effect.Step++;
             var seen = Snapshot(engine);
@@ -2279,6 +2279,54 @@ public class GalleonSdOnboardTests
         public string Name => "step";
         public void RenderFrame(CanvasBuffer canvas, double tickMs) => canvas.Fill((byte)(40 + (Step * 23 % 200)), (byte)(Step * 11 % 256), 200);
         public void Dispose() { }
+    }
+
+    [Fact]
+    public void A_paused_animated_look_keeps_streaming_live_and_never_overwrites_the_still()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        var after = Transactions(rig);
+
+        foreach (var paused in new[] { Solid(new RgbColor(0, 0, 0)), Solid(Blue) })
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                StreamLive(rig, paused);
+                rig.Advance(1);
+            }
+        }
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal(after, Transactions(rig));
+    }
+
+    [Fact]
+    public void A_save_after_the_look_turned_static_is_refused_and_writes_nothing()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Hub.EndAnimated();
+
+        Assert.Equal(GalleonStillSaveResult.NotLive, rig.Hub.SaveStill(capture.Token));
+        Assert.Equal(0, Transactions(rig));
+    }
+
+    [Fact]
+    public void Unplugging_forgets_the_preview()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+
+        rig.Hub.Reconcile(false);
+        rig.Hub.Reconcile(true);
+        rig.Hub.MarkAnimated();
+
+        Assert.NotEqual(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+        Assert.Equal(0, Transactions(rig));
     }
 
     [Fact]

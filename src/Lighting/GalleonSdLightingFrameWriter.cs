@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -104,9 +105,20 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
             NoteSaved(false, $"blocked: {reason}");
             _hub.FallBackToLive();
         }
-        // An animated effect streams live; the keyboard keeps the still the user saved for when Nexus is not driving it.
+        var structure = GalleonSdLightingDeviceProvider.BuildStructure(unit);
+        var zones = ZoneResolution.Resolve(structure, settings);
+        var uncontrolled = settings.Devices.UncontrolledLightingDevices;
+
+        // An animated look streams live; the keyboard keeps the still the user saved for when Nexus is not driving it.
+        var noEffect = _engine.CurrentEffectName == "none" || _engine.Devices.Length == 0;
+        var lookAnimates = wanted && !blocked && !noEffect && LookAnimates(zones, settings, uncontrolled);
+        if (lookAnimates && reason is null)
+        {
+            _hub.MarkAnimated();
+            reason = _hub.SavedBlockedReason;
+        }
         var animated = wanted && reason == GalleonSdHub.SavedBlockedAnimated;
-        if (animated && (_engine.CurrentEffectName == "none" || _engine.Devices.Length == 0))
+        if (animated && noEffect)
         {
             _hub.EndAnimated();
             animated = false;
@@ -131,9 +143,6 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
         var devices = _engine.Devices;
         if (!saved && devices.Length == 0) return;
 
-        var structure = GalleonSdLightingDeviceProvider.BuildStructure(unit);
-        var zones = ZoneResolution.Resolve(structure, settings);
-        var uncontrolled = settings.Devices.UncontrolledLightingDevices;
         if (ZoneResolution.IsFullyUncontrolled(zones, uncontrolled))
         {
             _wasStreaming = false;
@@ -162,8 +171,27 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
         var live = Compose(structure, zones, devices, settings, uncontrolled);
         if (live is null) return;
         // A blackout frame is neither a still to offer nor a sign the effect stopped.
-        if (animated && !_engine.Blackout) _hub.NoteLiveFrame(live);
+        if (animated && !_engine.Blackout) _hub.NoteLiveFrame(live, lookAnimates);
         _hub.WriteFrame(live);
+    }
+
+    // A pinned zone follows its pin's kind, the others the global effect; a paused animated look still counts.
+    private bool LookAnimates(IReadOnlyList<ResolvedZone> zones, NexusSettings settings, IReadOnlyList<string> uncontrolled)
+    {
+        var pins = _engine.Pins;
+        var global = _engine.CurrentEffectName;
+        var globalAnimates = global is "screen" or "media" || DevicePinTracker.IsAnimateEffect(global);
+        foreach (var zone in zones)
+        {
+            if (settings.Devices.DisabledLightingDevices.Contains(zone.Id) || uncontrolled.Contains(zone.Id)) continue;
+            if (pins is not null && pins.TryGet(zone.Id, out var pin))
+            {
+                if (pin.Kind != DevicePinKinds.Static) return true;
+                continue;
+            }
+            if (globalAnimates) return true;
+        }
+        return false;
     }
 
     private void NoteSaved(bool saved, string cause)

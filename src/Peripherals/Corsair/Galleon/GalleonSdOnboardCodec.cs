@@ -34,8 +34,7 @@ public static class GalleonSdOnboardCodec
     /// Groups the frame (<paramref name="leds"/> in <see cref="GalleonSdProtocol.KeyIds"/> order) into at most
     /// <see cref="MaxLayers"/> colors. Off keys are skipped. Up to the limit the colors are kept exactly; above it a
     /// deterministic weighted median cut merges them. Layers are ordered by key count descending, then by color.
-    /// Each merged group takes its weighted mean color, or with <paramref name="keepCommon"/> its most common original
-    /// color (ties go to the brightest), which keeps small bright accents of an animated still from turning dull.
+    /// A merged group takes its weighted mean, or with <paramref name="keepCommon"/> its most common color (ties: brightest).
     /// </summary>
     public static List<GalleonQuantLayer> Quantize(ReadOnlySpan<RgbColor> leds, bool keepCommon = false)
     {
