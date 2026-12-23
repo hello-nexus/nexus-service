@@ -1,5 +1,5 @@
 {
-  "count": 2090,
+  "count": 2091,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -3333,6 +3333,14 @@
       "name": "Corsair K70 Core RGB TKL",
       "vid": "0x1B1C",
       "pid": "0x2B01",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Corsair K70 Core SE RGB",
+      "vid": "0x1B1C",
+      "pid": "0x2B09",
       "controller": "CorsairPeripheralV2Controller",
       "kind": "hid",
       "type": "keyboard"
