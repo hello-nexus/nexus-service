@@ -84,8 +84,12 @@ public static class StreamDeckRoutes
         }).LocalhostOnly();
 
         app.MapPost("/streamdeck/decks/{serial}", (
-            string serial, UpdateStreamDeckBody body, StreamDeckConnectionWorker worker, IConfigStore store, MultiplexHub hub) =>
+            string serial, UpdateStreamDeckBody body, StreamDeckConnectionWorker worker, IConfigStore store, MultiplexHub hub, DeckImageStore images) =>
         {
+            var backgroundImage = body.DialScreenBackgroundImage is "" ? "" :
+                DeckImageStore.IsValidId(body.DialScreenBackgroundImage) && images.TryLoadStill(body.DialScreenBackgroundImage!) is not null ? body.DialScreenBackgroundImage : null;
+            var screenChanged = NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null
+                || backgroundImage is not null || body.DialScreenSplit is not null;
             store.Update(s =>
             {
                 if (!s.StreamDeck.Decks.TryGetValue(serial, out var deck))
@@ -121,8 +125,16 @@ public static class StreamDeckRoutes
                 {
                     deck.DialScreenBackground = background.Length == 0 ? null : background;
                 }
+                if (backgroundImage is not null)
+                {
+                    deck.DialScreenBackgroundImage = backgroundImage.Length == 0 ? null : backgroundImage;
+                }
+                if (body.DialScreenSplit is { } split)
+                {
+                    deck.DialScreenSplit = split;
+                }
             });
-            if (NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null)
+            if (screenChanged)
             {
                 worker.RefreshView(serial);
             }
@@ -393,6 +405,8 @@ public static class StreamDeckRoutes
         KeyHeight = model.KeyHeight,
         InfoScreen = InfoScreenFor(model, deck),
         DialScreenBackground = DialScreenBackgroundFor(model, deck),
+        DialScreenBackgroundImage = DialScreenBackgroundImageFor(model, deck),
+        DialScreenSplit = DialScreenSplitFor(model, deck),
         Brightness = deck.Brightness,
         Orientation = deck.Orientation,
         SleepAfterSeconds = deck.SleepAfterSeconds,
@@ -463,6 +477,8 @@ public static class StreamDeckRoutes
         KeyHeight = surface.Model.KeyHeight,
         InfoScreen = InfoScreenFor(surface.Model, deck),
         DialScreenBackground = DialScreenBackgroundFor(surface.Model, deck),
+        DialScreenBackgroundImage = DialScreenBackgroundImageFor(surface.Model, deck),
+        DialScreenSplit = DialScreenSplitFor(surface.Model, deck),
         Brightness = deck?.Brightness ?? PhysicalDeckSettings.DefaultBrightness,
         Orientation = deck?.Orientation ?? 0,
         SleepAfterSeconds = deck?.SleepAfterSeconds ?? 0,
@@ -504,6 +520,12 @@ public static class StreamDeckRoutes
 
     private static string? DialScreenBackgroundFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
         model.Screen?.Kind is StreamDeckScreenKind.TouchStrip or StreamDeckScreenKind.DialScreen ? deck?.DialScreenBackground : null;
+
+    private static string? DialScreenBackgroundImageFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        model.Screen?.Kind is StreamDeckScreenKind.TouchStrip or StreamDeckScreenKind.DialScreen ? deck?.DialScreenBackgroundImage : null;
+
+    private static bool? DialScreenSplitFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        StreamDeckConnectionWorker.CanSplitDials(model) ? deck?.DialScreenSplit ?? false : null;
 
     /// <summary>"#rrggbb" lower-cased, "" for a reset, or null for anything else.</summary>
     internal static string? NormalizeDialScreenBackground(string? hex)

@@ -738,6 +738,45 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
+    public async Task Galleon_SplitDefaultsOff_AndTheBackgroundImageMustBeAStoredImage()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x2b18);
+            var serial = summary.GetProperty("serial").GetString()!;
+            Assert.False(summary.GetProperty("dialScreenSplit").GetBoolean());
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            var images = factory.Services.GetRequiredService<DeckImageStore>();
+            using var bitmap = SkiaSharp.SKBitmap.Decode(Nexus.Service.Rendering.RenderKit.EncodePng(Nexus.Service.Rendering.RenderKit.NewImage(72, 38, SkiaSharp.SKColors.Teal)));
+            var id = images.Store(Nexus.Service.Rendering.RenderKit.EncodePng(bitmap))!;
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenSplit\":true,\"dialScreenBackgroundImage\":\"" + new string('a', 64) + "\"}"));
+            Assert.True(store.Load().StreamDeck.Decks[serial].DialScreenSplit);
+            Assert.Null(store.Load().StreamDeck.Decks[serial].DialScreenBackgroundImage);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackgroundImage\":\"" + id + "\"}"));
+            Assert.Equal(id, store.Load().StreamDeck.Decks[serial].DialScreenBackgroundImage);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackgroundImage\":\"\",\"dialScreenSplit\":false}"));
+            Assert.Null(store.Load().StreamDeck.Decks[serial].DialScreenBackgroundImage);
+            Assert.False(store.Load().StreamDeck.Decks[serial].DialScreenSplit);
+        }
+    }
+
+    [Fact]
+    public async Task Plus_ReportsNoSplitSetting()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x0084);
+
+            Assert.True(!summary.TryGetProperty("dialScreenSplit", out var split) || split.ValueKind == JsonValueKind.Null);
+        }
+    }
+
+    [Fact]
     public async Task ModelsWithoutADialScreen_NeverReportABackground()
     {
         var (factory, client) = Boot();

@@ -44,6 +44,10 @@ public sealed class StreamDeckSummaryDto
     public string? InfoScreen { get; set; }
     /// <summary>Dial screen background "#rrggbb"; null for the default or a model without a dial screen.</summary>
     public string? DialScreenBackground { get; set; }
+    /// <summary>Deck image id behind the dials; null for none or a model without a dial screen.</summary>
+    public string? DialScreenBackgroundImage { get; set; }
+    /// <summary>Two actions per stacked dial; null on a model that cannot show them (only the Galleon can).</summary>
+    public bool? DialScreenSplit { get; set; }
     /// <summary>Persisted value, 0-100.</summary>
     public int Brightness { get; set; }
     /// <summary>User rotation, in quarter-turn degree steps.</summary>
@@ -91,6 +95,9 @@ public sealed class UpdateStreamDeckBody
     public string? InfoScreen { get; set; }
     /// <summary>Dial screen background "#rrggbb"; "" restores the default. Other values are ignored.</summary>
     public string? DialScreenBackground { get; set; }
+    /// <summary>Deck image id behind the dials; "" removes it. An id the store does not hold is ignored.</summary>
+    public string? DialScreenBackgroundImage { get; set; }
+    public bool? DialScreenSplit { get; set; }
 }
 
 /// <summary>Multiplex frame for the "streamdeck" topic.</summary>

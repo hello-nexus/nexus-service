@@ -357,6 +357,98 @@ public sealed class StreamDeckDialTests : IDisposable
         Assert.Equal(40, deck.Brightness);
     }
 
+    // ── Two actions per dial ──
+
+    private const string TwoStack = "{\"stack\":[{\"action\":{\"type\":\"media\"}},{\"action\":{\"type\":\"volume\",\"deviceId\":\"a\"}}]}";
+
+    [Fact]
+    public void Split_IsOffByDefault()
+    {
+        Build(Galleon, Dials(TwoStack));
+
+        Assert.False(new PhysicalDeckSettings().DialScreenSplit);
+        Assert.DoesNotContain("[", _worker!.DialSegmentKeyForTests(Serial, 0));
+    }
+
+    [Fact]
+    public void Split_OnAGalleon_ShowsBothEntries_PressRunsTheOutlinedOne_HoldMovesTheOutline()
+    {
+        Build(Galleon, Dials(TwoStack));
+        _values.Set("volume:a", 10);
+        _store.Update(s => s.StreamDeck.Decks[Serial].DialScreenSplit = true);
+        _worker!.RefreshView(Serial);
+
+        var key = _worker.DialSegmentKeyForTests(Serial, 0)!;
+        Assert.Contains("Media", key);
+        Assert.Contains("Volume", key);
+        Assert.EndsWith("]|False|0|0", key);
+
+        Press(0);
+        WaitForCalls(1);
+        Assert.Equal(new[] { "system:mediaPlayPause" }, SystemOps());
+
+        _sim!.PokeDialPress(0, true);
+        Drain();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        _worker.AnimateHolds();
+        _sim.PokeDialPress(0, false);
+        Drain();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        _worker.AnimateDialFeedback();
+        Assert.EndsWith("]|True|0|0", _worker.DialSegmentKeyForTests(Serial, 0)!);
+
+        Press(0);
+        Assert.Equal(("volume:a", true), _values.Mutes.Single());
+    }
+
+    [Fact]
+    public void Split_LeavesADialWithoutAStackFullHeight()
+    {
+        Build(Galleon, Dials(Volume("a"), TwoStack));
+        _store.Update(s => s.StreamDeck.Decks[Serial].DialScreenSplit = true);
+        _worker!.RefreshView(Serial);
+
+        Assert.DoesNotContain("[", _worker.DialSegmentKeyForTests(Serial, 0));
+        Assert.Contains("[", _worker.DialSegmentKeyForTests(Serial, 1));
+    }
+
+    [Theory]
+    [InlineData(0x0084)]
+    [InlineData(0x00aa)]
+    public void Split_IsIgnoredOnDecksThatCannotShowIt(int productId)
+    {
+        Build(StreamDeckModels.ByProductId(productId)!, Dials(TwoStack));
+        _store.Update(s => s.StreamDeck.Decks[Serial].DialScreenSplit = true);
+        _worker!.RefreshView(Serial);
+
+        Assert.False(StreamDeckConnectionWorker.CanSplitDials(StreamDeckModels.ByProductId(productId)!));
+        Assert.DoesNotContain("[", _worker.DialSegmentKeyForTests(Serial, 0) ?? "");
+    }
+
+    [Fact]
+    public void Split_StackOfThree_ShowsPairsAndThePairDots()
+    {
+        Build(Galleon, Dials("{\"stack\":[" + MediaDial + "," + Volume("a") + "," + Volume("b") + "]}"));
+        _store.Update(s => s.StreamDeck.Decks[Serial].DialScreenSplit = true);
+        _worker!.RefreshView(Serial);
+        Assert.EndsWith("]|False|2|0", _worker.DialSegmentKeyForTests(Serial, 0)!);
+
+        for (var n = 0; n < 2; n++)
+        {
+            _sim!.PokeDialPress(0, true);
+            Drain();
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            _worker.AnimateHolds();
+            _sim.PokeDialPress(0, false);
+            Drain();
+        }
+
+        Assert.Equal(2, _worker.DialStackIndexForTests(Serial, 0));
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        _worker.AnimateDialFeedback();
+        Assert.EndsWith("]|False|2|1", _worker.DialSegmentKeyForTests(Serial, 0)!);
+    }
+
     // ── Media ──
 
     private const string MediaDial = "{\"action\":{\"type\":\"media\"}}";

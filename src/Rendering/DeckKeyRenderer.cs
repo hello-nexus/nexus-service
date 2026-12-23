@@ -153,6 +153,26 @@ public sealed class DeckKeyRenderer
         return canvas;
     }
 
+    /// <summary>A stored deck image cover-fit to width x height (its still frame for an animated one); null when missing or undecodable. Caller disposes.</summary>
+    public SKBitmap? RenderStoredCover(string imageId, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || _imageStore.TryLoadStill(imageId) is not { } still || DecodeStored(imageId, still) is not { } source)
+        {
+            return null;
+        }
+        using (source)
+        {
+            var image = RenderKit.NewImage(width, height, SKColors.Black);
+            var scale = Math.Max((float)width / source.Width, (float)height / source.Height);
+            var w = Math.Max(1, (int)MathF.Round(source.Width * scale));
+            var h = Math.Max(1, (int)MathF.Round(source.Height * scale));
+            using var resized = RenderKit.Resize(source, w, h);
+            using var canvas = new SKCanvas(image);
+            RenderKit.DrawImage(canvas, resized, (int)MathF.Round((width - w) / 2f), (int)MathF.Round((height - h) / 2f));
+            return image;
+        }
+    }
+
     private static readonly ConcurrentDictionary<string, byte> UndecodableWarned = new(StringComparer.Ordinal);
 
     /// <summary>A stored deck image's bitmap, or null (warned once per image) when it does not decode and the key falls back to its default icon.</summary>

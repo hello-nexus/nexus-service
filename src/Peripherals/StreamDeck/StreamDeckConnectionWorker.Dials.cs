@@ -145,6 +145,15 @@ public sealed partial class StreamDeckConnectionWorker
         _anyDialFeedback = false;
     }
 
+    /// <summary>Test seam: the content key of the segment last pushed for a dial.</summary>
+    internal string? DialSegmentKeyForTests(string serial, int dial)
+    {
+        lock (_lock)
+        {
+            return _dialStates.TryGetValue(serial, out var state) && dial < state.SegmentKeys.Length ? state.SegmentKeys[dial] : null;
+        }
+    }
+
     /// <summary>Test seam: the shown stack entry for a dial.</summary>
     internal int DialStackIndexForTests(string serial, int dial)
     {
@@ -1067,8 +1076,9 @@ public sealed partial class StreamDeckConnectionWorker
         var state = DialStateLocked(surface);
         var dials = VisibleDialsLocked(surface, out var config, out var page, out _);
         var snapshot = _store.Load();
-        var background = snapshot.StreamDeck.Decks.TryGetValue(surface.Serial, out var deck) ? deck.DialScreenBackground : null;
-        var monitoringSources = GatherDialMonitoringSources(dials, state);
+        var deck = snapshot.StreamDeck.Decks.TryGetValue(surface.Serial, out var saved) ? saved : null;
+        var split = deck?.DialScreenSplit == true && CanSplitDials(surface.Model);
+        var monitoringSources = GatherDialMonitoringSources(dials, state, split);
         var frames = new List<DialFrame>(dials.Length);
         for (var i = 0; i < dials.Length; i++)
         {
@@ -1076,28 +1086,58 @@ public sealed partial class StreamDeckConnectionWorker
             var dial = dials[i];
             var effective = EffectiveDial(dial, runtime);
             var stackCount = dial?.Stack is { Count: >= 2 } stack ? stack.Count : 0;
-            var frame = BuildDialFrame(surface, i, effective, stackCount, runtime, state, config, page, snapshot, monitoringSources, sampleHistory);
-            frames.Add(background is null ? frame : frame with { Input = frame.Input.WithBackground(background) });
+            DialFrame frame;
+            if (split && stackCount >= 2)
+            {
+                // The dial still acts on the shown entry; its pair partner is drawn in the other half.
+                var partnerIndex = runtime.StackIndex ^ 1;
+                var partner = partnerIndex < stackCount ? dial!.Stack![partnerIndex] : null;
+                var active = BuildDialFrame(surface, i, effective, 0, runtime.StackIndex, state, config, page, snapshot, monitoringSources, sampleHistory);
+                var other = BuildDialFrame(surface, i, partner, 0, partnerIndex, state, config, page, snapshot, monitoringSources, sampleHistory).Input;
+                var activeLower = runtime.StackIndex % 2 == 1;
+                var top = activeLower ? other : active.Input;
+                var bottom = activeLower ? active.Input : other;
+                var pages = (stackCount + 1) / 2;
+                frame = active with { Input = top.WithSplit(bottom, activeLower, pages >= 2 ? pages : 0, runtime.StackIndex / 2), Bound = true };
+            }
+            else
+            {
+                frame = BuildDialFrame(surface, i, effective, stackCount, runtime.StackIndex, state, config, page, snapshot, monitoringSources, sampleHistory);
+            }
+            var background = deck?.DialScreenBackground;
+            var image = deck?.DialScreenBackgroundImage;
+            frames.Add(background is null && image is null ? frame : frame with { Input = frame.Input.WithBackground(background, image) });
         }
         return frames;
     }
 
-    private SensorSnapshotSources? GatherDialMonitoringSources(DeckDial?[] dials, DialDeckState state)
+    /// <summary>Two stack entries per dial need a dial screen tall enough to halve and no touch strip, whose tap would be ambiguous: the Galleon.</summary>
+    internal static bool CanSplitDials(StreamDeckModel model) =>
+        model.Encoders > 0 && model.Screen is { Kind: StreamDeckScreenKind.DialScreen };
+
+    private SensorSnapshotSources? GatherDialMonitoringSources(DeckDial?[] dials, DialDeckState state, bool split)
     {
         List<string>? categories = null;
-        for (var i = 0; i < dials.Length; i++)
+        void Add(DeckDialAction? action)
         {
-            var action = EffectiveDial(dials[i], state.Dials[i])?.Action;
             if (action is { Type: DeckDialTypes.Monitoring })
             {
                 (categories ??= new List<string>()).Add(action.Category ?? "");
+            }
+        }
+        for (var i = 0; i < dials.Length; i++)
+        {
+            Add(EffectiveDial(dials[i], state.Dials[i])?.Action);
+            if (split && dials[i]?.Stack is { Count: >= 2 } stack && (state.Dials[i].StackIndex ^ 1) < stack.Count)
+            {
+                Add(stack[state.Dials[i].StackIndex ^ 1].Action);
             }
         }
         return categories is null ? null : GatherMonitoringSources(categories);
     }
 
     private DialFrame BuildDialFrame(
-        IStreamDeckSurface surface, int index, DeckDial? effective, int stackCount, DialRuntime runtime, DialDeckState state,
+        IStreamDeckSurface surface, int index, DeckDial? effective, int stackCount, int stackIndex, DialDeckState state,
         DeckConfig config, int page, NexusSettings snapshot, SensorSnapshotSources? sources, bool sampleHistory)
     {
         var action = effective?.Action;
@@ -1105,7 +1145,7 @@ public sealed partial class StreamDeckConnectionWorker
         {
             var emptyWithStack = stackCount >= 2;
             return new DialFrame(
-                new DialSegmentInput { Kind = DialSegmentKind.Empty, StackCount = emptyWithStack ? stackCount : 0, StackIndex = runtime.StackIndex },
+                new DialSegmentInput { Kind = DialSegmentKind.Empty, StackCount = emptyWithStack ? stackCount : 0, StackIndex = stackIndex },
                 null, false, DefaultDialAccentHex, Bound: emptyWithStack);
         }
 
@@ -1126,11 +1166,11 @@ public sealed partial class StreamDeckConnectionWorker
                     AccentHex = accent,
                     ValueText = $"{page + 1} / {pageCount}",
                     StackCount = stackCount,
-                    StackIndex = runtime.StackIndex,
+                    StackIndex = stackIndex,
                 }, null, false, accent, Bound: true);
             }
             case DeckDialTypes.Monitoring:
-                return BuildMonitoringDialFrame(surface, index, effective, action, stackCount, runtime, state, page, snapshot, sources, sampleHistory, accent);
+                return BuildMonitoringDialFrame(surface, index, effective, action, stackCount, stackIndex, state, page, snapshot, sources, sampleHistory, accent);
             case DeckDialTypes.Custom:
             case DeckDialTypes.Media:
                 return new DialFrame(new DialSegmentInput
@@ -1141,7 +1181,7 @@ public sealed partial class StreamDeckConnectionWorker
                     IconName = DefaultDialIcon(action, false),
                     AccentHex = accent,
                     StackCount = stackCount,
-                    StackIndex = runtime.StackIndex,
+                    StackIndex = stackIndex,
                 }, null, false, accent, Bound: true);
         }
 
@@ -1177,17 +1217,17 @@ public sealed partial class StreamDeckConnectionWorker
             Fraction = usable ? reading.Percent / 100.0 : 0,
             Muted = muted,
             StackCount = stackCount,
-            StackIndex = runtime.StackIndex,
+            StackIndex = stackIndex,
         }, usable ? reading.Percent / 100.0 : null, muted, accent, Bound: true);
     }
 
     private DialFrame BuildMonitoringDialFrame(
-        IStreamDeckSurface surface, int index, DeckDial effective, DeckDialAction action, int stackCount, DialRuntime runtime,
+        IStreamDeckSurface surface, int index, DeckDial effective, DeckDialAction action, int stackCount, int stackIndex,
         DialDeckState state, int page, NexusSettings snapshot, SensorSnapshotSources? sources, bool sampleHistory, string accent)
     {
         var sensor = SensorSnapshotResolver.ResolveOrDefault(_sensors, action.Category ?? "", action.Sensor ?? "", sources ?? default);
         var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? string.Join('.', fp) : "";
-        var historyKey = $"{page}:{folderPath}:{index}:{runtime.StackIndex}";
+        var historyKey = $"{page}:{folderPath}:{index}:{stackIndex}";
         if (!state.History.TryGetValue(historyKey, out var history))
         {
             history = new List<float>(DialHistoryLength);
@@ -1219,7 +1259,7 @@ public sealed partial class StreamDeckConnectionWorker
             ValueText = valueText,
             History = history.Select(h => MathF.Round(h, 1)).ToList(),
             StackCount = stackCount,
-            StackIndex = runtime.StackIndex,
+            StackIndex = stackIndex,
         }, null, false, accent, Bound: true);
     }
 
@@ -1234,7 +1274,7 @@ public sealed partial class StreamDeckConnectionWorker
             return;
         }
         var segmentWidth = screen.Width / surface.Model.Encoders;
-        using var image = _strip.RenderSegment(input, segmentWidth, screen.Height, feedback);
+        using var image = _strip.RenderSegment(input, segmentWidth, screen.Height, feedback, new DialScreenSlice(dialIndex * segmentWidth, screen.Width));
         var wire = DeckWireImageEncoder.EncodeScreen(image, surface.Model);
         surface.SetScreenRegion(dialIndex * segmentWidth, 0, segmentWidth, screen.Height, wire);
         if (feedback <= 0f)
@@ -1315,7 +1355,7 @@ public sealed partial class StreamDeckConnectionWorker
                 }
                 else if (TileReplayNeeded(surface, DialSlotPath(surface, i)))
                 {
-                    using var tile = _strip.RenderSegment(frames[i].Input, segmentWidth, screen.Height);
+                    using var tile = _strip.RenderSegment(frames[i].Input, segmentWidth, screen.Height, slice: new DialScreenSlice(i * segmentWidth, screen.Width));
                     BroadcastDialTile(surface, i, tile);
                 }
             }
