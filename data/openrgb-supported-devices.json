@@ -1,5 +1,5 @@
 {
-  "count": 2089,
+  "count": 2090,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -976,6 +976,14 @@
       "controller": "AsusAuraUSBController",
       "kind": "hid",
       "type": "gamepad"
+    },
+    {
+      "name": "ASUS ROG Azoth (Omni Receiver)",
+      "vid": "0x0B05",
+      "pid": "0x1ACE",
+      "controller": "AsusAuraUSBController",
+      "kind": "hid",
+      "type": "keyboard"
     },
     {
       "name": "ASUS ROG Azoth 2.4GHz",
