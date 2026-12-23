@@ -240,7 +240,10 @@ public class LightingDevice
     /// <summary>True while the toggle is on: the board stays in hardware mode and Nexus streams no live frames. Phase 1 applies no colors and saves nothing to the board, so it shows its own onboard profile; omitted when false.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool SavedToDevice { get; set; }
-    /// <summary>Set while the toggle is on (<see cref="SavedToDevice"/> stays true) but the keyboard cannot hold the colors, so Nexus streams live instead: "foreign-host" (another program holds the command interface), "write-failed" (writes gave up) or "write-cap" (write limit reached). Omitted otherwise.</summary>
+    /// <summary>True when an animated effect can stream live while the device keeps a still the user saves on request (Galleon 100 SD keyboard). Omitted otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SaveStillSupported { get; set; }
+    /// <summary>Set while the toggle is on (<see cref="SavedToDevice"/> stays true) but the keyboard cannot hold the colors, so Nexus streams live instead: "foreign-host" (another program holds the command interface), "write-failed" (writes gave up), "write-cap" (write limit reached) or "animated" (an animated effect streams live; a still is saved on request). Omitted otherwise.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SavedToDeviceReason { get; set; }
     public int Brightness { get; set; }
@@ -356,6 +359,21 @@ public class SetLightingDevicePowerBody { public string Id { get; set; } = ""; p
 public class SetLightingDeviceControlledBody { public string Id { get; set; } = ""; public bool Controlled { get; set; } }
 /// <summary>POST /devices/lighting-devices/save-to-device. <see cref="Id"/> is the owning device id (the card's <c>deviceId</c>).</summary>
 public class SetLightingDeviceSaveToDeviceBody { public string Id { get; set; } = ""; public bool Enabled { get; set; } }
+/// <summary>POST /devices/lighting-devices/still/preview and /still/save. <see cref="Token"/> names the previewed capture (save only).</summary>
+public class GalleonStillBody { public string Id { get; set; } = ""; public string Token { get; set; } = ""; }
+/// <summary>One key of a still preview: its position (0..1) and its color live and as saved.</summary>
+public class GalleonStillKeyDto { public float U { get; set; } public float V { get; set; } public string Live { get; set; } = ""; public string Saved { get; set; } = ""; }
+/// <summary>A still preview or save outcome. <see cref="Error"/> is a stable code, null on success.</summary>
+public class GalleonStillResponse
+{
+    public string? Error { get; set; }
+    public string? Token { get; set; }
+    /// <summary>The saved colors, most keys first.</summary>
+    public List<string>? Colors { get; set; }
+    public List<GalleonStillKeyDto>? Keys { get; set; }
+    /// <summary>The keyboard already held these colors; nothing was written.</summary>
+    public bool Unchanged { get; set; }
+}
 /// <summary>Rename one lighting card. An empty name clears the rename and the card falls back to its hardware name.</summary>
 public class SetLightingDeviceNameBody { public string Id { get; set; } = ""; public string Name { get; set; } = ""; }
 public class SetLightingDeviceBrightness { public string Id { get; set; } = ""; public int Brightness { get; set; } }

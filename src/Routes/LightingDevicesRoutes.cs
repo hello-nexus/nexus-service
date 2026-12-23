@@ -138,6 +138,15 @@ public static partial class DevicesRoutes
         });
     }
 
+    private static string? StillRefusal(string id, Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub galleon)
+    {
+        if (galleon.Attached?.DeviceId != id) return "not-connected";
+        return store.Load().Devices.SaveToDeviceLightingDevices.Contains(id) ? null : "saving-off";
+    }
+
+    private static IResult StillJson(GalleonStillResponse response) =>
+        Results.Json(response, Nexus.Service.Serialization.AppJsonContext.Default.GalleonStillResponse);
+
     private static bool SameIds(List<string>? stored, List<string> live)
     {
         if (stored is null || stored.Count != live.Count)
@@ -961,8 +970,9 @@ public static partial class DevicesRoutes
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
         // Per-device "Save colors to the keyboard" (Galleon 100 SD keyboard only). On keeps the board in
-        // hardware mode with no live frames; off returns to the live software-mode stream on the next
-        // writer tick. Keyed by the owning device id; broadcasts `lighting` so the card refetches.
+        // hardware mode with no live frames, except an animated effect, which streams live; off returns to
+        // the live software-mode stream on the next writer tick. Keyed by the owning device id; broadcasts
+        // `lighting` so the card refetches.
         app.MapPost("/devices/lighting-devices/save-to-device", (
             SetLightingDeviceSaveToDeviceBody body,
             Nexus.Service.Persistence.IConfigStore store,
@@ -989,6 +999,70 @@ public static partial class DevicesRoutes
             });
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
+        });
+        // "Save still to keyboard" (Galleon 100 SD keyboard, saving on, animated effect streaming live). Preview reduces the
+        // frame on the keys to the layers save writes; save writes that exact capture once. Errors are stable codes in the body.
+        app.MapPost("/devices/lighting-devices/still/preview", (
+            GalleonStillBody body,
+            Nexus.Service.Persistence.IConfigStore store,
+            FeatureGates gates,
+            Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub galleon,
+            Nexus.Service.Lighting.Engine.LightingEngine engine) =>
+        {
+            if (!gates.Lighting)
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
+            }
+            if (!Nexus.Service.Lighting.GalleonSdLightingDeviceProvider.IsKeyboardId(body.Id))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Device does not support saving a still."));
+            }
+            var refusal = StillRefusal(body.Id, store, galleon);
+            if (refusal is null && engine.Blackout) refusal = "blackout";
+            if (refusal is not null) return StillJson(new GalleonStillResponse { Error = refusal });
+            var capture = galleon.CaptureStill(out var error);
+            if (capture is null)
+            {
+                return StillJson(new GalleonStillResponse
+                {
+                    Error = error switch
+                    {
+                        Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillCaptureError.AllOff => "all-off",
+                        Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillCaptureError.NotConnected => "not-connected",
+                        _ => "not-live",
+                    },
+                });
+            }
+            return StillJson(Nexus.Service.Lighting.GalleonSdLightingDeviceProvider.BuildStillPreview(capture));
+        });
+        app.MapPost("/devices/lighting-devices/still/save", (
+            GalleonStillBody body,
+            Nexus.Service.Persistence.IConfigStore store,
+            FeatureGates gates,
+            Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub galleon) =>
+        {
+            if (!gates.Lighting)
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
+            }
+            if (!Nexus.Service.Lighting.GalleonSdLightingDeviceProvider.IsKeyboardId(body.Id))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Device does not support saving a still."));
+            }
+            var refusal = StillRefusal(body.Id, store, galleon);
+            if (refusal is not null) return StillJson(new GalleonStillResponse { Error = refusal });
+            var result = galleon.SaveStill(body.Token);
+            return StillJson(result switch
+            {
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.Saved => new GalleonStillResponse(),
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.Unchanged => new GalleonStillResponse { Unchanged = true },
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.Busy => new GalleonStillResponse { Error = "busy" },
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.NotConnected => new GalleonStillResponse { Error = "not-connected" },
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.Expired => new GalleonStillResponse { Error = "expired" },
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.ForeignHost => new GalleonStillResponse { Error = "foreign-host" },
+                Nexus.Service.Peripherals.Corsair.Galleon.GalleonStillSaveResult.WriteCap => new GalleonStillResponse { Error = "write-cap" },
+                _ => new GalleonStillResponse { Error = "write-failed" },
+            });
         });
         app.MapPost("/devices/lighting-devices/brightness", (SetLightingDeviceBrightness body, ILightingDeviceProvider ld, FeatureGates gates) =>
         {

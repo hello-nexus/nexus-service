@@ -104,7 +104,19 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
             NoteSaved(false, $"blocked: {reason}");
             _hub.FallBackToLive();
         }
-        var saved = wanted && !blocked;
+        // An animated effect streams live; the keyboard keeps the still the user saved for when Nexus is not driving it.
+        var animated = wanted && reason == GalleonSdHub.SavedBlockedAnimated;
+        if (animated && (_engine.CurrentEffectName == "none" || _engine.Devices.Length == 0))
+        {
+            _hub.EndAnimated();
+            animated = false;
+        }
+        if (animated)
+        {
+            NoteSaved(false, "animated: streaming live");
+            _hub.FallBackToLive();
+        }
+        var saved = wanted && !blocked && !animated;
 
         if (!saved && _engine.CurrentEffectName == "none")
         {
@@ -148,7 +160,10 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
         _wasStreaming = true;
 
         var live = Compose(structure, zones, devices, settings, uncontrolled);
-        if (live is not null) _hub.WriteFrame(live);
+        if (live is null) return;
+        // A blackout frame is neither a still to offer nor a sign the effect stopped.
+        if (animated && !_engine.Blackout) _hub.NoteLiveFrame(live);
+        _hub.WriteFrame(live);
     }
 
     private void NoteSaved(bool saved, string cause)

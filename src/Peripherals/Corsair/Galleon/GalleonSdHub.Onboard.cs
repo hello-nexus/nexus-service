@@ -23,7 +23,8 @@ public sealed partial class GalleonSdHub
     // A failed transaction is retried soon: the board's replies come back in order, so a stall clears quickly.
     private const double MinRetryMs = 1500;
     private const double TxBudgetMs = 6000;
-    private const double AnimatedLogMs = 15_000;
+    // A frame still changing this long after its change run began is an animated effect, which then streams live.
+    private const double AnimatedMs = 5000;
     private const int MaxOnboardFailures = 5;
     private const int MaxLogLines = 700;
     private const int MaxObjectBytes = 2048;
@@ -170,13 +171,13 @@ public sealed partial class GalleonSdHub
                 ob.RunActive = true;
                 ob.RunStart = now;
             }
-            else if (StampsToMs(now - ob.RunStart) >= AnimatedLogMs)
+            else if (StampsToMs(now - ob.RunStart) >= AnimatedMs)
             {
                 SetBlocked(SavedBlockedAnimated, onlyIfClear: true);
                 if (!ob.AnimatedLogged)
                 {
                     ob.AnimatedLogged = true;
-                    ServiceLog.Info("[galleon-sd-onboard] the frame keeps changing (animated effect); nothing is written until it holds still");
+                    ServiceLog.Info("[galleon-sd-onboard] the frame keeps changing (animated effect); it streams live and nothing is written until it holds still or a still is saved");
                 }
             }
             return;

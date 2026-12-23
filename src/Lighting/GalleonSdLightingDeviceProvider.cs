@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nexus.Service.Devices;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Mappings;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Peripherals.Corsair.Galleon;
+using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Lighting;
@@ -115,10 +117,40 @@ public sealed class GalleonSdLightingDeviceProvider : ILightingDeviceProvider, I
             ControlHandlerId = GalleonSdProtocol.HandlerId,
             ZoneCustomizable = true,
             SaveToDeviceSupported = !dials,
+            SaveStillSupported = !dials,
             SavedToDevice = !dials && settings.Devices.SaveToDeviceLightingDevices.Contains(deviceId),
             SavedToDeviceReason = dials ? null : (settings.Devices.SaveToDeviceLightingDevices.Contains(deviceId) ? savedBlockedReason : null),
         };
     }
+
+    /// <summary>The preview of a still: every key's position with its live and saved color, and the saved colors.</summary>
+    internal static GalleonStillResponse BuildStillPreview(GalleonStillCapture capture)
+    {
+        var (u, v) = Uv.Value;
+        var savedByKey = new Dictionary<int, RgbColor>();
+        foreach (var layer in capture.Layers)
+            foreach (var key in layer.Keys) savedByKey[key] = layer.Color;
+        var keys = new List<GalleonStillKeyDto>(GalleonSdProtocol.KeyIds.Length);
+        for (var i = 0; i < GalleonSdProtocol.KeyIds.Length; i++)
+        {
+            var live = i < capture.Frame.Length ? capture.Frame[i] : default;
+            keys.Add(new GalleonStillKeyDto
+            {
+                U = u[i],
+                V = v[i],
+                Live = Hex(live),
+                Saved = Hex(savedByKey.TryGetValue(GalleonSdProtocol.KeyIds[i], out var c) ? c : default),
+            });
+        }
+        return new GalleonStillResponse
+        {
+            Token = capture.Token,
+            Colors = capture.Layers.Select(l => Hex(l.Color)).ToList(),
+            Keys = keys,
+        };
+    }
+
+    private static string Hex(RgbColor c) => $"#{c.R:x2}{c.G:x2}{c.B:x2}";
 
     public IReadOnlyList<DeviceStructure> GetStructures()
     {

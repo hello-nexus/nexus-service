@@ -168,7 +168,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     /// <summary>Raised outside the I/O lock when the quiet-time mode readback finds hardware mode and retakes the keyboard, so paired dial lamps can retake together.</summary>
     public event Action? RetakeAfterForeignQuiet;
 
-    /// <summary>Why saved colors cannot be written right now (<see cref="SavedBlockedForeignHost"/>, <see cref="SavedBlockedWriteFailed"/>, <see cref="SavedBlockedWriteCap"/>, <see cref="SavedBlockedAnimated"/>), else null. Read lock-free; cleared when saving is turned off, for a foreign host once handle 0 opens again, for write-cap once the window frees (<see cref="TryClearWriteCap"/>), and for animated once a frame holds still, no frame is passed, or the hardware hold is lost.</summary>
+    /// <summary>Why saved colors cannot be written right now (<see cref="SavedBlockedForeignHost"/>, <see cref="SavedBlockedWriteFailed"/>, <see cref="SavedBlockedWriteCap"/>, <see cref="SavedBlockedAnimated"/>), else null. Read lock-free; cleared when saving is turned off, for a foreign host once handle 0 opens again, for write-cap once the window frees (<see cref="TryClearWriteCap"/>), and for animated once a frame holds still (saved or streaming live), no frame is passed, or the hardware hold is lost.</summary>
     public string? SavedBlockedReason => _savedBlocked;
 
     /// <summary>Raised on a thread-pool thread after <see cref="SavedBlockedReason"/> changes, never under the hub's I/O lock; bursts coalesce into one raise, so subscribers read the current reason.</summary>
@@ -424,6 +424,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     slot.HasLast = false;
                     slot.HandleSettled = false;
                     slot.Ob.BeginSaved();
+                    SeedFromLiveLocked(slot, frame);
                 }
                 if (slot.ModeTouched)
                 {
@@ -487,7 +488,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var slot = _slot;
             if (slot is null) return;
-            if (slot.SavedMode) slot.NextReassertStamp = 0;
+            if (slot.SavedMode)
+            {
+                slot.NextReassertStamp = 0;
+                _liveFrame = null;
+            }
             slot.SavedMode = false;
             slot.HasLast = false;
         }

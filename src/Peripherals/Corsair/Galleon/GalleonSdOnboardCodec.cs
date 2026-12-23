@@ -34,8 +34,10 @@ public static class GalleonSdOnboardCodec
     /// Groups the frame (<paramref name="leds"/> in <see cref="GalleonSdProtocol.KeyIds"/> order) into at most
     /// <see cref="MaxLayers"/> colors. Off keys are skipped. Up to the limit the colors are kept exactly; above it a
     /// deterministic weighted median cut merges them. Layers are ordered by key count descending, then by color.
+    /// Each merged group takes its weighted mean color, or with <paramref name="keepCommon"/> its most common original
+    /// color (ties go to the brightest), which keeps small bright accents of an animated still from turning dull.
     /// </summary>
-    public static List<GalleonQuantLayer> Quantize(ReadOnlySpan<RgbColor> leds)
+    public static List<GalleonQuantLayer> Quantize(ReadOnlySpan<RgbColor> leds, bool keepCommon = false)
     {
         var n = Math.Min(leds.Length, GalleonSdProtocol.KeyIds.Length);
         var byColor = new Dictionary<int, List<byte>>();
@@ -52,7 +54,7 @@ public static class GalleonSdOnboardCodec
         }
 
         var groups = byColor.OrderBy(kv => kv.Key).Select(kv => (Color: kv.Key, Keys: kv.Value)).ToList();
-        if (groups.Count > MaxLayers) groups = MedianCut(groups);
+        if (groups.Count > MaxLayers) groups = MedianCut(groups, keepCommon);
 
         return groups
             .Select(g => new GalleonQuantLayer(Unpack(g.Color), g.Keys.OrderBy(k => k).ToArray()))
@@ -61,7 +63,7 @@ public static class GalleonSdOnboardCodec
             .ToList();
     }
 
-    private static List<(int Color, List<byte> Keys)> MedianCut(List<(int Color, List<byte> Keys)> colors)
+    private static List<(int Color, List<byte> Keys)> MedianCut(List<(int Color, List<byte> Keys)> colors, bool keepCommon)
     {
         var boxes = new List<List<(int Color, List<byte> Keys)>> { colors };
         while (boxes.Count < MaxLayers)
@@ -99,15 +101,7 @@ public static class GalleonSdOnboardCodec
         var merged = new SortedDictionary<int, List<byte>>();
         foreach (var box in boxes)
         {
-            var total = box.Sum(c => c.Keys.Count);
-            long r = 0, g = 0, b = 0;
-            foreach (var c in box)
-            {
-                r += Channel(c.Color, 0) * (long)c.Keys.Count;
-                g += Channel(c.Color, 1) * (long)c.Keys.Count;
-                b += Channel(c.Color, 2) * (long)c.Keys.Count;
-            }
-            var rep = Pack(new RgbColor((byte)((r + (total / 2)) / total), (byte)((g + (total / 2)) / total), (byte)((b + (total / 2)) / total)));
+            var rep = keepCommon ? MostCommon(box) : WeightedMean(box);
             if (!merged.TryGetValue(rep, out var keys))
             {
                 keys = new List<byte>();
@@ -116,6 +110,25 @@ public static class GalleonSdOnboardCodec
             foreach (var c in box) keys.AddRange(c.Keys);
         }
         return merged.Select(kv => (kv.Key, kv.Value)).ToList();
+    }
+
+    private static int MostCommon(List<(int Color, List<byte> Keys)> box) => box
+        .OrderByDescending(c => c.Keys.Count)
+        .ThenByDescending(c => Math.Max(Channel(c.Color, 0), Math.Max(Channel(c.Color, 1), Channel(c.Color, 2))))
+        .ThenBy(c => c.Color)
+        .First().Color;
+
+    private static int WeightedMean(List<(int Color, List<byte> Keys)> box)
+    {
+        var total = box.Sum(c => c.Keys.Count);
+        long r = 0, g = 0, b = 0;
+        foreach (var c in box)
+        {
+            r += Channel(c.Color, 0) * (long)c.Keys.Count;
+            g += Channel(c.Color, 1) * (long)c.Keys.Count;
+            b += Channel(c.Color, 2) * (long)c.Keys.Count;
+        }
+        return Pack(new RgbColor((byte)((r + (total / 2)) / total), (byte)((g + (total / 2)) / total), (byte)((b + (total / 2)) / total)));
     }
 
     private static int WidestChannel(List<(int Color, List<byte> Keys)> box)

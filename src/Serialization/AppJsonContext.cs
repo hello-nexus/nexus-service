@@ -802,6 +802,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(SetLightingDevicePowerBody))]
 [JsonSerializable(typeof(SetLightingDeviceControlledBody))]
 [JsonSerializable(typeof(SetLightingDeviceSaveToDeviceBody))]
+[JsonSerializable(typeof(GalleonStillBody))]
+[JsonSerializable(typeof(GalleonStillResponse))]
 [JsonSerializable(typeof(SetLightingDeviceNameBody))]
 [JsonSerializable(typeof(SetDeviceGroupsBody))]
 [JsonSerializable(typeof(SetDeviceStacksBody))]

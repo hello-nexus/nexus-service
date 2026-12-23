@@ -215,7 +215,7 @@ public class GalleonSdWriterAndWorkerTests
     }
 
     [Fact]
-    public void The_animated_reason_keeps_saved_mode_on_instead_of_streaming_live()
+    public void The_animated_reason_streams_live_with_saving_still_on()
     {
         var rig = new KeyboardRig();
         rig.Engine.SetEffect(new PaintEffect());
@@ -228,10 +228,14 @@ public class GalleonSdWriterAndWorkerTests
         }
         Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
 
+        Assert.Empty(Commands(rig.Hid.Device, GalleonSdProtocol.CmdBlockFirst));
+
         rig.Writer.Tick();
 
-        Assert.Empty(Commands(rig.Hid.Device, GalleonSdProtocol.CmdBlockFirst));
-        Assert.Equal(GalleonSdProtocol.ModeHardware, Commands(rig.Hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
+        Assert.NotEmpty(Commands(rig.Hid.Device, GalleonSdProtocol.CmdBlockFirst));
+        Assert.Equal(GalleonSdProtocol.ModeSoftware, Commands(rig.Hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.True(rig.Store.Load().Devices.SaveToDeviceLightingDevices.Contains(rig.Hub.Attached!.DeviceId));
         rig.Hub.Dispose();
     }
 
