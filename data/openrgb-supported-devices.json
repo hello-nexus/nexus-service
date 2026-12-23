@@ -1,5 +1,5 @@
 {
-  "count": 2089,
+  "count": 2090,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -3309,6 +3309,14 @@
       "name": "Corsair K65 Mini",
       "vid": "0x1B1C",
       "pid": "0x1BAF",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Corsair K65 PRO MINI",
+      "vid": "0x1B1C",
+      "pid": "0x1BD7",
       "controller": "CorsairPeripheralV2Controller",
       "kind": "hid",
       "type": "keyboard"
