@@ -42,7 +42,12 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     private static int _daemonBuildLogged;
 
+    internal sealed record StartStrategy(Action CleanupOrphans, Action ReclaimBeforeSpawn, Func<Process?> Spawn);
+
     private readonly object _lock = new();
+    private readonly object _startGate = new();
+    private readonly StartStrategy? _testStartStrategy;
+    private long _stopGeneration;
     private readonly string _exePath;
     private readonly Nexus.Service.Persistence.IConfigStore? _store;
     private readonly Nexus.Service.Devices.DeviceControlGate? _gate;
@@ -64,6 +69,12 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     public OpenRgbProcessManager(string? overrideExePath = null, Nexus.Service.Persistence.IConfigStore? store = null,
         Nexus.Service.Devices.DeviceControlGate? gate = null, bool? giveUpOnLoaderFailures = null)
+        : this(overrideExePath, store, gate, giveUpOnLoaderFailures, testStartStrategy: null)
+    {
+    }
+
+    internal OpenRgbProcessManager(string? overrideExePath, Nexus.Service.Persistence.IConfigStore? store,
+        Nexus.Service.Devices.DeviceControlGate? gate, bool? giveUpOnLoaderFailures, StartStrategy? testStartStrategy)
     {
         // The emulated x64 daemon on an ARM64 OS fails to load the same way on every launch.
         _loaderFailures = new OpenRgbLoaderFailureTracker(giveUpOnLoaderFailures
@@ -71,6 +82,7 @@ public sealed class OpenRgbProcessManager : IDisposable
         _exePath = overrideExePath ?? ResolveDefaultPath();
         _store = store;
         _gate = gate;
+        _testStartStrategy = testStartStrategy;
     }
 
     public bool IsAvailable => (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux()) && File.Exists(_exePath);
@@ -676,126 +688,162 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
 
+        // Captured before the _startGate wait so a Stop issued while this caller queues behind another start aborts it.
+        long startGen;
         lock (_lock)
         {
-            if (_disposed)
+            startGen = _stopGeneration;
+        }
+
+        lock (_startGate)
+        {
+            lock (_lock)
             {
-                return;
+                if (_disposed || _stopGeneration != startGen || _proc is { HasExited: false })
+                {
+                    return;
+                }
             }
 
-            if (_proc is { HasExited: false })
+            // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
+            // _startGate serializes overlapping Start() calls so a second caller cannot sweep a daemon the first just spawned.
+            if (_testStartStrategy is not null)
             {
-                return;
+                _testStartStrategy.CleanupOrphans();
+                _testStartStrategy.ReclaimBeforeSpawn();
+            }
+            else
+            {
+                CleanupOrphans(_exePath, ResolveConfigDir());
+                _ = LogForeignPortHolder();
+                // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
+                SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
             }
 
-            CleanupProcessLocked();
-            CleanupOrphans(_exePath, ResolveConfigDir());
-            _ = LogForeignPortHolder();
-            // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
-            SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
-
-            // Use a service-owned config directory so we don't collide with any
-            // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
-            var configDir = ResolveConfigDir();
-            try
-            { Directory.CreateDirectory(configDir); }
-            catch { /* will fail loudly when OpenRGB itself tries */ }
-
-            // Keep OpenRGB from claiming devices nexus-service drives directly
-            // or the user excluded. Re-asserted on every (re)launch so a
-            // supervisor restart can't run an instance that re-grabs them.
-            var native = ResolveNativeDisabledDetectors();
-            EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
-            Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
-
-            // Registrations for hardware no detector can match on its own (QMK
-            // boards, E1.31 devices). Re-asserted per launch for the same
-            // reason as the overrides above.
-            if (_store is not null)
+            lock (_lock)
             {
-                try { OpenRgbManualDeviceConfig.Write(configDir, _store.Load().Devices.OpenRgbManualDevices); }
-                catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] manual-device write skipped: {ex.GetType().Name}: {ex.Message}"); }
-            }
-
-            // The MSBuild Content copy (and tar/zip round-trips) drop the
-            // executable bit on Linux/macOS - restore it or Process.Start fails
-            // with EACCES and RGB silently never comes up.
-            EnsureExecutable(_exePath);
-            LogDaemonBuildOnce(_exePath);
-
-            var authToken = GenerateAuthToken();
-            Volatile.Write(ref _authToken, authToken);
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = _exePath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(_exePath)!,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            psi.Environment[AuthTokenEnvVar] = authToken;
-            psi.ArgumentList.Add("--server");
-            psi.ArgumentList.Add("--server-host");
-            psi.ArgumentList.Add(DefaultHost);
-            psi.ArgumentList.Add("--server-port");
-            psi.ArgumentList.Add(DefaultPort.ToString());
-            psi.ArgumentList.Add("--noautoconnect");
-            psi.ArgumentList.Add("--config");
-            psi.ArgumentList.Add(configDir);
-            psi.ArgumentList.Add("--loglevel");
-            psi.ArgumentList.Add("warning");
-
-            var verbosity = ResolveVerbosityFlag(Environment.GetEnvironmentVariable(VerbosityEnvVar));
-            if (verbosity is not null)
-            {
-                ServiceLog.Info($"[openrgb-proc] {VerbosityEnvVar} set: relaying daemon output at '{verbosity}'");
-                psi.ArgumentList.Add(verbosity);
-            }
-
-            try
-            {
-                var proc = Process.Start(psi);
-                if (proc is null)
+                if (_disposed || _stopGeneration != startGen || _proc is { HasExited: false })
                 {
                     return;
                 }
 
-                _proc = proc;
-                _startedUtc = DateTime.UtcNow;
-                Volatile.Write(ref _startedTicks, _startedUtc.Ticks);
-                ServiceLog.Info($"[openrgb-proc] spawned pid={proc.Id}");
+                CleanupProcessLocked();
+
+                if (_testStartStrategy is not null)
+                {
+                    var testProc = _testStartStrategy.Spawn();
+                    if (testProc is not null)
+                    {
+                        _proc = testProc;
+                        _startedUtc = DateTime.UtcNow;
+                        Volatile.Write(ref _startedTicks, _startedUtc.Ticks);
+                    }
+                    return;
+                }
+
+                // Use a service-owned config directory so we don't collide with any
+                // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
+                var configDir = ResolveConfigDir();
+                try
+                { Directory.CreateDirectory(configDir); }
+                catch { /* will fail loudly when OpenRGB itself tries */ }
+
+                // Keep OpenRGB from claiming devices nexus-service drives directly
+                // or the user excluded. Re-asserted on every (re)launch so a
+                // supervisor restart can't run an instance that re-grabs them.
+                var native = ResolveNativeDisabledDetectors();
+                EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
+                Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
+
+                // Registrations for hardware no detector can match on its own (QMK
+                // boards, E1.31 devices). Re-asserted per launch for the same
+                // reason as the overrides above.
+                if (_store is not null)
+                {
+                    try { OpenRgbManualDeviceConfig.Write(configDir, _store.Load().Devices.OpenRgbManualDevices); }
+                    catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] manual-device write skipped: {ex.GetType().Name}: {ex.Message}"); }
+                }
+
+                // The MSBuild Content copy (and tar/zip round-trips) drop the
+                // executable bit on Linux/macOS - restore it or Process.Start fails
+                // with EACCES and RGB silently never comes up.
+                EnsureExecutable(_exePath);
+                LogDaemonBuildOnce(_exePath);
+
+                var authToken = GenerateAuthToken();
+                Volatile.Write(ref _authToken, authToken);
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = _exePath,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Path.GetDirectoryName(_exePath)!,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                psi.Environment[AuthTokenEnvVar] = authToken;
+                psi.ArgumentList.Add("--server");
+                psi.ArgumentList.Add("--server-host");
+                psi.ArgumentList.Add(DefaultHost);
+                psi.ArgumentList.Add("--server-port");
+                psi.ArgumentList.Add(DefaultPort.ToString());
+                psi.ArgumentList.Add("--noautoconnect");
+                psi.ArgumentList.Add("--config");
+                psi.ArgumentList.Add(configDir);
+                psi.ArgumentList.Add("--loglevel");
+                psi.ArgumentList.Add("warning");
+
+                var verbosity = ResolveVerbosityFlag(Environment.GetEnvironmentVariable(VerbosityEnvVar));
+                if (verbosity is not null)
+                {
+                    ServiceLog.Info($"[openrgb-proc] {VerbosityEnvVar} set: relaying daemon output at '{verbosity}'");
+                    psi.ArgumentList.Add(verbosity);
+                }
+
+                try
+                {
+                    var proc = Process.Start(psi);
+                    if (proc is null)
+                    {
+                        return;
+                    }
+
+                    _proc = proc;
+                    _startedUtc = DateTime.UtcNow;
+                    Volatile.Write(ref _startedTicks, _startedUtc.Ticks);
+                    ServiceLog.Info($"[openrgb-proc] spawned pid={proc.Id}");
 
 #if WINDOWS
-                // Tie the headless server's lifetime to ours: an abrupt Nexus.exe
-                // exit reaps it via the kill-job instead of orphaning it (it would
-                // otherwise keep openrgb\*.dll locked against an OTA file swap).
-                Nexus.Service.Lifecycle.ChildProcessJob.Assign(proc);
+                    // Tie the headless server's lifetime to ours: an abrupt Nexus.exe
+                    // exit reaps it via the kill-job instead of orphaning it (it would
+                    // otherwise keep openrgb\*.dll locked against an OTA file swap).
+                    Nexus.Service.Lifecycle.ChildProcessJob.Assign(proc);
 #endif
 
-                // Drain stdout/stderr so the OS pipe buffers don't fill up. The readers are taken here, under
-                // the lock: a pool thread that dereferenced them later could find Stop() already disposed the
-                // Process and fault with nobody awaiting the task.
-                var stdoutReader = proc.StandardOutput;
-                var stderrReader = proc.StandardError;
-                _ = Task.Run(() => DrainStreamAsync(stdoutReader, "stdout"));
-                _ = Task.Run(() => DrainStreamAsync(stderrReader, "stderr"));
+                    // Drain stdout/stderr so the OS pipe buffers don't fill up. The readers are taken here, under
+                    // the lock: a pool thread that dereferenced them later could find Stop() already disposed the
+                    // Process and fault with nobody awaiting the task.
+                    var stdoutReader = proc.StandardOutput;
+                    var stderrReader = proc.StandardError;
+                    _ = Task.Run(() => DrainStreamAsync(stdoutReader, "stdout"));
+                    _ = Task.Run(() => DrainStreamAsync(stderrReader, "stderr"));
 
-                // Replace the previous CTS so Stop() can cancel only the current
-                // supervisor - and dispose the old one to avoid leaks.
-                var oldCts = _supervisorCts;
-                _supervisorCts = new CancellationTokenSource();
-                try
-                { oldCts?.Dispose(); }
-                catch { }
+                    // Replace the previous CTS so Stop() can cancel only the current
+                    // supervisor - and dispose the old one to avoid leaks.
+                    var oldCts = _supervisorCts;
+                    _supervisorCts = new CancellationTokenSource();
+                    try
+                    { oldCts?.Dispose(); }
+                    catch { }
 
-                var token = _supervisorCts.Token;
-                _ = Task.Run(() => SupervisorAsync(proc, token));
-            }
-            catch (Exception ex)
-            {
-                ServiceLog.Error($"[openrgb-proc] failed to launch {_exePath}: {ex.Message}");
+                    var token = _supervisorCts.Token;
+                    _ = Task.Run(() => SupervisorAsync(proc, token));
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Error($"[openrgb-proc] failed to launch {_exePath}: {ex.Message}");
+                }
             }
         }
     }
@@ -842,6 +890,7 @@ public sealed class OpenRgbProcessManager : IDisposable
         CancellationTokenSource? cts;
         lock (_lock)
         {
+            _stopGeneration++;
             proc = _proc;
             cts = _supervisorCts;
             _supervisorCts = null;
@@ -958,6 +1007,7 @@ public sealed class OpenRgbProcessManager : IDisposable
         CancellationTokenSource? cts;
         lock (_lock)
         {
+            _stopGeneration++;
             cts = _supervisorCts;
             _supervisorCts = null;
             CleanupProcessLocked();
