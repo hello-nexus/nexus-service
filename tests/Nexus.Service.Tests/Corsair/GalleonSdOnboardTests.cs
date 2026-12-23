@@ -2271,12 +2271,42 @@ public class GalleonSdOnboardTests
         Assert.All(owned, id => Assert.True(rig.Board.Store.ContainsKey(id)));
     }
 
+    [Fact]
+    public void A_known_animated_look_streams_live_on_the_first_tick_and_stays_live_when_it_pauses()
+    {
+        var rig = new Rig();
+        using var engine = new LightingEngine { FrameIntervalMs = 5 };
+        var provider = new GalleonSdLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker());
+        engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+        var effect = new StepEffect("plasma");
+        engine.SetEffect(effect);
+        var writer = new GalleonSdLightingFrameWriter(engine, rig.Hub, rig.Store, new Np50IdentifyTracker());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+        WaitFor(() => Lit(engine));
+
+        writer.Tick();
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal("02", rig.Board.Modes[^1]);
+        for (var i = 0; i < 20; i++)
+        {
+            writer.Tick();
+            rig.Advance(1);
+        }
+        writer.Tick();
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal("02", rig.Board.Modes[^1]);
+        Assert.Equal(0, Transactions(rig));
+    }
+
     private static byte[] Snapshot(LightingEngine engine) => engine.Devices.SelectMany(d => d.LedBytes.ToArray()).ToArray();
 
     private sealed class StepEffect : IEffect
     {
+        public StepEffect(string name = "step") => Name = name;
         public volatile int Step;
-        public string Name => "step";
+        public string Name { get; }
         public void RenderFrame(CanvasBuffer canvas, double tickMs) => canvas.Fill((byte)(40 + (Step * 23 % 200)), (byte)(Step * 11 % 256), 200);
         public void Dispose() { }
     }
