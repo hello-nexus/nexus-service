@@ -709,6 +709,51 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
+    public async Task Galleon_DialScreenBackgroundIsUnsetByDefault_PostSetsValidatesAndResetsIt()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x2b18);
+            var serial = summary.GetProperty("serial").GetString()!;
+            Assert.True(!summary.TryGetProperty("dialScreenBackground", out var unset) || unset.ValueKind == JsonValueKind.Null);
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"#4B1F7A\"}"));
+            Assert.Equal("#4b1f7a", store.Load().StreamDeck.Decks[serial].DialScreenBackground);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"red\"}"));
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"brightness\":40}"));
+            Assert.Equal("#4b1f7a", store.Load().StreamDeck.Decks[serial].DialScreenBackground);
+
+            using (var doc = JsonDocument.Parse(await client.GetStringAsync("/streamdeck/decks")))
+            {
+                var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
+                Assert.Equal("#4b1f7a", entry.GetProperty("dialScreenBackground").GetString());
+            }
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"\"}"));
+            Assert.Null(store.Load().StreamDeck.Decks[serial].DialScreenBackground);
+        }
+    }
+
+    [Fact]
+    public async Task ModelsWithoutADialScreen_NeverReportABackground()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x009a);
+            var serial = summary.GetProperty("serial").GetString()!;
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"#4b1f7a\"}"));
+
+            using var doc = JsonDocument.Parse(await client.GetStringAsync("/streamdeck/decks"));
+            var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
+            Assert.True(!entry.TryGetProperty("dialScreenBackground", out var background) || background.ValueKind == JsonValueKind.Null);
+        }
+    }
+
+    [Fact]
     public async Task DevModels_CarryEncodersScreenAndTouchKeys()
     {
         var (factory, client) = Boot();

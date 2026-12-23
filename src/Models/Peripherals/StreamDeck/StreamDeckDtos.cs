@@ -42,6 +42,8 @@ public sealed class StreamDeckSummaryDto
     public int KeyHeight { get; set; }
     /// <summary>Neo info screen mode: clock | page | off. Omitted on other models.</summary>
     public string? InfoScreen { get; set; }
+    /// <summary>Dial screen background "#rrggbb"; null for the default or a model without a dial screen.</summary>
+    public string? DialScreenBackground { get; set; }
     /// <summary>Persisted value, 0-100.</summary>
     public int Brightness { get; set; }
     /// <summary>User rotation, in quarter-turn degree steps.</summary>
@@ -87,6 +89,8 @@ public sealed class UpdateStreamDeckBody
     public bool? SleepWhenLocked { get; set; }
     /// <summary>Neo info screen mode: clock | page | off. Other values are ignored.</summary>
     public string? InfoScreen { get; set; }
+    /// <summary>Dial screen background "#rrggbb"; "" restores the default. Other values are ignored.</summary>
+    public string? DialScreenBackground { get; set; }
 }
 
 /// <summary>Multiplex frame for the "streamdeck" topic.</summary>

@@ -27,13 +27,22 @@ public sealed class DialSegmentInput
     public int StackIndex { get; init; }
     /// <summary>Monitoring sparkline samples, oldest first.</summary>
     public IReadOnlyList<float> History { get; init; } = Array.Empty<float>();
+    /// <summary>The deck's screen background colour; null or unparseable is the default dark background.</summary>
+    public string? BackgroundHex { get; private set; }
+
+    public DialSegmentInput WithBackground(string? backgroundHex)
+    {
+        var copy = (DialSegmentInput)MemberwiseClone();
+        copy.BackgroundHex = backgroundHex;
+        return copy;
+    }
 
     /// <summary>Content identity without feedback, for change gating.</summary>
     public string StateKey()
     {
         var history = History.Count == 0 ? "" : string.Join(',', History);
         return string.Join('|', Kind, Title, Icon?.Kind, Icon?.Value, IconName, AccentHex, ValueText,
-            Fraction.ToString("F3", CultureInfo.InvariantCulture), Muted, StackCount, StackIndex, history);
+            Fraction.ToString("F3", CultureInfo.InvariantCulture), Muted, StackCount, StackIndex, history, BackgroundHex);
     }
 }
 
@@ -75,12 +84,15 @@ public sealed class DeckStripRenderer
 
     private readonly DeckKeyRenderer _icons;
 
+    /// <summary>The screens take no alpha, so a translucent colour is drawn opaque.</summary>
+    public static SKColor BackgroundFor(string? hex) => RenderKit.ParseColor(hex, Background).WithAlpha(255);
+
     public DeckStripRenderer(DeckKeyRenderer icons) => _icons = icons;
 
     /// <summary>One segment on a dark background. Caller disposes.</summary>
     public SKBitmap RenderSegment(DialSegmentInput input, int width, int height, float feedback = 0f)
     {
-        var image = RenderKit.NewImage(width, height, Background);
+        var image = RenderKit.NewImage(width, height, BackgroundFor(input.BackgroundHex));
         if (input.Kind == DialSegmentKind.Empty)
         {
             return image;
@@ -118,13 +130,13 @@ public sealed class DeckStripRenderer
     }
 
     /// <summary>The hold-to-edit progress ring centred on an empty segment's background. Caller disposes.</summary>
-    public SKBitmap RenderHoldPrompt(float fraction, int width, int height) =>
-        DeckHoldPromptRenderer.Render(fraction, width, height, Background);
+    public SKBitmap RenderHoldPrompt(float fraction, int width, int height, string? backgroundHex = null) =>
+        DeckHoldPromptRenderer.Render(fraction, width, height, BackgroundFor(backgroundHex));
 
     /// <summary>All segments side by side in one image, thin dividers between them. Caller disposes.</summary>
     public SKBitmap RenderStrip(IReadOnlyList<DialSegmentInput> segments, int width, int height)
     {
-        var strip = RenderKit.NewImage(width, height, Background);
+        var strip = RenderKit.NewImage(width, height, BackgroundFor(segments.Count > 0 ? segments[0].BackgroundHex : null));
         using var canvas = new SKCanvas(strip);
         var count = Math.Max(segments.Count, 1);
         var segmentWidth = width / count;

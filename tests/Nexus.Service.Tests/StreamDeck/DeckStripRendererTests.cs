@@ -316,4 +316,35 @@ public sealed class DeckStripRendererTests
         Assert.Equal((144, 112), (decoded.Width, decoded.Height));
         Assert.True(decoded.GetPixel(72, 56).Red < 10);
     }
+
+    [Fact]
+    public void Segment_FillsTheDeckBackgroundColour_DefaultWhenUnset_OpaqueWhenTranslucent()
+    {
+        using var plain = _renderer.RenderSegment(Value(0.5), 360, 384);
+        using var purple = _renderer.RenderSegment(Value(0.5).WithBackground("#4b1f7a"), 360, 384);
+        using var translucent = _renderer.RenderSegment(new DialSegmentInput().WithBackground("#4b1f7a80"), 360, 384);
+        using var empty = _renderer.RenderSegment(new DialSegmentInput().WithBackground("#4b1f7a"), 360, 384);
+
+        Assert.Equal(new SKColor(0x0b, 0x0e, 0x13), plain.GetPixel(2, 2));
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), purple.GetPixel(2, 2));
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), empty.GetPixel(2, 2));
+        Assert.Equal(255, translucent.GetPixel(2, 2).Alpha);
+    }
+
+    [Fact]
+    public void Segment_BackgroundIsPartOfTheStateKey()
+    {
+        Assert.NotEqual(Value(0.5).StateKey(), Value(0.5).WithBackground("#4b1f7a").StateKey());
+        Assert.Equal(Value(0.5).StateKey(), Value(0.5).WithBackground(null).StateKey());
+    }
+
+    [Fact]
+    public void HoldPrompt_AndStrip_UseTheBackgroundColour()
+    {
+        using var hold = _renderer.RenderHoldPrompt(0.5f, 360, 384, "#4b1f7a");
+        using var strip = _renderer.RenderStrip(new[] { Value(0.5).WithBackground("#4b1f7a"), new DialSegmentInput().WithBackground("#4b1f7a") }, 720, 384);
+
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), hold.GetPixel(2, 2));
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), strip.GetPixel(700, 2));
+    }
 }

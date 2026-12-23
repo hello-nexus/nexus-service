@@ -117,8 +117,12 @@ public static class StreamDeckRoutes
                 {
                     deck.InfoScreen = infoScreen;
                 }
+                if (NormalizeDialScreenBackground(body.DialScreenBackground) is { } background)
+                {
+                    deck.DialScreenBackground = background.Length == 0 ? null : background;
+                }
             });
-            if (NormalizeInfoScreen(body.InfoScreen) is not null)
+            if (NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null)
             {
                 worker.RefreshView(serial);
             }
@@ -388,6 +392,7 @@ public static class StreamDeckRoutes
         KeyWidth = model.KeyWidth,
         KeyHeight = model.KeyHeight,
         InfoScreen = InfoScreenFor(model, deck),
+        DialScreenBackground = DialScreenBackgroundFor(model, deck),
         Brightness = deck.Brightness,
         Orientation = deck.Orientation,
         SleepAfterSeconds = deck.SleepAfterSeconds,
@@ -457,6 +462,7 @@ public static class StreamDeckRoutes
         KeyWidth = surface.Model.KeyWidth,
         KeyHeight = surface.Model.KeyHeight,
         InfoScreen = InfoScreenFor(surface.Model, deck),
+        DialScreenBackground = DialScreenBackgroundFor(surface.Model, deck),
         Brightness = deck?.Brightness ?? PhysicalDeckSettings.DefaultBrightness,
         Orientation = deck?.Orientation ?? 0,
         SleepAfterSeconds = deck?.SleepAfterSeconds ?? 0,
@@ -495,6 +501,23 @@ public static class StreamDeckRoutes
         model.Screen?.Kind == StreamDeckScreenKind.InfoScreen ? NormalizeInfoScreen(deck?.InfoScreen) ?? "clock" : null;
 
     private static string? NormalizeInfoScreen(string? mode) => mode is "clock" or "page" or "off" ? mode : null;
+
+    private static string? DialScreenBackgroundFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        model.Screen?.Kind is StreamDeckScreenKind.TouchStrip or StreamDeckScreenKind.DialScreen ? deck?.DialScreenBackground : null;
+
+    /// <summary>"#rrggbb" lower-cased, "" for a reset, or null for anything else.</summary>
+    internal static string? NormalizeDialScreenBackground(string? hex)
+    {
+        if (hex is null)
+        {
+            return null;
+        }
+        if (hex.Length == 0)
+        {
+            return "";
+        }
+        return hex.Length == 7 && hex[0] == '#' && hex.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0 ? hex.ToLowerInvariant() : null;
+    }
 
     private static string FormatName(StreamDeckImageFormat format) => format switch
     {

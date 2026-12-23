@@ -332,6 +332,31 @@ public sealed class StreamDeckDialTests : IDisposable
         Assert.Equal(new[] { "https://l", "https://l", "https://r", "https://r", "https://r" }, urls);
     }
 
+    // ── Background ──
+
+    [Fact]
+    public void Background_UnsetLeavesTheDefault_SettingItRepaintsTheSegmentsInThatColour()
+    {
+        Build(Galleon, Dials(Volume("a")));
+        _values.Set("volume:a", 30);
+        var before = _sim!.ScreenRegions.Count;
+
+        _store.Update(s => s.StreamDeck.Decks[Serial].DialScreenBackground = "#4b1f7a");
+        _worker!.RefreshView(Serial);
+
+        Assert.True(_sim.ScreenRegions.Count > before);
+        Assert.Null(new PhysicalDeckSettings().DialScreenBackground);
+    }
+
+    [Fact]
+    public void Background_IsReadFromAnOlderSettingsFileAsUnset()
+    {
+        var deck = JsonSerializer.Deserialize("{\"name\":\"x\",\"brightness\":40}", AppJsonContext.Default.PhysicalDeckSettings)!;
+
+        Assert.Null(deck.DialScreenBackground);
+        Assert.Equal(40, deck.Brightness);
+    }
+
     // ── Media ──
 
     private const string MediaDial = "{\"action\":{\"type\":\"media\"}}";

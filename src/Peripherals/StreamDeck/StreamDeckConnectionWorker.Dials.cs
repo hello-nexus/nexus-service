@@ -842,7 +842,7 @@ public sealed partial class StreamDeckConnectionWorker
         if (model.Screen is { Kind: not StreamDeckScreenKind.InfoScreen } screen)
         {
             var segmentWidth = screen.Width / model.Encoders;
-            using var image = _strip.RenderHoldPrompt(fraction, segmentWidth, screen.Height);
+            using var image = _strip.RenderHoldPrompt(fraction, segmentWidth, screen.Height, DialScreenBackgroundLocked(surface.Serial));
             surface.SetScreenRegion(dialIndex * segmentWidth, 0, segmentWidth, screen.Height, DeckWireImageEncoder.EncodeScreen(image, model));
             return;
         }
@@ -862,6 +862,9 @@ public sealed partial class StreamDeckConnectionWorker
         }
         surface.SetRing(dialIndex, ring);
     }
+
+    private string? DialScreenBackgroundLocked(string serial) =>
+        _store.Load().StreamDeck.Decks.TryGetValue(serial, out var deck) ? deck.DialScreenBackground : null;
 
     /// <summary>Puts the dial's normal (empty) segment or ring back after a hold ended without a view repaint.</summary>
     private void RestoreDialVisuals(IStreamDeckSurface surface, int dialIndex)
@@ -1064,6 +1067,7 @@ public sealed partial class StreamDeckConnectionWorker
         var state = DialStateLocked(surface);
         var dials = VisibleDialsLocked(surface, out var config, out var page, out _);
         var snapshot = _store.Load();
+        var background = snapshot.StreamDeck.Decks.TryGetValue(surface.Serial, out var deck) ? deck.DialScreenBackground : null;
         var monitoringSources = GatherDialMonitoringSources(dials, state);
         var frames = new List<DialFrame>(dials.Length);
         for (var i = 0; i < dials.Length; i++)
@@ -1072,7 +1076,8 @@ public sealed partial class StreamDeckConnectionWorker
             var dial = dials[i];
             var effective = EffectiveDial(dial, runtime);
             var stackCount = dial?.Stack is { Count: >= 2 } stack ? stack.Count : 0;
-            frames.Add(BuildDialFrame(surface, i, effective, stackCount, runtime, state, config, page, snapshot, monitoringSources, sampleHistory));
+            var frame = BuildDialFrame(surface, i, effective, stackCount, runtime, state, config, page, snapshot, monitoringSources, sampleHistory);
+            frames.Add(background is null ? frame : frame with { Input = frame.Input.WithBackground(background) });
         }
         return frames;
     }
