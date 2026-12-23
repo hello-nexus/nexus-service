@@ -123,7 +123,7 @@ public static class DeckHotkeyFace
         return (labels, keyText);
     }
 
-    /// <summary>Lines and font sizes (fractions of the key's side) that fit the face in the key at a 1.25 line height; matches nexus-web hotkeyFaceLayout.</summary>
+    /// <summary>Lines and font sizes (fractions of the key's side) that fit the face in the key at the web --leading-tight line height; matches nexus-web hotkeyFaceLayout.</summary>
     public static (IReadOnlyList<string> Mods, IReadOnlyList<string> Key, float ModsSize, float KeySize) Layout(IReadOnlyList<string> mods, string key)
     {
         var keyLines = KeyLines(key);
@@ -133,7 +133,7 @@ public static class DeckHotkeyFace
         return (mods, keyLines, modsSize, keySize);
     }
 
-    // East Asian and arrow/keyboard-symbol glyphs run about 1.6x a Latin letter's width.
+    // East Asian and arrow/keyboard-symbol glyphs are weighted wider than a Latin letter.
     private static float GlyphWidth(string text) =>
         text.EnumerateRunes().Sum(r => (r.Value >= 0x2190 && r.Value <= 0x23FF) || r.Value >= 0x2E80 ? 1.6f : 1f);
 
