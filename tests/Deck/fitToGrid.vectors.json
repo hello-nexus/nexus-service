@@ -354,6 +354,17 @@
       "pageKeysOff": {"swipe":false,"encoders":1},
       "preset": {"pages":[{"slots":[{"label":"a"}],"dials":[{"action":{"type":"volume"}},{"action":{"type":"page"}}]},{"slots":[{"label":"b"}],"dials":[{"stack":[{"action":{"type":"page"}},{"action":{"type":"volume"}}]}]}]},
       "expected": {"pages":[{"slots":[{"label":"a"},{},{},{"action":{"type":"page","op":"next"},"auto":true}],"dials":[{"action":{"type":"volume"}},{"action":{"type":"page"}}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"b"},{},{}],"dials":[{"stack":[{"action":{"type":"page"}},{"action":{"type":"volume"}}]}]}]}
+    },
+    {
+      "name": "page_keys_off_swipe_deck_pads_short_pages",
+      "presetCols": 2,
+      "presetRows": 2,
+      "targetCols": 2,
+      "targetRows": 2,
+      "targetKind": "physical",
+      "pageKeysOff": {"swipe":true,"encoders":4},
+      "preset": {"pages":[{"slots":[{"label":"a"}]},{"slots":[{"label":"b"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{},{},{}]},{"slots":[{"label":"b"},{},{},{}]}]}
     }
   ]
 }

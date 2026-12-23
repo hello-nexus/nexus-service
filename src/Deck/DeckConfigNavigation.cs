@@ -187,7 +187,7 @@ public static class DeckConfigNavigation
         // A multi-page deck needs auto nav keys even on its own grid, so only a
         // single-page deck (or one on a surface without nav) of the same key
         // count is returned as-is.
-        if (presetCols * presetRows == targetKeyCount && (presetDeck.Pages.Count <= 1 || !pageNav || pageKeysOff is not null && presetDeck.Pages.All(p => TurnsWithoutPageKeys(p, pageKeysOff))))
+        if (presetCols * presetRows == targetKeyCount && (presetDeck.Pages.Count <= 1 || !pageNav))
         {
             return presetDeck;
         }
