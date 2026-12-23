@@ -7,6 +7,9 @@ namespace Nexus.Service.Deck;
 /// <summary>physical reserves key 0 for Back at folder depth >= 1 (DeckConfigNavigation.FitToGrid); widget does not.</summary>
 public enum DeckTargetKind { Physical, Widget }
 
+/// <summary>A deck's "Page keys: Off": Swipe when a touch strip or touch keys always turn pages, Encoders bounding which of a page's dials exist on the deck.</summary>
+public sealed record PageKeysOff(bool Swipe, int Encoders);
+
 /// <summary>
 /// Walks a <see cref="DeckConfig"/> tree by page index + folder path /
 /// dot-joined slot path, mirroring nexus-web's <c>deckLayout.ts</c>
@@ -156,6 +159,10 @@ public static class DeckConfigNavigation
     private static bool SlotHasContentRecursive(DeckSlot slot) =>
         SlotHasContent(slot) || (slot.Folder?.Slots.Any(SlotHasContentRecursive) ?? false);
 
+    /// <summary>The deck swipes, or this page has an unstacked Page dial the deck has (a stack can cycle away from Page).</summary>
+    public static bool TurnsWithoutPageKeys(DeckPage page, PageKeysOff off) =>
+        off.Swipe || (page.Dials?.Take(off.Encoders).Any(d => d is { Stack: not { Count: >= 2 }, Action.Type: DeckDialTypes.Page }) ?? false);
+
     /// <summary>
     /// Projects a host-wide preset (authored at presetCols x presetRows) onto a
     /// concrete instance grid: pages are trimmed, padded, or chunked across
@@ -167,9 +174,10 @@ public static class DeckConfigNavigation
     /// same reference, so callers must treat it as read-only. Folders are
     /// trimmed and truncated to the target's folder capacity (slotCountAtDepth
     /// semantics), not paginated. Never persisted: callers resolve this fresh
-    /// from the stored preset on every read.
+    /// from the stored preset on every read. pageKeysOff drops the neighbour
+    /// nav only on pages that <see cref="TurnsWithoutPageKeys"/>.
     /// </summary>
-    public static DeckConfig FitToGrid(int presetCols, int presetRows, DeckConfig presetDeck, int targetCols, int targetRows, DeckTargetKind kind, bool pageNav = true)
+    public static DeckConfig FitToGrid(int presetCols, int presetRows, DeckConfig presetDeck, int targetCols, int targetRows, DeckTargetKind kind, bool pageNav = true, PageKeysOff? pageKeysOff = null)
     {
         var targetKeyCount = targetCols * targetRows;
         if (targetKeyCount <= 0)
@@ -179,7 +187,7 @@ public static class DeckConfigNavigation
         // A multi-page deck needs auto nav keys even on its own grid, so only a
         // single-page deck (or one on a surface without nav) of the same key
         // count is returned as-is.
-        if (presetCols * presetRows == targetKeyCount && (presetDeck.Pages.Count <= 1 || !pageNav))
+        if (presetCols * presetRows == targetKeyCount && (presetDeck.Pages.Count <= 1 || !pageNav || pageKeysOff is not null && presetDeck.Pages.All(p => TurnsWithoutPageKeys(p, pageKeysOff))))
         {
             return presetDeck;
         }
@@ -198,7 +206,8 @@ public static class DeckConfigNavigation
             var page = presetDeck.Pages[pageIndex];
             var trimmed = TrimTrailingEmpty(page.Slots);
             pageStarts.Add(outPages.Count);
-            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, pageNav && pageIndex > 0, pageNav && pageIndex < lastPage))
+            var nav = pageNav && (pageKeysOff is null || !TurnsWithoutPageKeys(page, pageKeysOff));
+            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, nav && pageIndex > 0, nav && pageIndex < lastPage))
             {
                 var fitted = chunk.Select(slot => FitSlot(slot, kind, targetKeyCount, depth: 0)).ToList();
                 outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(page.ExtensionData) });

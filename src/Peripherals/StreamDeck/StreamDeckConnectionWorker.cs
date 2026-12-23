@@ -1947,7 +1947,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 continue;
             }
             var config = DeckInstanceResolver.ResolveFittedConfig(
-                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays);
+                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays, PageKeysOffFor(settings, surface.Serial, surface.Model));
             var page = ClampCurrentPageLocked(surface.Serial, config);
             var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? fp : new List<int>();
             var view = DeckConfigNavigation.ResolveView(config, page, folderPath);
@@ -2169,7 +2169,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 continue;
             }
             var config = DeckInstanceResolver.ResolveFittedConfig(
-                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays);
+                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays, PageKeysOffFor(settings, surface.Serial, surface.Model));
             var page = ClampCurrentPageLocked(surface.Serial, config);
             var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? fp : new List<int>();
             var view = DeckConfigNavigation.ResolveView(config, page, folderPath);
@@ -2706,7 +2706,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var wholeNumbers = snapshot.Units.MonitoringWholeNumbers == true;
         settings.Decks.TryGetValue(surface.Serial, out var deck);
         var config = DeckInstanceResolver.ResolveFittedConfig(
-            settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays);
+            settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays, PageKeysOffFor(settings, surface.Serial, surface.Model));
         EvictOrphanedMonitoringEntriesForSerial(surface.Serial, config);
         var page = ClampCurrentPageLocked(surface.Serial, config);
 
@@ -2950,8 +2950,12 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var settings = _store.Load().StreamDeck;
         var model = ResolveModelLocked(serial);
         var (cols, rows) = model is null ? (5, 3) : (model.Columns, model.Rows);
-        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true);
+        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true, model is null ? null : PageKeysOffFor(settings, serial, model));
     }
+
+    /// <summary>The deck's persisted "Page keys" as the fit applies it on this model.</summary>
+    internal static PageKeysOff? PageKeysOffFor(StreamDeckSettings settings, string serial, StreamDeckModel model) =>
+        model.PageKeysOffFor(settings.Decks.TryGetValue(serial, out var deck) ? deck.PageKeys : null);
 
     /// <summary>Caller must hold _lock.</summary>
     private (int Cols, int Rows) ResolveGridLocked(string serial)

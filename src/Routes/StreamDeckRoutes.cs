@@ -117,8 +117,12 @@ public static class StreamDeckRoutes
                 {
                     deck.InfoScreen = infoScreen;
                 }
+                if (body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff)
+                {
+                    deck.PageKeys = body.PageKeys;
+                }
             });
-            if (NormalizeInfoScreen(body.InfoScreen) is not null)
+            if (NormalizeInfoScreen(body.InfoScreen) is not null || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff)
             {
                 worker.RefreshView(serial);
             }
@@ -183,7 +187,8 @@ public static class StreamDeckRoutes
             // the preset's own grid, with page nav as for any screened deck.
             var model = ResolvePhysicalModel(serial, worker, store);
             var (gridCols, gridRows) = model is null ? (preset.Cols, preset.Rows) : (model.Columns, model.Rows);
-            var config = DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, gridCols, gridRows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true);
+            var config = DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, gridCols, gridRows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true,
+                model is null ? null : StreamDeckConnectionWorker.PageKeysOffFor(settings, serial, model));
 
             // Routes through the same nav-or-dispatch decision a real key
             // press makes (HandleSlotAction), so testing a page or folder
@@ -388,6 +393,7 @@ public static class StreamDeckRoutes
         KeyWidth = model.KeyWidth,
         KeyHeight = model.KeyHeight,
         InfoScreen = InfoScreenFor(model, deck),
+        PageKeys = PageKeysName(deck),
         Brightness = deck.Brightness,
         Orientation = deck.Orientation,
         SleepAfterSeconds = deck.SleepAfterSeconds,
@@ -457,6 +463,7 @@ public static class StreamDeckRoutes
         KeyWidth = surface.Model.KeyWidth,
         KeyHeight = surface.Model.KeyHeight,
         InfoScreen = InfoScreenFor(surface.Model, deck),
+        PageKeys = PageKeysName(deck),
         Brightness = deck?.Brightness ?? PhysicalDeckSettings.DefaultBrightness,
         Orientation = deck?.Orientation ?? 0,
         SleepAfterSeconds = deck?.SleepAfterSeconds ?? 0,
@@ -493,6 +500,9 @@ public static class StreamDeckRoutes
 
     private static string? InfoScreenFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
         model.Screen?.Kind == StreamDeckScreenKind.InfoScreen ? NormalizeInfoScreen(deck?.InfoScreen) ?? "clock" : null;
+
+    private static string PageKeysName(PhysicalDeckSettings? deck) =>
+        deck?.PageKeys == PhysicalDeckSettings.PageKeysOff ? PhysicalDeckSettings.PageKeysOff : PhysicalDeckSettings.PageKeysAuto;
 
     private static string? NormalizeInfoScreen(string? mode) => mode is "clock" or "page" or "off" ? mode : null;
 

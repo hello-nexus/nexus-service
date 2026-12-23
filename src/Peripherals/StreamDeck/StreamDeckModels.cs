@@ -117,6 +117,15 @@ public sealed class StreamDeckModel
         return mi < 0 || info.Path.AsSpan(mi + 3).StartsWith("00");
     }
 
+    /// <summary>A touch-strip swipe (Plus, Plus XL) or the touch keys (Neo) always turn pages.</summary>
+    public bool CanSwipePages => TouchKeys > 0 || Screen?.Kind == StreamDeckScreenKind.TouchStrip && Encoders > 0;
+
+    /// <summary>"Page keys: Off" for the fit, or null when the auto keys stay (Automatic, no key images, or no swipe and no dial).</summary>
+    public Nexus.Service.Deck.PageKeysOff? PageKeysOffFor(string? pageKeys) =>
+        pageKeys == Nexus.Service.Persistence.PhysicalDeckSettings.PageKeysOff && HasKeyDisplays && (CanSwipePages || Encoders > 0)
+            ? new Nexus.Service.Deck.PageKeysOff(CanSwipePages, Encoders)
+            : null;
+
     /// <summary>True for models whose input reports carry dial, touch or touch-key payloads.</summary>
     public bool HasExpandedInput => Encoders > 0 || TouchKeys > 0 || Screen is not null;
 
