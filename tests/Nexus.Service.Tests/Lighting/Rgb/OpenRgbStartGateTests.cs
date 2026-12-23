@@ -179,4 +179,27 @@ public class OpenRgbStartGateTests : IDisposable
         Assert.Equal(0, Volatile.Read(ref spawnCalls));
         Assert.False(manager.IsRunning);
     }
+
+    [Fact]
+    public void Start_after_shutdown_latch_does_not_spawn()
+    {
+        var fakeExe = Path.Combine(_dir, "openrgb-headless");
+        File.WriteAllText(fakeExe, "");
+        var spawnCalls = 0;
+        var strategy = new OpenRgbProcessManager.StartStrategy(
+            CleanupOrphans: () => { },
+            ReclaimBeforeSpawn: () => { },
+            Spawn: () =>
+            {
+                Interlocked.Increment(ref spawnCalls);
+                return SpawnDummyChild();
+            });
+
+        using var manager = new OpenRgbProcessManager(fakeExe, store: null, gate: null, giveUpOnLoaderFailures: null, testStartStrategy: strategy);
+        manager.LatchShutdown();
+        manager.Start();
+
+        Assert.Equal(0, Volatile.Read(ref spawnCalls));
+        Assert.False(manager.IsRunning);
+    }
 }

@@ -657,6 +657,7 @@ public sealed class RgbBridge : IDisposable
         Func<bool>? consumeReleaseMarker = null,
         TimeSpan? reserve = null)
     {
+        _proc.LatchShutdown();
         var cap = osShutdown
             ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
             : Lifecycle.HostShutdown.FastTeardownBudget;

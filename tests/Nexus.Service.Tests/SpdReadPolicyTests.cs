@@ -313,20 +313,21 @@ public class SpdReadPolicyTests
         await run.WaitAsync(TimeSpan.FromSeconds(5));
 
         var events = order.ToArray();
-        Assert.Equal("fenceWalks", events[0]);
+        Assert.Equal(new[] { "fanRelease", "lightsOff" }, events[..2].OrderBy(e => e, StringComparer.Ordinal));
+        Assert.Equal("fenceWalks", events[2]);
         Assert.Equal("resetSpd", events[^1]);
         Assert.Equal("stopDaemon", events[^2]);
         Assert.Equal(TimeSpan.FromMilliseconds(1200), seenBudget);
     }
 
     [Fact]
-    public async Task ShutdownSpdSequence_ClampsToRemainingBudgetAndSurvivesDaemonError()
+    public async Task ShutdownSpdSequence_ClampsToRemainingBudgetAndSkipsResetOnDaemonError()
     {
         TimeSpan? seenBudget = null;
         await ShutdownSpdSequence.RunAsync(
             Task.CompletedTask,
             Task.CompletedTask,
-            () => throw new InvalidOperationException("daemon stuck"),
+            () => Task.CompletedTask,
             () => { },
             budget => seenBudget = budget,
             () => TimeSpan.FromMilliseconds(3700),
@@ -334,6 +335,21 @@ public class SpdReadPolicyTests
             maxSpdBudget: TimeSpan.FromMilliseconds(1200));
 
         Assert.Equal(TimeSpan.FromMilliseconds(300), seenBudget);
+
+        var calledAfterError = false;
+        var fenced = false;
+        await ShutdownSpdSequence.RunAsync(
+            Task.FromException(new InvalidOperationException("fan hand-back failed")),
+            Task.CompletedTask,
+            () => throw new InvalidOperationException("daemon stuck"),
+            () => fenced = true,
+            _ => calledAfterError = true,
+            () => TimeSpan.FromMilliseconds(300),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.True(fenced);
+        Assert.False(calledAfterError);
 
         var calledWhenExpired = false;
         await ShutdownSpdSequence.RunAsync(

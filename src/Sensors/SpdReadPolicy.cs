@@ -163,7 +163,7 @@ public static class SpdPageResetRunner
 
 /// <summary>
 /// Sequences shutdown SMBus teardown so OpenRGB blanking and daemon exit finish before the final SPD page-0 reset.
-/// Bounded by <c>teardownCap</c>: if the steps before the reset are still running at the cap, the reset is skipped,
+/// Bounded by <c>teardownCap</c>: if the daemon stop is still running at the cap or failed, the reset is skipped,
 /// since the daemon may still be talking to the RAM.
 /// </summary>
 public static class ShutdownSpdSequence
@@ -180,22 +180,31 @@ public static class ShutdownSpdSequence
     {
         try
         {
+            if (!await FinishesBeforeCap(Task.WhenAll(lightsOff, fanRelease), elapsed, teardownCap).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+        catch { }
+
+        // Fenced only after the fan hand-back, which may still need a sensor walk to discover channels.
+        try
+        {
             fenceWalks();
         }
         catch { }
 
         try
         {
-            if (!await FinishesBeforeCap(Task.WhenAll(lightsOff, fanRelease), elapsed, teardownCap).ConfigureAwait(false))
-            {
-                return;
-            }
             if (!await FinishesBeforeCap(stopDaemon(), elapsed, teardownCap).ConfigureAwait(false))
             {
                 return;
             }
         }
-        catch { }
+        catch
+        {
+            return;
+        }
 
         try
         {

@@ -48,6 +48,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     private readonly object _startGate = new();
     private readonly StartStrategy? _testStartStrategy;
     private long _stopGeneration;
+    private bool _shutdownLatched;
     private readonly string _exePath;
     private readonly Nexus.Service.Persistence.IConfigStore? _store;
     private readonly Nexus.Service.Devices.DeviceControlGate? _gate;
@@ -699,7 +700,7 @@ public sealed class OpenRgbProcessManager : IDisposable
         {
             lock (_lock)
             {
-                if (_disposed || _stopGeneration != startGen || _proc is { HasExited: false })
+                if (_disposed || _shutdownLatched || _stopGeneration != startGen || _proc is { HasExited: false })
                 {
                     return;
                 }
@@ -722,7 +723,7 @@ public sealed class OpenRgbProcessManager : IDisposable
 
             lock (_lock)
             {
-                if (_disposed || _stopGeneration != startGen || _proc is { HasExited: false })
+                if (_disposed || _shutdownLatched || _stopGeneration != startGen || _proc is { HasExited: false })
                 {
                     return;
                 }
@@ -875,6 +876,15 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     /// <summary>Daemon exit codes of a release that did not hand every device back: 4 cut mid-call, 5 left without cutting a call.</summary>
     internal static bool IsReleaseIncompleteExitCode(int exitCode) => exitCode is 4 or 5;
+
+    /// <summary>Refuses every later Start: the shutdown SPD page reset relies on no daemon touching the SMBus after the shutdown stop.</summary>
+    public void LatchShutdown()
+    {
+        lock (_lock)
+        {
+            _shutdownLatched = true;
+        }
+    }
 
     /// <summary>
     /// Stops the subprocess after giving it <paramref name="deadline"/> to finish its pending device writes.
