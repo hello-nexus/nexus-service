@@ -318,7 +318,7 @@ public sealed class DeckStripRendererTests
     }
 
     [Fact]
-    public void Segment_FillsTheDeckBackgroundColour_DefaultWhenUnset_OpaqueWhenTranslucent()
+    public void Segment_FillsTheDeckBackgroundColor_DefaultWhenUnset_OpaqueWhenTranslucent()
     {
         using var plain = _renderer.RenderSegment(Value(0.5), 360, 384);
         using var purple = _renderer.RenderSegment(Value(0.5).WithBackground("#4b1f7a"), 360, 384);
@@ -339,7 +339,7 @@ public sealed class DeckStripRendererTests
     }
 
     [Fact]
-    public void HoldPrompt_AndStrip_UseTheBackgroundColour()
+    public void HoldPrompt_AndStrip_UseTheBackgroundColor()
     {
         using var hold = _renderer.RenderHoldPrompt(0.5f, 360, 384, "#4b1f7a");
         using var strip = _renderer.RenderStrip(new[] { Value(0.5).WithBackground("#4b1f7a"), new DialSegmentInput().WithBackground("#4b1f7a") }, 720, 384);
@@ -406,7 +406,7 @@ public sealed class DeckStripRendererTests
     }
 
     [Fact]
-    public void LightBackgroundColour_PutsContentOnADarkPlate()
+    public void LightBackgroundColor_PutsContentOnADarkPlate()
     {
         using var image = _renderer.RenderSegment(Value(0.5).WithBackground("#f5f5f5"), 360, 384);
 
@@ -416,7 +416,7 @@ public sealed class DeckStripRendererTests
     }
 
     [Fact]
-    public void DarkBackgroundColour_DrawsNoPlate()
+    public void DarkBackgroundColor_DrawsNoPlate()
     {
         using var image = _renderer.RenderSegment(Value(0.5).WithBackground("#581c87"), 360, 384);
 
@@ -424,7 +424,7 @@ public sealed class DeckStripRendererTests
     }
 
     [Fact]
-    public void BackgroundImage_IsSlicedAcrossTheScreen_AndAMissingImageFallsBackToTheColour()
+    public void BackgroundImage_IsSlicedAcrossTheScreen_AndAMissingImageFallsBackToTheColor()
     {
         var store = new DeckImageStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-deck-bg-" + Guid.NewGuid().ToString("N")));
         var renderer = new DeckStripRenderer(new DeckKeyRenderer(store, new FakeShortcutsProvider(), new FakeProcessIconProvider()));

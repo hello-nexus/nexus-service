@@ -335,7 +335,7 @@ public sealed class StreamDeckDialTests : IDisposable
     // ── Background ──
 
     [Fact]
-    public void Background_UnsetLeavesTheDefault_SettingItRepaintsTheSegmentsInThatColour()
+    public void Background_UnsetLeavesTheDefault_SettingItRepaintsTheSegmentsInThatColor()
     {
         Build(Galleon, Dials(Volume("a")));
         _values.Set("volume:a", 30);

@@ -30,7 +30,7 @@ public sealed class DialSegmentInput
     public int StackIndex { get; init; }
     /// <summary>Monitoring sparkline samples, oldest first.</summary>
     public IReadOnlyList<float> History { get; init; } = Array.Empty<float>();
-    /// <summary>The deck's screen background colour; null or unparseable is the default dark background.</summary>
+    /// <summary>The deck's screen background color; null or unparseable is the default dark background.</summary>
     public string? BackgroundHex { get; private set; }
     /// <summary>Deck image store id drawn cover-fit across the whole screen, behind every segment.</summary>
     public string? BackgroundImageId { get; private set; }
@@ -108,21 +108,21 @@ public sealed class DeckStripRenderer
     private static readonly SKColor DefaultAccent = RenderKit.ParseColor(DefaultAccentHex, SKColors.White);
 
     private const int MaxBackdrops = 8;
-    /// <summary>Over an image or a light colour; dark enough for white text over a white photo.</summary>
+    /// <summary>Over an image or a light color; dark enough for white text over a white photo.</summary>
     private static readonly SKColor PlateColor = new(0x0b, 0x0e, 0x13, 170);
 
     private readonly DeckKeyRenderer _icons;
     private readonly object _backdropGate = new();
     private readonly Dictionary<(string Id, int Width, int Height), SKBitmap?> _backdrops = new();
 
-    /// <summary>The screens take no alpha, so a translucent colour is drawn opaque.</summary>
+    /// <summary>The screens take no alpha, so a translucent color is drawn opaque.</summary>
     public static SKColor BackgroundFor(string? hex) => RenderKit.ParseColor(hex, Background).WithAlpha(255);
 
     public DeckStripRenderer(DeckKeyRenderer icons) => _icons = icons;
 
     /// <summary>
-    /// One segment over the deck's background colour or image. Over an image,
-    /// a light colour or in a split, content sits on a translucent dark plate
+    /// One segment over the deck's background color or image. Over an image,
+    /// a light color or in a split, content sits on a translucent dark plate
     /// so white text stays readable; a split outlines the half the dial
     /// controls. Caller disposes.
     /// </summary>
