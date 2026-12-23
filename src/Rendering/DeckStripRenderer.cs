@@ -82,6 +82,9 @@ public sealed class DeckStripRenderer
     private static readonly SKColor DotColor = new(255, 255, 255, 70);
     private static readonly SKColor DefaultAccent = RenderKit.ParseColor(DefaultAccentHex, SKColors.White);
 
+    /// <summary>Behind content on a light colour; dark enough for white text.</summary>
+    private static readonly SKColor PlateColor = new(0x0b, 0x0e, 0x13, 170);
+
     private readonly DeckKeyRenderer _icons;
 
     /// <summary>The screens take no alpha, so a translucent colour is drawn opaque.</summary>
@@ -92,7 +95,8 @@ public sealed class DeckStripRenderer
     /// <summary>One segment on a dark background. Caller disposes.</summary>
     public SKBitmap RenderSegment(DialSegmentInput input, int width, int height, float feedback = 0f)
     {
-        var image = RenderKit.NewImage(width, height, BackgroundFor(input.BackgroundHex));
+        var background = BackgroundFor(input.BackgroundHex);
+        var image = RenderKit.NewImage(width, height, background);
         if (input.Kind == DialSegmentKind.Empty)
         {
             return image;
@@ -104,6 +108,12 @@ public sealed class DeckStripRenderer
         SKPoint P(float x, float y) => new(origin.X + x * scale, origin.Y + y * scale);
 
         using var canvas = new SKCanvas(image);
+        if (IsLight(background))
+        {
+            var plate = SKRect.Inflate(SKRect.Create(width, height), -4f * scale, -4f * scale);
+            using var paint = RenderKit.Fill(PlateColor);
+            canvas.DrawRoundRect(plate, 8f * scale, 8f * scale, paint);
+        }
         if (feedback > 0f)
         {
             RenderKit.FillRect(canvas, accent.WithAlpha((byte)Math.Clamp(feedback * 80f, 0f, 255f)), SKRect.Create(width, height));
@@ -168,6 +178,9 @@ public sealed class DeckStripRenderer
         }
         return image;
     }
+
+    /// <summary>Perceived brightness above which white text needs the plate.</summary>
+    private static bool IsLight(SKColor color) => (0.299f * color.Red + 0.587f * color.Green + 0.114f * color.Blue) / 255f > 0.45f;
 
     private static void DrawTitle(SKCanvas canvas, string title, SKPoint center, float scale)
     {

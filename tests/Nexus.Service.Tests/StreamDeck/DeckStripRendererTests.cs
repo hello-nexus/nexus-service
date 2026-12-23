@@ -347,4 +347,22 @@ public sealed class DeckStripRendererTests
         Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), hold.GetPixel(2, 2));
         Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), strip.GetPixel(700, 2));
     }
+
+    [Fact]
+    public void LightBackgroundColour_PutsContentOnADarkPlate()
+    {
+        using var image = _renderer.RenderSegment(Value(0.5).WithBackground("#f5f5f5"), 360, 384);
+
+        Assert.Equal(new SKColor(0xf5, 0xf5, 0xf5), image.GetPixel(2, 2));
+        var plate = image.GetPixel(30, 200);
+        Assert.True(plate.Red < 140, $"plate pixel {plate}");
+    }
+
+    [Fact]
+    public void DarkBackgroundColour_DrawsNoPlate()
+    {
+        using var image = _renderer.RenderSegment(Value(0.5).WithBackground("#581c87"), 360, 384);
+
+        Assert.Equal(new SKColor(0x58, 0x1c, 0x87), image.GetPixel(30, 200));
+    }
 }
