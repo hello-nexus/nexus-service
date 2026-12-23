@@ -449,10 +449,18 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     public void FenceWalks() => _shuttingDown = true;
 
     /// <inheritdoc />
-    public int ResetSpdPages(TimeSpan budget)
+    public int ResetSpdPages(TimeSpan budget) => ResetSpdPagesCore(budget, underBusLock: false);
+
+    /// <inheritdoc />
+    public int ResetSpdPagesFinal(TimeSpan budget)
     {
-        // No sensor walk may touch the SMBus after the shutdown reset.
+        // No sensor walk may touch the SMBus after the final reset.
         _shuttingDown = true;
+        return ResetSpdPagesCore(budget, underBusLock: true);
+    }
+
+    private int ResetSpdPagesCore(TimeSpan budget, bool underBusLock)
+    {
         if (!_spdActive)
         {
             return 0;
@@ -473,7 +481,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 Console.WriteLine("[lhm] DIMM SPD page reset skipped: shutdown budget spent waiting for LHM");
                 return 0;
             }
-            return ResetLocked(remaining);
+            return ResetLocked(remaining, underBusLock);
         }
         finally
         {
@@ -481,13 +489,14 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         }
     }
 
-    private int ResetLocked(TimeSpan budget)
+    private int ResetLocked(TimeSpan budget, bool underBusLock = false)
     {
         var clock = Stopwatch.StartNew();
-        return SpdPageResetRunner.Run(_spdActive, expired => ResetDetectedDimms(expired, budget - clock.Elapsed), budget, Console.WriteLine);
+        return SpdPageResetRunner.Run(_spdActive, expired => ResetDetectedDimms(expired, underBusLock ? budget - clock.Elapsed : null), budget, Console.WriteLine);
     }
 
-    private int ResetDetectedDimms(Func<bool> expired, TimeSpan lockWait)
+    /// <param name="lockWait">Null takes the SMBus lock per transaction; otherwise one hold covers the whole reset, waiting at most this long.</param>
+    private int ResetDetectedDimms(Func<bool> expired, TimeSpan? lockWait)
     {
         var addresses = new List<byte>();
         CollectDimmAddresses(_computer.Hardware, addresses);
@@ -496,10 +505,14 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var buses = SMBusManager.RegisteredSMBuses.Select(b => (ISpdBus)new ToolkitSpdBus(b)).ToArray();
+        if (lockWait is not { } wait)
+        {
+            return SpdPageReset.Run(buses, addresses, expired);
+        }
         // One lock hold for every page switch and restore, so another SMBus user cannot run between them.
         return SpdResetUnderLock.Run(
             () => SpdPageReset.Run(buses, addresses, expired),
-            lockWait,
+            wait,
             (Func<int> reset, out int result, TimeSpan timeout) =>
                 LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.TryRun(reset, out result, timeout),
             Console.WriteLine);

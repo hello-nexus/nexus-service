@@ -1201,9 +1201,9 @@ static void FastServiceShutdown(WebApplication app)
         lightsOff,
         // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
         // and exits, with a kill behind its deadline. After the lights-off, whose black frames it
-        // must let land, and the fan hand-back, which it would refuse. The SPD page-0 reset runs
-        // only after the daemon has exited, so the daemon cannot switch a RAM page after it; with
-        // RAM temperatures on, the daemon's graceful deadline leaves SpdResetReserve for it.
+        // must let land, and the fan hand-back, which it would refuse. A second SPD page-0 reset runs
+        // after the daemon has exited, so the daemon cannot switch a RAM page after it; with RAM
+        // temperatures on, the daemon's graceful deadline leaves SpdResetReserve for it.
         Task.Run(() =>
         {
             var cap = osShutdown
@@ -1226,7 +1226,10 @@ static void FastServiceShutdown(WebApplication app)
                     }
                 },
                 () => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.FenceWalks(),
-                budget => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(budget),
+                // First pass, parallel with the daemon stop: the SMBus mutex is taken per transaction, not across pages, so the
+                // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
+                () => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(maxSpdBudget); } catch { } },
+                budget => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPagesFinal(budget),
                 () => sw.Elapsed,
                 cap,
                 maxSpdBudget);

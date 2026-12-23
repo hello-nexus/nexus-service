@@ -12,7 +12,10 @@ public interface ISpdPageReset
     /// <summary>Synchronous and bounded by <paramref name="budget"/>; never throws. Returns the DIMM count reset, 0 when SPD reading was never active.</summary>
     int ResetSpdPages(TimeSpan budget);
 
-    /// <summary>Stops further sensor walks so a walk in progress drains before <see cref="ResetSpdPages"/> needs the update lock.</summary>
+    /// <summary>The shutdown pass after the daemon stop: fences sensor walks, then resets inside one hold of the SMBus lock, skipping if the lock stays busy. Same contract as <see cref="ResetSpdPages"/>.</summary>
+    int ResetSpdPagesFinal(TimeSpan budget);
+
+    /// <summary>Stops further sensor walks so a walk in progress drains before <see cref="ResetSpdPagesFinal"/> needs the update lock.</summary>
     void FenceWalks();
 
     /// <summary>True while RAM temperature reads are on, the only case in which <see cref="ResetSpdPages"/> has work to do.</summary>
@@ -162,13 +165,39 @@ public static class SpdPageResetRunner
 }
 
 /// <summary>
-/// Sequences shutdown SMBus teardown so OpenRGB blanking and daemon exit finish before the final SPD page-0 reset.
-/// Bounded by <c>teardownCap</c>: if the daemon stop is still running at the cap or failed, the reset is skipped,
-/// since the daemon may still be talking to the RAM.
+/// Shutdown SPD page-0 resets. The first pass starts at once, parallel with the daemon stop, so a PC is never left
+/// without a reset when a later step hangs. The second pass runs after lights-off, fan hand-back and daemon exit,
+/// fenced and under the SMBus lock; it is skipped at the cap or when the daemon stop fails, since the daemon may still be talking to the RAM.
 /// </summary>
 public static class ShutdownSpdSequence
 {
     public static async Task RunAsync(
+        Task lightsOff,
+        Task fanRelease,
+        Func<Task> stopDaemon,
+        Action fenceWalks,
+        Action firstPassReset,
+        Action<TimeSpan> resetSpdPages,
+        Func<TimeSpan> elapsed,
+        TimeSpan teardownCap,
+        TimeSpan maxSpdBudget)
+    {
+        var firstPass = Task.Run(firstPassReset);
+        try
+        {
+            await SecondPassAsync(lightsOff, fanRelease, stopDaemon, fenceWalks, resetSpdPages, elapsed, teardownCap, maxSpdBudget).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                await FinishesBeforeCap(firstPass, elapsed, teardownCap).ConfigureAwait(false);
+            }
+            catch { }
+        }
+    }
+
+    private static async Task SecondPassAsync(
         Task lightsOff,
         Task fanRelease,
         Func<Task> stopDaemon,

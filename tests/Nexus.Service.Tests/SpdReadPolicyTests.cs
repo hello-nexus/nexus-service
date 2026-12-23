@@ -9,6 +9,8 @@ namespace Nexus.Service.Tests;
 
 public class SpdReadPolicyTests
 {
+    private int _firstPass;
+
     [Fact]
     public void ReadRamTemperatures_DefaultsFalse() => Assert.False(new NexusSettings().ReadRamTemperatures);
 
@@ -293,6 +295,7 @@ public class SpdReadPolicyTests
                 order.Enqueue("stopDaemon");
             },
             () => order.Enqueue("fenceWalks"),
+            () => Interlocked.Increment(ref _firstPass),
             budget =>
             {
                 seenBudget = budget;
@@ -318,6 +321,7 @@ public class SpdReadPolicyTests
         Assert.Equal("resetSpd", events[^1]);
         Assert.Equal("stopDaemon", events[^2]);
         Assert.Equal(TimeSpan.FromMilliseconds(1200), seenBudget);
+        Assert.Equal(1, Volatile.Read(ref _firstPass));
     }
 
     [Fact]
@@ -329,6 +333,7 @@ public class SpdReadPolicyTests
             Task.CompletedTask,
             () => Task.CompletedTask,
             () => { },
+            () => Interlocked.Increment(ref _firstPass),
             budget => seenBudget = budget,
             () => TimeSpan.FromMilliseconds(3700),
             teardownCap: TimeSpan.FromMilliseconds(4000),
@@ -343,6 +348,7 @@ public class SpdReadPolicyTests
             Task.CompletedTask,
             () => throw new InvalidOperationException("daemon stuck"),
             () => fenced = true,
+            () => Interlocked.Increment(ref _firstPass),
             _ => calledAfterError = true,
             () => TimeSpan.FromMilliseconds(300),
             teardownCap: TimeSpan.FromMilliseconds(4000),
@@ -350,6 +356,8 @@ public class SpdReadPolicyTests
 
         Assert.True(fenced);
         Assert.False(calledAfterError);
+        // The first pass still ran although the hand-back faulted and the daemon stop threw.
+        Assert.Equal(2, Volatile.Read(ref _firstPass));
 
         var calledWhenExpired = false;
         await ShutdownSpdSequence.RunAsync(
@@ -357,6 +365,7 @@ public class SpdReadPolicyTests
             Task.CompletedTask,
             () => Task.CompletedTask,
             () => { },
+            () => Interlocked.Increment(ref _firstPass),
             _ => calledWhenExpired = true,
             () => TimeSpan.FromMilliseconds(4500),
             teardownCap: TimeSpan.FromMilliseconds(4000),
@@ -377,6 +386,7 @@ public class SpdReadPolicyTests
             Task.CompletedTask,
             () => hung.Task,
             () => { },
+            () => Interlocked.Increment(ref _firstPass),
             _ => resetCalled = true,
             () => clock.Elapsed,
             teardownCap: TimeSpan.FromMilliseconds(300),
@@ -384,6 +394,7 @@ public class SpdReadPolicyTests
 
         Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
         Assert.False(resetCalled);
+        Assert.Equal(1, Volatile.Read(ref _firstPass));
     }
 
     [Fact]
@@ -398,6 +409,7 @@ public class SpdReadPolicyTests
             new TaskCompletionSource().Task,
             () => { daemonStopped = true; return Task.CompletedTask; },
             () => { },
+            () => Interlocked.Increment(ref _firstPass),
             _ => resetCalled = true,
             () => clock.Elapsed,
             teardownCap: TimeSpan.FromMilliseconds(300),
@@ -406,6 +418,30 @@ public class SpdReadPolicyTests
         Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
         Assert.False(daemonStopped);
         Assert.False(resetCalled);
+        Assert.Equal(1, Volatile.Read(ref _firstPass));
+    }
+
+    [Fact]
+    public async Task ShutdownSpdSequence_HungFirstPass_StillRunsTheSecondPassAndReturnsAtTheCap()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var release = new ManualResetEventSlim();
+        var secondPass = false;
+
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => Task.CompletedTask,
+            () => { },
+            () => release.Wait(TimeSpan.FromSeconds(10)),
+            _ => secondPass = true,
+            () => clock.Elapsed,
+            teardownCap: TimeSpan.FromMilliseconds(300),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
+        Assert.True(secondPass);
+        release.Set();
     }
 
     [Fact]
