@@ -709,6 +709,31 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
+    public async Task Plus_PageKeysDefaultsToAuto_AndPostUpdatesIt()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x0084);
+            var serial = summary.GetProperty("serial").GetString()!;
+            Assert.Equal("auto", summary.GetProperty("pageKeys").GetString());
+
+            var set = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"pageKeys\":\"off\"}"));
+            Assert.True(set.IsSuccessStatusCode);
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            Assert.Equal("off", store.Load().StreamDeck.Decks[serial].PageKeys);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"pageKeys\":\"bogus\"}"));
+            Assert.Equal("off", store.Load().StreamDeck.Decks[serial].PageKeys);
+
+            var list = await client.GetStringAsync("/streamdeck/decks");
+            using var doc = JsonDocument.Parse(list);
+            var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
+            Assert.Equal("off", entry.GetProperty("pageKeys").GetString());
+        }
+    }
+
+    [Fact]
     public async Task Galleon_DialScreenBackgroundIsUnsetByDefault_PostSetsValidatesAndResetsIt()
     {
         var (factory, client) = Boot();

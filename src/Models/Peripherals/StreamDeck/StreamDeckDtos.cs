@@ -48,6 +48,8 @@ public sealed class StreamDeckSummaryDto
     public string? DialScreenBackgroundImage { get; set; }
     /// <summary>Two actions per stacked dial; null on a model that cannot show them (only the Galleon can).</summary>
     public bool? DialScreenSplit { get; set; }
+    /// <summary>"Page keys": auto | off, as persisted; whether Off applies on a page is the fit's call.</summary>
+    public string PageKeys { get; set; } = "auto";
     /// <summary>Persisted value, 0-100.</summary>
     public int Brightness { get; set; }
     /// <summary>User rotation, in quarter-turn degree steps.</summary>
@@ -98,6 +100,8 @@ public sealed class UpdateStreamDeckBody
     /// <summary>Deck image id behind the dials; "" removes it. An id the store does not hold is ignored.</summary>
     public string? DialScreenBackgroundImage { get; set; }
     public bool? DialScreenSplit { get; set; }
+    /// <summary>"Page keys": auto | off. Other values are ignored.</summary>
+    public string? PageKeys { get; set; }
 }
 
 /// <summary>Multiplex frame for the "streamdeck" topic.</summary>

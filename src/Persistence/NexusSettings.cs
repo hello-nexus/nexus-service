@@ -2683,6 +2683,10 @@ public sealed class PhysicalDeckSettings
     public string? DialScreenBackgroundImage { get; set; }
     /// <summary>A stacked dial shows two entries at once, top and bottom, on a dial screen without touch (Galleon).</summary>
     public bool DialScreenSplit { get; set; }
+    public const string PageKeysAuto = "auto";
+    public const string PageKeysOff = "off";
+    /// <summary>auto | off. Off drops the automatic page keys on a page that can turn without them (StreamDeckModel.PageKeysOffFor); any other value reads as auto.</summary>
+    public string PageKeys { get; set; } = PageKeysAuto;
     /// <summary>Last-known StreamDeckModel.ProductId, so a disconnected deck can still report its layout via StreamDeckModels.ByProductId.</summary>
     public int ProductId { get; set; }
 
