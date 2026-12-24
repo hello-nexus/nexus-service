@@ -21,6 +21,9 @@ internal static class OpenRgbStuckRunConfig
 
     internal static string DirFor(string configDir) => Path.TrimEndingDirectorySeparator(configDir) + "-ram-bus-stuck";
 
+    /// <summary>The copy an earlier run left because it could not be brought back, or null.</summary>
+    internal static string? LeftoverOf(string configDir) => DirFor(configDir) is var dir && Directory.Exists(dir) ? dir : null;
+
     /// <summary>Copies the config with the given detectors off. Null when that failed: the daemon then runs on the real config with every detector as saved.</summary>
     internal static string? Create(string configDir, IReadOnlyCollection<string> disabledDetectors)
     {

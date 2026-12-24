@@ -314,6 +314,7 @@ public static class DiagnosticsHealthRoutes
                 ServiceLog.Warn($"[support-bundle] q-series logcat unavailable: {ex.Message}");
             }
         }
+        var stuckRunDir = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.StuckRunDir;
         return SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
         {
             LogsDirectory = ServiceLog.LogsDirectory,
@@ -337,7 +338,8 @@ public static class DiagnosticsHealthRoutes
                 : "",
             UpdatesDirectory = Nexus.Service.Update.UpdateDownloader.StagingDir,
             OpenRgbConfigDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.ResolveConfigDir(),
-            OpenRgbStuckRunDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.StuckRunDir ?? "",
+            OpenRgbStuckRunDirectory = stuckRunDir ?? Nexus.Service.Lighting.Rgb.OpenRgbStuckRunConfig.LeftoverOf(Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.ResolveConfigDir()) ?? "",
+            OpenRgbStuckRunIsLeftover = stuckRunDir is null,
             Settings = store.Load(),
             Info = info,
             StartupSnapshot = SupportBundleBuilder.ReadStartupSnapshot(),

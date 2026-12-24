@@ -131,9 +131,10 @@ public class SupportBundleBuilderTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void The_config_of_a_stuck_ram_bus_run_ships_beside_the_real_one(bool stuck)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void The_config_of_a_stuck_ram_bus_run_ships_beside_the_real_one(bool stuck, bool leftover)
     {
         var real = Path.Combine(_root, "openrgb");
         var run = Path.Combine(_root, "openrgb-ram-bus-stuck");
@@ -148,16 +149,18 @@ public class SupportBundleBuilderTests : IDisposable
         {
             OpenRgbConfigDirectory = real,
             OpenRgbStuckRunDirectory = stuck ? run : "",
+            OpenRgbStuckRunIsLeftover = leftover,
         }));
 
         Assert.Equal("\"real\"", System.Text.Encoding.UTF8.GetString(entries["openrgb/OpenRGB.json"]));
-        foreach (var name in new[] { "openrgb/ram-bus-stuck/OpenRGB.json", "openrgb/ram-bus-stuck/detector-map.json" })
+        var prefix = leftover ? "openrgb/ram-bus-stuck-leftover/" : "openrgb/ram-bus-stuck/";
+        foreach (var name in new[] { prefix + "OpenRGB.json", prefix + "detector-map.json" })
         {
             Assert.Equal(stuck, entries.ContainsKey(name));
         }
         if (stuck)
         {
-            Assert.Equal("\"run\"", System.Text.Encoding.UTF8.GetString(entries["openrgb/ram-bus-stuck/detector-map.json"]));
+            Assert.Equal("\"run\"", System.Text.Encoding.UTF8.GetString(entries[prefix + "detector-map.json"]));
         }
     }
 

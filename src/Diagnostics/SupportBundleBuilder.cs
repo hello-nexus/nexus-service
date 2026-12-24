@@ -59,6 +59,8 @@ public static class SupportBundleBuilder
         public string OpenRgbConfigDirectory { get; init; } = "";
         /// <summary>Set when the daemon runs on the throwaway config of a stuck RAM bus instead of <see cref="OpenRgbConfigDirectory"/>.</summary>
         public string OpenRgbStuckRunDirectory { get; init; } = "";
+        /// <summary>True when that directory is left from an earlier run and the daemon is on <see cref="OpenRgbConfigDirectory"/>.</summary>
+        public bool OpenRgbStuckRunIsLeftover { get; init; }
         public NexusSettings? Settings { get; init; }
         public SupportInfo Info { get; init; } = new();
         public string StartupSnapshot { get; init; } = "";
@@ -519,8 +521,9 @@ public static class SupportBundleBuilder
             AddFile(zip, r, "openrgb/detector-map.json", Path.Combine(src.OpenRgbConfigDirectory, "detector-map.json"));
             if (src.OpenRgbStuckRunDirectory.Length > 0)
             {
-                AddFile(zip, r, "openrgb/ram-bus-stuck/OpenRGB.json", Path.Combine(src.OpenRgbStuckRunDirectory, "OpenRGB.json"));
-                AddFile(zip, r, "openrgb/ram-bus-stuck/detector-map.json", Path.Combine(src.OpenRgbStuckRunDirectory, "detector-map.json"));
+                var entry = src.OpenRgbStuckRunIsLeftover ? "openrgb/ram-bus-stuck-leftover/" : "openrgb/ram-bus-stuck/";
+                AddFile(zip, r, entry + "OpenRGB.json", Path.Combine(src.OpenRgbStuckRunDirectory, "OpenRGB.json"));
+                AddFile(zip, r, entry + "detector-map.json", Path.Combine(src.OpenRgbStuckRunDirectory, "detector-map.json"));
             }
             if (src.Health is not null) WriteJson(zip, r, "diagnostics/health.json", src.Health, AppJsonContext.Default.DiagnosticsHealthResponse);
             if (src.Incidents is not null) WriteJson(zip, r, "diagnostics/incidents.json", src.Incidents, AppJsonContext.Default.IncidentsResponse);

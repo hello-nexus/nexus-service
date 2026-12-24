@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lighting.Engine;
@@ -22,6 +23,8 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
     private volatile bool _stuck = true;
     private int _rechecks;
     private int _spawns;
+    private Func<Process?> _spawn = () => null;
+    private Process? _child;
 
     public RgbBridgeRamBusRecoveryTests()
     {
@@ -35,7 +38,7 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
             Interlocked.Increment(ref _spawns);
             _spawning.Set();
             _spawnMayFinish.Wait(TimeSpan.FromSeconds(10));
-            return null;
+            return _spawn();
         }), _bus)
         { ConfigDirOverride = dir };
         _bridge = new RgbBridge(_proc, _controller, new LightingEngine(), new TestableConfigStore(Path.Combine(_root, "settings.json")), new StubUsbEnumerator(), ramBus: _bus)
@@ -47,6 +50,8 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         _spawnMayFinish.Set();
         _bridge.Dispose();
         _bridge.AwaitShutdown();
+        try { _child?.Kill(); } catch { }
+        _child?.Dispose();
         _stuck = false;
         _proc.PrepareConfig(Path.Combine(_root, "openrgb-config"));
         try { Directory.Delete(_root, recursive: true); } catch { }
@@ -153,11 +158,33 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         Assert.Empty(_controller.Detectors);
     }
 
+    private Process SpawnChild() => _child = Process.Start(OperatingSystem.IsWindows()
+        ? new ProcessStartInfo("cmd.exe", "/c ping -n 60 127.0.0.1 >nul") { UseShellExecute = false, CreateNoWindow = true }
+        : new ProcessStartInfo("/bin/sleep", "60") { UseShellExecute = false, CreateNoWindow = true })!;
+
+    [Fact]
+    public async Task A_relaunch_that_fails_while_detectors_are_sent_is_tried_again()
+    {
+        await StartAsync();
+        // Another relaunch gets in between and brings up no daemon.
+        _controller.BeforeSend = () =>
+        {
+            _controller.BeforeSend = () => { };
+            _proc.Start();
+        };
+
+        Recover();
+
+        Assert.True(await WaitUntilAsync(() => _controller.Refused == 1, 10));
+        Assert.True(await WaitUntilAsync(() => Volatile.Read(ref _spawns) == 3, 10), "nothing restarted the daemon after the failed launch");
+    }
+
     [Fact]
     public async Task Detectors_for_a_daemon_that_was_relaunched_are_not_sent_to_the_new_one()
     {
         await StartAsync();
-        _controller.BeforeSend = () => _proc.PrepareConfig(Path.Combine(_root, "openrgb-config"));
+        _spawn = SpawnChild;
+        _controller.BeforeSend = () => _proc.Start();
 
         Recover();
         Assert.True(await WaitUntilAsync(() => _controller.Refused == 1, 10));
@@ -165,7 +192,8 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
 
         Assert.Empty(_controller.Detectors);
         Assert.Equal(0, _controller.Rescans);
-        Assert.Equal(1, _spawns);
+        Assert.Equal(2, _spawns);
+        Assert.Equal(0, _bridge.BounceCount);
         Assert.False(_proc.RamScanOwed);
     }
 

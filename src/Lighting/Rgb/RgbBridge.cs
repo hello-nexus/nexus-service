@@ -1416,7 +1416,7 @@ public sealed class RgbBridge : IDisposable
                     var detectors = _proc.RefreshDetectorOverrides(out var launch);
                     if (detectors is null || !await _controller.SetSettingsAsync("Detectors", detectors, () => _proc.IsCurrentLaunch(launch)).ConfigureAwait(false))
                     {
-                        if (!_proc.IsCurrentLaunch(launch))
+                        if (!_proc.IsCurrentLaunch(launch) && _proc.IsRunningAfterPendingStart())
                         {
                             ServiceLog.Info($"[rgb-bridge] re-detect ({reason}) dropped: the daemon was relaunched, which applies the detector settings and detects");
                             return;

@@ -768,6 +768,15 @@ public sealed class OpenRgbProcessManager : IDisposable
         catch { /* best effort - launch will surface the real error */ }
     }
 
+    /// <summary>Waits for a <see cref="Start"/> in progress to end, then tells whether a daemon is running: a launch can fail, and nothing else retries it.</summary>
+    internal bool IsRunningAfterPendingStart()
+    {
+        lock (_startGate)
+        {
+            return IsRunning;
+        }
+    }
+
     /// <summary>
     /// Start the subprocess if it isn't already running. Idempotent. Safe to
     /// call from any thread.
