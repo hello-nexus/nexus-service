@@ -561,6 +561,28 @@ public class GalleonSdHubTests
     }
 
     [Fact]
+    public void Releasing_to_hardware_ends_another_apps_episode_so_the_dials_resume()
+    {
+        _clock = 24_700_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Frame);
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
+        Assert.True(hub.IsAnotherAppActive);
+
+        hub.ReleaseToHardware();
+
+        Assert.False(hub.IsAnotherAppActive);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Frame);
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+    }
+
+    [Fact]
     public void A_stream_with_no_foreign_reports_sends_one_mode_write()
     {
         _clock = 25_000_000_000;

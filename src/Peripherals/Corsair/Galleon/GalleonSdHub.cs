@@ -483,7 +483,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     {
         lock (_io)
         {
-            if (_slot is not null) ReleaseLocked(_slot);
+            var slot = _slot;
+            if (slot is null) return;
+            ReleaseLocked(slot);
+            // No frames follow a release, so no quiet check would ever end another app's episode.
+            EndForeignEpisodeLocked(slot);
         }
     }
 
@@ -1130,12 +1134,17 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         try { DrainInput(slot); }
         catch (Exception) { return; }
         if (!slot.ForeignSeen || StampsToMs(_clock() - slot.LastForeignStamp) < ForeignQuietMs) return;
+        EndForeignEpisodeLocked(slot);
+        EmitInfo($"[galleon-sd] another app quiet for {ForeignQuietMs / 1000:F0}s while saved to device, dials resume");
+    }
+
+    private void EndForeignEpisodeLocked(Slot slot)
+    {
         slot.ForeignSeen = false;
         slot.ForeignYielded = false;
         slot.NextForeignCheckStamp = 0;
         slot.EpisodeTriggerLogs = 0;
         Volatile.Write(ref _anotherAppActive, false);
-        EmitInfo($"[galleon-sd] another app quiet for {ForeignQuietMs / 1000:F0}s while saved to device, dials resume");
     }
 
     private void EmitInfo(string line)
