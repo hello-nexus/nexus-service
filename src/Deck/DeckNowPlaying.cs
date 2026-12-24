@@ -3,12 +3,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Activity;
 using Nexus.Service.Models.Activity;
+using Nexus.Service.Rendering;
 using SkiaSharp;
 
 namespace Nexus.Service.Deck;
 
 /// <summary>What a Media dial screen shows: the song, its artist, whether it plays, and the cover when the player gives one.</summary>
-public sealed record DeckNowPlayingTrack(string Title, string Artist, bool Playing, SKImage? Cover, string Key);
+public sealed record DeckNowPlayingTrack(string Title, string Artist, bool Playing, SKBitmap? Cover, string Key);
 
 /// <summary>
 /// The song a Media dial screen shows, read from the media provider only
@@ -19,7 +20,11 @@ public sealed record DeckNowPlayingTrack(string Title, string Artist, bool Playi
 /// </summary>
 public sealed class DeckNowPlaying
 {
+    /// <summary>Covers are kept square at most this many pixels a side; a dial draws one well under it.</summary>
+    private const int CoverPixels = 160;
     internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+    /// <summary>An empty cover answer may be a helper timeout or reconnect, so it is asked again after this.</summary>
+    internal static readonly TimeSpan NoCoverRetry = TimeSpan.FromSeconds(60);
     /// <summary>A dial on screen asks every tick; past this without a request the event no longer reads.</summary>
     private static readonly TimeSpan DemandWindow = TimeSpan.FromSeconds(5);
 
@@ -31,6 +36,10 @@ public sealed class DeckNowPlaying
     private long _demandedAt = long.MinValue;
     private long _readAt = long.MinValue;
     private int _reading;
+    private int _dirty;
+    private string? _artKey;
+    private string? _noCoverKey;
+    private long _noCoverAt;
 
     /// <summary>Tests read on the calling thread instead of the thread pool.</summary>
     internal bool ReadInline { get; set; }
@@ -46,23 +55,24 @@ public sealed class DeckNowPlaying
         }
     }
 
-    /// <summary>Raised after the shown track changes (song, artist, play state or cover).</summary>
-    public event Action? Changed;
-
     /// <summary>The cached track for a dial on screen; null when nothing plays. Starts a read when one is due.</summary>
     public DeckNowPlayingTrack? Request()
     {
         var now = _clock.GetTimestamp();
         bool due;
+        bool idle;
         lock (_gate)
         {
-            var idle = _demandedAt == long.MinValue || _clock.GetElapsedTime(_demandedAt, now) > DemandWindow;
+            idle = _demandedAt == long.MinValue || _clock.GetElapsedTime(_demandedAt, now) > DemandWindow;
             _demandedAt = now;
             due = _readAt == long.MinValue || (_evented ? idle : _clock.GetElapsedTime(_readAt, now) >= PollInterval);
         }
         if (due)
         {
-            StartRead();
+            // An event provider read nothing while no dial asked, so the cache is stale. Its sessions
+            // are a cached snapshot, so they are read inline and a dial shown again never draws the
+            // old song; a new cover is a helper round trip and follows from the thread pool.
+            StartRead(onTickThread: _evented && idle && !ReadInline);
         }
         lock (_gate)
         {
@@ -83,8 +93,10 @@ public sealed class DeckNowPlaying
         }
     }
 
-    private void StartRead()
+    private void StartRead(bool onTickThread = false)
     {
+        // Set before the claim, so a runner releasing the claim always sees a change that lost it.
+        Volatile.Write(ref _dirty, 1);
         if (Interlocked.Exchange(ref _reading, 1) == 1)
         {
             return;
@@ -93,70 +105,111 @@ public sealed class DeckNowPlaying
         {
             _readAt = _clock.GetTimestamp();
         }
-        void Run()
+        if (ReadInline || onTickThread)
         {
+            Run(onTickThread);
+        }
+        else
+        {
+            _ = Task.Run(() => Run(false));
+        }
+    }
+
+    private void Run(bool onTickThread)
+    {
+        var coverPending = false;
+        do
+        {
+            Volatile.Write(ref _dirty, 0);
             try
             {
-                Read();
+                coverPending = Read(fetchCover: !onTickThread);
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[deck-now-playing] read failed: {ex.Message}");
             }
-            finally
-            {
-                Volatile.Write(ref _reading, 0);
-            }
         }
-        if (ReadInline)
+        while (!onTickThread && Volatile.Read(ref _dirty) == 1);
+        Volatile.Write(ref _reading, 0);
+        if (coverPending || Volatile.Read(ref _dirty) == 1)
         {
-            Run();
-        }
-        else
-        {
-            _ = Task.Run(Run);
+            StartRead();
         }
     }
 
-    /// <summary>Reads the provider now, on the calling thread. Tests call it directly.</summary>
-    internal void Read()
+    /// <summary>Reads the provider now, on the calling thread; true when a cover is still to fetch.</summary>
+    internal bool Read(bool fetchCover = true)
     {
+        var coverPending = false;
         var picked = Pick(_media.GetSessions());
         DeckNowPlayingTrack? next = null;
+        string? nextArtKey = null;
         if (picked is { } found && !found.Session.Playback.Stopped && !string.IsNullOrWhiteSpace(found.Session.Song.Title))
         {
             var song = found.Session.Song;
             var artKey = $"{song.Title}|{song.Artist}|{song.Album}|{song.ArtVersion}";
-            SKImage? cover;
+            nextArtKey = artKey;
+            SKBitmap? cover;
+            bool fetch;
             lock (_gate)
             {
-                cover = _track is { } prev && prev.Key.StartsWith(artKey + "|", StringComparison.Ordinal) ? prev.Cover : null;
+                var same = _artKey == artKey;
+                cover = same ? _track?.Cover : null;
+                // A player without a cover is asked again only after NoCoverRetry, not on every read.
+                fetch = cover is null && (_noCoverKey != artKey || _clock.GetElapsedTime(_noCoverAt) >= NoCoverRetry);
             }
-            cover ??= DecodeCover(found.Source);
+            if (fetch && !fetchCover)
+            {
+                coverPending = true;
+            }
+            else if (fetch)
+            {
+                cover = DecodeCover(found.Source);
+                if (cover is null)
+                {
+                    lock (_gate)
+                    {
+                        _noCoverKey = artKey;
+                        _noCoverAt = _clock.GetTimestamp();
+                    }
+                }
+            }
             var playing = found.Session.Playback.Playing;
             next = new DeckNowPlayingTrack(song.Title.Trim(), song.Artist.Trim(), playing, cover, $"{artKey}|{playing}|{cover is not null}");
         }
-        bool changed;
         lock (_gate)
         {
-            changed = _track?.Key != next?.Key;
-            if (changed)
+            if (_track?.Key != next?.Key)
             {
+                // A replaced cover is left to its finalizer: a render may still be resizing it.
                 _track = next;
+                _artKey = nextArtKey;
             }
         }
-        if (changed)
-        {
-            Changed?.Invoke();
-        }
+        return coverPending;
     }
 
-    private SKImage? DecodeCover(string source)
+    private SKBitmap? DecodeCover(string source)
     {
         try
         {
             var bytes = _media.GetAlbumArt(source);
-            return bytes.Length == 0 ? null : SKImage.FromEncodedData(bytes);
+            using var decoded = bytes.Length == 0 ? null : RenderKit.Decode(bytes);
+            if (decoded is null)
+            {
+                return null;
+            }
+            var side = Math.Min(decoded.Width, decoded.Height);
+            var square = RenderKit.Crop(decoded, SKRectI.Create((decoded.Width - side) / 2, (decoded.Height - side) / 2, side, side));
+            var cover = square;
+            if (side > CoverPixels)
+            {
+                cover = RenderKit.Resize(square, CoverPixels, CoverPixels);
+                square.Dispose();
+            }
+            cover.SetImmutable();
+            return cover;
         }
         catch (Exception ex)
         {

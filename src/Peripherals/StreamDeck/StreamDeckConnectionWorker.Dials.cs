@@ -1041,9 +1041,9 @@ public sealed partial class StreamDeckConnectionWorker
 
     // ── Frames ──
 
-    /// <summary>One dial's resolved look and ring state.</summary>
     private static bool HasDialSegments(StreamDeckModel model) => model.Screen is { Kind: not StreamDeckScreenKind.InfoScreen } && model.Encoders > 0;
 
+    /// <summary>One dial's resolved look and ring state.</summary>
     private readonly record struct DialFrame(DialSegmentInput Input, double? RingFraction, bool Muted, string AccentHex, bool Bound);
 
     private static string DefaultDialTitle(DeckDialAction action) => action.Type switch

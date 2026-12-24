@@ -33,7 +33,7 @@ public sealed class DialSegmentInput
     /// <summary>NowPlaying: false dims the song while the player is paused.</summary>
     public bool Playing { get; init; }
     /// <summary>NowPlaying: the cover, owned by the now-playing cache; null draws the icon.</summary>
-    public SKImage? Cover { get; init; }
+    public SKBitmap? Cover { get; init; }
     /// <summary>NowPlaying: identity of Song, ValueText, Playing and Cover for change gating.</summary>
     public string TrackKey { get; init; } = "";
     /// <summary>Monitoring sparkline samples, oldest first.</summary>
@@ -334,15 +334,10 @@ public sealed class DeckStripRenderer
         if (input.Cover is { } cover)
         {
             var topLeft = p(16, 34);
-            var size = 52f * scale;
-            var side = Math.Min(cover.Width, cover.Height);
-            var src = SKRect.Create((cover.Width - side) / 2f, (cover.Height - side) / 2f, side, side);
-            using var paint = new SKPaint { Color = SKColors.White.WithAlpha(dim ? (byte)110 : (byte)255) };
-            canvas.Save();
-            using var clip = new SKRoundRect(SKRect.Create(topLeft.X, topLeft.Y, size, size), 6f * scale);
-            canvas.ClipRoundRect(clip, antialias: true);
-            canvas.DrawImage(cover, src, SKRect.Create(topLeft.X, topLeft.Y, size, size), new SKSamplingOptions(SKCubicResampler.Mitchell), paint);
-            canvas.Restore();
+            var size = Math.Max(1, (int)MathF.Round(52f * scale));
+            using var sized = RenderKit.Resize(cover, size, size);
+            RoundCorners(sized, 6f * scale);
+            RenderKit.DrawImage(canvas, sized, (int)MathF.Round(topLeft.X), (int)MathF.Round(topLeft.Y), dim ? 0.43f : 1f);
         }
         else
         {
@@ -358,6 +353,42 @@ public sealed class DeckStripRenderer
         RenderKit.DrawLeft(canvas, Fit(input.ValueText, artistFont, maxWidth), artistFont, TitleColor, left, p(0, 72).Y);
     }
 
+    /// <summary>Fades a premultiplied 4-byte bitmap's corners to transparent; the shipped Skia has no clip to do it.</summary>
+    private static unsafe void RoundCorners(SKBitmap image, float radius)
+    {
+        var w = image.Width;
+        var h = image.Height;
+        var r = Math.Min(radius, Math.Min(w, h) / 2f);
+        var reach = (int)MathF.Ceiling(r);
+        var px = (byte*)image.GetPixels();
+        var stride = image.RowBytes;
+        for (var y = 0; y < reach; y++)
+        {
+            for (var x = 0; x < reach; x++)
+            {
+                var dx = r - (x + 0.5f);
+                var dy = r - (y + 0.5f);
+                var coverage = Math.Clamp(r - MathF.Sqrt(dx * dx + dy * dy) + 0.5f, 0f, 1f);
+                if (coverage >= 1f)
+                {
+                    continue;
+                }
+                Fade(px + y * stride + x * 4, coverage);
+                Fade(px + y * stride + (w - 1 - x) * 4, coverage);
+                Fade(px + (h - 1 - y) * stride + x * 4, coverage);
+                Fade(px + (h - 1 - y) * stride + (w - 1 - x) * 4, coverage);
+            }
+        }
+    }
+
+    private static unsafe void Fade(byte* pixel, float coverage)
+    {
+        for (var c = 0; c < 4; c++)
+        {
+            pixel[c] = (byte)MathF.Round(pixel[c] * coverage);
+        }
+    }
+
     /// <summary>The text cut with an ellipsis to fit maxWidth.</summary>
     private static string Fit(string text, SKFont font, float maxWidth)
     {
@@ -368,7 +399,7 @@ public sealed class DeckStripRenderer
         var cut = text;
         while (cut.Length > 1 && RenderKit.MeasureWidth(cut + "…", font) > maxWidth)
         {
-            cut = cut[..^1];
+            cut = cut[..^(cut.Length > 1 && char.IsLowSurrogate(cut[^1]) ? 2 : 1)];
         }
         return cut.TrimEnd() + "…";
     }

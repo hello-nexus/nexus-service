@@ -11,6 +11,7 @@ using Nexus.Service.Persistence;
 using Nexus.Service.Rendering;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
+using SkiaSharp;
 using Xunit;
 using static Nexus.Service.Tests.StreamDeck.DeckTestHelpers;
 
@@ -34,7 +35,16 @@ internal sealed class FakeNowPlayingMedia : IMediaProvider, IMediaChangeSource
     }
 
     public void Raise() => Changed?.Invoke();
-    public IReadOnlyDictionary<string, MediaSession> GetSessions() { Reads++; return Sessions; }
+    public Action? DuringRead;
+    public IReadOnlyDictionary<string, MediaSession> GetSessions()
+    {
+        Reads++;
+        var seen = Sessions;
+        var hook = DuringRead;
+        DuringRead = null;
+        hook?.Invoke();
+        return seen;
+    }
     public void Control(string source, string action) { }
     public void Seek(string source, long positionMs) { }
     public byte[] GetAlbumArt(string source) { ArtReads++; return Art; }
@@ -107,6 +117,69 @@ public sealed class StreamDeckNowPlayingTests : IDisposable
         _media.Raise();
         _worker.Tick();
         Assert.StartsWith(nameof(DialSegmentKind.Custom) + "|", Key());
+    }
+
+    [Fact]
+    public void AChangeDuringARead_IsReadAfterIt()
+    {
+        Build(Galleon, MediaDial);
+        _media.Play("First", "A");
+        _media.DuringRead = () => { _media.Play("Second", "B"); _media.Raise(); };
+        _media.Raise();
+        _worker!.Tick();
+        Assert.Contains("Second|B", Key());
+    }
+
+    [Fact]
+    public void ADialShownAgain_ReadsBeforeItDraws()
+    {
+        Build(Galleon, MediaDial);
+        _media.Play("First", "A");
+        _media.Raise();
+        _worker!.Tick();
+        Assert.Contains("First|A", Key());
+
+        _nowPlaying.ReadInline = false;
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        _media.Play("Second", "B");
+        _media.Raise();
+        _worker.Tick();
+        Assert.Contains("Second|B", Key());
+    }
+
+    [Fact]
+    public void ACover_IsDecodedAndDrawnWithTheShippedSkia()
+    {
+        using (var art = RenderKit.NewImage(300, 200, SKColors.OrangeRed))
+        {
+            var bgra = art.GetPixelSpan().ToArray();
+            using var enc = new Nexus.Service.Peripherals.JpegPanels.BgraJpegEncoder(300, 200);
+            _media.Art = enc.Encode(bgra).ToArray();
+        }
+        Build(Galleon, MediaDial);
+        _media.Play("First", "A", playing: false);
+        _media.Raise();
+        _worker!.Tick();
+        Assert.EndsWith("|False|True", Key());
+        Assert.Equal(1, _media.ArtReads);
+    }
+
+    [Fact]
+    public void APlayerWithoutACover_IsAskedForItOncePerSong()
+    {
+        Build(Galleon, MediaDial);
+        _media.Play("First", "A");
+        for (var i = 0; i < 4; i++) { _media.Play("First", "A", playing: i % 2 == 0); _media.Raise(); _worker!.Tick(); }
+        Assert.Equal(1, _media.ArtReads);
+
+        _media.Play("Second", "B");
+        _media.Raise();
+        _worker!.Tick();
+        Assert.Equal(2, _media.ArtReads);
+
+        _clock.Advance(DeckNowPlaying.NoCoverRetry);
+        _worker.Tick();
+        Assert.Equal(3, _media.ArtReads);
     }
 
     [Fact]
