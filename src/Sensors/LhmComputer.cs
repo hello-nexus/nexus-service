@@ -446,7 +446,14 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     public bool SpdActive => _spdActive;
 
     /// <inheritdoc />
-    public void FenceWalks() => _shuttingDown = true;
+    public void FenceWalks()
+    {
+        _shuttingDown = true;
+        StopRamDetection(TimeSpan.Zero);
+    }
+
+    /// <summary>Ends RAM detection for the process, waiting up to the given time for a pass in progress; replaceable so a test need not stop it for the whole test run.</summary>
+    internal static Func<TimeSpan, bool> StopRamDetection { get; set; } = LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection;
 
     /// <inheritdoc />
     public int ResetSpdPages(TimeSpan budget) => ResetSpdPagesCore(budget, underBusLock: false);
@@ -456,7 +463,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     {
         // No sensor walk may touch the SMBus after the final reset.
         _shuttingDown = true;
-        return ResetSpdPagesCore(budget, underBusLock: true);
+        return ResetSpdPagesCore(RamDetectionStop.Run(StopRamDetection, budget, Console.WriteLine), underBusLock: true);
     }
 
     private int ResetSpdPagesCore(TimeSpan budget, bool underBusLock)
@@ -466,8 +473,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             return 0;
         }
         var clock = Stopwatch.StartNew();
-        // Open() and ApplySpdGate rebuild the DIMM set under these. MemoryGroup's retry thread can also
-        // rebuild the bus list, but only while it has no DIMM, and the reset reads buses only for DIMMs.
+        // Open() and ApplySpdGate rebuild the DIMM set under these. MemoryGroup's retry thread does not take them:
+        // the final pass stops it first, and before that it rebuilds the bus list only while it has no DIMM.
         if (!_openTask.Wait(budget) || !Monitor.TryEnter(_updateLock, budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero))
         {
             Console.WriteLine("[lhm] DIMM SPD page reset skipped: LHM busy past the shutdown budget");

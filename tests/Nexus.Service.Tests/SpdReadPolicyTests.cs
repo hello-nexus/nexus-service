@@ -530,7 +530,53 @@ public class SpdReadPolicyTests
         Assert.False(lockTried);
     }
 
+    [Fact]
+    public void RamDetectionStop_WaitsWithinTheBudget_AndLeavesTheRestForTheReset()
+    {
+        var log = new List<string>();
+        TimeSpan? waited = null;
+
+        var left = RamDetectionStop.Run(w => { waited = w; return true; }, TimeSpan.FromSeconds(30), log.Add);
+
+        Assert.Equal(TimeSpan.FromSeconds(30), waited);
+        Assert.InRange(left, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
+        Assert.Empty(log);
+    }
+
+    [Fact]
+    public void RamDetectionStop_DetectionOutlastsTheBudget_LeavesNothingAndSaysSo()
+    {
+        var log = new List<string>();
+
+        var left = RamDetectionStop.Run(w => { Thread.Sleep(w); return false; }, TimeSpan.FromMilliseconds(5), log.Add);
+
+        Assert.Equal(TimeSpan.Zero, left);
+        Assert.Single(log);
+    }
+
 #if WINDOWS
+    [Fact]
+    public void LhmComputer_FenceWalks_StopsRamDetection_AndTheFinalResetWaitsForIt()
+    {
+        Environment.SetEnvironmentVariable("NEXUS_TEST_HOST", "1");
+        var store = new InMemoryConfigStore();
+        using var lhm = new LhmComputer(store, new Nexus.Service.Devices.DeviceControlGate(store));
+        var waits = new List<TimeSpan>();
+        var original = LhmComputer.StopRamDetection;
+        LhmComputer.StopRamDetection = w => { waits.Add(w); return true; };
+        try
+        {
+            lhm.FenceWalks();
+            lhm.ResetSpdPagesFinal(TimeSpan.FromMilliseconds(300));
+        }
+        finally
+        {
+            LhmComputer.StopRamDetection = original;
+        }
+
+        Assert.Equal(new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(300) }, waits);
+    }
+
     [Fact]
     public async Task LhmComputer_FenceWalks_StopsLaterSensorWalks()
     {
