@@ -136,4 +136,14 @@ public sealed class DeckActionPolicyTests
         Assert.True(DeckActionPolicy.IntroducesOsTouching(Binding("b"), Binding("a")));
         Assert.True(DeckActionPolicy.IntroducesOsTouching(Binding("a"), stored: null));
     }
+
+    [Fact]
+    public void An_OS_action_inside_a_page_s_kept_dials_counts_as_introduced()
+    {
+        var dial = new DeckDial { Action = new DeckDialAction { Type = "custom", Push = new DeckAction { Type = "launchApp", AppId = "calc" } } };
+        var withKept = new DeckConfig { Pages = { new DeckPage(), new DeckPage { KeptDials = new() { dial } } } };
+
+        Assert.True(DeckActionPolicy.IntroducesOsTouching(withKept, stored: null));
+        Assert.False(DeckActionPolicy.IntroducesOsTouching(withKept, withKept));
+    }
 }

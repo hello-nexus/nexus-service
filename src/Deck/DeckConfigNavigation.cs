@@ -215,7 +215,7 @@ public static class DeckConfigNavigation
             foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, nav && pageIndex > 0, nav && pageIndex < lastPage))
             {
                 var fitted = chunk.Select(slot => FitSlot(slot, kind, targetKeyCount, depth: 0)).ToList();
-                outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(page.ExtensionData) });
+                outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials), KeptDials = CopyDials(page.KeptDials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(page.ExtensionData) });
             }
         }
         // A goto target is an authored page index; once earlier pages split

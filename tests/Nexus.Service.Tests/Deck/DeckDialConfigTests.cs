@@ -249,5 +249,6 @@ public sealed class DeckDialConfigTests
         using var doc = JsonDocument.Parse(Write(config));
         Assert.False(doc.RootElement.GetProperty("dialsPerPage").GetBoolean());
         Assert.Equal("volume", doc.RootElement.GetProperty("pages")[1].GetProperty("keptDials")[0].GetProperty("action").GetProperty("type").GetString());
+        Assert.Equal("volume", Assert.Single(config.Pages[1].KeptDials!).Action!.Type);
     }
 }

@@ -71,7 +71,11 @@ public sealed class DeckConfigConverter : JsonConverter<DeckConfig>
         {
             page.Dials = DeckDialListConverter.ReadList(dialsEl, options);
         }
-        page.ExtensionData = DeckUnknownFields.Capture(pageEl, "slots", "dials");
+        if (pageEl.TryGetProperty("keptDials", out var keptEl) && keptEl.ValueKind == JsonValueKind.Array)
+        {
+            page.KeptDials = DeckDialListConverter.ReadList(keptEl, options);
+        }
+        page.ExtensionData = DeckUnknownFields.Capture(pageEl, "slots", "dials", "keptDials");
         return page;
     }
 
@@ -90,7 +94,12 @@ public sealed class DeckConfigConverter : JsonConverter<DeckConfig>
                 writer.WritePropertyName("dials");
                 JsonSerializer.Serialize(writer, page.Dials, GetTypeInfo<List<DeckDial>>(options));
             }
-            DeckUnknownFields.Write(writer, page.ExtensionData, "slots", "dials");
+            if (page.KeptDials is not null)
+            {
+                writer.WritePropertyName("keptDials");
+                JsonSerializer.Serialize(writer, page.KeptDials, GetTypeInfo<List<DeckDial>>(options));
+            }
+            DeckUnknownFields.Write(writer, page.ExtensionData, "slots", "dials", "keptDials");
             writer.WriteEndObject();
         }
         writer.WriteEndArray();

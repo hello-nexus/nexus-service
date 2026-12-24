@@ -59,6 +59,11 @@ public static class DeckActionPolicy
         {
             foreach (var action in OsTouchingActions(page.Slots, page.Dials))
                 yield return action;
+            if (page.KeptDials is not null)
+            {
+                foreach (var action in OsTouchingActions(new List<DeckSlot>(), page.KeptDials))
+                    yield return action;
+            }
         }
     }
 

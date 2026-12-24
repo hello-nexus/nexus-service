@@ -260,6 +260,9 @@ public sealed class DeckPage
     /// <summary>Dial i of the deck's encoders; null or short lists leave the remaining dials empty.</summary>
     [JsonConverter(typeof(DeckDialListConverter))]
     public List<DeckDial>? Dials { get; set; }
+    /// <summary>This page's own dials, set aside while the deck shares page 1's (nexus-web setDialsShared); they come back when it switches to per page.</summary>
+    [JsonConverter(typeof(DeckDialListConverter))]
+    public List<DeckDial>? KeptDials { get; set; }
 }
 
 /// <summary>
