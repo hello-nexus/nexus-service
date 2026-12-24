@@ -212,7 +212,7 @@ public sealed class DeckStripRenderer
                     DrawIcon(canvas, input, P(72, 36), 56 * scale, dim: false);
                     break;
                 case DialSegmentKind.NowPlaying:
-                    DrawNowPlayingBody(canvas, input, area, scale, showLabel: !split);
+                    DrawNowPlayingBody(canvas, input, area, P(100, 16), scale, showLabel: !split);
                     break;
             }
             if (input.StackCount >= 2)
@@ -330,12 +330,8 @@ public sealed class DeckStripRenderer
         RenderKit.DrawCentered(canvas, text, font, TitleColor, center);
     }
 
-    /// <summary>
-    /// The song on up to two lines over the artist, with the cover (or the dial
-    /// icon) above them in a tall cell and beside them otherwise; dimmed while
-    /// paused. The label is dropped in a split so the title gets its line.
-    /// </summary>
-    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, SKRect area, float scale, bool showLabel)
+    /// <summary>Song on up to two lines over the artist, cover above in a tall cell and beside otherwise; no label in a split.</summary>
+    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, SKRect area, SKPoint labelAt, float scale, bool showLabel)
     {
         var dim = !input.Playing;
         var pad = 12f * scale;
@@ -346,6 +342,12 @@ public sealed class DeckStripRenderer
         var body = SKRect.Create(inner.Left, inner.Top + labelHeight, inner.Width, inner.Height - labelHeight);
         var face = DeckKeyRenderer.FaceTypeface(input.Song + input.ValueText);
         var tall = body.Height >= body.Width * 0.75f;
+        if (!tall && labelHeight > 0)
+        {
+            // Beside the cover the label keeps every dial's label spot, so it does not move with the song.
+            var below = labelAt.Y + labelFont.Size * 0.75f;
+            body = SKRect.Create(inner.Left, below, inner.Width, MathF.Max(1f, inner.Bottom - below));
+        }
         float cover;
         float textWidth;
         if (tall)
@@ -360,14 +362,18 @@ public sealed class DeckStripRenderer
         }
         var (titleFont, lines) = FitTitle(input.Song, face, textWidth, scale);
         using (titleFont)
-        using (var artistFont = RenderKit.CreateFont(face, MathF.Max(titleFont.Size * 0.82f, MinTitlePx * scale)))
+        using (var artistFont = RenderKit.CreateFont(face, MathF.Max(8f, MathF.Max(titleFont.Size * 0.82f, MinTitlePx * scale))))
         {
             var lineHeight = titleFont.Size * LineHeight;
             var textHeight = lines.Count * lineHeight + artistFont.Size * LineHeight;
             // A tall cell reserves both title lines, so the cover and label sit still from song to song.
             var blockHeight = tall ? cover + gap + 2 * lineHeight + artistFont.Size * LineHeight : MathF.Max(cover, textHeight);
             var top = body.Top + (body.Height - blockHeight) / 2f;
-            if (labelHeight > 0)
+            if (labelHeight > 0 && !tall)
+            {
+                DrawTitle(canvas, input.Title, labelAt, scale);
+            }
+            else if (labelHeight > 0)
             {
                 RenderKit.DrawCentered(canvas, Fit(input.Title, labelFont, inner.Width), labelFont, TitleColor, new SKPoint(inner.MidX, top - labelHeight / 2f));
             }
@@ -409,7 +415,7 @@ public sealed class DeckStripRenderer
         {
             var font = RenderKit.CreateFont(face, MathF.Max(8f, units * scale), bold: true);
             var lines = Wrap(title, font, maxWidth, 2, out var cut);
-            if (!cut || units <= MinTitlePx)
+            if (!cut || units <= MinTitlePx || units * scale <= 8f)
             {
                 return (font, lines);
             }
@@ -417,10 +423,7 @@ public sealed class DeckStripRenderer
         }
     }
 
-    /// <summary>
-    /// Greedy wrap at spaces, or between any two CJK characters; a word wider
-    /// than the line breaks where it must. The last line is cut with an ellipsis.
-    /// </summary>
+    /// <summary>Greedy wrap at spaces or between CJK characters, forced inside a too-wide word; the last line is cut with an ellipsis.</summary>
     internal static List<string> Wrap(string text, SKFont font, float maxWidth, int maxLines, out bool cut)
     {
         var lines = new List<string>();
@@ -455,7 +458,8 @@ public sealed class DeckStripRenderer
             var at = fit;
             for (var j = fit < rest.Length ? fit : 0; j > 0; j--)
             {
-                if (rest[j] == ' ' || rest[j - 1] == ' ' || (IsCjk(rest[j - 1]) && !char.IsLowSurrogate(rest[j])) || IsCjk(rest[j]))
+                if (rest[j] == ' ' || rest[j - 1] == ' '
+                    || ((IsCjk(rest[j - 1]) || IsCjk(rest[j])) && !char.IsLowSurrogate(rest[j]) && !NoLineStart.Contains(rest[j]) && !NoLineEnd.Contains(rest[j - 1])))
                 {
                     at = j;
                     break;
@@ -466,6 +470,9 @@ public sealed class DeckStripRenderer
         }
         return lines;
     }
+
+    private const string NoLineStart = "、。，．・：；？！）」』】〉》ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ";
+    private const string NoLineEnd = "（「『【〈《";
 
     private static bool IsCjk(char c) => c is >= '\u2E80' and <= '\u9FFF' or >= '\uAC00' and <= '\uD7AF' or >= '\uF900' and <= '\uFAFF' or >= '\uFF00' and <= '\uFFEF';
 

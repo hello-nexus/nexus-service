@@ -486,6 +486,33 @@ public sealed class DeckStripRendererTests
         }
     }
 
+    [Theory]
+    [InlineData(200, 100)]
+    [InlineData(150, 60)]
+    [InlineData(100, 200)]
+    [InlineData(20, 20)]
+    [InlineData(10, 100)]
+    public void NowPlaying_RendersAtAnySize_AloneAndInASplit(int width, int height)
+    {
+        foreach (var title in new[] { "Heroes", "Bohemian Rhapsody - Remastered 2011", "\u5922\u306e\u4e2d\u3078\u3001\u541b\u3068\u6b69\u3044\u305f" })
+        {
+            using var alone = _renderer.RenderSegment(Song(title), width, height);
+            using var split = _renderer.RenderSegment(Song(title).WithSplit(Value(0.4), false, 0, 0), width, height);
+            Assert.Equal(width, alone.Width);
+            Assert.Equal(height, split.Height);
+        }
+    }
+
+    [Fact]
+    public void NowPlayingTitle_DoesNotStartALineWithClosingPunctuation()
+    {
+        using var font = RenderKit.CreateFont(DeckKeyRenderer.FaceTypeface("\u3042"), 20f, bold: true);
+        var text = "\u3042\u3044\u3046\u3048\u3001\u304a\u304b\u304d\u304f\u3051";
+        var width = RenderKit.MeasureWidth(text[..4], font) + 1f;
+        var lines = DeckStripRenderer.Wrap(text, font, width, 3, out _);
+        Assert.All(lines.Skip(1), line => Assert.NotEqual('\u3001', line[0]));
+    }
+
     [Fact]
     public void NowPlayingTitle_ATwoLineTitleIsNotCut_InTwoActionsPerDial()
     {
