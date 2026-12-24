@@ -15690,6 +15690,14 @@
       "type": "mouse"
     },
     {
+      "name": "SteelSeries Rival 3 Gen 2",
+      "vid": "0x1038",
+      "pid": "0x1870",
+      "controller": "SteelSeriesController",
+      "kind": "hid",
+      "type": "mouse"
+    },
+    {
       "name": "SteelSeries Rival 3 Wireless",
       "vid": "0x1038",
       "pid": "0x1830",
