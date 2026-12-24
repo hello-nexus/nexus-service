@@ -619,6 +619,133 @@ public class GalleonSdDialsHubTests
         Assert.Equal(30, retakes[1] - retakes[0]);
     }
 
+    private sealed class WebHubRig : IDisposable
+    {
+        private readonly GalleonSdDialsHubTests _test;
+        public MinimalKeyboardHid KeyboardHid { get; } = new();
+        public FakeLampArrayHid DialsHid { get; } = new();
+        public GalleonSdHub Keyboard { get; }
+        public GalleonSdDialsHub Dials { get; }
+        public List<string> Logs { get; } = new();
+        public List<int> ModeWrites { get; } = new();
+        public List<int> ControlWrites { get; } = new();
+        private int _second;
+        private int _modeSets;
+
+        public WebHubRig(GalleonSdDialsHubTests test)
+        {
+            _test = test;
+            KeyboardHid.Device.OnWrite = w =>
+            {
+                if (w[3] == GalleonSdProtocol.CmdSet) _modeSets++;
+                if (w[3] == GalleonSdProtocol.CmdBlockNext) return null;
+                return w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+                    ? KbdReply(GalleonSdProtocol.CmdGet, GalleonSdProtocol.ModeHardware)
+                    : KbdReply(w[3]);
+            };
+            Keyboard = new GalleonSdHub(KeyboardHid, () => test._clock, matchOnLinux: true, store: null, logSink: Logs.Add);
+            Keyboard.Reconcile(true);
+            Dials = test.NewHub(DialsHid, Logs, keyboard: Keyboard);
+            Dials.Reconcile(true);
+            Run(5, _ => false);
+        }
+
+        /// <summary>One frame a second on both hubs; the other app's report arrives, and the dials are handed back, where <paramref name="report"/> says so.</summary>
+        public void Run(int seconds, Func<int, bool> report)
+        {
+            var frame = Enumerable.Repeat(new RgbColor(10, 20, 30), GalleonSdProtocol.LedCount).ToArray();
+            for (var i = 0; i < seconds; i++)
+            {
+                if (report(i))
+                {
+                    KeyboardHid.Device.Replies.Enqueue(KbdReply(GalleonSdProtocol.CmdGet));
+                    DialsHid.Device.Autonomous = true;
+                }
+                _second++;
+                _test.Advance(1);
+                var modeBefore = _modeSets;
+                var controlBefore = Sent(DialsHid.Device, FakeLampArrayDevice.Ctrl).Count();
+                Keyboard.WriteFrame(frame);
+                Dials.WriteFrame(Solid(10));
+                if (_modeSets > modeBefore) ModeWrites.Add(_second);
+                if (Sent(DialsHid.Device, FakeLampArrayDevice.Ctrl).Count() > controlBefore) ControlWrites.Add(_second);
+            }
+        }
+
+        public int Now => _second;
+
+        public void Dispose()
+        {
+            Dials.Dispose();
+            Keyboard.Dispose();
+        }
+    }
+
+    private static bool InUse(int i) => i % 10 == 0;
+
+    [Fact]
+    public void Closing_the_other_app_after_an_hour_of_use_retakes_keyboard_and_dials_within_two_minutes()
+    {
+        using var rig = new WebHubRig(this);
+        rig.Run(2 * 3600, InUse);
+        Assert.True(rig.ModeWrites[^1] - rig.ModeWrites[^2] >= 1920);
+        var closed = rig.Now;
+
+        rig.Run(120, _ => false);
+
+        Assert.Single(rig.ModeWrites, s => s > closed);
+        Assert.Contains(rig.ControlWrites, s => s > closed);
+        Assert.False(rig.Keyboard.IsAnotherAppActive);
+    }
+
+    [Fact]
+    public void A_refused_quiet_retake_returns_to_the_grown_gap()
+    {
+        using var rig = new WebHubRig(this);
+        rig.Run(2 * 3600, InUse);
+        var closed = rig.Now;
+        rig.Run(120, _ => false);
+        var quietRetake = Assert.Single(rig.ModeWrites, s => s > closed);
+
+        rig.Run(1800, InUse);
+        rig.Run(600, _ => false);
+
+        Assert.Equal(quietRetake, rig.ModeWrites[^1]);
+    }
+
+    [Fact]
+    public void An_app_that_reports_in_bursts_gets_at_most_two_mode_writes_per_capped_gap()
+    {
+        using var rig = new WebHubRig(this);
+
+        rig.Run(12 * 3600, i => i % 180 < 30 && i % 10 == 0);
+
+        Assert.InRange(rig.ModeWrites.Count(s => s > 6 * 3600), 1, 12);
+    }
+
+    [Fact]
+    public void An_idle_pc_gets_only_the_color_keep_alive()
+    {
+        using var rig = new WebHubRig(this);
+        var keyboardWrites = new List<byte>();
+        var reply = rig.KeyboardHid.Device.OnWrite!;
+        rig.KeyboardHid.Device.OnWrite = w => { keyboardWrites.Add(w[3]); return reply(w); };
+        var setsBefore = rig.DialsHid.Device.Sets.Count;
+        var modeBefore = rig.ModeWrites.Count;
+        var controlBefore = rig.ControlWrites.Count;
+
+        rig.Run(3600, _ => false);
+
+        Assert.Equal(modeBefore, rig.ModeWrites.Count);
+        Assert.Equal(controlBefore, rig.ControlWrites.Count);
+        Assert.DoesNotContain(GalleonSdProtocol.CmdSet, keyboardWrites);
+        Assert.DoesNotContain(GalleonSdProtocol.CmdGet, keyboardWrites);
+        Assert.InRange(keyboardWrites.Count(c => c == GalleonSdProtocol.CmdBlockFirst), 300, 360);
+        var dialSets = rig.DialsHid.Device.Sets.Skip(setsBefore).ToList();
+        Assert.All(dialSets, s => Assert.Equal(FakeLampArrayDevice.Range, s[0]));
+        Assert.InRange(dialSets.Count, 300, 360);
+    }
+
     private sealed class MinimalKeyboardDevice : Nexus.Service.Peripherals.Hid.IHidDevice
     {
         public Queue<byte[]> Replies { get; } = new();

@@ -11,6 +11,10 @@ internal sealed class GalleonRetakeBackoff
     internal const double MaxGapMs = 3_600_000;
 
     private double _gapMs;
+    private bool _quietTaken;
+
+    /// <summary>True until the one early retake of this gap step is used.</summary>
+    public bool QuietRetakeLeft => !_quietTaken;
 
     /// <summary>Clock stamp before which no retake is allowed.</summary>
     public long NextStamp { get; private set; }
@@ -22,10 +26,24 @@ internal sealed class GalleonRetakeBackoff
         var quiet = NextStamp == 0 || now - NextStamp >= ToStamps(MaxGapMs);
         _gapMs = quiet ? BaseGapMs : Math.Min(MaxGapMs, _gapMs * 2);
         NextStamp = now + ToStamps(_gapMs);
+        _quietTaken = false;
         return true;
     }
 
-    public void Reset() => NextStamp = 0;
+    /// <summary>One retake ahead of <see cref="NextStamp"/>, once per gap step; the grown gap then runs again from <paramref name="now"/>.</summary>
+    public bool TryTakeQuiet(long now)
+    {
+        if (_quietTaken) return false;
+        _quietTaken = true;
+        NextStamp = Math.Max(NextStamp, now + ToStamps(_gapMs));
+        return true;
+    }
+
+    public void Reset()
+    {
+        NextStamp = 0;
+        _quietTaken = false;
+    }
 
     private static long ToStamps(double ms) => (long)(ms * Stopwatch.Frequency / 1000);
 }

@@ -107,6 +107,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private const double StatsWindowSec = 30;
     private const double ReassertMinGapMs = 30_000;
     internal const double ForeignQuietMs = 5_000;
+    // Long enough that the other app has likely closed, so a grown hand-back gap is not waited out.
+    internal const double QuietRetakeMs = 60_000;
     internal const double Status06WindowMs = 3_000;
     internal const int Status06TriggerCount = 2;
     internal const double LateReplyWindowMs = 2_000;
@@ -309,7 +311,10 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     var now = _clock();
                     if (slot.ForeignSeen)
                     {
-                        if (StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs || now < slot.NextForeignCheckStamp)
+                        var quietMs = StampsToMs(now - slot.LastForeignStamp);
+                        // A check stamp ahead means a retake was refused.
+                        var early = now < slot.NextForeignCheckStamp && quietMs >= QuietRetakeMs && slot.HandBack.QuietRetakeLeft;
+                        if (!early && (quietMs < ForeignQuietMs || now < slot.NextForeignCheckStamp))
                         {
                             if (!slot.ForeignYielded)
                             {
@@ -319,7 +324,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                             slot.WindowSkipped++;
                             return true;
                         }
-                        notifyRetake = CheckModeAfterForeignLocked(slot, now);
+                        notifyRetake = CheckModeAfterForeignLocked(slot, now, early);
                         if (slot.ForeignSeen)
                         {
                             slot.WindowSkipped++;
@@ -1105,7 +1110,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     // Once foreign traffic goes quiet for ForeignQuietMs, read the mode once; only a confirmed hardware-mode
     // readback retakes the board, while software or unanswered readbacks send no mode write.
     // Returns true when the quiet check is retaking from hardware mode.
-    private bool CheckModeAfterForeignLocked(Slot slot, long now)
+    private bool CheckModeAfterForeignLocked(Slot slot, long now, bool early)
     {
         slot.ForeignSeen = false;
         slot.ForeignYielded = false;
@@ -1131,7 +1136,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             Volatile.Write(ref _anotherAppActive, false);
             return false;
         }
-        if (now >= slot.NextReassertStamp && slot.HandBack.TryTake(now))
+        if (now >= slot.NextReassertStamp && (early ? slot.HandBack.TryTakeQuiet(now) : slot.HandBack.TryTake(now)))
         {
             RequestReassertLocked(slot, now);
             slot.HandleSettled = false;
