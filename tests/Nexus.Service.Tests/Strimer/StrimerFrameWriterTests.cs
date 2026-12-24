@@ -7,8 +7,8 @@ using Xunit;
 namespace Nexus.Service.Tests.Strimer;
 
 /// <summary>
-/// Verifies the TickCustom call sequence: per changed zone, color data followed immediately
-/// by a Direct mode-set, then a single apply-latch; nothing when no zone changed.
+/// Verifies the TickCustom call sequence: per-zone color data followed immediately by a Direct mode-set, then a
+/// single apply-latch; any change resends the whole frame and an unchanged frame sends nothing.
 /// </summary>
 public class StrimerFrameWriterTests
 {
@@ -102,7 +102,7 @@ public class StrimerFrameWriterTests
     }
 
     [Fact]
-    public void Only_the_changed_zone_is_sent_with_its_commit_then_one_whole_harness_latch()
+    public void One_changed_zone_resends_the_whole_frame_then_the_latch()
     {
         var frames = Frames(200);
         Custom(frames);
@@ -111,11 +111,13 @@ public class StrimerFrameWriterTests
         frames[7] = Lit(7, "strimer:gpu:z1", 27, 10);
         Custom(frames);
 
-        Assert.Equal(3, _spy.Calls.Count);
-        Assert.Equal((byte)(0x30 | 7), _spy.Calls[0].Bytes[1]);
-        Assert.Equal((byte)(0x10 | 7), _spy.Calls[1].Bytes[1]);
-        Assert.Equal(StrimerProtocol.ModeDirect, _spy.Calls[1].Bytes[2]);
-        Assert.Equal(new byte[] { 0xE0, 0x2C, 0x0F, 0xFF }, _spy.Calls[2].Bytes[0..4]);
+        Assert.Equal(25, _spy.Calls.Count);
+        for (var zone = 0; zone < 12; zone++)
+        {
+            Assert.Equal((byte)(0x30 | zone), _spy.Calls[zone * 2].Bytes[1]);
+            Assert.Equal((byte)(0x10 | zone), _spy.Calls[zone * 2 + 1].Bytes[1]);
+        }
+        Assert.Equal(new byte[] { 0xE0, 0x2C, 0x0F, 0xFF }, _spy.Calls[24].Bytes[0..4]);
     }
 
     [Fact]
@@ -144,33 +146,25 @@ public class StrimerFrameWriterTests
         Assert.Equal(25, _spy.Calls.Count);
     }
 
-    [Fact]
-    public void A_tick_whose_writes_overran_the_period_is_followed_by_a_skipped_tick()
-    {
-        _spy.OnWrite = () => _now += 5;
-        Custom(Frames(200));
-        _spy.Calls.Clear();
-
-        Custom(Frames(100));
-        Assert.Empty(_spy.Calls);
-
-        Custom(Frames(100));
-        Assert.Equal(25, _spy.Calls.Count);
-    }
-
-    [Fact]
-    public void A_zone_whose_write_failed_is_resent_on_the_next_tick()
+    [Theory]
+    [InlineData(0x30 | 4)]
+    [InlineData(0x10 | 9)]
+    [InlineData(0x2C)]
+    public void A_failed_color_commit_or_latch_write_resends_the_whole_frame_next_tick(int rejectedCommand)
     {
         var frames = Frames(200);
-        _spy.Reject = b => b[1] == (0x30 | 4);
+        _spy.Reject = b => b[1] == rejectedCommand;
         Custom(frames);
+        Assert.Equal(25, _spy.Calls.Count);
         _spy.Reject = null;
         _spy.Calls.Clear();
 
         Custom(frames);
+        Assert.Equal(25, _spy.Calls.Count);
+        _spy.Calls.Clear();
 
-        Assert.Equal(3, _spy.Calls.Count);
-        Assert.Equal((byte)(0x30 | 4), _spy.Calls[0].Bytes[1]);
+        Custom(frames);
+        Assert.Empty(_spy.Calls);
     }
 
     [Fact]
@@ -185,8 +179,80 @@ public class StrimerFrameWriterTests
 
         Custom(frames);
 
-        Assert.Equal(3, _spy.Calls.Count);
-        Assert.Equal((byte)(0x30 | 2), _spy.Calls[0].Bytes[1]);
+        Assert.Equal(25, _spy.Calls.Count);
+    }
+
+    [Fact]
+    public void A_zone_handed_back_sends_the_rest_of_the_frame_without_it()
+    {
+        var frames = Frames(200);
+        Custom(frames);
+        _spy.Calls.Clear();
+
+        _store.Update(s => s.Devices.UncontrolledLightingDevices.Add("strimer:atx:z2"));
+        Custom(frames);
+
+        Assert.Equal(23, _spy.Calls.Count);
+        Assert.DoesNotContain(_spy.Calls, c => c.Bytes[1] == (0x30 | 2) || c.Bytes[1] == (0x10 | 2));
+    }
+
+    private System.Collections.Generic.List<string> TimingLines(int ticks, long msPerWrite)
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        void Collect(string l) { if (l.StartsWith("[strimer-lighting-writer] controller 1:")) lock (lines) lines.Add(l); }
+        Nexus.Service.Platform.ServiceLog.LineWritten += Collect;
+        try
+        {
+            _spy.OnWrite = () => _now += msPerWrite;
+            for (var tick = 0; tick < ticks; tick++) Custom(Frames((byte)(tick % 2 == 0 ? 10 : 20)));
+        }
+        finally { Nexus.Service.Platform.ServiceLog.LineWritten -= Collect; }
+        return lines;
+    }
+
+    [Fact]
+    public void Slow_frames_log_one_warning_per_interval_with_the_count()
+    {
+        // Each frame overruns the tick period, and the run spans two timing intervals.
+        var lines = TimingLines(1000, 5);
+
+        Assert.Equal(2, lines.Count);
+        Assert.Matches(@": (\d+) of \1 frame\(s\) took over 90 ms, slowest 125 ms$", lines[0]);
+    }
+
+    [Fact]
+    public void Frames_inside_the_period_log_one_summary_per_interval_without_a_warning()
+    {
+        // Each frame fits the tick period, and the run spans two timing intervals.
+        var lines = TimingLines(2000, 3);
+
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, l => Assert.DoesNotContain("took over", l));
+        Assert.Matches(@": \d+ frame\(s\), slowest 75 ms$", lines[0]);
+    }
+
+    [Fact]
+    public void Animated_content_writes_exactly_what_the_always_full_writer_wrote()
+    {
+        var refSpy = new StrimerTransportSpy();
+        var refHub = new StrimerHub();
+        refHub.Attach(refSpy);
+        var reference = new AlwaysFullCustomWriter(_store, refHub);
+
+        _store.Update(s => s.Devices.UncontrolledLightingDevices.Add("strimer:gpu:z3"));
+        for (var tick = 0; tick < 30; tick++)
+        {
+            var frames = Frames((byte)(tick * 7 + 1));
+            _now += 90;
+            Custom(frames);
+            reference.Tick(frames);
+            if (tick == 10) _store.Update(s => s.Devices.StrimerLighting.Brightness = 2);
+            if (tick == 20) _store.Update(s => s.Devices.StrimerGpuZones = StrimerProtocol.GpuZoneCountDual);
+        }
+
+        Assert.Equal(refSpy.Calls.Count, _spy.Calls.Count);
+        for (var i = 0; i < refSpy.Calls.Count; i++)
+            Assert.Equal(refSpy.Calls[i].Bytes, _spy.Calls[i].Bytes);
     }
 
     [Fact]
@@ -202,17 +268,6 @@ public class StrimerFrameWriterTests
         Assert.Equal(6 * 2 + 4 * 2 + 1, _spy.Calls.Count);
     }
 
-    [Fact]
-    public void A_tick_that_fits_the_period_is_not_followed_by_a_skip()
-    {
-        _spy.OnWrite = () => _now += 1;
-        Custom(Frames(200));
-        _spy.Calls.Clear();
-
-        Custom(Frames(100));
-
-        Assert.Equal(25, _spy.Calls.Count);
-    }
 }
 
 public class StrimerArgbSyncTests

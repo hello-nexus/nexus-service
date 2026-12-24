@@ -18,9 +18,11 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
     // ~90ms tick matches the OpenRGB FPS gate for this device family. Source: OpenRGB.
     private const int TickPeriodMs = 90;
 
-    // Custom mode resends every zone at this interval even when nothing changed: no resume signal reaches this
+    // Custom mode resends the frame at this interval even when nothing changed: no resume signal reaches this
     // writer, and an interrupt write the controller drops still reports success.
     internal const long FullRefreshMs = 2000;
+
+    private const long TimingLogMs = 60_000;
 
     /// <summary>Milliseconds on a monotonic clock; tests replace it.</summary>
     internal Func<long> NowMs { get; set; } = () => Environment.TickCount64;
@@ -45,19 +47,21 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         public bool ArgbSyncSent;
         public long ArgbRetryAtMs;
         public int Generation = -1;
-        // Custom mode: the LED bytes each wire zone last took, null for a zone that must be resent.
+        // Custom mode: this tick's LED bytes per wire zone, and the bytes of the last frame the controller took
+        // whole; null marks a zone that is not driven.
+        public readonly byte[]?[] FrameLeds = new byte[]?[StrimerProtocol.ZoneCount];
         public readonly byte[]?[] SentLeds = new byte[]?[StrimerProtocol.ZoneCount];
+        public bool SentValid;
         public int SentCommitKey = -1;
         public int SentGpuZones = -1;
         public long RefreshAtMs;
-        public bool SkipNext;
+        // Frame write timing since the last timing line.
+        public long TimingSinceMs = -1;
+        public int TimedFrames;
+        public int SlowFrames;
+        public long MaxFrameMs;
 
-        public void ResetCustom()
-        {
-            Array.Clear(SentLeds);
-            SentCommitKey = -1;
-            SkipNext = false;
-        }
+        public void ResetCustom() => SentValid = false;
     }
 
     private readonly Dictionary<int, UnitState> _states = new();
@@ -71,9 +75,6 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         }
         return st;
     }
-
-    // Scratch byte buffer for wire encoding one zone's LED data.
-    private readonly byte[] _ledBuf = new byte[StrimerProtocol.MaxLedsPerZone * 3];
 
     private const long ArgbRetryMs = 1000;
 
@@ -215,14 +216,10 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         foreach (var hub in _units.Connected()) TickCustom(hub, StateFor(hub), settings, devices, globalBrightness);
     }
 
-    // A tick that overran the period is followed by a skipped one, so changing frames cannot keep the interrupt endpoint busy back to back.
+    // A partial frame is never latched: any change sends every driven zone's color/commit pair, then one latch.
+    // A tick whose frame matches the last one the controller took, inside the refresh interval, sends nothing.
     private void TickCustom(StrimerHub hub, UnitState st, NexusSettings settings, DeviceFrame[] devices, MasterLevel globalBrightness)
     {
-        if (st.SkipNext)
-        {
-            st.SkipNext = false;
-            return;
-        }
         var ls           = settings.Devices.StrimerLighting;
         var speedByte    = StrimerLightingModes.SpeedCodes[Math.Clamp(ls.Speed, 0, 4)];
         var dirByte      = StrimerLightingModes.DirectionByte(ls.Direction);
@@ -234,17 +231,6 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         var nowTicks = DateTime.UtcNow.Ticks;
 
         var gpuZoneCount = StrimerProtocol.NormalizeGpuZoneCount(settings.Devices.StrimerGpuZones);
-        var commitKey = speedByte | (dirByte << 8) | (brightnessByte << 16);
-        var startMs = NowMs();
-        if (startMs >= st.RefreshAtMs || commitKey != st.SentCommitKey || gpuZoneCount != st.SentGpuZones)
-        {
-            Array.Clear(st.SentLeds);
-            st.SentCommitKey = commitKey;
-            st.SentGpuZones = gpuZoneCount;
-            st.RefreshAtMs = startMs + FullRefreshMs;
-        }
-        var sent = false;
-
         var structures = _provider.BuildStructures(hub);
 
         // ATX: 6 segments, 20 LEDs each.
@@ -257,14 +243,8 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         {
             // A fully uncontrolled strip skips its color/commit pair entirely,
             // so it stops updating rather than going black.
-            var zone = StrimerProtocol.AtxZone(s);
-            if (uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}atx:z{s}"))
-            {
-                st.SentLeds[zone] = null;
-                continue;
-            }
-            FillLedBuf(st.AtxSegBuf[s], StrimerProtocol.AtxLedsPerZone);
-            sent |= SendZoneIfChanged(hub, st, zone, StrimerProtocol.AtxLedsPerZone, speedByte, dirByte, brightnessByte);
+            var driven = !(uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}atx:z{s}"));
+            StageZone(st, StrimerProtocol.AtxZone(s), driven ? st.AtxSegBuf[s] : null, StrimerProtocol.AtxLedsPerZone);
         }
 
         // GPU: 4 or 6 segments depending on the harness, 27 LEDs each.
@@ -273,57 +253,106 @@ public sealed class StrimerLightingFrameWriter : IHostedService, IDisposable
         SegmentFrameComposer.EnsureBuffers(gpuStructure, ref st.GpuSegBuf);
         SegmentFrameComposer.Compose(
             gpuStructure, gpuZones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, st.GpuSegBuf, _engine.Live, segmentGated: true);
-        for (var s = 0; s < gpuZoneCount; s++)
+        for (var s = 0; s < StrimerProtocol.GpuZoneCount; s++)
         {
-            var zone = StrimerProtocol.GpuZone(s);
-            if (uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}gpu:z{s}"))
-            {
-                st.SentLeds[zone] = null;
-                continue;
-            }
-            FillLedBuf(st.GpuSegBuf[s], StrimerProtocol.GpuLedsPerZone);
-            sent |= SendZoneIfChanged(hub, st, zone, StrimerProtocol.GpuLedsPerZone, speedByte, dirByte, brightnessByte);
+            var driven = s < gpuZoneCount && !(uncontrolled.Count > 0 && uncontrolled.Contains($"{hub.IdPrefix}gpu:z{s}"));
+            StageZone(st, StrimerProtocol.GpuZone(s), driven ? st.GpuSegBuf[s] : null, StrimerProtocol.GpuLedsPerZone);
         }
 
-        if (!sent) return;
+        var commitKey = speedByte | (dirByte << 8) | (brightnessByte << 16);
+        var startMs = NowMs();
+        if (st.SentValid && startMs < st.RefreshAtMs && commitKey == st.SentCommitKey && gpuZoneCount == st.SentGpuZones && SameFrame(st))
+            return;
+
+        var ok = true;
+        for (var zone = 0; zone < StrimerProtocol.ZoneCount; zone++)
+        {
+            var leds = st.FrameLeds[zone];
+            if (leds is null) continue;
+            ok &= hub.SendColorData(zone, leds);
+            ok &= hub.SendEffectCommit(zone, StrimerProtocol.ModeDirect, speedByte, dirByte, brightnessByte);
+        }
         // The latch mask names the zones the controller lights, so it always covers the whole harness.
-        if (!hub.SendApplyLatch(gpuZoneCount)) Array.Clear(st.SentLeds);
-        st.SkipNext = NowMs() - startMs > TickPeriodMs;
+        ok &= hub.SendApplyLatch(gpuZoneCount);
+        var endMs = NowMs();
+
+        // A failed write leaves the cache invalid, so the next tick sends the whole frame again.
+        st.SentValid = ok;
+        if (ok)
+        {
+            for (var zone = 0; zone < StrimerProtocol.ZoneCount; zone++)
+            {
+                var leds = st.FrameLeds[zone];
+                if (leds is null) { st.SentLeds[zone] = null; continue; }
+                var sent = st.SentLeds[zone];
+                if (sent is null || sent.Length != leds.Length) st.SentLeds[zone] = sent = new byte[leds.Length];
+                leds.CopyTo(sent, 0);
+            }
+            st.SentCommitKey = commitKey;
+            st.SentGpuZones = gpuZoneCount;
+            st.RefreshAtMs = startMs + FullRefreshMs;
+        }
+        NoteFrameTime(hub, st, endMs - startMs, endMs);
     }
 
-    // The color/commit pair goes out together, as OpenRGB sends Direct mode; a zone is recorded only once both landed.
-    private bool SendZoneIfChanged(StrimerHub hub, UnitState st, int zone, int leds, byte speedByte, byte dirByte, byte brightnessByte)
+    private static void StageZone(UnitState st, int zone, RgbColor[]? src, int count)
     {
-        var bytes = _ledBuf.AsSpan(0, leds * 3);
-        var last = st.SentLeds[zone];
-        if (last is not null && bytes.SequenceEqual(last)) return false;
-        st.SentLeds[zone] = null;
-        if (hub.SendColorData(zone, bytes) && hub.SendEffectCommit(zone, StrimerProtocol.ModeDirect, speedByte, dirByte, brightnessByte))
+        if (src is null) { st.FrameLeds[zone] = null; return; }
+        var buf = st.FrameLeds[zone];
+        if (buf is null || buf.Length != count * 3) st.FrameLeds[zone] = buf = new byte[count * 3];
+        FillLedBuf(src, buf, count);
+    }
+
+    private static bool SameFrame(UnitState st)
+    {
+        for (var zone = 0; zone < StrimerProtocol.ZoneCount; zone++)
         {
-            st.SentLeds[zone] = last is not null && last.Length == bytes.Length ? last : new byte[bytes.Length];
-            bytes.CopyTo(st.SentLeds[zone]);
+            var frame = st.FrameLeds[zone];
+            var sent = st.SentLeds[zone];
+            if (frame is null != sent is null) return false;
+            if (frame is not null && !frame.AsSpan().SequenceEqual(sent)) return false;
         }
         return true;
     }
 
-    // Writes RGB values from src into _ledBuf as R,G,B. StrimerProtocol.WriteColorData
+    // At most one timing line per interval; WRN when a frame overran the tick period.
+    private static void NoteFrameTime(StrimerHub hub, UnitState st, long frameMs, long nowMs)
+    {
+        if (st.TimingSinceMs < 0) st.TimingSinceMs = nowMs;
+        st.TimedFrames++;
+        if (frameMs > st.MaxFrameMs) st.MaxFrameMs = frameMs;
+        if (frameMs > TickPeriodMs) st.SlowFrames++;
+        if (nowMs - st.TimingSinceMs < TimingLogMs) return;
+
+        var prefix = $"[strimer-lighting-writer] controller {hub.Unit + 1}:";
+        if (st.SlowFrames > 0)
+            ServiceLog.Warn($"{prefix} {st.SlowFrames} of {st.TimedFrames} frame(s) took over {TickPeriodMs} ms, slowest {st.MaxFrameMs} ms");
+        else
+            ServiceLog.Debug($"{prefix} {st.TimedFrames} frame(s), slowest {st.MaxFrameMs} ms");
+        st.TimingSinceMs = nowMs;
+        st.TimedFrames = 0;
+        st.SlowFrames = 0;
+        st.MaxFrameMs = 0;
+    }
+
+    // Writes RGB values from src into dst as R,G,B. StrimerProtocol.WriteColorData
     // applies the R,B,G wire swap when the hub sends.
-    private void FillLedBuf(RgbColor[] src, int count)
+    private static void FillLedBuf(RgbColor[] src, byte[] dst, int count)
     {
         var n = Math.Min(src.Length, count);
         for (var i = 0; i < n; i++)
         {
             var c        = src[i];
-            _ledBuf[i * 3]     = c.R;
-            _ledBuf[i * 3 + 1] = c.G;
-            _ledBuf[i * 3 + 2] = c.B;
+            dst[i * 3]     = c.R;
+            dst[i * 3 + 1] = c.G;
+            dst[i * 3 + 2] = c.B;
         }
         // Zero remainder if src is shorter than the zone size.
         for (var i = n; i < count; i++)
         {
-            _ledBuf[i * 3]     = 0;
-            _ledBuf[i * 3 + 1] = 0;
-            _ledBuf[i * 3 + 2] = 0;
+            dst[i * 3]     = 0;
+            dst[i * 3 + 1] = 0;
+            dst[i * 3 + 2] = 0;
         }
     }
 
