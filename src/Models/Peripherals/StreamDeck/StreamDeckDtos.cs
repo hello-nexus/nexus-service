@@ -42,6 +42,8 @@ public sealed class StreamDeckSummaryDto
     public int KeyHeight { get; set; }
     /// <summary>Neo info screen mode: clock | page | off. Omitted on other models.</summary>
     public string? InfoScreen { get; set; }
+    /// <summary>"Page keys": auto | off, as persisted; whether Off applies on a page is the fit's call.</summary>
+    public string PageKeys { get; set; } = "auto";
     /// <summary>Persisted value, 0-100.</summary>
     public int Brightness { get; set; }
     /// <summary>User rotation, in quarter-turn degree steps.</summary>
@@ -87,6 +89,8 @@ public sealed class UpdateStreamDeckBody
     public bool? SleepWhenLocked { get; set; }
     /// <summary>Neo info screen mode: clock | page | off. Other values are ignored.</summary>
     public string? InfoScreen { get; set; }
+    /// <summary>"Page keys": auto | off. Other values are ignored.</summary>
+    public string? PageKeys { get; set; }
 }
 
 /// <summary>Multiplex frame for the "streamdeck" topic.</summary>

@@ -2677,6 +2677,10 @@ public sealed class PhysicalDeckSettings
     public bool SleepWhenLocked { get; set; } = true;
     /// <summary>Neo info screen content: clock | page | off.</summary>
     public string InfoScreen { get; set; } = "clock";
+    public const string PageKeysAuto = "auto";
+    public const string PageKeysOff = "off";
+    /// <summary>auto | off. Off drops the automatic page keys on a page that can turn without them (StreamDeckModel.PageKeysOffFor); any other value reads as auto.</summary>
+    public string PageKeys { get; set; } = PageKeysAuto;
     /// <summary>Last-known StreamDeckModel.ProductId, so a disconnected deck can still report its layout via StreamDeckModels.ByProductId.</summary>
     public int ProductId { get; set; }
 
