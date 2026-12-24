@@ -181,6 +181,8 @@ internal sealed class SymmetricalHysteresis
         return false;
     }
 
+    public void ResetDown() => _down.Reset();
+
     public void Reset()
     {
         _up.Reset();
@@ -205,6 +207,15 @@ internal sealed class TriggerCurveState
     {
         _debounce.Reset();
         _isLoad = null;
+    }
+
+    /// <summary>Drops a count toward idle, keeping one toward load.</summary>
+    public void ForgetProgressDown()
+    {
+        if (_isLoad == true)
+        {
+            _debounce.Reset();
+        }
     }
 
     public double? Evaluate(TriggerCurveData cfg, double temp, double? previousCommand, int responseTicks)
@@ -268,6 +279,14 @@ internal sealed class AutoCurveState
         _longTrend.Reset();
         _responseUp.Reset();
         _responseDown.Reset();
+    }
+
+    /// <summary>Drops the counts and the trend that lead to less speed (the long trend feeds nothing else), keeping the load latch and progress toward more.</summary>
+    public void ForgetProgressDown()
+    {
+        _responseDown.Reset();
+        _hysteresis.ResetDown();
+        _longTrend.Reset();
     }
 
     /// <summary>Rebuild the trend windows when the response time changes; their size is baked in at construction.</summary>

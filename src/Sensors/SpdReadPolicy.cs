@@ -11,6 +11,15 @@ public interface ISpdPageReset
 {
     /// <summary>Synchronous and bounded by <paramref name="budget"/>; never throws. Returns the DIMM count reset, 0 when SPD reading was never active.</summary>
     int ResetSpdPages(TimeSpan budget);
+
+    /// <summary>The shutdown pass after the daemon stop: fences sensor walks, then resets inside one hold of the SMBus lock, skipping if the lock stays busy. Same contract as <see cref="ResetSpdPages"/>.</summary>
+    int ResetSpdPagesFinal(TimeSpan budget);
+
+    /// <summary>Stops further sensor walks so a walk in progress drains before <see cref="ResetSpdPagesFinal"/> needs the update lock.</summary>
+    void FenceWalks();
+
+    /// <summary>True while RAM temperature reads are on, the only case in which <see cref="ResetSpdPages"/> has work to do.</summary>
+    bool SpdActive { get; }
 }
 
 /// <summary>The outcome of comparing the wanted SPD state with the applied one.</summary>
@@ -97,6 +106,27 @@ public static class SpdPageReset
     }
 }
 
+/// <summary>Runs a page reset while holding the SMBus lock for the whole sequence. When the lock stays busy past <c>lockWait</c>, nothing is written.</summary>
+public static class SpdResetUnderLock
+{
+    public delegate bool TryRunLocked(Func<int> reset, out int result, TimeSpan timeout);
+
+    public static int Run(Func<int> reset, TimeSpan lockWait, TryRunLocked tryRunLocked, Action<string> log)
+    {
+        if (lockWait <= TimeSpan.Zero)
+        {
+            log("[lhm] DIMM SPD page reset skipped: no budget left to wait for the SMBus lock");
+            return 0;
+        }
+        if (tryRunLocked(reset, out var count, lockWait))
+        {
+            return count;
+        }
+        log("[lhm] DIMM SPD page reset skipped: SMBus lock busy");
+        return 0;
+    }
+}
+
 /// <summary>Runs an SPD page reset as a no-op when inactive, within a time budget, and without ever throwing.</summary>
 public static class SpdPageResetRunner
 {
@@ -131,5 +161,106 @@ public static class SpdPageResetRunner
             log($"[lhm] DIMM SPD page reset failed: {(ex is AggregateException a && a.InnerException is not null ? a.InnerException.Message : ex.Message)}");
             return 0;
         }
+    }
+}
+
+/// <summary>
+/// Shutdown SPD page-0 resets. The first pass starts at once, parallel with the daemon stop, so a PC is never left
+/// without a reset when a later step hangs. The second pass runs after lights-off, fan hand-back and daemon exit,
+/// fenced and under the SMBus lock; it is skipped at the cap or when the daemon stop fails, since the daemon may still be talking to the RAM.
+/// </summary>
+public static class ShutdownSpdSequence
+{
+    public static async Task RunAsync(
+        Task lightsOff,
+        Task fanRelease,
+        Func<Task> stopDaemon,
+        Action fenceWalks,
+        Action firstPassReset,
+        Action<TimeSpan> resetSpdPages,
+        Func<TimeSpan> elapsed,
+        TimeSpan teardownCap,
+        TimeSpan maxSpdBudget)
+    {
+        var firstPass = Task.Run(firstPassReset);
+        try
+        {
+            await SecondPassAsync(lightsOff, fanRelease, stopDaemon, fenceWalks, resetSpdPages, elapsed, teardownCap, maxSpdBudget).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                await FinishesBeforeCap(firstPass, elapsed, teardownCap).ConfigureAwait(false);
+            }
+            catch { }
+        }
+    }
+
+    private static async Task SecondPassAsync(
+        Task lightsOff,
+        Task fanRelease,
+        Func<Task> stopDaemon,
+        Action fenceWalks,
+        Action<TimeSpan> resetSpdPages,
+        Func<TimeSpan> elapsed,
+        TimeSpan teardownCap,
+        TimeSpan maxSpdBudget)
+    {
+        try
+        {
+            if (!await FinishesBeforeCap(Task.WhenAll(lightsOff, fanRelease), elapsed, teardownCap).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+        catch { }
+
+        // Fenced only after the fan hand-back, which may still need a sensor walk to discover channels.
+        try
+        {
+            fenceWalks();
+        }
+        catch { }
+
+        try
+        {
+            if (!await FinishesBeforeCap(stopDaemon(), elapsed, teardownCap).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+        catch
+        {
+            return;
+        }
+
+        try
+        {
+            var remaining = teardownCap - elapsed();
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+            var budget = remaining < maxSpdBudget ? remaining : maxSpdBudget;
+            resetSpdPages(budget);
+        }
+        catch { }
+    }
+
+    private static async Task<bool> FinishesBeforeCap(Task step, Func<TimeSpan> elapsed, TimeSpan teardownCap)
+    {
+        var left = teardownCap - elapsed();
+        if (left <= TimeSpan.Zero)
+        {
+            return step.IsCompleted;
+        }
+        if (await Task.WhenAny(step, Task.Delay(left)).ConfigureAwait(false) != step)
+        {
+            _ = step.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            return false;
+        }
+        await step.ConfigureAwait(false);
+        return true;
     }
 }

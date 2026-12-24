@@ -536,6 +536,41 @@ public class Slv3FlexLcdTests
     }
 
     [Fact]
+    public void An_unbind_prep_save_waits_while_a_hydroshift_screen_is_forced_dark_and_runs_before_the_release_after()
+    {
+        var (hub, net, tx, fan) = Rig();
+        var aioMac = Convert.FromHexString("223344556677");
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = aioMac, MasterMac = net.MasterMac, RxType = 2, DevType = 10, FanCount = 0 });
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(aioMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        var dark = true;
+        hub.UsbAioMac = () => Convert.ToHexString(aioMac);
+        hub.UsbAioLockDark = () => dark;
+        hub.FlexLcd = () => Frame(true, 3);
+        Ticks(hub, 20);
+        hub.SetLockBoundDevices(false);
+        ShortTicks(hub, 3);
+        tx.SentFrames.Clear();
+        Assert.True(hub.Unbind(Convert.ToHexString(TlMac), out var error), error);
+        TickUntilCleared(hub, fan);
+        ShortTicks(hub, 40);
+        Assert.Equal(0, SaveFramesSince(tx, 0));
+        Assert.False(Released(tx), "released without saving the cleared switch");
+
+        dark = false;
+        for (var i = 0; i < 40 && !Released(tx); i++)
+        {
+            ShortTicks(hub, 1, 250);
+        }
+        var release = ReleaseIndex(tx);
+        Assert.True(release >= 0, "no release after the hold ended");
+        var save = SaveAfter(tx, 0);
+        Assert.True(save >= 0 && save < release, "the cleared switch was not saved before the release");
+    }
+
+    [Fact]
     public void An_unbind_right_after_unlocking_still_waits_for_the_switch_off()
     {
         var (hub, _, tx, fan) = Rig();

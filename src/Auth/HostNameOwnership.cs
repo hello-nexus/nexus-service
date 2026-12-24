@@ -90,7 +90,9 @@ internal static class HostNameOwnership
             if (hostName.Length > suffix.Length + 1
                 && hostName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
                 && hostName[hostName.Length - suffix.Length - 1] == '.')
+            {
                 return true;
+            }
         }
         return false;
     }

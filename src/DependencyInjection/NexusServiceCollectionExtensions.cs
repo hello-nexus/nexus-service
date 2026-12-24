@@ -1452,6 +1452,29 @@ public static class NexusServiceCollectionExtensions
             var usbAio = new Lazy<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio?>(
                 () => sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio>());
             hub.UsbAioMac = () => usbAio.Value?.Params?.Mac;
+            var streamedStore = sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelStore>();
+            var streamedPanels = new Lazy<Nexus.Service.Panel.Streams.StreamedPanelCoordinator?>(
+                () => sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());
+            string? lastUsbAioPanelId = null;
+            hub.UsbAioLockDark = () =>
+            {
+                if (streamedStore is null || streamedPanels.Value is not { } panels)
+                {
+                    return false;
+                }
+                string? panelId = null;
+                if (usbAio.Value is { } aio && streamedStore.TryGetPanelId(aio.StreamSerial, out var currentPanelId))
+                {
+                    panelId = currentPanelId;
+                    Volatile.Write(ref lastUsbAioPanelId, currentPanelId);
+                }
+                else
+                {
+                    panelId = Volatile.Read(ref lastUsbAioPanelId);
+                }
+                return panelId is not null && panels.IsLockSleeping(panelId);
+            };
+            hub.SleepBlackoutEnabled = () => store.Load().Lighting.SleepBlackout;
             var presence = sp.GetService<Nexus.Service.Devices.Detection.HardwarePresence>();
             hub.UsbAioPresent = () => presence?.UsbPresent(
                 Nexus.Service.Peripherals.BulkPanels.HydroShift2Protocol.VendorId,
@@ -1519,7 +1542,7 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdHub(
                 flexScreenDiscovery,
 #if WINDOWS
-                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName),
+                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName, port.Serial),
 #else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdTransport(port.PortName),
 #endif

@@ -345,6 +345,14 @@ public sealed partial class Slv3Hub
             }
             if (present && IsBoundToUsLocked(record) && (record.WirelessThemeSwitch & FlexLcdMask(record)) == 0)
             {
+                // A forced-dark HydroShift II holds every save; the clear-and-save sequence restarts once released.
+                if (SaveCfgHeldLocked())
+                {
+                    deferred.ClearedAtMs = -1;
+                    deferred.SavedAgain = false;
+                    deferred.HeldByScreen = true;
+                    continue;
+                }
                 // The cleared switch lives in RAM until a SaveCfg writes it to the fan's flash; an unbound fan boots from flash, so the save goes out before the release.
                 if (deferred.ClearedAtMs < 0)
                 {
@@ -363,6 +371,10 @@ public sealed partial class Slv3Hub
                 }
             }
             _deferredUnbinds.Remove(key);
+            if (deferred.HeldByScreen)
+            {
+                ServiceLog.Info($"[lianli-wireless] unbind of {key} deferred by a dark HydroShift II screen, proceeding");
+            }
             PerformUnbindLocked(key, deferred.MacHex, present ? record : null);
         }
     }

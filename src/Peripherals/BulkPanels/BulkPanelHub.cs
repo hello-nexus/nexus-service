@@ -16,6 +16,7 @@ public sealed class BulkPanelHub : IDisposable
 
     private IBulkUsbPipe? _pipe;
     private IHidDevice? _hid;
+    private volatile string? _serial;
     private volatile bool _attached;
     private int _attachGeneration;
     private int _width;
@@ -97,6 +98,9 @@ public sealed class BulkPanelHub : IDisposable
 
     public string? Serial { get { lock (_lock) { return _hid?.Serial; } } }
 
+    /// <summary>The key the streamed panel is stored under: fixed for a one-per-PC panel, else its USB serial. Lock-free so RF ticks do not block on USB I/O.</summary>
+    public string StreamSerial => _driver.SingleUnitPerPc ? _driver.HandlerId : _serial ?? _driver.HandlerId;
+
     public bool PipeGone { get { lock (_lock) { return _pipe?.IsGone ?? false; } } }
 
     /// <summary>
@@ -110,6 +114,7 @@ public sealed class BulkPanelHub : IDisposable
             DetachLocked();
             _pipe = pipe;
             _hid = hid;
+            _serial = hid?.Serial;
 
             var geometry = _driver.Connect(pipe, hid);
             if (geometry is null)
@@ -235,6 +240,7 @@ public sealed class BulkPanelHub : IDisposable
         _pipe = null;
         _hid?.Dispose();
         _hid = null;
+        _serial = null;
     }
 
     public void Dispose()

@@ -34097,6 +34097,9 @@
               "string"
             ]
           },
+          "pageKeys": {
+            "type": "string"
+          },
           "brightness": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
@@ -35905,6 +35908,12 @@
             ]
           },
           "infoScreen": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pageKeys": {
             "type": [
               "null",
               "string"
