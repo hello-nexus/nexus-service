@@ -763,7 +763,7 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
-    public async Task Galleon_SplitDefaultsOff_AndTheBackgroundImageMustBeAStoredImage()
+    public async Task Galleon_SplitDefaultsOff_AndAnImageWithoutAStillIsRefused()
     {
         var (factory, client) = Boot();
         using (factory)
@@ -776,9 +776,19 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
             using var bitmap = SkiaSharp.SKBitmap.Decode(Nexus.Service.Rendering.RenderKit.EncodePng(Nexus.Service.Rendering.RenderKit.NewImage(72, 38, SkiaSharp.SKColors.Teal)));
             var id = images.Store(Nexus.Service.Rendering.RenderKit.EncodePng(bitmap))!;
 
-            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenSplit\":true,\"dialScreenBackgroundImage\":\"" + new string('a', 64) + "\"}"));
+            var unstored = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenSplit\":true,\"dialScreenBackgroundImage\":\"" + new string('a', 64) + "\"}"));
+            Assert.Equal(System.Net.HttpStatusCode.BadRequest, unstored.StatusCode);
+            using (var refusal = JsonDocument.Parse(await unstored.Content.ReadAsStringAsync()))
+            {
+                Assert.True(refusal.RootElement.GetProperty("error").GetBoolean());
+            }
+            var malformed = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackgroundImage\":\"not-an-id\"}"));
+            Assert.Equal(System.Net.HttpStatusCode.BadRequest, malformed.StatusCode);
+            Assert.False(store.Load().StreamDeck.Decks.TryGetValue(serial, out var refused) && (refused.DialScreenSplit || refused.DialScreenBackgroundImage is not null));
+
+            var split = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenSplit\":true}"));
+            Assert.True(split.IsSuccessStatusCode);
             Assert.True(store.Load().StreamDeck.Decks[serial].DialScreenSplit);
-            Assert.Null(store.Load().StreamDeck.Decks[serial].DialScreenBackgroundImage);
 
             await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackgroundImage\":\"" + id + "\"}"));
             Assert.Equal(id, store.Load().StreamDeck.Decks[serial].DialScreenBackgroundImage);

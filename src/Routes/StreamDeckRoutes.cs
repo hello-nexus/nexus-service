@@ -86,8 +86,12 @@ public static class StreamDeckRoutes
         app.MapPost("/streamdeck/decks/{serial}", (
             string serial, UpdateStreamDeckBody body, StreamDeckConnectionWorker worker, IConfigStore store, MultiplexHub hub, DeckImageStore images) =>
         {
-            var backgroundImage = body.DialScreenBackgroundImage is "" ? "" :
-                DeckImageStore.IsValidId(body.DialScreenBackgroundImage) && images.TryLoadStill(body.DialScreenBackgroundImage!) is not null ? body.DialScreenBackgroundImage : null;
+            var backgroundImage = body.DialScreenBackgroundImage;
+            // The dials draw only a still; an id without one (video, no ffmpeg) is refused, not saved.
+            if (backgroundImage is { Length: > 0 } && (!DeckImageStore.IsValidId(backgroundImage) || images.TryLoadStill(backgroundImage) is null))
+            {
+                return Results.Json(ApiResponse.Fail("dial screen image has no still picture"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+            }
             var screenChanged = NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null
                 || backgroundImage is not null || body.DialScreenSplit is not null
                 || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff;
@@ -151,8 +155,8 @@ public static class StreamDeckRoutes
                 worker.SetBrightnessIfAwake(serial, Math.Clamp(body.Brightness.Value, 0, 100));
             }
             PanelTopics.BroadcastStreamDeck(hub, new StreamDeckChangedFrame { Kind = "decks", Serial = serial });
-            return ApiResponse.Ok();
-        }).LocalhostOnly();
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        }).Produces<ApiResponse>().Produces<ApiResponse>(StatusCodes.Status400BadRequest).LocalhostOnly();
 
         // Mirror the desktop editor's navigation (page + folder) onto the deck.
         app.MapPost("/streamdeck/decks/{serial}/nav", (
