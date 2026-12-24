@@ -469,7 +469,7 @@ public class GalleonSdHubTests
         Assert.Equal(3, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
     }
 
-    // Another app reports and takes the board back into hardware mode every ten seconds; returns the seconds at which Nexus wrote software mode.
+    // Another app keeps reporting and taking the board back into hardware mode; returns the seconds at which Nexus wrote software mode.
     private List<int> RunHandBackLoop(GalleonSdHub hub, ScriptedHid hid, int seconds)
     {
         var retakes = new List<int>();
@@ -509,6 +509,27 @@ public class GalleonSdHubTests
         var after = RunHandBackLoop(hub, hid, 120);
         Assert.True(after.Count >= 2);
         Assert.InRange(after[1] - after[0], 30, 40);
+    }
+
+    [Fact]
+    public void Falling_back_from_saved_mode_drops_a_grown_hand_back_gap()
+    {
+        _clock = 24_900_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeHardware)
+            : null;
+        hub.WriteFrame(Frame);
+        RunHandBackLoop(hub, hid, 1000);
+        hub.SetSavedToDevice(true);
+
+        hub.FallBackToLive();
+
+        var retakes = RunHandBackLoop(hub, hid, 120);
+        Assert.True(retakes.Count >= 2);
+        Assert.InRange(retakes[^1] - retakes[^2], 30, 70);
     }
 
     [Fact]

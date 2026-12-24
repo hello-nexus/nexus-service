@@ -480,7 +480,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var slot = _slot;
             if (slot is null) return;
-            if (slot.SavedMode) slot.NextReassertStamp = 0;
+            if (slot.SavedMode)
+            {
+                slot.NextReassertStamp = 0;
+                slot.HandBack.Reset();
+            }
             slot.SavedMode = false;
             slot.HasLast = false;
         }

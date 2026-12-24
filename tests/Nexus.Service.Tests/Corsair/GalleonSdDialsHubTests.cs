@@ -550,7 +550,7 @@ public class GalleonSdDialsHubTests
         Assert.EndsWith("(further takeover lines suppressed)", takeoverLines[^1]);
     }
 
-    // One frame a second with the dials handed straight back; returns the seconds at which Nexus took them again.
+    // The dials are handed straight back before every frame; returns the seconds at which Nexus took them again.
     private List<int> RunHandBackLoop(GalleonSdDialsHub hub, FakeLampArrayHid hid, int seconds)
     {
         var retakes = new List<int>();
@@ -593,6 +593,7 @@ public class GalleonSdDialsHubTests
     [InlineData("resume")]
     [InlineData("dynamic-lighting")]
     [InlineData("reconnect")]
+    [InlineData("release")]
     [InlineData("quiet")]
     public void The_hand_back_gap_starts_over_after_a_real_event_or_a_quiet_spell(string reason)
     {
@@ -606,6 +607,7 @@ public class GalleonSdDialsHubTests
             case "resume": hub.OnSystemResumed(); break;
             case "dynamic-lighting": hub.OnDynamicLightingReleased(); break;
             case "reconnect": hub.Disconnect(); hub.Reconcile(true); break;
+            case "release": hub.ReleaseToHardware(); break;
             default: Advance(2 * 3600); break;
         }
         hub.WriteFrame(Solid(10));

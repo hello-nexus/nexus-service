@@ -445,7 +445,9 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     {
         lock (_io)
         {
-            if (_slot is not null) ReleaseLocked(_slot);
+            if (_slot is null) return;
+            ReleaseLocked(_slot);
+            _slot.HandBack.Reset();
         }
     }
 
