@@ -195,31 +195,70 @@ public static class OpenRgbGamepadDefaults
         {
             if (e.Detector != snap.DetectorName)
                 continue;
-            s.Devices.OpenRgbGamepadDetectorsAllowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed) { e.Detector };
+            if (e.Type == KeyboardType)
+                AllowKeyboard(s, e.Detector);
+            else
+                s.Devices.OpenRgbGamepadDetectorsAllowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed) { e.Detector };
             return;
         }
     }
 
-    /// <summary>
-    /// Holds a keyboard off again when the user turns off its live card, so a layout preset saved while it was on cannot
-    /// turn it back on. A no-op for any other device and while another card of the keyboard stays on.
-    /// </summary>
+    /// <summary>Holds a keyboard off again once the user turned off every live one of its detector, so a layout preset cannot turn it back on.</summary>
     public static void HoldOffAgain(NexusSettings s, IReadOnlyList<RgbDevice> devices, string cardId)
+    {
+        if (LiveKeyboardDetector(devices, cardId) is not { } detector || !IsAllowed(s, detector))
+            return;
+        foreach (var d in devices)
+        {
+            if (d.Name == detector && !OpenRgbZoneSupport.IsFullyUncontrolled(d, s))
+                return;
+        }
+        var allowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed);
+        allowed.RemoveAll(name => name == detector);
+        s.Devices.OpenRgbGamepadDetectorsAllowed = allowed;
+    }
+
+    /// <summary>Allows a keyboard turned back on from its live card, before the re-detect that follows turning it off.</summary>
+    public static void AllowLive(NexusSettings s, IReadOnlyList<RgbDevice> devices, string cardId)
+    {
+        if (LiveKeyboardDetector(devices, cardId) is { } detector && !IsAllowed(s, detector))
+            AllowKeyboard(s, detector);
+    }
+
+    /// <summary>Drops the held-off card's uncontrolled mark too, so the next reconcile lifts a card left beside the one the user turned on.</summary>
+    private static void AllowKeyboard(NexusSettings s, string detector)
+    {
+        s.Devices.OpenRgbGamepadDetectorsAllowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed) { detector };
+        var uncontrolled = new List<string>(s.Devices.UncontrolledLightingDevices);
+        if (uncontrolled.Remove(KeyOf(detector)))
+            s.Devices.UncontrolledLightingDevices = uncontrolled;
+    }
+
+    /// <summary>True for a keyboard detector the user has not turned on.</summary>
+    public static bool IsHeldOffKeyboard(NexusSettings s, string detector)
+    {
+        foreach (var e in Entries)
+        {
+            if (e.Type == KeyboardType && e.Detector == detector)
+                return !IsAllowed(s, detector);
+        }
+        return false;
+    }
+
+    /// <summary>The keyboard entry's detector behind a live card, or null.</summary>
+    private static string? LiveKeyboardDetector(IReadOnlyList<RgbDevice> devices, string cardId)
     {
         foreach (var d in devices)
         {
-            if (!OpenRgbDetectorExclusions.IsCardOf(cardId, d.StableId) || !OpenRgbZoneSupport.IsFullyUncontrolled(d, s))
+            if (!OpenRgbDetectorExclusions.IsCardOf(cardId, d.StableId))
                 continue;
             foreach (var e in Entries)
             {
-                if (e.Type != KeyboardType || e.Detector != d.Name || !IsAllowed(s, e.Detector))
-                    continue;
-                var allowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed);
-                allowed.RemoveAll(name => name == e.Detector);
-                s.Devices.OpenRgbGamepadDetectorsAllowed = allowed;
-                return;
+                if (e.Type == KeyboardType && e.Detector == d.Name)
+                    return e.Detector;
             }
         }
+        return null;
     }
 
     private static uint TypeOf(string detector)

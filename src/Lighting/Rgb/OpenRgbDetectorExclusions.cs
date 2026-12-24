@@ -184,6 +184,15 @@ public static class OpenRgbDetectorExclusions
 
         foreach (var kv in exclusions)
         {
+            // The card a held-off keyboard left when the user turned it off stays off through a preset swap too.
+            if (OpenRgbGamepadDefaults.IsHeldOffKeyboard(settings, kv.Value.DetectorName))
+            {
+                if (!uncontrolled.Contains(kv.Key))
+                {
+                    delta.UncontrolledAdds.Add(kv.Key);
+                }
+                continue;
+            }
             // A held-off controller's card leaves only through ApplyPresence or the user's click (AllowFor), never a preset swap.
             if (!uncontrolled.Contains(kv.Key) && !OpenRgbGamepadDefaults.IsHeldOffKey(settings, kv.Key))
             {

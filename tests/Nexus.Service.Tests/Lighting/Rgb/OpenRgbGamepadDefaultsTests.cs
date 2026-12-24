@@ -316,9 +316,91 @@ public class OpenRgbGamepadDefaultsTests
         Assert.Contains(K70Se, OpenRgbGamepadDefaults.HeldOffDetectors(settings));
         var card = Assert.Single(OpenRgbZoneSupport.BuildCards(Array.Empty<RgbDevice>(), settings, isInit: false).Devices);
         Assert.Contains(card.Id, settings.Devices.UncontrolledLightingDevices);
+        Assert.True(OpenRgbDetectorExclusions.Compute(Array.Empty<RgbDevice>(), settings).IsEmpty);
 
+        // Back to the preset saved while it was off, then one click turns it on and it stays on once detected.
+        settings.Devices.UncontrolledLightingDevices = new List<string> { live.StableId };
+        Reconcile(settings);
         OpenRgbGamepadDefaults.AllowFor(settings, card.Id);
+        settings.Devices.UncontrolledLightingDevices.Remove(card.Id);
+        Reconcile(settings);
+        Reconcile(settings, live);
         Assert.DoesNotContain(K70Se, OpenRgbGamepadDefaults.HeldOffDetectors(settings));
+        Assert.Empty(settings.Devices.OpenRgbDetectorExclusions);
+        Assert.Empty(settings.Devices.UncontrolledLightingDevices);
+    }
+
+    [Fact]
+    public void K70_core_se_turned_off_and_on_before_the_redetect_stays_on()
+    {
+        var live = LiveKeyboard(K70Se);
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed = new List<string> { K70Se };
+
+        settings.Devices.UncontrolledLightingDevices = new List<string> { live.StableId };
+        OpenRgbGamepadDefaults.HoldOffAgain(settings, new[] { live }, live.StableId);
+        settings.Devices.UncontrolledLightingDevices = new List<string>();
+        OpenRgbGamepadDefaults.AllowLive(settings, new[] { live }, live.StableId);
+        Reconcile(settings, live);
+
+        Assert.Equal(new[] { K70Se }, settings.Devices.OpenRgbGamepadDetectorsAllowed);
+        Assert.Empty(settings.Devices.OpenRgbDetectorExclusions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void K70_core_se_turned_back_on_leaves_no_held_off_card_behind(bool reconciledBeforeOn)
+    {
+        var live = LiveKeyboard(K70Se);
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed = new List<string> { K70Se };
+        settings.Devices.UncontrolledLightingDevices = new List<string> { live.StableId };
+        OpenRgbGamepadDefaults.HoldOffAgain(settings, new[] { live }, live.StableId);
+        OpenRgbGamepadDefaults.ApplyPresence(settings, Present(K70Se));
+        Assert.Contains(K70SeKey, settings.Devices.OpenRgbDetectorExclusions.Keys);
+        if (reconciledBeforeOn)
+        {
+            Reconcile(settings, live);
+            OpenRgbGamepadDefaults.AllowFor(settings, live.StableId);
+        }
+
+        OpenRgbGamepadDefaults.AllowLive(settings, new[] { live }, live.StableId);
+        settings.Devices.UncontrolledLightingDevices = settings.Devices.UncontrolledLightingDevices.Where(id => id != live.StableId).ToList();
+        Reconcile(settings, live);
+        Reconcile(settings, live);
+
+        Assert.Empty(settings.Devices.OpenRgbDetectorExclusions);
+        Assert.Empty(settings.Devices.UncontrolledLightingDevices);
+        Assert.DoesNotContain(K70Se, OpenRgbGamepadDefaults.HeldOffDetectors(settings));
+    }
+
+    [Fact]
+    public void Turning_off_one_of_two_k70_core_se_keyboards_leaves_the_other_on()
+    {
+        var first = LiveKeyboard(K70Se);
+        var second = new RgbDevice { Index = 1, Name = K70Se, Vendor = "Corsair", Type = 5, Serial = "K70B", Location = "HID: k70b", LedCount = 105 };
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed = new List<string> { K70Se };
+        settings.Devices.UncontrolledLightingDevices = new List<string> { first.StableId };
+
+        OpenRgbGamepadDefaults.HoldOffAgain(settings, new[] { first, second }, first.StableId);
+        Assert.Contains(K70Se, settings.Devices.OpenRgbGamepadDetectorsAllowed);
+
+        settings.Devices.UncontrolledLightingDevices.Add(second.StableId);
+        OpenRgbGamepadDefaults.HoldOffAgain(settings, new[] { second }, second.StableId);
+        Assert.DoesNotContain(K70Se, settings.Devices.OpenRgbGamepadDetectorsAllowed);
+    }
+
+    [Fact]
+    public void Turning_on_another_live_device_allows_no_detector()
+    {
+        var mouse = new RgbDevice { Index = 1, Name = "Corsair Katar Pro", Vendor = "Corsair", Type = 6, Serial = "M1", Location = "HID: m1", LedCount = 1 };
+        var settings = new NexusSettings();
+
+        OpenRgbGamepadDefaults.AllowLive(settings, new[] { LiveKeyboard(K70Se), mouse }, mouse.StableId);
+
+        Assert.Empty(settings.Devices.OpenRgbGamepadDetectorsAllowed);
     }
 
     [Fact]

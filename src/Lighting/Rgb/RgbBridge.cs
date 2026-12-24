@@ -3079,6 +3079,11 @@ public sealed class RgbBridge : IDisposable
         }
 
         _store.Update(s => OpenRgbDetectorExclusions.Apply(s, delta));
+        // Marking a held-off card uncontrolled again changes no detector, so there is nothing to re-detect.
+        if (delta.Add.Count == 0 && delta.Remove.Count == 0)
+        {
+            return;
+        }
         ServiceLog.Info($"[rgb-bridge] detector exclusions changed (+{delta.Add.Count}/-{delta.Remove.Count}), applying");
         Interlocked.Exchange(ref _lastBounceTicks, DateTime.UtcNow.Ticks);
         Redetect("detector-exclusions", detectorsChanged: true, release: delta.Add.Count > 0);

@@ -956,9 +956,19 @@ public static partial class DevicesRoutes
                     smart.RestoreStatic(id);
                 }
             }
-            if (!body.Controlled && bridge is not null)
+            if (bridge?.Devices is { } live)
             {
-                store.Update(s => Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.HoldOffAgain(s, bridge.Devices, body.Id));
+                store.Update(s =>
+                {
+                    if (body.Controlled)
+                    {
+                        Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.AllowLive(s, live, body.Id);
+                    }
+                    else
+                    {
+                        Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.HoldOffAgain(s, live, body.Id);
+                    }
+                });
             }
             CaptureDeviceStateIntoActive(store);
             bridge?.RequestTopologyRefresh();
