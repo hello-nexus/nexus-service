@@ -540,7 +540,7 @@ public class GalleonSdDialsHubTests
         for (var i = 0; i < GalleonSdDialsHub.MaxTakeoverLogs + 5; i++)
         {
             hid.Device.Autonomous = true;
-            Advance(10);
+            Advance(3600);
             Assert.True(hub.WriteFrame(Solid(10)));
         }
 
@@ -548,6 +548,73 @@ public class GalleonSdDialsHubTests
         var takeoverLines = logs.Where(l => l.StartsWith("[galleon-sd-dials] found on own lighting ")).ToList();
         Assert.Equal(GalleonSdDialsHub.MaxTakeoverLogs, takeoverLines.Count);
         Assert.EndsWith("(further takeover lines suppressed)", takeoverLines[^1]);
+    }
+
+    // One frame a second with the dials handed straight back; returns the seconds at which Nexus took them again.
+    private List<int> RunHandBackLoop(GalleonSdDialsHub hub, FakeLampArrayHid hid, int seconds)
+    {
+        var retakes = new List<int>();
+        for (var s = 1; s <= seconds; s++)
+        {
+            hid.Device.Autonomous = true;
+            var before = Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count();
+            Advance(1);
+            hub.WriteFrame(Solid(10));
+            if (Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count() > before) retakes.Add(s);
+        }
+        return retakes;
+    }
+
+    private GalleonSdDialsHub TakenHub(FakeLampArrayHid hid)
+    {
+        var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+        return hub;
+    }
+
+    [Fact]
+    public void A_persistent_hand_back_loop_is_retaken_at_a_doubling_gap_up_to_the_cap()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = TakenHub(hid);
+
+        var retakes = RunHandBackLoop(hub, hid, 6 * 3600);
+
+        var gaps = retakes.Zip(retakes.Skip(1), (a, b) => b - a).ToList();
+        Assert.Equal(new[] { 30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600 }, gaps.Take(10));
+        Assert.All(gaps.Skip(10), g => Assert.Equal(3600, g));
+        Assert.True(retakes.Count <= 13);
+    }
+
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("dynamic-lighting")]
+    [InlineData("reconnect")]
+    [InlineData("quiet")]
+    public void The_hand_back_gap_starts_over_after_a_real_event_or_a_quiet_spell(string reason)
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = TakenHub(hid);
+        RunHandBackLoop(hub, hid, 1000);
+        hid.Device.Autonomous = false;
+
+        switch (reason)
+        {
+            case "resume": hub.OnSystemResumed(); break;
+            case "dynamic-lighting": hub.OnDynamicLightingReleased(); break;
+            case "reconnect": hub.Disconnect(); hub.Reconcile(true); break;
+            default: Advance(2 * 3600); break;
+        }
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+        var retakes = RunHandBackLoop(hub, hid, 120);
+
+        Assert.True(retakes.Count >= 2);
+        Assert.Equal(30, retakes[1] - retakes[0]);
     }
 
     private sealed class MinimalKeyboardDevice : Nexus.Service.Peripherals.Hid.IHidDevice

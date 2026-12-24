@@ -79,6 +79,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         public bool ControlReadAttempted { get; set; }
         public bool ControlReadUnsupported { get; set; }
         public bool ForeignYielded { get; set; }
+        public GalleonRetakeBackoff HandBack { get; } = new();
         public int TakeoverLogs { get; set; }
         public int Failures { get; set; }
         public int Sends { get; set; }
@@ -277,21 +278,23 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     }
 
     /// <summary>System resumed from sleep: send autonomous-off again with the next frame.</summary>
-    public void OnSystemResumed() => RequestRetake("system resumed");
+    public void OnSystemResumed() => RequestRetake("system resumed", resetBackoff: true);
 
     /// <summary>
     /// Windows Dynamic Lighting was switched off: it hands the LampArray back autonomous without
     /// failing any of our writes, so the retake has to come from the event.
     /// </summary>
-    public void OnDynamicLightingReleased() => RequestRetake("dynamic lighting released");
+    public void OnDynamicLightingReleased() => RequestRetake("dynamic lighting released", resetBackoff: true);
 
-    private void OnKeyboardForeignRetake() => RequestRetake("another app quiet on keyboard");
+    // The keyboard hub spaces these retakes with its own backoff.
+    private void OnKeyboardForeignRetake() => RequestRetake("another app quiet on keyboard", resetBackoff: false);
 
     // Outside the shared log budget so a support bundle always shows an event-driven retake.
-    private void RequestRetake(string reason)
+    private void RequestRetake(string reason, bool resetBackoff)
     {
         lock (_io)
         {
+            if (resetBackoff) _slot?.HandBack.Reset();
             if (_slot is not { Taken: true } slot) return;
             slot.NeedsRetake = true;
             slot.ForceRetake = true;
@@ -550,7 +553,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             return;
         }
 
-        if (!autonomous) return;
+        if (!autonomous || !slot.HandBack.TryTake(now)) return;
 
         var sinceConnectSec = (long)Math.Max(0, Math.Round(StampsToMs(now - slot.ConnectedStamp) / 1000.0));
         slot.NeedsRetake = true;
