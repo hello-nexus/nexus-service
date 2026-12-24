@@ -25,6 +25,17 @@ public class LinuxSessionTests
     }
 
     [Fact]
+    public void RuntimeEnvironment_NamesThePulseSocketOutright()
+    {
+        // With only XDG_RUNTIME_DIR set, libpulse rejects the user-owned
+        // directory for root and the audio device list comes back empty.
+        var env = LinuxSession.RuntimeEnvironment(1000);
+
+        Assert.Contains(("XDG_RUNTIME_DIR", "/run/user/1000"), env);
+        Assert.Contains(("PULSE_SERVER", "unix:/run/user/1000/pulse/native"), env);
+    }
+
+    [Fact]
     public void SelectSession_AcceptsAnOnlineUserWaylandSession()
     {
         var sessions = new List<(string, Dictionary<string, string>)>

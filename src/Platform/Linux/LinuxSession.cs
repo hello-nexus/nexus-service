@@ -173,14 +173,29 @@ public static partial class LinuxSession
         t.Start();
     }
 
+    /// <summary>Where the adopted user's session services listen.</summary>
+    internal static (string Name, string Value)[] RuntimeEnvironment(uint uid)
+    {
+        var run = $"/run/user/{uid}";
+        return
+        [
+            ("XDG_RUNTIME_DIR", run),
+            ("DBUS_SESSION_BUS_ADDRESS", $"unix:path={run}/bus"),
+            // libpulse refuses an XDG_RUNTIME_DIR owned by another uid, so as
+            // root every pactl call fails unless the socket is named outright.
+            ("PULSE_SERVER", $"unix:{run}/pulse/native"),
+        ];
+    }
+
     private static void Apply(SessionInfo s)
     {
         // Override unconditionally: this only runs as a root daemon with no
         // session env, where HOME/XDG_CONFIG_HOME are pre-set to root's by
         // sudo/systemd - set-if-unset would leave them pointing at /root.
-        var run = $"/run/user/{s.Uid}";
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", run);
-        Environment.SetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS", $"unix:path={run}/bus");
+        foreach (var (name, value) in RuntimeEnvironment(s.Uid))
+        {
+            Environment.SetEnvironmentVariable(name, value);
+        }
         if (!string.IsNullOrEmpty(s.Home))
         {
             // Adopt the user's home so the DESKTOP files we read (dconf
