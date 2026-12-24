@@ -446,7 +446,7 @@ public sealed class DeckKeyRenderer
     private const float LineHeight = 1.25f;
 
     // Skia draws no fallback glyphs, so CJK key names need a CJK family and the macOS key glyphs (⌘ ⌥ ⇧ ⌃ ⎋) Apple Symbols.
-    private static SKTypeface FaceTypeface(string text)
+    internal static SKTypeface FaceTypeface(string text)
     {
         if (text.Any(c => c >= '\u2E80'))
         {

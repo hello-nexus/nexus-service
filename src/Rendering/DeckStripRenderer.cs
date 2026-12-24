@@ -144,8 +144,8 @@ public sealed class DeckStripRenderer
         if (input.SplitLower is { } lower)
         {
             var half = height / 2;
-            DrawPart(canvas, input, SKRect.Create(0, 0, width, half), true, active: !input.SplitActiveLower, input.SplitActiveLower ? 0f : feedback);
-            DrawPart(canvas, lower, SKRect.Create(0, half, width, height - half), true, active: input.SplitActiveLower, input.SplitActiveLower ? feedback : 0f);
+            DrawPart(canvas, input, SKRect.Create(0, 0, width, half), true, active: !input.SplitActiveLower, input.SplitActiveLower ? 0f : feedback, split: true);
+            DrawPart(canvas, lower, SKRect.Create(0, half, width, height - half), true, active: input.SplitActiveLower, input.SplitActiveLower ? feedback : 0f, split: true);
             if (input.SplitPages >= 2)
             {
                 var scale = MathF.Min(width / DesignWidth, height / 2f / DesignHeight);
@@ -164,7 +164,7 @@ public sealed class DeckStripRenderer
         RenderKit.ParseColor((top.SplitActiveLower ? top.SplitLower! : top).AccentHex, DefaultAccent);
 
     /// <summary>Draws one entry inside area: an optional plate, the feedback flash, the content and, when active, the outline.</summary>
-    private void DrawPart(SKCanvas canvas, DialSegmentInput input, SKRect area, bool plated, bool active, float feedback)
+    private void DrawPart(SKCanvas canvas, DialSegmentInput input, SKRect area, bool plated, bool active, float feedback, bool split = false)
     {
         var accent = RenderKit.ParseColor(input.AccentHex, DefaultAccent);
         var scale = MathF.Min(area.Width / DesignWidth, area.Height / DesignHeight);
@@ -192,7 +192,10 @@ public sealed class DeckStripRenderer
         {
             var origin = new SKPoint(area.Left + (area.Width - DesignWidth * scale) / 2f, area.Top + (area.Height - DesignHeight * scale) / 2f);
             SKPoint P(float x, float y) => new(origin.X + x * scale, origin.Y + y * scale);
-            DrawTitle(canvas, input.Title, P(100, 16), scale);
+            if (input.Kind != DialSegmentKind.NowPlaying)
+            {
+                DrawTitle(canvas, input.Title, P(100, 16), scale);
+            }
             switch (input.Kind)
             {
                 case DialSegmentKind.Value:
@@ -209,7 +212,7 @@ public sealed class DeckStripRenderer
                     DrawIcon(canvas, input, P(72, 36), 56 * scale, dim: false);
                     break;
                 case DialSegmentKind.NowPlaying:
-                    DrawNowPlayingBody(canvas, input, P, scale);
+                    DrawNowPlayingBody(canvas, input, area, scale, showLabel: !split);
                     break;
             }
             if (input.StackCount >= 2)
@@ -327,30 +330,169 @@ public sealed class DeckStripRenderer
         RenderKit.DrawCentered(canvas, text, font, TitleColor, center);
     }
 
-    /// <summary>Cover (or the dial icon) on the left, the song over the artist on the right, each cut to one line; dimmed while paused.</summary>
-    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, Func<float, float, SKPoint> p, float scale)
+    /// <summary>
+    /// The song on up to two lines over the artist, with the cover (or the dial
+    /// icon) above them in a tall cell and beside them otherwise; dimmed while
+    /// paused. The label is dropped in a split so the title gets its line.
+    /// </summary>
+    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, SKRect area, float scale, bool showLabel)
     {
         var dim = !input.Playing;
-        if (input.Cover is { } cover)
+        var pad = 12f * scale;
+        var inner = SKRect.Create(area.Left + pad, area.Top + pad, area.Width - 2 * pad, area.Height - 2 * pad);
+        var gap = 7f * scale;
+        using var labelFont = RenderKit.CreateFont(RenderKit.ResolveFont(), MathF.Max(8f, 14f * scale));
+        var labelHeight = showLabel && !string.IsNullOrEmpty(input.Title) ? labelFont.Size * 1.4f : 0f;
+        var body = SKRect.Create(inner.Left, inner.Top + labelHeight, inner.Width, inner.Height - labelHeight);
+        var face = DeckKeyRenderer.FaceTypeface(input.Song + input.ValueText);
+        var tall = body.Height >= body.Width * 0.75f;
+        float cover;
+        float textWidth;
+        if (tall)
         {
-            var topLeft = p(16, 34);
-            var size = Math.Max(1, (int)MathF.Round(52f * scale));
-            using var sized = RenderKit.Resize(cover, size, size);
-            RoundCorners(sized, 6f * scale);
-            RenderKit.DrawImage(canvas, sized, (int)MathF.Round(topLeft.X), (int)MathF.Round(topLeft.Y), dim ? 0.43f : 1f);
+            cover = MathF.Min(body.Width * 0.4f, body.Height - gap - NowPlayingTextHeight(MinTitlePx * scale, 2));
+            textWidth = body.Width;
         }
         else
         {
-            DrawIcon(canvas, input, p(16, 36), 48 * scale, dim);
+            cover = MathF.Min(body.Height, body.Width * 0.22f);
+            textWidth = body.Width - cover - gap;
         }
-        var left = p(76, 0).X;
-        var maxWidth = 116f * scale;
-        using (var songFont = RenderKit.CreateFont(RenderKit.ResolveFont(), MathF.Max(8f, 17f * scale), bold: true))
+        var (titleFont, lines) = FitTitle(input.Song, face, textWidth, scale);
+        using (titleFont)
+        using (var artistFont = RenderKit.CreateFont(face, MathF.Max(titleFont.Size * 0.82f, MinTitlePx * scale)))
         {
-            RenderKit.DrawLeft(canvas, Fit(input.Song, songFont, maxWidth), songFont, dim ? TitleColor : SKColors.White, left, p(0, 50).Y);
+            var lineHeight = titleFont.Size * LineHeight;
+            var textHeight = lines.Count * lineHeight + artistFont.Size * LineHeight;
+            // A tall cell reserves both title lines, so the cover and label sit still from song to song.
+            var blockHeight = tall ? cover + gap + 2 * lineHeight + artistFont.Size * LineHeight : MathF.Max(cover, textHeight);
+            var top = body.Top + (body.Height - blockHeight) / 2f;
+            if (labelHeight > 0)
+            {
+                RenderKit.DrawCentered(canvas, Fit(input.Title, labelFont, inner.Width), labelFont, TitleColor, new SKPoint(inner.MidX, top - labelHeight / 2f));
+            }
+            SKPoint coverAt;
+            float textLeft;
+            float textTop;
+            if (tall)
+            {
+                coverAt = new SKPoint(body.MidX - cover / 2f, top);
+                textLeft = body.Left;
+                textTop = top + cover + gap;
+            }
+            else
+            {
+                coverAt = new SKPoint(body.Left, top + (blockHeight - cover) / 2f);
+                textLeft = body.Left + cover + gap;
+                textTop = top + (blockHeight - textHeight) / 2f;
+            }
+            DrawCover(canvas, input, coverAt, cover, scale, dim);
+            var songColor = dim ? TitleColor : SKColors.White;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                DrawTextLine(canvas, lines[i], titleFont, songColor, tall, textLeft, textWidth, textTop + (i + 0.5f) * lineHeight);
+            }
+            DrawTextLine(canvas, Fit(input.ValueText, artistFont, textWidth), artistFont, TitleColor, tall, textLeft, textWidth, textTop + lines.Count * lineHeight + artistFont.Size * LineHeight / 2f);
         }
-        using var artistFont = RenderKit.CreateFont(RenderKit.ResolveFont(), MathF.Max(8f, 13f * scale));
-        RenderKit.DrawLeft(canvas, Fit(input.ValueText, artistFont, maxWidth), artistFont, TitleColor, left, p(0, 72).Y);
+    }
+
+    private const float LineHeight = 1.2f;
+    private const float MaxTitlePx = 15f;
+    private const float MinTitlePx = 12f;
+
+    private static float NowPlayingTextHeight(float titlePx, int lines) => (lines + 1f) * titlePx * LineHeight;
+
+    /// <summary>The largest title size, in design units, whose wrap fits two lines; the smallest, cut, when none does.</summary>
+    internal static (SKFont Font, List<string> Lines) FitTitle(string title, SKTypeface face, float maxWidth, float scale)
+    {
+        for (var units = MaxTitlePx; ; units -= 1f)
+        {
+            var font = RenderKit.CreateFont(face, MathF.Max(8f, units * scale), bold: true);
+            var lines = Wrap(title, font, maxWidth, 2, out var cut);
+            if (!cut || units <= MinTitlePx)
+            {
+                return (font, lines);
+            }
+            font.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Greedy wrap at spaces, or between any two CJK characters; a word wider
+    /// than the line breaks where it must. The last line is cut with an ellipsis.
+    /// </summary>
+    internal static List<string> Wrap(string text, SKFont font, float maxWidth, int maxLines, out bool cut)
+    {
+        var lines = new List<string>();
+        cut = false;
+        var rest = (text ?? "").Trim();
+        while (rest.Length > 0)
+        {
+            if (lines.Count == maxLines - 1 || RenderKit.MeasureWidth(rest, font) <= maxWidth)
+            {
+                var last = Fit(rest, font, maxWidth);
+                cut = last != rest;
+                lines.Add(last);
+                break;
+            }
+            var fit = 0;
+            for (var i = 1; i < rest.Length; i++)
+            {
+                if (char.IsLowSurrogate(rest[i]))
+                {
+                    continue;
+                }
+                if (RenderKit.MeasureWidth(rest[..i].TrimEnd(), font) > maxWidth)
+                {
+                    break;
+                }
+                fit = i;
+            }
+            if (fit == 0)
+            {
+                fit = char.IsHighSurrogate(rest[0]) && rest.Length > 1 ? 2 : 1;
+            }
+            var at = fit;
+            for (var j = fit < rest.Length ? fit : 0; j > 0; j--)
+            {
+                if (rest[j] == ' ' || rest[j - 1] == ' ' || (IsCjk(rest[j - 1]) && !char.IsLowSurrogate(rest[j])) || IsCjk(rest[j]))
+                {
+                    at = j;
+                    break;
+                }
+            }
+            lines.Add(rest[..at].TrimEnd());
+            rest = rest[at..].TrimStart();
+        }
+        return lines;
+    }
+
+    private static bool IsCjk(char c) => c is >= '\u2E80' and <= '\u9FFF' or >= '\uAC00' and <= '\uD7AF' or >= '\uF900' and <= '\uFAFF' or >= '\uFF00' and <= '\uFFEF';
+
+    private static void DrawTextLine(SKCanvas canvas, string text, SKFont font, SKColor color, bool centered, float left, float width, float centerY)
+    {
+        if (centered)
+        {
+            RenderKit.DrawCentered(canvas, text, font, color, new SKPoint(left + width / 2f, centerY));
+        }
+        else
+        {
+            RenderKit.DrawLeft(canvas, text, font, color, left, centerY);
+        }
+    }
+
+    private void DrawCover(SKCanvas canvas, DialSegmentInput input, SKPoint topLeft, float size, float scale, bool dim)
+    {
+        if (input.Cover is not { } cover)
+        {
+            var icon = size * 0.8f;
+            DrawIcon(canvas, input, new SKPoint(topLeft.X + (size - icon) / 2f, topLeft.Y + (size - icon) / 2f), icon, dim);
+            return;
+        }
+        var px = Math.Max(1, (int)MathF.Round(size));
+        using var sized = RenderKit.Resize(cover, px, px);
+        RoundCorners(sized, 6f * scale);
+        RenderKit.DrawImage(canvas, sized, (int)MathF.Round(topLeft.X), (int)MathF.Round(topLeft.Y), dim ? 0.43f : 1f);
     }
 
     /// <summary>Fades a premultiplied 4-byte bitmap's corners to transparent; the shipped Skia has no clip to do it.</summary>
