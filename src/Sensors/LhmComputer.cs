@@ -183,6 +183,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             // Opens matching STM32 serial ports to probe for a WireView Pro II.
             IsPowerMonitorEnabled = config.Load().PowerMonitorsEnabled,
         };
+        RamBusState.Shared.Connect(() => LibreHardwareMonitor.Hardware.Memory.SmbusHealth.Stuck, LibreHardwareMonitor.Hardware.Memory.SmbusHealth.RequestRecheck);
+        LibreHardwareMonitor.Hardware.Memory.SmbusHealth.Recovered += RamBusState.Shared.ReportRecovered;
         _openTask = Task.Run(async () =>
         {
             // Open() enumerates SuperIO and DIMM SPD exactly once, so a probe
@@ -962,6 +964,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         _gate.Changed -= OnControlGateChanged;
         _config.OnChanged -= OnConfigChanged;
         _walkWatch.Stalled -= OnWalkStalled;
+        LibreHardwareMonitor.Hardware.Memory.SmbusHealth.Recovered -= RamBusState.Shared.ReportRecovered;
         // Wait for the background open to finish before Close(): LHM's
         // Computer.Close() isn't documented thread-safe against an in-flight
         // Open(), and Dispose() is only called at service shutdown so the

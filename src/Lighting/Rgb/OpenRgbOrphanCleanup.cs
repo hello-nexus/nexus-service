@@ -79,8 +79,11 @@ internal static class OpenRgbOrphanCleanup
             {
                 var normArgConfig = NormalizePathForComparison(argConfig);
                 var normExpectedConfig = NormalizePathForComparison(expectedConfigDir);
-                if (string.Equals(normArgConfig, normExpectedConfig, cmp))
+                if (string.Equals(normArgConfig, normExpectedConfig, cmp)
+                    || string.Equals(normArgConfig, OpenRgbStuckRunConfig.DirFor(normExpectedConfig), cmp))
+                {
                     return true;
+                }
             }
         }
 

@@ -80,7 +80,7 @@ public static class OpenRgbDetectorMap
                 var now = Environment.TickCount64;
                 if (_loadedAtMs == long.MinValue || now - _loadedAtMs >= ReloadAfterMs)
                 {
-                    _cached = Load(OpenRgbProcessManager.ResolveConfigDir());
+                    _cached = Load(OpenRgbProcessManager.ActiveConfigDir);
                     _loadedAtMs = now;
                     Remember(_cached);
                 }

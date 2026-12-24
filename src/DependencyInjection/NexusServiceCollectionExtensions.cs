@@ -814,6 +814,7 @@ public static class NexusServiceCollectionExtensions
 
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
         {
+            services.AddSingleton(Nexus.Service.Sensors.RamBusState.Shared);
             services.AddSingleton<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
             services.AddSingleton<Nexus.Service.Lighting.Rgb.IRgbController>(sp =>
                 new Nexus.Service.Lighting.Rgb.OpenRgbController(

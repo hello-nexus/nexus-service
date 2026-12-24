@@ -5,6 +5,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Platform;
+using Nexus.Service.Sensors;
 
 namespace Nexus.Service.Lighting.Rgb;
 
@@ -52,6 +53,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     private readonly string _exePath;
     private readonly Nexus.Service.Persistence.IConfigStore? _store;
     private readonly Nexus.Service.Devices.DeviceControlGate? _gate;
+    private readonly RamBusState _ramBus;
     private Process? _proc;
     private DateTime _startedUtc;
     private long _startedTicks; // _startedUtc.Ticks, readable without _lock
@@ -69,14 +71,15 @@ public sealed class OpenRgbProcessManager : IDisposable
         => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
     public OpenRgbProcessManager(string? overrideExePath = null, Nexus.Service.Persistence.IConfigStore? store = null,
-        Nexus.Service.Devices.DeviceControlGate? gate = null, bool? giveUpOnLoaderFailures = null)
-        : this(overrideExePath, store, gate, giveUpOnLoaderFailures, testStartStrategy: null)
+        Nexus.Service.Devices.DeviceControlGate? gate = null, bool? giveUpOnLoaderFailures = null, RamBusState? ramBus = null)
+        : this(overrideExePath, store, gate, giveUpOnLoaderFailures, testStartStrategy: null, ramBus)
     {
     }
 
     internal OpenRgbProcessManager(string? overrideExePath, Nexus.Service.Persistence.IConfigStore? store,
-        Nexus.Service.Devices.DeviceControlGate? gate, bool? giveUpOnLoaderFailures, StartStrategy? testStartStrategy)
+        Nexus.Service.Devices.DeviceControlGate? gate, bool? giveUpOnLoaderFailures, StartStrategy? testStartStrategy, RamBusState? ramBus = null)
     {
+        _ramBus = ramBus ?? new RamBusState();
         // The emulated x64 daemon on an ARM64 OS fails to load the same way on every launch.
         _loaderFailures = new OpenRgbLoaderFailureTracker(giveUpOnLoaderFailures
             ?? (OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64));
@@ -296,6 +299,62 @@ public sealed class OpenRgbProcessManager : IDisposable
             ? SmbusDramDetectors
             : Array.Empty<string>();
 
+    /// <summary>Test stand-in for <see cref="ResolveConfigDir"/>.</summary>
+    internal string? ConfigDirOverride { get; init; }
+
+    private static string? _stuckRunDir;
+
+    /// <summary>The config directory the current daemon runs on: <see cref="ResolveConfigDir"/>, or its throwaway copy while the RAM bus is stuck.</summary>
+    internal static string ActiveConfigDir => Volatile.Read(ref _stuckRunDir) ?? ResolveConfigDir();
+
+    // What the daemon was last given about the RAM bus.
+    private long _appliedRamRecoveries;
+    private bool _ramDetectorsHeldOff;
+
+    /// <summary>True when the RAM bus recovered after the daemon was last given its detectors, so it has not scanned the working bus.</summary>
+    internal bool RamScanOwed => _ramBus.Recoveries != Interlocked.Read(ref _appliedRamRecoveries);
+
+    /// <summary>True when the daemon's RAM detectors no longer match the bus; every re-detect then has to send them again.</summary>
+    internal bool RamDetectorsStale => RamScanOwed || (Volatile.Read(ref _ramDetectorsHeldOff) && !_ramBus.Stuck);
+
+    /// <summary>
+    /// Writes the config for the next launch and returns the directory to launch on. While the RAM bus is stuck that is
+    /// a copy with the RAM detectors off; the real config never holds them off for it.
+    /// </summary>
+    internal string PrepareConfig(string configDir)
+    {
+        Volatile.Write(ref _stuckRunDir, null);
+        OpenRgbStuckRunConfig.Retire(configDir);
+
+        // Read before Stuck, so a recovery between the two leaves a scan owed instead of lost.
+        var recoveries = _ramBus.Recoveries;
+        var stuck = _ramBus.Stuck;
+
+        var native = ResolveNativeDisabledDetectors();
+        EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
+        Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
+
+        // Registrations for hardware no detector can match on its own (QMK
+        // boards, E1.31 devices). Re-asserted per launch for the same
+        // reason as the overrides above.
+        if (_store is not null)
+        {
+            try { OpenRgbManualDeviceConfig.Write(configDir, _store.Load().Devices.OpenRgbManualDevices); }
+            catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] manual-device write skipped: {ex.GetType().Name}: {ex.Message}"); }
+        }
+
+        var runDir = stuck ? OpenRgbStuckRunConfig.Create(configDir, SmbusDramDetectors) : null;
+        if (runDir is not null)
+        {
+            ServiceLog.Info("[openrgb-proc] RAM bus only times out: starting OpenRGB with the RAM detectors off until it answers");
+        }
+        Volatile.Write(ref _stuckRunDir, runDir);
+        Volatile.Write(ref _ramDetectorsHeldOff, runDir is not null);
+        Interlocked.Exchange(ref _appliedRamRecoveries, recoveries);
+        OpenRgbDetectorMap.Invalidate();
+        return runDir ?? configDir;
+    }
+
     /// <summary>
     /// Detector names the user excluded by turning Nexus Control off for every
     /// card of the device, plus every held-off device
@@ -354,14 +413,27 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// </summary>
     internal string? RefreshDetectorOverrides()
     {
-        var configDir = ResolveConfigDir();
+        var configDir = ConfigDirOverride ?? ResolveConfigDir();
+        var recoveries = _ramBus.Recoveries;
+        // Only a daemon on the throwaway copy may be told to hold the RAM detectors off: it saves what it is told.
+        var holdRamOff = _ramBus.Stuck && Volatile.Read(ref _stuckRunDir) is not null;
         var native = ResolveNativeDisabledDetectors();
         EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
         Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
         try
         {
             var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(configDir, "OpenRGB.json")));
-            return root?["Detectors"]?.ToJsonString();
+            if (root?["Detectors"] is not System.Text.Json.Nodes.JsonObject detectors)
+            {
+                return null;
+            }
+            if (holdRamOff)
+            {
+                OpenRgbStuckRunConfig.Disable(detectors, SmbusDramDetectors);
+            }
+            Volatile.Write(ref _ramDetectorsHeldOff, holdRamOff);
+            Interlocked.Exchange(ref _appliedRamRecoveries, recoveries);
+            return detectors.ToJsonString();
         }
         catch (Exception ex)
         {
@@ -744,7 +816,7 @@ public sealed class OpenRgbProcessManager : IDisposable
 
                 // Use a service-owned config directory so we don't collide with any
                 // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
-                var configDir = ResolveConfigDir();
+                var configDir = ConfigDirOverride ?? ResolveConfigDir();
                 try
                 { Directory.CreateDirectory(configDir); }
                 catch { /* will fail loudly when OpenRGB itself tries */ }
@@ -752,18 +824,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                 // Keep OpenRGB from claiming devices nexus-service drives directly
                 // or the user excluded. Re-asserted on every (re)launch so a
                 // supervisor restart can't run an instance that re-grabs them.
-                var native = ResolveNativeDisabledDetectors();
-                EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
-                Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
-
-                // Registrations for hardware no detector can match on its own (QMK
-                // boards, E1.31 devices). Re-asserted per launch for the same
-                // reason as the overrides above.
-                if (_store is not null)
-                {
-                    try { OpenRgbManualDeviceConfig.Write(configDir, _store.Load().Devices.OpenRgbManualDevices); }
-                    catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] manual-device write skipped: {ex.GetType().Name}: {ex.Message}"); }
-                }
+                configDir = PrepareConfig(configDir);
 
                 // The MSBuild Content copy (and tar/zip round-trips) drop the
                 // executable bit on Linux/macOS - restore it or Process.Start fails

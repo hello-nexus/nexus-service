@@ -102,6 +102,8 @@ public sealed class RgbBridge : IDisposable
     private const int MaxLoggedResizeOutcomes = 64;
 
     private readonly OpenRgbProcessManager _proc;
+    private readonly RamBusState _ramBus;
+    private readonly object _ramRescanLock = new();
     private readonly IRgbController _controller;
     private readonly LightingEngine _engine;
     private readonly IConfigStore _store;
@@ -361,9 +363,11 @@ public sealed class RgbBridge : IDisposable
         FeatureGates? gates = null,
         Nexus.Service.Devices.DeviceControlGate? controlGate = null,
         Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null,
-        Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null)
+        Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null,
+        RamBusState? ramBus = null)
     {
         _proc = proc;
+        _ramBus = ramBus ?? new RamBusState();
         _hid = hid;
         _sceneStore = sceneStore;
         _controller = controller;
@@ -396,6 +400,7 @@ public sealed class RgbBridge : IDisposable
         _controller.DetectionProgress += OnDetectionProgress;
         _controller.WriteRejected += OnWriteRejected;
         LhmWalkWatch.Shared.Stalled += OnLhmWalkStalled;
+        _ramBus.Recovered += RescanForRecoveredRamBus;
         _store.OnChanged += OnStoreChangedRestoreOff;
         // Last: the handler runs on the caller's thread and reads this instance.
         if (controlGate is { } gate)
@@ -421,6 +426,23 @@ public sealed class RgbBridge : IDisposable
         {
             ServiceLog.Info($"[rgb-bridge] native driver '{handlerId}' turned {(enabled ? "on" : "off")}: its OpenRGB detector follows");
             Redetect("native-driver-gate", detectorsChanged: true);
+        }
+    }
+
+    /// <summary>
+    /// Re-detects once after a stuck RAM bus recovered. Runs on the recovery and on every poll: one that arrives while
+    /// the daemon is starting, disconnected or detecting stays owed until a poll finds it idle or a new launch covers it.
+    /// </summary>
+    private void RescanForRecoveredRamBus()
+    {
+        lock (_ramRescanLock)
+        {
+            if (!_proc.RamScanOwed || !IsActive || !_controller.IsConnected || DetectionInProgress())
+            {
+                return;
+            }
+            ServiceLog.Info("[rgb-bridge] RAM bus answers again: detecting RAM lighting");
+            Redetect("smbus-recovered", detectorsChanged: true);
         }
     }
 
@@ -1224,6 +1246,7 @@ public sealed class RgbBridge : IDisposable
         }
         Volatile.Write(ref _devicesAtResume, known);
         Interlocked.Exchange(ref _resumeTicks, NowTicks());
+        _ramBus.RequestRecheck();
         BounceSubprocess("system-resume");
     }
 
@@ -1232,6 +1255,7 @@ public sealed class RgbBridge : IDisposable
     {
         lock (_lock)
         { ResetWatchdogLocked(); }
+        _ramBus.RequestRecheck();
         Redetect("user-rescan", detectorsChanged: false);
     }
 
@@ -1240,6 +1264,7 @@ public sealed class RgbBridge : IDisposable
     {
         lock (_lock)
         { ResetWatchdogLocked(); }
+        _ramBus.RequestRecheck();
         Redetect("conflict-exit", detectorsChanged: false);
     }
 
@@ -1378,6 +1403,7 @@ public sealed class RgbBridge : IDisposable
             }
             _loggedResizeOutcomes.Clear();
         }
+        detectorsChanged |= _proc.RamDetectorsStale;
         ServiceLog.Info($"[rgb-bridge] re-detecting in place ({reason})");
         MarkDetectionActivity();
         Interlocked.Exchange(ref _redetectRequestedTicks, DateTime.UtcNow.Ticks);
@@ -3042,7 +3068,7 @@ public sealed class RgbBridge : IDisposable
         {
             // Reloaded per reconcile: the daemon rewrites the map whenever its
             // device list changes, including after this pass started.
-            var configDir = OpenRgbProcessManager.ResolveConfigDir();
+            var configDir = OpenRgbProcessManager.ActiveConfigDir;
             var detectorMap = OpenRgbDetectorMap.Load(configDir);
             delta = OpenRgbDetectorExclusions.Compute(settledList, settingsSnapshot, detectorMap, OpenRgbDetectorExclusions.LoadRegisteredDetectors(configDir));
         }
@@ -3580,6 +3606,7 @@ public sealed class RgbBridge : IDisposable
             Redetect(deferred, deferredDetectors);
             return;
         }
+        RescanForRecoveredRamBus();
         // A full fetch holds the socket for one request per controller; waiting
         // behind it would read as a daemon failure and restart a healthy daemon.
         if (_refreshSemaphore.CurrentCount == 0)
@@ -3766,6 +3793,7 @@ public sealed class RgbBridge : IDisposable
             }
             Interlocked.Exchange(ref _lastBounceTicks, now);
             ServiceLog.Info($"[rgb-bridge] usb arrival {arrivals[0]} not registered within {HotplugGrace.TotalSeconds:F0}s, re-detecting");
+            _ramBus.RequestRecheck();
             Redetect("usb-topology", detectorsChanged: false);
         });
     }
@@ -4066,6 +4094,7 @@ public sealed class RgbBridge : IDisposable
         _controller.DetectionProgress -= OnDetectionProgress;
         _controller.WriteRejected -= OnWriteRejected;
         LhmWalkWatch.Shared.Stalled -= OnLhmWalkStalled;
+        _ramBus.Recovered -= RescanForRecoveredRamBus;
         lock (_settleTimerLock)
         {
             _settleTimerClosed = true;
