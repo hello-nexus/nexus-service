@@ -37,6 +37,8 @@ internal sealed class GalleonRetakeBackoff
     {
         if (_quietTaken) return false;
         _quietTaken = true;
+        // The gap starts again, so a later refusal has a new time to log.
+        _refusalNoted = false;
         NextStamp = Math.Max(NextStamp, now + ToStamps(_gapMs));
         return true;
     }
@@ -44,6 +46,7 @@ internal sealed class GalleonRetakeBackoff
     public void Reset()
     {
         NextStamp = 0;
+        _gapMs = BaseGapMs;
         _quietTaken = false;
         _refusalNoted = false;
     }

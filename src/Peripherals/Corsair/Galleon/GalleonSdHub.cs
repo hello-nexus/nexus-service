@@ -313,7 +313,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     {
                         var quietMs = StampsToMs(now - slot.LastForeignStamp);
                         // A check stamp ahead means a retake was refused.
-                        var early = now < slot.NextForeignCheckStamp && quietMs >= QuietRetakeMs && slot.HandBack.QuietRetakeLeft;
+                        var early = now < slot.NextForeignCheckStamp && now >= slot.NextReassertStamp && quietMs >= QuietRetakeMs && slot.HandBack.QuietRetakeLeft;
                         if (!early && (quietMs < ForeignQuietMs || now < slot.NextForeignCheckStamp))
                         {
                             if (!slot.ForeignYielded)
@@ -413,6 +413,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                 if (slot.SavedMode)
                 {
                     slot.NextReassertStamp = 0;
+                    slot.NextForeignCheckStamp = 0;
                     slot.HandBack.Reset();
                 }
                 slot.SavedMode = false;
@@ -488,6 +489,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (slot.SavedMode)
             {
                 slot.NextReassertStamp = 0;
+                slot.NextForeignCheckStamp = 0;
                 slot.HandBack.Reset();
             }
             slot.SavedMode = false;
