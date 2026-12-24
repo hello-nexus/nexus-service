@@ -83,6 +83,7 @@ public sealed class RgbDevice
         IsSaveOnly && IsEVisionKeyboard ? EVisionDefaultCapHz
         : IsDygma ? DygmaDefaultCapHz
         : IsLogitechG560 ? LogitechG560DefaultCapHz
+        : IsCorsairK70CoreSe ? CorsairK70CoreSeDefaultCapHz
         : IsOnI2cBus ? I2cBusDefaultCapHz
         : null;
 
@@ -105,6 +106,14 @@ public sealed class RgbDevice
     public bool IsLogitechG560 =>
         string.Equals(Vendor, "Logitech", StringComparison.OrdinalIgnoreCase)
         && Name.Contains("G560", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Default write cap in Hz for the Corsair K70 Core SE RGB: a faster frame stream makes the keyboard drop key presses at random.</summary>
+    public const int CorsairK70CoreSeDefaultCapHz = 15;
+
+    /// <summary>The Corsair K70 Core SE RGB, by its exact detector name (the controller has no VID/PID field on this struct).</summary>
+    public bool IsCorsairK70CoreSe =>
+        string.Equals(Vendor, "Corsair", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(Name, "Corsair K70 Core SE RGB", StringComparison.Ordinal);
 
     /// <summary>The mode that turns every zone off ("Off", no colors), or null when the controller lists none.</summary>
     public RgbMode? FindOffMode()
