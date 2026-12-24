@@ -5,11 +5,12 @@ using Nexus.Service.Persistence;
 namespace Nexus.Service.Lighting.Rgb;
 
 /// <summary>
-/// Game controllers and mice whose OpenRGB detectors stay disabled until the user turns
+/// Game controllers, mice and keyboards whose OpenRGB detectors stay disabled until the user turns
 /// the device's card on: the Sony detectors open the gamepad's own HID
 /// interface and write its output report, which fights games and Steam Input
 /// for the controller. The mouse detectors put the mouse in a software or host
 /// control mode in which its buttons or DPI stop working until it re-enumerates.
+/// The keyboard detector switches the keyboard to a mode in which its volume dial is dead.
 /// A present held-off device shows as a detector-excluded card
 /// keyed by <see cref="KeyOf"/>; turning that card on records the detector in
 /// <see cref="DevicesSettings.OpenRgbGamepadDetectorsAllowed"/>.
@@ -25,6 +26,9 @@ public static class OpenRgbGamepadDefaults
 
     /// <summary>OpenRGB DEVICE_TYPE_MOUSE.</summary>
     private const uint MouseType = 6;
+
+    /// <summary>OpenRGB DEVICE_TYPE_KEYBOARD.</summary>
+    private const uint KeyboardType = 5;
 
     private const string KeyPrefix = "openrgb-gamepad-";
 
@@ -47,6 +51,7 @@ public static class OpenRgbGamepadDefaults
         // One detector name over both VID/PID pairs, so the denylist covers every registration.
         new("HyperX Pulsefire Haste", "HyperX", 0x0951, 0x1727, MouseType),
         new("HyperX Pulsefire Haste", "HyperX", 0x03F0, 0x0F8F, MouseType),
+        new("Corsair K70 Core SE RGB", "Corsair", 0x1B1C, 0x2B09, KeyboardType),
     };
 
     /// <summary>
@@ -192,6 +197,28 @@ public static class OpenRgbGamepadDefaults
                 continue;
             s.Devices.OpenRgbGamepadDetectorsAllowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed) { e.Detector };
             return;
+        }
+    }
+
+    /// <summary>
+    /// Holds a keyboard off again when the user turns off its live card, so a layout preset saved while it was on cannot
+    /// turn it back on. A no-op for any other device and while another card of the keyboard stays on.
+    /// </summary>
+    public static void HoldOffAgain(NexusSettings s, IReadOnlyList<RgbDevice> devices, string cardId)
+    {
+        foreach (var d in devices)
+        {
+            if (!OpenRgbDetectorExclusions.IsCardOf(cardId, d.StableId) || !OpenRgbZoneSupport.IsFullyUncontrolled(d, s))
+                continue;
+            foreach (var e in Entries)
+            {
+                if (e.Type != KeyboardType || e.Detector != d.Name || !IsAllowed(s, e.Detector))
+                    continue;
+                var allowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed);
+                allowed.RemoveAll(name => name == e.Detector);
+                s.Devices.OpenRgbGamepadDetectorsAllowed = allowed;
+                return;
+            }
         }
     }
 

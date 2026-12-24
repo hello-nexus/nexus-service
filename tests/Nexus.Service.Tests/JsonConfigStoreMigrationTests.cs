@@ -450,6 +450,7 @@ public class JsonConfigStoreMigrationTests : IDisposable
 
         Assert.All(Mice, m => Assert.DoesNotContain(m, held));
         Assert.All(Gamepads, g => Assert.Contains(g, held));
+        Assert.Contains("Corsair K70 Core SE RGB", held);
     }
 
     [Fact]

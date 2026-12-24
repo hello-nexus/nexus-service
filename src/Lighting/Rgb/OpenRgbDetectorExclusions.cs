@@ -96,6 +96,9 @@ public static class OpenRgbDetectorExclusions
         return null;
     }
 
+    /// <summary>True when a card id is the device's own card or one of its zone cards.</summary>
+    public static bool IsCardOf(string id, string baseId) => id == baseId || IsZoneIdOf(id, baseId);
+
     private static List<OpenRgbExcludedZone> SnapshotZones(RgbDevice d)
     {
         var zones = new List<OpenRgbExcludedZone>(d.Zones.Count);

@@ -45,6 +45,18 @@ public class OpenRgbDetectorOverridesTests : IDisposable
     }
 
     [Fact]
+    public void A_fresh_install_writes_the_k70_core_se_disabled_and_leaves_the_other_k70_cores_alone()
+    {
+        var settings = new Nexus.Service.Persistence.NexusSettings();
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, OpenRgbGamepadDefaults.HeldOffDetectors(settings));
+
+        var map = (JsonObject)ReadConfig()["Detectors"]!["detectors"]!;
+        Assert.False(map["Corsair K70 Core SE RGB"]!.GetValue<bool>());
+        Assert.False(map.ContainsKey("Corsair K70 Core RGB"));
+        Assert.False(map.ContainsKey("Corsair K70 Core RGB TKL"));
+    }
+
+    [Fact]
     public void First_party_denylist_written_without_placeholders()
     {
         OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>());
