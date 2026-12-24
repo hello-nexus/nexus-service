@@ -561,7 +561,15 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             return;
         }
 
-        if (!autonomous || !slot.HandBack.TryTake(now)) return;
+        if (!autonomous) return;
+        if (!slot.HandBack.TryTake(now))
+        {
+            if (slot.HandBack.TryNoteRefusal())
+            {
+                EmitInfo($"[galleon-sd-dials] retake postponed: dials back on own lighting inside the hand-back gap; next attempt in {StampsToMs(slot.HandBack.NextStamp - now) / 1000:F0} s");
+            }
+            return;
+        }
 
         var sinceConnectSec = (long)Math.Max(0, Math.Round(StampsToMs(now - slot.ConnectedStamp) / 1000.0));
         slot.NeedsRetake = true;

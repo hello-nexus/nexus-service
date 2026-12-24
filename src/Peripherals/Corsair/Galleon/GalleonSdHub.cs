@@ -1147,6 +1147,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         slot.ForeignSeen = true;
         slot.ForeignYielded = true;
         slot.NextForeignCheckStamp = Math.Max(slot.NextReassertStamp, slot.HandBack.NextStamp);
+        if (slot.HandBack.TryNoteRefusal())
+        {
+            var sooner = slot.HandBack.QuietRetakeLeft ? $", or after {QuietRetakeMs / 1000:F0} s without the other app" : "";
+            EmitInfo($"[galleon-sd] retake postponed: board back in hardware mode inside the hand-back gap; next attempt in {StampsToMs(slot.NextForeignCheckStamp - now) / 1000:F0} s{sooner}");
+        }
         return false;
     }
 

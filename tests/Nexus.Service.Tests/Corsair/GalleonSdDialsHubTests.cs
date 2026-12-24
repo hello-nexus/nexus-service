@@ -724,6 +724,36 @@ public class GalleonSdDialsHubTests
     }
 
     [Fact]
+    public void A_postponed_retake_is_logged_once_per_gap_step_with_the_next_attempt()
+    {
+        using var rig = new WebHubRig(this);
+
+        rig.Run(2 * 3600, InUse);
+
+        var lines = rig.Logs.Where(l => l.StartsWith("[galleon-sd] retake postponed:")).ToList();
+        Assert.InRange(lines.Count, 2, rig.ModeWrites.Count);
+        Assert.All(lines, l => Assert.Matches(@"next attempt in \d+ s", l));
+    }
+
+    [Fact]
+    public void A_postponed_dial_retake_is_logged_once_per_gap_step()
+    {
+        var hid = new FakeLampArrayHid();
+        var logs = new List<string>();
+        using var hub = NewHub(hid, logs);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Advance(4);
+        hub.WriteFrame(Solid(10));
+
+        var retakes = RunHandBackLoop(hub, hid, 2 * 3600);
+
+        var lines = logs.Where(l => l.StartsWith("[galleon-sd-dials] retake postponed:")).ToList();
+        Assert.InRange(lines.Count, 2, retakes.Count);
+        Assert.All(lines, l => Assert.Matches(@"next attempt in \d+ s", l));
+    }
+
+    [Fact]
     public void An_idle_pc_gets_only_the_color_keep_alive()
     {
         using var rig = new WebHubRig(this);

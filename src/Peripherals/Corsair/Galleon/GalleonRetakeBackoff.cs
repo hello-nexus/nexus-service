@@ -12,6 +12,7 @@ internal sealed class GalleonRetakeBackoff
 
     private double _gapMs;
     private bool _quietTaken;
+    private bool _refusalNoted;
 
     /// <summary>True until the one early retake of this gap step is used.</summary>
     public bool QuietRetakeLeft => !_quietTaken;
@@ -27,6 +28,7 @@ internal sealed class GalleonRetakeBackoff
         _gapMs = quiet ? BaseGapMs : Math.Min(MaxGapMs, _gapMs * 2);
         NextStamp = now + ToStamps(_gapMs);
         _quietTaken = false;
+        _refusalNoted = false;
         return true;
     }
 
@@ -43,6 +45,15 @@ internal sealed class GalleonRetakeBackoff
     {
         NextStamp = 0;
         _quietTaken = false;
+        _refusalNoted = false;
+    }
+
+    /// <summary>True for the first refused retake of a gap step, so the wait is logged once.</summary>
+    public bool TryNoteRefusal()
+    {
+        if (_refusalNoted) return false;
+        _refusalNoted = true;
+        return true;
     }
 
     private static long ToStamps(double ms) => (long)(ms * Stopwatch.Frequency / 1000);
