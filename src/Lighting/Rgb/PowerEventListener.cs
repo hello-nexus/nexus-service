@@ -38,11 +38,11 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
     private readonly Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? _ryujin;
     private readonly GalleonResumeGate _galleonResume = new();
+    private readonly DeferredWatch _displayWatch = new();
 #if WINDOWS
     private const uint DeviceNotifyCallback = 2;
     private bool _subscribed;
     private IntPtr _suspendResumeHandle;
-    private Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch? _displayWatch;
     // The native callback is static; it reaches the Galleon handlers through the one registered listener.
     private static PowerEventListener? s_nativeOwner;
     // The native callback is static; the SystemEvents leg calls the hub through _ryujin instead.
@@ -106,14 +106,14 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             // same listener so both S3 and S0ix suspend fire SystemSuspending without
             // triggering on plain display-off.
             RegisterModernStandbyNotification();
-            if (_galleon is not null || _galleonDials is not null)
+            if (FirstGalleonConnected(_galleon, _galleonDials) is { } galleonSeen)
             {
-                _displayWatch = new Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch(state => HandleNativeDisplayState(
+                _displayWatch.ArmWhen(galleonSeen, () => new Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch(state => HandleNativeDisplayState(
                     state == ConsoleDisplayOn, _galleonResume,
                     _galleon is null ? null : _galleon.OnSystemResumed,
                     _galleonDials is null ? null : _galleonDials.OnSystemResumed,
                     work => _ = Task.Run(work)),
-                    "galleon-sd", "display on does not retake the Galleon after an unattended wake");
+                    "galleon-sd", "display on does not retake the Galleon after an unattended wake"));
             }
             if (_ryujin is not null)
             {
@@ -181,6 +181,13 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         }
     }
 #endif
+
+    /// <summary>Completes when either Galleon interface first opens; null without the hubs.</summary>
+    internal static Task? FirstGalleonConnected(Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? galleon, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? dials)
+    {
+        if (galleon is null) return dials?.FirstConnected;
+        return dials is null ? galleon.FirstConnected : Task.WhenAny(galleon.FirstConnected, dials.FirstConnected);
+    }
 
     /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included, except the Galleon handlers when the native path already ran them for this wake.</summary>
     internal static void RunSystemEventsPeripheralResume(GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action? curve, Action? aio, Action? ryujin)
@@ -271,7 +278,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 try { _ = PowerUnregisterSuspendResumeNotification(handle); } catch { }
             }
             Interlocked.CompareExchange(ref s_nativeOwner, null, this);
-            Interlocked.Exchange(ref _displayWatch, null)?.Dispose();
+            _displayWatch.Dispose();
         }
 #endif
     }
@@ -366,4 +373,33 @@ internal sealed class GalleonResumeGate
 
     /// <summary>The SystemEvents resume: true unless the native path already ran the Galleon handlers for this wake.</summary>
     public bool TakeForSystemEvents() => Interlocked.Exchange(ref _state, Idle) != TakenByNative;
+}
+
+/// <summary>A registration made once a signal completes, and never after <see cref="Dispose"/>.</summary>
+internal sealed class DeferredWatch : IDisposable
+{
+    private readonly object _lock = new();
+    private IDisposable? _watch;
+    private bool _disposed;
+
+    /// <summary>The returned task completes once <paramref name="create"/> has run or been refused.</summary>
+    public Task ArmWhen(Task signal, Func<IDisposable> create) => signal.ContinueWith(_ =>
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            try { _watch = create(); }
+            catch (Exception ex) { ServiceLog.Warn($"[power-events] deferred watch registration failed: {ex.Message}"); }
+        }
+    }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            _disposed = true;
+            _watch?.Dispose();
+            _watch = null;
+        }
+    }
 }

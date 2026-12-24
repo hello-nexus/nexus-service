@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
@@ -133,6 +134,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private Slot? _slot;
     private GalleonSdAttached? _snapshot;
     private int _version;
+    private readonly TaskCompletionSource _firstConnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
     private volatile bool _stopRequested;
     private string? _openFailedPath;
@@ -162,6 +164,9 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     public bool IsConnected => Attached is not null;
 
     public int Version => Volatile.Read(ref _version);
+
+    /// <summary>Completes at the first open of this run; OS watches that only serve a Galleon wait for it.</summary>
+    public Task FirstConnected => _firstConnected.Task;
 
     /// <summary>True while another app (e.g. Corsair Web Hub) has been detected on the command interface and Nexus is stepping aside.</summary>
     public bool IsAnotherAppActive => Volatile.Read(ref _anotherAppActive);
@@ -269,6 +274,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             _stopRequested = false;
             Volatile.Write(ref _snapshot, slot.Info);
             Interlocked.Increment(ref _version);
+            _firstConnected.TrySetResult();
             ServiceLog.Info($"[galleon-sd] connected serial={serial} path={chosen.Path} usage={chosen.UsagePage:X4}/{chosen.Usage:X2} rpt={chosen.InputReportByteLength}/{chosen.OutputReportByteLength}/{chosen.FeatureReportByteLength} layoutConfirmed={GalleonSdProtocol.ReportLayoutConfirmed(chosen.OutputReportByteLength)}");
             ProbeIdentityLocked(slot);
         }

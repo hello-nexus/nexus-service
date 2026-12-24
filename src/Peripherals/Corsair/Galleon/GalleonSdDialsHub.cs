@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hid.LampArray;
 using Nexus.Service.Peripherals.Hyte.Np50;
@@ -106,6 +107,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private Slot? _slot;
     private GalleonSdDialsAttached? _snapshot;
     private int _version;
+    private readonly TaskCompletionSource _firstConnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
     private string? _failedKey;
     private int _logsLeft = LogBudget;
@@ -131,6 +133,9 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     public bool IsConnected => Attached is not null;
 
     public int Version => Volatile.Read(ref _version);
+
+    /// <summary>Completes at the first open of this run; OS watches that only serve a Galleon wait for it.</summary>
+    public Task FirstConnected => _firstConnected.Task;
 
     internal GalleonSdHub? KeyboardHub => _keyboard;
 
@@ -189,6 +194,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             _failedKey = null;
             Volatile.Write(ref _snapshot, slot.Info);
             Interlocked.Increment(ref _version);
+            _firstConnected.TrySetResult();
             Log($"connected serial={slot.Info.Serial} path={slot.Info.Path} lamps={slot.Info.LampCount} {LampArrayProtocol.Describe(slot.Ids)}");
         }
         return true;

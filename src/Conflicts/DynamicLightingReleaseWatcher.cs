@@ -122,10 +122,28 @@ internal sealed class DynamicLightingWatchState
 public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
 {
     private readonly Action _onReleased;
+    private readonly Task _start;
+    private readonly Func<CancellationToken, Task> _watch;
 
-    public DynamicLightingReleaseWatcher(Action onReleased)
+    /// <summary>Nothing is watched until <paramref name="start"/> completes.</summary>
+    public DynamicLightingReleaseWatcher(Action onReleased, Task start)
     {
         _onReleased = onReleased;
+        _start = start;
+        _watch = WatchSettingAsync;
+    }
+
+    internal DynamicLightingReleaseWatcher(Task start, Func<CancellationToken, Task> watch)
+    {
+        _onReleased = static () => { };
+        _start = start;
+        _watch = watch;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await _start.WaitAsync(stoppingToken).ConfigureAwait(false);
+        await _watch(stoppingToken).ConfigureAwait(false);
     }
 
 #if WINDOWS
@@ -148,7 +166,7 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
 
     private const uint NoSession = 0xFFFFFFFF;
 
-    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    private Task WatchSettingAsync(CancellationToken stoppingToken)
     {
         return Task.Factory.StartNew(() => Run(stoppingToken), stoppingToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
@@ -241,6 +259,6 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
         return DynamicLightingWatchEnd.Cancelled;
     }
 #else
-    protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+    private Task WatchSettingAsync(CancellationToken stoppingToken) => Task.CompletedTask;
 #endif
 }

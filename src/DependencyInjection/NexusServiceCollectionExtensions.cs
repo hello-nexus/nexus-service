@@ -1132,7 +1132,7 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService(sp =>
         {
             var dials = sp.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub>();
-            return new Nexus.Service.Conflicts.DynamicLightingReleaseWatcher(dials.OnDynamicLightingReleased);
+            return new Nexus.Service.Conflicts.DynamicLightingReleaseWatcher(dials.OnDynamicLightingReleased, dials.FirstConnected);
         });
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdDialsFrameWriter>());
         services.AddHostedService(sp => new Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdConnectionWorker(
