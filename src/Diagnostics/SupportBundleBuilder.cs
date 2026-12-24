@@ -57,6 +57,8 @@ public static class SupportBundleBuilder
         /// <summary>The OTA staging dir: a failed silent install leaves its only trace in the Inno log there.</summary>
         public string UpdatesDirectory { get; init; } = "";
         public string OpenRgbConfigDirectory { get; init; } = "";
+        /// <summary>Set when the daemon runs on the throwaway config of a stuck RAM bus instead of <see cref="OpenRgbConfigDirectory"/>.</summary>
+        public string OpenRgbStuckRunDirectory { get; init; } = "";
         public NexusSettings? Settings { get; init; }
         public SupportInfo Info { get; init; } = new();
         public string StartupSnapshot { get; init; } = "";
@@ -515,6 +517,11 @@ public static class SupportBundleBuilder
             AddLogs(logs, "openrgb/logs/", Path.Combine(src.OpenRgbConfigDirectory, "logs"), "OpenRGB_*.log");
             AddFile(zip, r, "openrgb/OpenRGB.json", Path.Combine(src.OpenRgbConfigDirectory, "OpenRGB.json"));
             AddFile(zip, r, "openrgb/detector-map.json", Path.Combine(src.OpenRgbConfigDirectory, "detector-map.json"));
+            if (src.OpenRgbStuckRunDirectory.Length > 0)
+            {
+                AddFile(zip, r, "openrgb/ram-bus-stuck/OpenRGB.json", Path.Combine(src.OpenRgbStuckRunDirectory, "OpenRGB.json"));
+                AddFile(zip, r, "openrgb/ram-bus-stuck/detector-map.json", Path.Combine(src.OpenRgbStuckRunDirectory, "detector-map.json"));
+            }
             if (src.Health is not null) WriteJson(zip, r, "diagnostics/health.json", src.Health, AppJsonContext.Default.DiagnosticsHealthResponse);
             if (src.Incidents is not null) WriteJson(zip, r, "diagnostics/incidents.json", src.Incidents, AppJsonContext.Default.IncidentsResponse);
             if (src.Smart is not null) WriteJson(zip, r, "diagnostics/smart.json", src.Smart, AppJsonContext.Default.SmartSnapshot);

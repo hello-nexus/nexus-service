@@ -33,6 +33,20 @@ public sealed class RamBusState
         Recovered?.Invoke();
     }
 
+    /// <summary>What the bus was like before the sensor library's RAM group is rebuilt.</summary>
+    internal readonly record struct Mark(bool Stuck, long Recoveries);
+
+    internal Mark Capture() => new(Stuck, Recoveries);
+
+    /// <summary>Counts a stuck verdict that a rebuild dropped as a recovery: the closed group reports none, and the RAM detectors would stay off.</summary>
+    internal void ReportIfDropped(Mark before)
+    {
+        if (before.Stuck && !Stuck && Recoveries == before.Recoveries)
+        {
+            ReportRecovered();
+        }
+    }
+
     /// <summary>Checks a stuck bus again now; does nothing when it is not stuck, which includes RAM reads being off.</summary>
     public void RequestRecheck()
     {

@@ -21,6 +21,7 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
     private Action _beforePrepare = () => { };
     private volatile bool _stuck = true;
     private int _rechecks;
+    private int _spawns;
 
     public RgbBridgeRamBusRecoveryTests()
     {
@@ -29,17 +30,16 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         var exe = Path.Combine(_root, "daemon");
         File.WriteAllText(exe, "");
         _bus.Connect(() => _stuck, () => Interlocked.Increment(ref _rechecks));
-        OpenRgbProcessManager? proc = null;
-        _proc = proc = new OpenRgbProcessManager(exe, null, null, null, new OpenRgbProcessManager.StartStrategy(() => { }, () => { }, () =>
+        _proc = new OpenRgbProcessManager(exe, null, null, null, new OpenRgbProcessManager.StartStrategy(() => { }, () => _beforePrepare(), () =>
         {
-            _beforePrepare();
-            proc!.PrepareConfig(dir);
+            Interlocked.Increment(ref _spawns);
             _spawning.Set();
             _spawnMayFinish.Wait(TimeSpan.FromSeconds(10));
             return null;
         }), _bus)
         { ConfigDirOverride = dir };
-        _bridge = new RgbBridge(_proc, _controller, new LightingEngine(), new TestableConfigStore(Path.Combine(_root, "settings.json")), new StubUsbEnumerator(), ramBus: _bus);
+        _bridge = new RgbBridge(_proc, _controller, new LightingEngine(), new TestableConfigStore(Path.Combine(_root, "settings.json")), new StubUsbEnumerator(), ramBus: _bus)
+        { RefreshInterval = TimeSpan.FromMilliseconds(50) };
     }
 
     public void Dispose()
@@ -68,6 +68,13 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         return cond();
     }
 
+    /// <summary>Waits until a poll that began after this call has ended.</summary>
+    private async Task PollAsync()
+    {
+        var target = _bridge.PollsDone + 2;
+        Assert.True(await WaitUntilAsync(() => _bridge.PollsDone >= target, 10), "the bridge stopped polling");
+    }
+
     private async Task StartAsync()
     {
         _bridge.Activate();
@@ -82,8 +89,7 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         Assert.All(OpenRgbProcessManager.SmbusDramDetectors, name => Assert.NotEqual("false", pushed[name]?.ToJsonString()));
         _controller.Detecting(true);
         _controller.Detecting(false);
-        // Longer than one poll.
-        await Task.Delay(3500);
+        await PollAsync();
         Assert.Equal(1, _controller.Rescans);
         Assert.False(_proc.RamScanOwed);
     }
@@ -119,7 +125,7 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         _controller.Detecting(true);
 
         Recover();
-        await Task.Delay(300);
+        await PollAsync();
         Assert.Equal(0, _controller.Rescans);
         _controller.Detecting(false);
 
@@ -132,7 +138,7 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         _beforePrepare = Recover;
         await StartAsync();
 
-        await Task.Delay(3500);
+        await PollAsync();
 
         Assert.Equal(0, _controller.Rescans);
         Assert.False(_proc.RamScanOwed);
@@ -142,9 +148,25 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
     public async Task A_bus_that_stays_stuck_never_rescans()
     {
         await StartAsync();
-        await Task.Delay(3500);
+        await PollAsync();
         Assert.Equal(0, _controller.Rescans);
         Assert.Empty(_controller.Detectors);
+    }
+
+    [Fact]
+    public async Task Detectors_for_a_daemon_that_was_relaunched_are_not_sent_to_the_new_one()
+    {
+        await StartAsync();
+        _controller.BeforeSend = () => _proc.PrepareConfig(Path.Combine(_root, "openrgb-config"));
+
+        Recover();
+        Assert.True(await WaitUntilAsync(() => _controller.Refused == 1, 10));
+        await PollAsync();
+
+        Assert.Empty(_controller.Detectors);
+        Assert.Equal(0, _controller.Rescans);
+        Assert.Equal(1, _spawns);
+        Assert.False(_proc.RamScanOwed);
     }
 
     [Fact]
@@ -176,6 +198,21 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         public event Action<bool>? DetectionStateChanged;
         public event Action? DetectionProgress { add { } remove { } }
         public event Action<int, uint, uint>? WriteRejected { add { } remove { } }
+
+        public Action BeforeSend { get; set; } = () => { };
+        private int _refused;
+        public int Refused => Volatile.Read(ref _refused);
+
+        public Task<bool> SetSettingsAsync(string key, string valueJson, Func<bool> stillValid, CancellationToken ct = default)
+        {
+            BeforeSend();
+            if (stillValid())
+            {
+                return SetSettingsAsync(key, valueJson, ct);
+            }
+            Interlocked.Increment(ref _refused);
+            return Task.FromResult(false);
+        }
 
         public void Detecting(bool running) => DetectionStateChanged?.Invoke(running);
 

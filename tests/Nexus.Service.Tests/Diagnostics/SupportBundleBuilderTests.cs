@@ -130,6 +130,37 @@ public class SupportBundleBuilderTests : IDisposable
         Assert.Equal(FanModes.Manual, fan.Mode);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_config_of_a_stuck_ram_bus_run_ships_beside_the_real_one(bool stuck)
+    {
+        var real = Path.Combine(_root, "openrgb");
+        var run = Path.Combine(_root, "openrgb-ram-bus-stuck");
+        Directory.CreateDirectory(run);
+        foreach (var (dir, text) in new[] { (real, "\"real\""), (run, "\"run\"") })
+        {
+            File.WriteAllText(Path.Combine(dir, "OpenRGB.json"), text);
+            File.WriteAllText(Path.Combine(dir, "detector-map.json"), text);
+        }
+
+        var entries = Entries(SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
+        {
+            OpenRgbConfigDirectory = real,
+            OpenRgbStuckRunDirectory = stuck ? run : "",
+        }));
+
+        Assert.Equal("\"real\"", System.Text.Encoding.UTF8.GetString(entries["openrgb/OpenRGB.json"]));
+        foreach (var name in new[] { "openrgb/ram-bus-stuck/OpenRGB.json", "openrgb/ram-bus-stuck/detector-map.json" })
+        {
+            Assert.Equal(stuck, entries.ContainsKey(name));
+        }
+        if (stuck)
+        {
+            Assert.Equal("\"run\"", System.Text.Encoding.UTF8.GetString(entries["openrgb/ram-bus-stuck/detector-map.json"]));
+        }
+    }
+
     [Fact]
     public void Per_user_fallback_logs_ship_under_a_user_prefix_and_profiles_are_deduplicated()
     {

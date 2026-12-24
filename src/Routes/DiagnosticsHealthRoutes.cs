@@ -337,6 +337,7 @@ public static class DiagnosticsHealthRoutes
                 : "",
             UpdatesDirectory = Nexus.Service.Update.UpdateDownloader.StagingDir,
             OpenRgbConfigDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.ResolveConfigDir(),
+            OpenRgbStuckRunDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.StuckRunDir ?? "",
             Settings = store.Load(),
             Info = info,
             StartupSnapshot = SupportBundleBuilder.ReadStartupSnapshot(),

@@ -392,6 +392,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         {
             return;
         }
+        RamBusState.Mark ramBus = default;
         try
         {
             SpdDecision decision;
@@ -402,6 +403,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 {
                     return;
                 }
+                ramBus = RamBusState.Shared.Capture();
                 _walkWatch.BeginWalk(sensorWalk: false);
                 _walkWatch.SetItem("spd-gate");
                 try
@@ -436,6 +438,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[lhm] DIMM SPD gate apply failed: {ex.Message}");
+        }
+        // With Memory off the RAM detectors stay off whatever the bus does, and turning it on sends them again.
+        if (_gate.IsEnabled(SmbusDramHandler.HandlerId))
+        {
+            RamBusState.Shared.ReportIfDropped(ramBus);
         }
     }
 

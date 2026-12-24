@@ -27,7 +27,7 @@ internal static class OpenRgbStuckRunConfig
         var runDir = DirFor(configDir);
         try
         {
-            // Left behind only when Retire could not remove it; its contents are not this run's.
+            // Left behind only when Retire could not remove it after bringing its settings back.
             if (Directory.Exists(runDir))
             {
                 Directory.Delete(runDir, recursive: true);
@@ -66,37 +66,49 @@ internal static class OpenRgbStuckRunConfig
         }
     }
 
-    /// <summary>Brings what the daemon saved during a stuck run back to the real config, except detector settings, and removes the copy. Only while no daemon runs.</summary>
-    internal static void Retire(string configDir)
+    /// <summary>
+    /// Brings what the daemon saved during a stuck run back to the real config, except detector settings, and removes the copy.
+    /// False when that failed: the copy then stays for the next launch to try again. Only while no daemon runs.
+    /// </summary>
+    internal static bool Retire(string configDir)
     {
         var runDir = DirFor(configDir);
         if (!Directory.Exists(runDir))
         {
-            return;
+            return true;
         }
         try
         {
-            MergeSettings(configDir, runDir);
-            CopyNewer(runDir, configDir);
+            // The base file marks a copy whose settings are not back yet: Create writes it before the daemon can save anything, and it goes first once they are.
+            var basePath = Path.Combine(runDir, BaseFile);
+            if (File.Exists(basePath))
+            {
+                MergeSettings(configDir, runDir);
+                CopyNewer(runDir, configDir);
+                File.Delete(basePath);
+            }
         }
         catch (Exception ex)
         {
-            ServiceLog.Warn($"[openrgb-proc] bringing back settings from the stuck RAM bus run failed: {ex.GetType().Name}: {ex.Message}");
+            ServiceLog.Warn($"[openrgb-proc] bringing back settings from the stuck RAM bus run failed, keeping them for the next start: {ex.GetType().Name}: {ex.Message}");
+            return false;
         }
         TryDelete(runDir);
+        return true;
     }
 
     // Three-way: a section moves only when the daemon changed it and the real config did not change since the copy.
     private static void MergeSettings(string configDir, string runDir)
     {
         var path = Path.Combine(configDir, ConfigFile);
-        if (Read(Path.Combine(runDir, ConfigFile)) is not { } run
-            || Read(Path.Combine(runDir, BaseFile)) is not { } original
-            || Read(path) is not { } real)
+        if (Read(Path.Combine(runDir, ConfigFile)) is not { } run || Read(Path.Combine(runDir, BaseFile)) is not { } original)
         {
+            ServiceLog.Warn("[openrgb-proc] the stuck RAM bus run left no readable settings to bring back");
             return;
         }
-        var changed = false;
+        // A real config that is gone starts over from what it was when the copy was made.
+        var changed = !File.Exists(path);
+        var real = changed ? (JsonObject)original.DeepClone() : Read(path) ?? throw new InvalidDataException("OpenRGB.json is not readable");
         foreach (var (key, value) in run)
         {
             if (key is DetectorsKey or LogManagerKey
@@ -158,7 +170,9 @@ internal static class OpenRgbStuckRunConfig
                 continue;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target, overwrite: true);
+            // Through a temporary name: a copy cut short would look newer than its source to the next try.
+            File.Copy(file, target + ".tmp", overwrite: true);
+            File.Move(target + ".tmp", target, overwrite: true);
         }
     }
 

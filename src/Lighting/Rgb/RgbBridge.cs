@@ -1413,9 +1413,14 @@ public sealed class RgbBridge : IDisposable
             {
                 if (detectorsChanged)
                 {
-                    var detectors = _proc.RefreshDetectorOverrides();
-                    if (detectors is null || !await _controller.SetSettingsAsync("Detectors", detectors).ConfigureAwait(false))
+                    var detectors = _proc.RefreshDetectorOverrides(out var launch);
+                    if (detectors is null || !await _controller.SetSettingsAsync("Detectors", detectors, () => _proc.IsCurrentLaunch(launch)).ConfigureAwait(false))
                     {
+                        if (!_proc.IsCurrentLaunch(launch))
+                        {
+                            ServiceLog.Info($"[rgb-bridge] re-detect ({reason}) dropped: the daemon was relaunched, which applies the detector settings and detects");
+                            return;
+                        }
                         ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}): daemon did not take the detector settings, restarting it");
                         BounceSubprocess(reason, release);
                         return;
@@ -3546,7 +3551,7 @@ public sealed class RgbBridge : IDisposable
             while (!ct.IsCancellationRequested && IsActive)
             {
                 try
-                { await Task.Delay(DeviceRefreshInterval, ct).ConfigureAwait(false); }
+                { await Task.Delay(RefreshInterval, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
 
                 if (!IsActive || ct.IsCancellationRequested)
@@ -3560,6 +3565,7 @@ public sealed class RgbBridge : IDisposable
                     continue;
                 }
                 await PollAsync().ConfigureAwait(false);
+                Interlocked.Increment(ref _pollsDone);
 
                 // USB hot-plug watcher: cheap-ish enumeration every other tick.
                 if (++tick % UsbCheckEveryNTicks == 0)
@@ -3574,6 +3580,14 @@ public sealed class RgbBridge : IDisposable
             Console.Error.WriteLine($"[rgb-bridge] refresh loop crashed: {ex.Message}");
         }
     }
+
+    private long _pollsDone;
+
+    /// <summary>Polls of a connected daemon that ran to their end, for a test to wait on.</summary>
+    internal long PollsDone => Interlocked.Read(ref _pollsDone);
+
+    /// <summary>Replaceable so a test need not wait out the real cadence.</summary>
+    internal TimeSpan RefreshInterval { get; init; } = DeviceRefreshInterval;
 
     /// <summary>Devices known before a restart that no completed or committed list has replaced yet.</summary>
     internal int ExpectedDevices => Volatile.Read(ref _expectedDevices);

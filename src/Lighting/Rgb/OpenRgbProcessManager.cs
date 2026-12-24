@@ -304,27 +304,41 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     private static string? _stuckRunDir;
 
+    /// <summary>The throwaway config directory the current daemon runs on, or null when it runs on the real one.</summary>
+    internal static string? StuckRunDir => Volatile.Read(ref _stuckRunDir);
+
     /// <summary>The config directory the current daemon runs on: <see cref="ResolveConfigDir"/>, or its throwaway copy while the RAM bus is stuck.</summary>
     internal static string ActiveConfigDir => Volatile.Read(ref _stuckRunDir) ?? ResolveConfigDir();
 
-    // What the daemon was last given about the RAM bus.
+    // Rises when a launch starts and ends preparing its config, so detector settings worked out for one launch are never used for another.
+    private readonly object _launchLock = new();
+    private long _launch;
+
+    /// <summary>False once the daemon was relaunched, or is being, since <see cref="RefreshDetectorOverrides(out long)"/> returned this launch.</summary>
+    internal bool IsCurrentLaunch(long launch) => Interlocked.Read(ref _launch) == launch;
+
+    // What the daemon was last given about the RAM bus. Written under _launchLock.
     private long _appliedRamRecoveries;
     private bool _ramDetectorsHeldOff;
 
     /// <summary>True when the RAM bus recovered after the daemon was last given its detectors, so it has not scanned the working bus.</summary>
     internal bool RamScanOwed => _ramBus.Recoveries != Interlocked.Read(ref _appliedRamRecoveries);
 
+    // Only a daemon on the throwaway copy may be told to hold the RAM detectors off: it saves what it is told.
+    private bool ShouldHoldRamDetectorsOff => _ramBus.Stuck && Volatile.Read(ref _stuckRunDir) is not null;
+
     /// <summary>True when the daemon's RAM detectors no longer match the bus; every re-detect then has to send them again.</summary>
-    internal bool RamDetectorsStale => RamScanOwed || (Volatile.Read(ref _ramDetectorsHeldOff) && !_ramBus.Stuck);
+    internal bool RamDetectorsStale => RamScanOwed || Volatile.Read(ref _ramDetectorsHeldOff) != ShouldHoldRamDetectorsOff;
 
     /// <summary>
     /// Writes the config for the next launch and returns the directory to launch on. While the RAM bus is stuck that is
-    /// a copy with the RAM detectors off; the real config never holds them off for it.
+    /// a copy with the RAM detectors off; the real config never holds them off for it. Only while no daemon runs.
     /// </summary>
     internal string PrepareConfig(string configDir)
     {
+        Interlocked.Increment(ref _launch);
         Volatile.Write(ref _stuckRunDir, null);
-        OpenRgbStuckRunConfig.Retire(configDir);
+        var retired = OpenRgbStuckRunConfig.Retire(configDir);
 
         // Read before Stuck, so a recovery between the two leaves a scan owed instead of lost.
         var recoveries = _ramBus.Recoveries;
@@ -343,14 +357,19 @@ public sealed class OpenRgbProcessManager : IDisposable
             catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] manual-device write skipped: {ex.GetType().Name}: {ex.Message}"); }
         }
 
-        var runDir = stuck ? OpenRgbStuckRunConfig.Create(configDir, SmbusDramDetectors) : null;
+        // A copy that could not be brought back is kept for the next launch, so this one has nowhere to make its own.
+        var runDir = stuck && retired ? OpenRgbStuckRunConfig.Create(configDir, SmbusDramDetectors) : null;
         if (runDir is not null)
         {
             ServiceLog.Info("[openrgb-proc] RAM bus only times out: starting OpenRGB with the RAM detectors off until it answers");
         }
-        Volatile.Write(ref _stuckRunDir, runDir);
-        Volatile.Write(ref _ramDetectorsHeldOff, runDir is not null);
-        Interlocked.Exchange(ref _appliedRamRecoveries, recoveries);
+        lock (_launchLock)
+        {
+            Interlocked.Increment(ref _launch);
+            Volatile.Write(ref _stuckRunDir, runDir);
+            Volatile.Write(ref _ramDetectorsHeldOff, runDir is not null);
+            Interlocked.Exchange(ref _appliedRamRecoveries, recoveries);
+        }
         OpenRgbDetectorMap.Invalidate();
         return runDir ?? configDir;
     }
@@ -409,14 +428,15 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// <summary>
     /// Re-asserts the detector overrides on disk and returns the resulting
     /// "Detectors" object, for pushing into a running daemon before a rescan.
-    /// Null when the config cannot be read back.
+    /// Null when the config cannot be read back or the daemon was relaunched meanwhile.
     /// </summary>
-    internal string? RefreshDetectorOverrides()
+    /// <param name="launch">The launch the object is for; send it only while <see cref="IsCurrentLaunch"/> holds.</param>
+    internal string? RefreshDetectorOverrides(out long launch)
     {
+        launch = Interlocked.Read(ref _launch);
         var configDir = ConfigDirOverride ?? ResolveConfigDir();
         var recoveries = _ramBus.Recoveries;
-        // Only a daemon on the throwaway copy may be told to hold the RAM detectors off: it saves what it is told.
-        var holdRamOff = _ramBus.Stuck && Volatile.Read(ref _stuckRunDir) is not null;
+        var holdRamOff = ShouldHoldRamDetectorsOff;
         var native = ResolveNativeDisabledDetectors();
         EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
         Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
@@ -431,8 +451,15 @@ public sealed class OpenRgbProcessManager : IDisposable
             {
                 OpenRgbStuckRunConfig.Disable(detectors, SmbusDramDetectors);
             }
-            Volatile.Write(ref _ramDetectorsHeldOff, holdRamOff);
-            Interlocked.Exchange(ref _appliedRamRecoveries, recoveries);
+            lock (_launchLock)
+            {
+                if (!IsCurrentLaunch(launch))
+                {
+                    return null;
+                }
+                Volatile.Write(ref _ramDetectorsHeldOff, holdRamOff);
+                Interlocked.Exchange(ref _appliedRamRecoveries, recoveries);
+            }
             return detectors.ToJsonString();
         }
         catch (Exception ex)
@@ -801,6 +828,30 @@ public sealed class OpenRgbProcessManager : IDisposable
                 }
 
                 CleanupProcessLocked();
+            }
+
+            // Outside _lock like the reclaim: copying a config directory must not stall a Stop.
+            // Use a service-owned config directory so we don't collide with any
+            // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
+            var configDir = ConfigDirOverride ?? ResolveConfigDir();
+            if (_testStartStrategy is null || ConfigDirOverride is not null)
+            {
+                try
+                { Directory.CreateDirectory(configDir); }
+                catch { /* will fail loudly when OpenRGB itself tries */ }
+
+                // Keep OpenRGB from claiming devices nexus-service drives directly
+                // or the user excluded. Re-asserted on every (re)launch so a
+                // supervisor restart can't run an instance that re-grabs them.
+                configDir = PrepareConfig(configDir);
+            }
+
+            lock (_lock)
+            {
+                if (_disposed || _shutdownLatched || _stopGeneration != startGen || _proc is { HasExited: false })
+                {
+                    return;
+                }
 
                 if (_testStartStrategy is not null)
                 {
@@ -813,18 +864,6 @@ public sealed class OpenRgbProcessManager : IDisposable
                     }
                     return;
                 }
-
-                // Use a service-owned config directory so we don't collide with any
-                // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
-                var configDir = ConfigDirOverride ?? ResolveConfigDir();
-                try
-                { Directory.CreateDirectory(configDir); }
-                catch { /* will fail loudly when OpenRGB itself tries */ }
-
-                // Keep OpenRGB from claiming devices nexus-service drives directly
-                // or the user excluded. Re-asserted on every (re)launch so a
-                // supervisor restart can't run an instance that re-grabs them.
-                configDir = PrepareConfig(configDir);
 
                 // The MSBuild Content copy (and tar/zip round-trips) drop the
                 // executable bit on Linux/macOS - restore it or Process.Start fails

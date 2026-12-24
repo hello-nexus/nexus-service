@@ -78,7 +78,7 @@ public class OpenRgbStuckRamBusTests : IDisposable
         var proc = Manager();
 
         proc.PrepareConfig(_dir);
-        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides()!)!;
+        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides(out _)!)!;
 
         Assert.All(OpenRgbProcessManager.SmbusDramDetectors, name => Assert.True(IsOff(pushed, name), name));
         AssertRealConfigClean();
@@ -118,7 +118,7 @@ public class OpenRgbStuckRamBusTests : IDisposable
         Assert.True(proc.RamDetectorsStale);
         _bus.ReportRecovered();
         Assert.True(proc.RamScanOwed);
-        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides()!)!;
+        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides(out _)!)!;
 
         Assert.All(OpenRgbProcessManager.SmbusDramDetectors, name => Assert.Equal(name == "Corsair DRAM", IsOff(pushed, name)));
         Assert.False(proc.RamScanOwed);
@@ -135,7 +135,7 @@ public class OpenRgbStuckRamBusTests : IDisposable
         _stuck = false;
         _bus.ReportRecovered();
 
-        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides()!)!;
+        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides(out _)!)!;
 
         Assert.All(OpenRgbProcessManager.SmbusDramDetectors, name => Assert.True(IsOff(pushed, name), name));
         Assert.Equal(OpenRgbProcessManager.SmbusDramDetectors.Length, ((JsonArray)pushed["bus_disabled"]!).Count);
@@ -148,7 +148,7 @@ public class OpenRgbStuckRamBusTests : IDisposable
         proc.PrepareConfig(_dir);
         _stuck = true;
 
-        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides()!)!;
+        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides(out _)!)!;
 
         Assert.All(OpenRgbProcessManager.SmbusDramDetectors, name => Assert.False(IsOff(pushed, name), name));
     }
@@ -233,6 +233,161 @@ public class OpenRgbStuckRamBusTests : IDisposable
 
         Assert.True(OpenRgbOrphanCleanup.IsNexusOwnedOpenRgbProcess(
             "/moved/openrgb-headless", new[] { "openrgb-headless", "--config", run }, "/opt/nexus/openrgb-headless", _dir, ignoreCase: false));
+    }
+
+    [Fact]
+    public void Detectors_worked_out_for_a_stuck_launch_are_not_current_after_a_relaunch()
+    {
+        _stuck = true;
+        var proc = Manager();
+        proc.PrepareConfig(_dir);
+        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides(out var launch)!)!;
+        Assert.All(OpenRgbProcessManager.SmbusDramDetectors, name => Assert.True(IsOff(pushed, name), name));
+        Assert.True(proc.IsCurrentLaunch(launch));
+
+        _stuck = false;
+        Assert.Equal(_dir, proc.PrepareConfig(_dir));
+
+        Assert.False(proc.IsCurrentLaunch(launch));
+        AssertRealConfigClean();
+    }
+
+    [Fact]
+    public void A_relaunch_while_the_detectors_are_worked_out_voids_them()
+    {
+        _stuck = true;
+        var proc = Manager();
+        proc.PrepareConfig(_dir);
+        var relaunched = false;
+        _bus.Connect(() =>
+        {
+            if (!relaunched)
+            {
+                relaunched = true;
+                _stuck = false;
+                _bus.ReportRecovered();
+                proc.PrepareConfig(_dir);
+                return true;
+            }
+            return _stuck;
+        }, () => { });
+
+        Assert.Null(proc.RefreshDetectorOverrides(out var launch));
+
+        Assert.True(relaunched);
+        Assert.False(proc.IsCurrentLaunch(launch));
+        Assert.False(proc.RamDetectorsStale);
+    }
+
+    [Fact]
+    public void A_bus_stuck_again_after_a_recovery_makes_the_detectors_of_a_daemon_on_the_copy_stale()
+    {
+        _stuck = true;
+        var proc = Manager();
+        proc.PrepareConfig(_dir);
+        _stuck = false;
+        _bus.ReportRecovered();
+        proc.RefreshDetectorOverrides(out _);
+        Assert.False(proc.RamDetectorsStale);
+
+        _stuck = true;
+        Assert.True(proc.RamDetectorsStale);
+        Assert.False(proc.RamScanOwed);
+        var pushed = JsonNode.Parse(proc.RefreshDetectorOverrides(out _)!)!;
+
+        Assert.All(OpenRgbProcessManager.SmbusDramDetectors, name => Assert.True(IsOff(pushed, name), name));
+        Assert.False(proc.RamDetectorsStale);
+    }
+
+    [Fact]
+    public void A_bus_that_gets_stuck_under_a_daemon_on_the_real_config_leaves_its_detectors_current()
+    {
+        var proc = Manager();
+        proc.PrepareConfig(_dir);
+        _stuck = true;
+        Assert.False(proc.RamDetectorsStale);
+    }
+
+    [Fact]
+    public void A_copy_that_cannot_be_brought_back_is_kept_until_a_start_that_can()
+    {
+        _stuck = true;
+        var run = Manager().PrepareConfig(_dir);
+        var daemon = Read(run);
+        daemon["Added"] = 5;
+        Write(run, daemon.ToJsonString());
+        File.WriteAllText(Path.Combine(run, "held-devices.json"), "held");
+        var obstacle = Path.Combine(_dir, "held-devices.json");
+        Directory.CreateDirectory(obstacle);
+
+        // Still stuck, but the copy holds unsaved settings: this start runs on the real config.
+        Assert.Equal(_dir, Manager().PrepareConfig(_dir));
+        Assert.Equal("held", File.ReadAllText(Path.Combine(run, "held-devices.json")));
+        AssertRealConfigClean();
+
+        Directory.Delete(obstacle);
+        _stuck = false;
+        Assert.Equal(_dir, Manager().PrepareConfig(_dir));
+
+        Assert.False(Directory.Exists(run));
+        Assert.Equal("held", File.ReadAllText(Path.Combine(_dir, "held-devices.json")));
+        Assert.Equal(5, Read(_dir)["Added"]!.GetValue<int>());
+        AssertRealConfigClean();
+    }
+
+    [Fact]
+    public void An_unreadable_real_config_keeps_the_copy()
+    {
+        _stuck = true;
+        var run = Manager().PrepareConfig(_dir);
+        Write(_dir, "{ torn");
+        _stuck = false;
+
+        Assert.False(OpenRgbStuckRunConfig.Retire(_dir));
+
+        Assert.True(File.Exists(Path.Combine(run, "OpenRGB.json")));
+        Assert.Equal("{ torn", File.ReadAllText(Path.Combine(_dir, "OpenRGB.json")));
+        Write(_dir, "{}");
+    }
+
+    [Fact]
+    public void A_real_config_that_is_gone_is_restored_from_the_copy()
+    {
+        Write(_dir, """{"Kept":{"a":1}}""");
+        _stuck = true;
+        var run = Manager().PrepareConfig(_dir);
+        var daemon = Read(run);
+        daemon["Added"] = 5;
+        Write(run, daemon.ToJsonString());
+        File.Delete(Path.Combine(_dir, "OpenRGB.json"));
+        _stuck = false;
+
+        Manager().PrepareConfig(_dir);
+
+        var result = Read(_dir);
+        Assert.Equal(1, result["Kept"]!["a"]!.GetValue<int>());
+        Assert.Equal(5, result["Added"]!.GetValue<int>());
+        Assert.Null(result["LogManager"]);
+        Assert.False(Directory.Exists(run));
+        AssertRealConfigClean();
+    }
+
+    [Fact]
+    public void A_stuck_verdict_dropped_by_a_rebuild_counts_as_one_recovery()
+    {
+        _stuck = true;
+        var before = _bus.Capture();
+        _bus.ReportIfDropped(before);
+        Assert.Equal(0, _bus.Recoveries);
+
+        _stuck = false;
+        _bus.ReportIfDropped(before);
+        _bus.ReportIfDropped(before);
+        Assert.Equal(1, _bus.Recoveries);
+
+        _bus.ReportIfDropped(_bus.Capture());
+        _bus.ReportIfDropped(default);
+        Assert.Equal(1, _bus.Recoveries);
     }
 
     [Fact]
