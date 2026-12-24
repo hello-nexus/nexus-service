@@ -2765,8 +2765,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IVolumeProvider, LinuxVolumeProvider>();
         services.AddSingleton<Nexus.Service.Platform.Radios.IRadioProvider, Nexus.Service.Platform.Radios.StubRadioProvider>();
         services.AddSingleton<IAudioDeviceProvider, LinuxAudioDeviceProvider>();
-        // PipeWire/PulseAudio do expose per-sink-input volume; not wired yet.
-        services.AddSingleton<IAudioSessionProvider, StubAudioSessionProvider>();
+        services.AddSingleton<IAudioSessionProvider, LinuxAudioSessionProvider>();
         services.AddSingleton<IBeatsProvider, BeatsProvider>();
 #else
         services.AddSingleton<IScreenTimeProvider, StubScreenTimeProvider>();
