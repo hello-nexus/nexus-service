@@ -469,6 +469,48 @@ public class GalleonSdHubTests
         Assert.Equal(3, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
     }
 
+    // Another app reports and takes the board back into hardware mode every ten seconds; returns the seconds at which Nexus wrote software mode.
+    private List<int> RunHandBackLoop(GalleonSdHub hub, ScriptedHid hid, int seconds)
+    {
+        var retakes = new List<int>();
+        for (var s = 1; s <= seconds; s++)
+        {
+            if (s % 10 == 1) hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+            var before = Commands(hid.Device, GalleonSdProtocol.CmdSet).Count();
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            hub.WriteFrame(Frame);
+            if (Commands(hid.Device, GalleonSdProtocol.CmdSet).Count() > before) retakes.Add(s);
+        }
+        return retakes;
+    }
+
+    [Fact]
+    public void A_persistent_hand_back_loop_is_retaken_at_a_growing_gap_until_resume_resets_it()
+    {
+        _clock = 24_800_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeHardware)
+            : null;
+        hub.WriteFrame(Frame);
+
+        var retakes = RunHandBackLoop(hub, hid, 6 * 3600);
+
+        var gaps = retakes.Zip(retakes.Skip(1), (a, b) => b - a).ToList();
+        for (var i = 0; i < gaps.Count; i++)
+        {
+            Assert.True(gaps[i] >= Math.Min(3600, 30 << Math.Min(i, 7)), $"gap {i} was {gaps[i]}s");
+        }
+        Assert.True(retakes.Count <= 13);
+
+        hub.OnSystemResumed();
+        var after = RunHandBackLoop(hub, hid, 120);
+        Assert.True(after.Count >= 2);
+        Assert.InRange(after[1] - after[0], 30, 40);
+    }
+
     [Fact]
     public void Another_app_present_while_the_board_stays_in_software_mode_costs_a_readback_not_a_mode_write()
     {

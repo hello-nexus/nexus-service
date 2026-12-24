@@ -51,6 +51,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public bool ModeTouched { get; set; }
         public bool SoftwareMode { get; set; }
         public long NextReassertStamp { get; set; }
+        public GalleonRetakeBackoff HandBack { get; } = new();
         public bool SavedMode { get; set; }
         public bool HardwareHeld { get; set; }
         public bool ProbeDone { get; set; }
@@ -398,7 +399,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (!saved)
             {
                 // A reassert gap the saved-mode hold set is dropped; another app's evidence is kept so the quiet check still runs.
-                if (slot.SavedMode) slot.NextReassertStamp = 0;
+                if (slot.SavedMode)
+                {
+                    slot.NextReassertStamp = 0;
+                    slot.HandBack.Reset();
+                }
                 slot.SavedMode = false;
                 SetBlocked(null);
                 if (undo) UndoOnboardIfNeededLocked(slot);
@@ -488,6 +493,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             ReleaseLocked(slot);
             // No frames follow a release, so no quiet check would ever end another app's episode.
             EndForeignEpisodeLocked(slot);
+            slot.HandBack.Reset();
         }
     }
 
@@ -1115,8 +1121,9 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             Volatile.Write(ref _anotherAppActive, false);
             return false;
         }
-        if (RequestReassertLocked(slot, now))
+        if (now >= slot.NextReassertStamp && slot.HandBack.TryTake(now))
         {
+            RequestReassertLocked(slot, now);
             slot.HandleSettled = false;
             slot.EpisodeTriggerLogs = 0;
             Volatile.Write(ref _anotherAppActive, false);
@@ -1124,7 +1131,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         }
         slot.ForeignSeen = true;
         slot.ForeignYielded = true;
-        slot.NextForeignCheckStamp = slot.NextReassertStamp;
+        slot.NextForeignCheckStamp = Math.Max(slot.NextReassertStamp, slot.HandBack.NextStamp);
         return false;
     }
 
@@ -1172,6 +1179,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             slot.SoftwareMode = false;
             slot.NextReassertStamp = 0;
             slot.NextForeignCheckStamp = 0;
+            slot.HandBack.Reset();
         }
     }
 
