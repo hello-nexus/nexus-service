@@ -276,7 +276,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         SessionLockListener? sessionLock = null,
         Nexus.Service.Deck.RecentAppsState? recentAppsState = null,
         Nexus.Service.Deck.RecentAppsActivator? recentAppsActivator = null,
-        IDeckDialValues? dialValues = null)
+        IDeckDialValues? dialValues = null,
+        DeckNowPlaying? nowPlaying = null)
     {
         _hid = hid;
         _presence = presence;
@@ -295,6 +296,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _recentAppsState = recentAppsState;
         _recentAppsActivator = recentAppsActivator;
         _dialValues = dialValues;
+        _nowPlaying = nowPlaying;
         _strip = new DeckStripRenderer(keyRenderer);
         _hub.OnTopicFirstSubscriber += OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged += OnSessionLockChanged;

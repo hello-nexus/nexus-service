@@ -320,6 +320,8 @@ public sealed class DeckDialAction
     public DeckAction? Touch { get; set; }
     /// <summary>custom: ids of the global hotkey bindings that run each event's action.</summary>
     public DeckDialHotkeyTags? HotkeyTags { get; set; }
+    /// <summary>media: false keeps the plain Media look; unset shows the song on a dial screen.</summary>
+    public bool? NowPlaying { get; set; }
 }
 
 /// <summary>Global hotkey binding ids per custom dial event.</summary>

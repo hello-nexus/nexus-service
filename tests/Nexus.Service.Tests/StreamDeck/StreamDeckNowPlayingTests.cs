@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using Nexus.Service.Activity;
+using Nexus.Service.Deck;
+using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
+using Nexus.Service.Models.Activity;
+using Nexus.Service.Peripherals.StreamDeck;
+using Nexus.Service.Persistence;
+using Nexus.Service.Rendering;
+using Nexus.Service.Serialization;
+using Nexus.Service.Sockets;
+using Xunit;
+using static Nexus.Service.Tests.StreamDeck.DeckTestHelpers;
+
+namespace Nexus.Service.Tests.StreamDeck;
+
+/// <summary>A media provider whose sessions the test sets; counts reads and can raise the change event like the Windows one.</summary>
+internal sealed class FakeNowPlayingMedia : IMediaProvider, IMediaChangeSource
+{
+    public Dictionary<string, MediaSession> Sessions = new();
+    public int Reads;
+    public int ArtReads;
+    public byte[] Art = Array.Empty<byte>();
+    public event Action? Changed;
+
+    public void Play(string title, string artist, bool playing = true, string source = "spotify")
+    {
+        Sessions = new Dictionary<string, MediaSession>
+        {
+            [source] = new() { IsFocused = true, Song = new MediaSong { Title = title, Artist = artist }, Playback = new MediaPlayback { Playing = playing } },
+        };
+    }
+
+    public void Raise() => Changed?.Invoke();
+    public IReadOnlyDictionary<string, MediaSession> GetSessions() { Reads++; return Sessions; }
+    public void Control(string source, string action) { }
+    public void Seek(string source, long positionMs) { }
+    public byte[] GetAlbumArt(string source) { ArtReads++; return Art; }
+}
+
+/// <summary>A clock whose timestamps the test moves, so elapsed-time gates are exact.</summary>
+internal sealed class SteppedClock : TimeProvider
+{
+    private long _ticks;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => _ticks;
+    public void Advance(TimeSpan by) => _ticks += by.Ticks;
+}
+
+/// <summary>Now playing on the Media dial screen: what the segment shows and when the provider is read or the screen written.</summary>
+public sealed class StreamDeckNowPlayingTests : IDisposable
+{
+    private const string Serial = "sim-0001";
+    private const string MediaDial = "{\"action\":{\"type\":\"media\"}}";
+    private const string VolumeDial = "{\"action\":{\"type\":\"volume\",\"deviceId\":\"a\"}}";
+
+    private static readonly StreamDeckModel Galleon = StreamDeckModels.ByProductId(0x2b18)!;
+    private static readonly StreamDeckModel Studio = StreamDeckModels.ByProductId(0x00aa)!;
+
+    private readonly InMemoryConfigStore _store = new();
+    private readonly FakeNowPlayingMedia _media = new();
+    private readonly SteppedClock _clock = new();
+    private readonly DeckNowPlaying _nowPlaying;
+    private StreamDeckConnectionWorker? _worker;
+    private SimulatedStreamDeckSurface? _sim;
+
+    public StreamDeckNowPlayingTests()
+    {
+        _nowPlaying = new DeckNowPlaying(_media, _clock) { ReadInline = true };
+    }
+
+    public void Dispose() => _worker?.Dispose();
+
+    private void Build(StreamDeckModel model, params string[] dials)
+    {
+        _worker?.Dispose();
+        _sim = new SimulatedStreamDeckSurface(model, Serial);
+        var gate = new DeviceControlGate(_store);
+        gate.SetEnabled("streamdeck", true);
+        _worker = new StreamDeckConnectionWorker(
+            new FakeWorkerHidEnumerator(), new HardwarePresence(new FixedUsbEnumerator()), gate, _store, new FakeDeckActionExecutor(),
+            NewTestKeyRenderer(), new MultiplexHub(), new FakeSensorProvider(), _sim, dialValues: new FakeDialValues(), nowPlaying: _nowPlaying);
+        var json = "{\"pages\":[{\"slots\":[],\"dials\":[" + string.Join(",", dials) + "]}]}";
+        var config = JsonSerializer.Deserialize(json, AppJsonContext.Default.DeckConfig)!;
+        _store.Update(s => s.StreamDeck.Decks[Serial] = new PhysicalDeckSettings { LegacyDeck = config });
+        _store.Update(s => ActivateLegacyDeck(s, Serial, model.Columns, model.Rows));
+        _worker.Tick();
+    }
+
+    private string Key(int dial = 0) => _worker!.DialSegmentKeyForTests(Serial, dial) ?? "";
+
+    [Fact]
+    public void MediaDial_ShowsTheSongAndArtist_AndNothingPlayingKeepsTodaysLook()
+    {
+        Build(Galleon, MediaDial);
+        Assert.StartsWith(nameof(DialSegmentKind.Custom) + "|", Key());
+
+        _media.Play("Midnight City", "M83");
+        _media.Raise();
+        _worker!.Tick();
+        Assert.StartsWith(nameof(DialSegmentKind.NowPlaying) + "|", Key());
+        Assert.Contains("Midnight City|M83", Key());
+
+        _media.Sessions = new();
+        _media.Raise();
+        _worker.Tick();
+        Assert.StartsWith(nameof(DialSegmentKind.Custom) + "|", Key());
+    }
+
+    [Fact]
+    public void MediaDial_WithNowPlayingOff_KeepsTodaysLook()
+    {
+        _media.Play("Midnight City", "M83");
+        Build(Galleon, "{\"action\":{\"type\":\"media\",\"nowPlaying\":false}}");
+        _worker!.Tick();
+
+        Assert.StartsWith(nameof(DialSegmentKind.Custom) + "|", Key());
+        Assert.Equal(0, _media.Reads);
+    }
+
+    [Fact]
+    public void WithoutAMediaDialOnAScreen_TheProviderIsNeverRead()
+    {
+        _media.Play("Midnight City", "M83");
+        Build(Galleon, VolumeDial);
+        for (var i = 0; i < 5; i++) { _clock.Advance(TimeSpan.FromSeconds(10)); _media.Raise(); _worker!.Tick(); }
+        Build(Studio, MediaDial);
+        for (var i = 0; i < 5; i++) { _clock.Advance(TimeSpan.FromSeconds(10)); _media.Raise(); _worker!.Tick(); }
+
+        Assert.Equal(0, _media.Reads);
+        Assert.Equal(0, _media.ArtReads);
+    }
+
+    [Fact]
+    public void PausedMusic_OnAnIdlePc_GetsNoFurtherScreenWrites()
+    {
+        _media.Play("Midnight City", "M83", playing: false);
+        Build(Galleon, MediaDial);
+        _worker!.Tick();
+        Assert.Contains("|False|", Key());
+        var writes = _sim!.ScreenRegions.Count;
+        var reads = _media.Reads;
+
+        for (var i = 0; i < 120; i++) { _clock.Advance(TimeSpan.FromSeconds(1)); _worker.Tick(); }
+
+        Assert.Equal(writes, _sim.ScreenRegions.Count);
+        Assert.Equal(reads, _media.Reads);
+    }
+
+    [Fact]
+    public void PlayAndPause_RepaintTheSegmentOnce_EachChange()
+    {
+        _media.Play("Midnight City", "M83", playing: false);
+        Build(Galleon, MediaDial);
+        _worker!.Tick();
+        var writes = _sim!.ScreenRegions.Count;
+
+        _media.Play("Midnight City", "M83", playing: true);
+        _media.Raise();
+        _worker.Tick();
+        _worker.Tick();
+        Assert.Equal(writes + 1, _sim.ScreenRegions.Count);
+
+        _media.Play("Wait", "M83", playing: true);
+        _media.Raise();
+        _worker.Tick();
+        Assert.Equal(writes + 2, _sim.ScreenRegions.Count);
+    }
+
+    [Fact]
+    public void ProviderWithoutEvents_IsReadAtMostOnceAPollInterval_WhileTheDialIsShown()
+    {
+        var media = new PollOnlyMedia();
+        var nowPlaying = new DeckNowPlaying(media, _clock) { ReadInline = true };
+        for (var i = 0; i < 20; i++)
+        {
+            nowPlaying.Request();
+            _clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.Equal(4, media.Reads);
+    }
+
+    [Fact]
+    public void AStoppedPlayer_ShowsNothingPlaying()
+    {
+        _media.Play("Midnight City", "M83");
+        _media.Sessions["spotify"].Playback.Stopped = true;
+        _nowPlaying.Read();
+
+        Assert.Null(_nowPlaying.Request());
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "img")]
+    public void ALongTitle_RendersInOneOrTwoActionsAndOverAPicture(bool split, string? image)
+    {
+        var renderer = new DeckStripRenderer(NewTestKeyRenderer());
+        var input = new DialSegmentInput
+        {
+            Kind = DialSegmentKind.NowPlaying,
+            Title = "Media",
+            IconName = "Music",
+            Song = "A Very Long Song Title That Cannot Possibly Fit On One Dial Segment",
+            ValueText = "An Artist With An Equally Long Name",
+            Playing = true,
+        }.WithBackground("#101418", image);
+        if (split)
+        {
+            input = input.WithSplit(new DialSegmentInput { Kind = DialSegmentKind.Custom, Title = "Volume", IconName = "Volume2" }, false, 0, 0);
+        }
+
+        using var bitmap = renderer.RenderSegment(input, 200, 100);
+
+        Assert.Equal(200, bitmap.Width);
+    }
+
+    private sealed class PollOnlyMedia : IMediaProvider
+    {
+        public int Reads;
+        public IReadOnlyDictionary<string, MediaSession> GetSessions() { Reads++; return new Dictionary<string, MediaSession>(); }
+        public void Control(string source, string action) { }
+        public void Seek(string source, long positionMs) { }
+        public byte[] GetAlbumArt(string source) => Array.Empty<byte>();
+    }
+}

@@ -6,7 +6,7 @@ using SkiaSharp;
 
 namespace Nexus.Service.Rendering;
 
-public enum DialSegmentKind { Empty, Value, Page, Monitoring, Custom }
+public enum DialSegmentKind { Empty, Value, Page, Monitoring, Custom, NowPlaying }
 
 /// <summary>Where a segment sits on the whole screen, for the background image; default is a screen one segment wide.</summary>
 public readonly record struct DialScreenSlice(int X, int ScreenWidth);
@@ -28,6 +28,14 @@ public sealed class DialSegmentInput
     public bool Muted { get; init; }
     public int StackCount { get; init; }
     public int StackIndex { get; init; }
+    /// <summary>NowPlaying: the song title; ValueText carries the artist.</summary>
+    public string Song { get; init; } = "";
+    /// <summary>NowPlaying: false dims the song while the player is paused.</summary>
+    public bool Playing { get; init; }
+    /// <summary>NowPlaying: the cover, owned by the now-playing cache; null draws the icon.</summary>
+    public SKImage? Cover { get; init; }
+    /// <summary>NowPlaying: identity of Song, ValueText, Playing and Cover for change gating.</summary>
+    public string TrackKey { get; init; } = "";
     /// <summary>Monitoring sparkline samples, oldest first.</summary>
     public IReadOnlyList<float> History { get; init; } = Array.Empty<float>();
     /// <summary>The deck's screen background color; null or unparseable is the default dark background.</summary>
@@ -67,7 +75,8 @@ public sealed class DialSegmentInput
         var history = History.Count == 0 ? "" : string.Join(',', History);
         return string.Join('|', Kind, Title, Icon?.Kind, Icon?.Value, IconName, AccentHex, ValueText,
             Fraction.ToString("F3", CultureInfo.InvariantCulture), Muted, StackCount, StackIndex, history, BackgroundHex, BackgroundImageId,
-            SplitLower is null ? "" : "[" + SplitLower.StateKey() + "]", SplitActiveLower, SplitPages, SplitPage);
+            SplitLower is null ? "" : "[" + SplitLower.StateKey() + "]", SplitActiveLower, SplitPages, SplitPage)
+            + (TrackKey.Length == 0 ? "" : "|" + TrackKey);
     }
 }
 
@@ -199,6 +208,9 @@ public sealed class DeckStripRenderer
                 case DialSegmentKind.Custom:
                     DrawIcon(canvas, input, P(72, 36), 56 * scale, dim: false);
                     break;
+                case DialSegmentKind.NowPlaying:
+                    DrawNowPlayingBody(canvas, input, P, scale);
+                    break;
             }
             if (input.StackCount >= 2)
             {
@@ -313,6 +325,52 @@ public sealed class DeckStripRenderer
             text = text[..^1] + "…";
         }
         RenderKit.DrawCentered(canvas, text, font, TitleColor, center);
+    }
+
+    /// <summary>Cover (or the dial icon) on the left, the song over the artist on the right, each cut to one line; dimmed while paused.</summary>
+    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, Func<float, float, SKPoint> p, float scale)
+    {
+        var dim = !input.Playing;
+        if (input.Cover is { } cover)
+        {
+            var topLeft = p(16, 34);
+            var size = 52f * scale;
+            var side = Math.Min(cover.Width, cover.Height);
+            var src = SKRect.Create((cover.Width - side) / 2f, (cover.Height - side) / 2f, side, side);
+            using var paint = new SKPaint { Color = SKColors.White.WithAlpha(dim ? (byte)110 : (byte)255) };
+            canvas.Save();
+            using var clip = new SKRoundRect(SKRect.Create(topLeft.X, topLeft.Y, size, size), 6f * scale);
+            canvas.ClipRoundRect(clip, antialias: true);
+            canvas.DrawImage(cover, src, SKRect.Create(topLeft.X, topLeft.Y, size, size), new SKSamplingOptions(SKCubicResampler.Mitchell), paint);
+            canvas.Restore();
+        }
+        else
+        {
+            DrawIcon(canvas, input, p(16, 36), 48 * scale, dim);
+        }
+        var left = p(76, 0).X;
+        var maxWidth = 116f * scale;
+        using (var songFont = RenderKit.CreateFont(RenderKit.ResolveFont(), MathF.Max(8f, 17f * scale), bold: true))
+        {
+            RenderKit.DrawLeft(canvas, Fit(input.Song, songFont, maxWidth), songFont, dim ? TitleColor : SKColors.White, left, p(0, 50).Y);
+        }
+        using var artistFont = RenderKit.CreateFont(RenderKit.ResolveFont(), MathF.Max(8f, 13f * scale));
+        RenderKit.DrawLeft(canvas, Fit(input.ValueText, artistFont, maxWidth), artistFont, TitleColor, left, p(0, 72).Y);
+    }
+
+    /// <summary>The text cut with an ellipsis to fit maxWidth.</summary>
+    private static string Fit(string text, SKFont font, float maxWidth)
+    {
+        if (string.IsNullOrEmpty(text) || RenderKit.MeasureWidth(text, font) <= maxWidth)
+        {
+            return text;
+        }
+        var cut = text;
+        while (cut.Length > 1 && RenderKit.MeasureWidth(cut + "…", font) > maxWidth)
+        {
+            cut = cut[..^1];
+        }
+        return cut.TrimEnd() + "…";
     }
 
     private void DrawValueBody(SKCanvas canvas, DialSegmentInput input, SKColor accent, Func<float, float, SKPoint> p, float scale)
