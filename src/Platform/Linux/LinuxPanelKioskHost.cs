@@ -93,8 +93,15 @@ public sealed class LinuxPanelKioskHost : IDisposable
         _store = store;
         _topology = topology;
         _dbus = dbus;
+        DesktopGate = new LinuxX11DesktopGate(Reconcile);
+        Spawn = SpawnKiosk;
         LinuxSession.SessionAdopted += Reconcile;
     }
+
+    internal LinuxX11DesktopGate DesktopGate { get; set; }
+
+    /// <summary>Tests replace it, since the real one opens a browser.</summary>
+    internal Action<string, string> Spawn { get; set; }
 
     /// <summary>Same predicate as the Windows overlay's PanelDisplay auto-launch.</summary>
     private bool Y70Desired() => _store.Load().Panel.AutoLaunch && _topology.HasY70Display();
@@ -179,11 +186,14 @@ public sealed class LinuxPanelKioskHost : IDisposable
                 if (DetachKiosk(displayId) is { } closing)
                     detached.Add((displayId, closing, true));
             }
+            // The gate reconciles again once the desktop is ready.
+            if (toOpen.Count > 0 && !DesktopGate.IsOpen())
+                toOpen.Clear();
             foreach (var (displayId, deviceId) in toOpen)
             {
                 // A browser being closed still owns the slot; the close reconciles again when it is gone.
                 if (!DeferIfClosing(displayId))
-                    SpawnKiosk(displayId, deviceId);
+                    Spawn(displayId, deviceId);
             }
         }
         // Kill, wait and dispose off _lock: Process.Dispose and WaitForExit take
@@ -724,6 +734,7 @@ user_pref("privacy.resistFingerprinting", false);
     /// </summary>
     public void Shutdown()
     {
+        DesktopGate.Dispose();
         List<(string DisplayId, Kiosk Kiosk)> all;
         lock (_lock)
         {

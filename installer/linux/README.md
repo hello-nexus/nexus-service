@@ -113,6 +113,8 @@ the compositor's, and Nexus renders to whatever geometry it gives the kiosk:
 - On X11 the service reads the output layout from `xrandr` and positions each
   Chromium kiosk on its own monitor, under any window manager. Firefox has no
   window-position flag, so outside KDE it opens where the window manager puts it.
+  After a login the kiosks wait until a window manager runs (seen with `xprop`,
+  if installed) and the layout has settled, at most until a minute into the session.
 - Wayland gives clients no way to pick an output, and KWin puts a new
   fullscreen window on the primary screen. On KDE the service loads a small
   KWin script (`nexus-panel-y70`, alongside the `nexus-focus` one) that moves

@@ -24,6 +24,15 @@ public class LinuxSessionTests
         return (id, props);
     }
 
+    [Theory]
+    [InlineData("101801460", 101_801L)]
+    [InlineData("0", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    [InlineData("n/a", null)]
+    public void ParseSessionStart_ReadsLogindMicroseconds(string? value, long? expected)
+        => Assert.Equal(expected, LinuxSession.ParseSessionStart(value));
+
     [Fact]
     public void SelectSession_AcceptsAnOnlineUserWaylandSession()
     {

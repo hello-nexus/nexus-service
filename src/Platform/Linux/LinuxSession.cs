@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -49,6 +50,9 @@ public static partial class LinuxSession
 
     /// <summary>X11 authority file pairing with <see cref="SessionDisplay"/>.</summary>
     public static string? SessionXauthority { get; private set; }
+
+    /// <summary>When the adopted session began, in ms on the monotonic clock; null when logind did not say.</summary>
+    public static long? SessionStartMs { get; private set; }
 
     /// <summary>
     /// True when this process is the root system daemon (running as root with no
@@ -199,6 +203,7 @@ public static partial class LinuxSession
         // context as root on the user's XWayland. Browsers take them per-child.
         SessionDisplay = s.Display;
         SessionXauthority = s.Xauthority;
+        SessionStartMs = s.StartMs;
         // Set last: LinuxPanelKioskHost.Reconcile reads a null SessionUid as "no session yet".
         SessionGid = s.Gid;
         SessionHome = string.IsNullOrEmpty(s.Home) ? null : s.Home;
@@ -219,7 +224,7 @@ public static partial class LinuxSession
         => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS"))
         || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"));
 
-    private sealed record SessionInfo(uint Uid, uint Gid, string? Home, string? Type, string? Display, string? Xauthority, string? Wayland);
+    private sealed record SessionInfo(uint Uid, uint Gid, string? Home, string? Type, string? Display, string? Xauthority, string? Wayland, long? StartMs);
 
     private static SessionInfo? Detect()
     {
@@ -233,7 +238,7 @@ public static partial class LinuxSession
                 continue;
             sessions.Add((id, ParseProps(ShellExecutor.Run(
                 "loginctl", "show-session", id,
-                "-p", "State", "-p", "Type", "-p", "Class", "-p", "User", "-p", "Display", "-p", "Leader"))));
+                "-p", "State", "-p", "Type", "-p", "Class", "-p", "User", "-p", "Display", "-p", "Leader", "-p", "TimestampMonotonic"))));
         }
         var chosen = SelectSession(sessions);
         if (chosen is null)
@@ -250,7 +255,8 @@ public static partial class LinuxSession
             props.GetValueOrDefault("Display"),
             home,
             File.Exists);
-        return new SessionInfo(uid, gid, home, type, display, xauthority, WaylandSocket(uid));
+        return new SessionInfo(uid, gid, home, type, display, xauthority, WaylandSocket(uid),
+            ParseSessionStart(props.GetValueOrDefault("TimestampMonotonic")));
     }
 
     /// <summary>
@@ -287,6 +293,10 @@ public static partial class LinuxSession
         }
         return online;
     }
+
+    /// <summary>logind's microseconds as ms; null for its "unset" 0 or anything unreadable.</summary>
+    internal static long? ParseSessionStart(string? timestampMonotonic)
+        => long.TryParse(timestampMonotonic, NumberStyles.None, CultureInfo.InvariantCulture, out var us) && us > 0 ? us / 1000 : null;
 
     // `key=value` lines from loginctl show-session.
     private static Dictionary<string, string> ParseProps(string text)
