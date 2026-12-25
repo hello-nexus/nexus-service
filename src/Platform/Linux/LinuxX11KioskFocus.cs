@@ -14,8 +14,8 @@ namespace Nexus.Service.Platform.Linux;
 /// the hint alone still takes it off the other window (observed on Muffin 6.4).
 ///
 /// The Windows kiosk lifts WS_EX_NOACTIVATE while a text field is open; this is
-/// permanent for the window, so the few text fields nexus-web shows on the Y70
-/// (Home Assistant setup) have to be filled in from the dashboard. The window is
+/// permanent for the window, so text fields nexus-web shows on the Y70 (such as
+/// Home Assistant setup) have to be filled in from the dashboard. The window is
 /// found by WM_CLASS, so a Flatpak browser, which reports its own app id instead,
 /// is not covered.
 ///
@@ -90,7 +90,7 @@ internal static class LinuxX11KioskFocus
                 Thread.Sleep(WindowPollMs);
             }
             XCloseDisplay(display);
-            Console.Error.WriteLine($"[panel-kiosk] focus guard: no window of class {LinuxKWinPanelPlacement.PanelClass} appeared; touches take keyboard focus");
+            Console.Error.WriteLine($"[panel-kiosk] focus guard: found no window of class {LinuxKWinPanelPlacement.PanelClass} to set up; touches take keyboard focus");
             return 1;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)

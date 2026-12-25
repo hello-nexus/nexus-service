@@ -15,8 +15,9 @@ internal static class LinuxX11Outputs
 {
     internal readonly record struct Output(string Name, int Width, int Height, int X, int Y);
 
-    /// <summary>A portrait strip this much taller than wide is the Y70: a 32:9
-    /// desktop monitor is that wide, never that tall. Matches the KWin script.</summary>
+    /// <summary>Long to short side from which an output can be the Y70. Kiosk placement
+    /// asks it of portrait outputs only, as the KWin script does; <see cref="IsY70Shape"/>
+    /// asks it both ways round and rules out 32:9.</summary>
     private const double Y70MinAspect = 3.0;
 
     /// <summary>Connector name inside a <c>/displays</c> id, which is
@@ -210,9 +211,10 @@ internal static class LinuxX11Outputs
             }
             if (proc.ExitCode == 0)
                 return stdout.Result;
-            Console.Error.WriteLine(proc.ExitCode == CommandNotFound
-                ? $"[x11] {tool} is not installed"
-                : $"[x11] {command} exited {proc.ExitCode}");
+            if (proc.ExitCode != CommandNotFound)
+                Console.Error.WriteLine($"[x11] {command} exited {proc.ExitCode}");
+            else if (MissingLogged.TryAdd(tool, true))
+                Console.Error.WriteLine($"[x11] {tool} is not installed, or could not be started as the session user");
         }
         catch (Exception ex)
         {
@@ -232,6 +234,7 @@ internal static class LinuxX11Outputs
     }
 
     private const int QueryTimeoutMs = 5000;
-    // What setpriv and runuser exit with when the wrapped tool does not exist.
+    // What setpriv exits with when it cannot start the wrapped tool.
     private const int CommandNotFound = 127;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> MissingLogged = new();
 }

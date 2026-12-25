@@ -27,6 +27,7 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     private const string CorePointer = "Virtual core pointer";
     private const string PathPrefix = "X11#";
     private const double MatrixTolerance = 0.001;
+    private const int BackgroundRetryMs = 60_000;
 
     private readonly Func<string> _y70DisplayId;
     private readonly Func<IReadOnlyList<LinuxInputDevices.TouchNode>> _y70Nodes;
@@ -37,6 +38,9 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     private bool _float;
     // A floating digitizer is owed back to the desktop. Starts true: a killed service leaves one behind.
     private bool _releaseOwed = true;
+    private bool _releaseFailureLogged;
+    private long _backgroundRetryAt;
+    // Path the last Write fully applied. The guard calls Restart right after each Write, under its own lock.
     private string? _applied;
 
     public LinuxX11TouchMap(DisplayTopologyService topology)
@@ -145,16 +149,22 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     /// No kiosk is up: hand the digitizer back to the desktop, or it stays dead for every
     /// other window. Cheap once done; a failed attempt stays owed and the next call retries it.
     /// <paramref name="replaced"/> is read under the gate <see cref="KioskStarting"/> takes,
-    /// so a replacement kiosk never loses the digitizer to its predecessor's exit.
+    /// so a replacement kiosk never loses the digitizer to its predecessor's exit. It must not
+    /// take the host lock, which is held around KioskStarting.
+    /// <paramref name="background"/> marks a caller that polls: it retries at most once a minute.
     /// </summary>
-    internal void KioskStopped(Func<bool>? replaced = null)
+    internal void KioskStopped(Func<bool>? replaced = null, bool background = false)
     {
         lock (_gate)
         {
             if (replaced?.Invoke() == true)
                 return;
             _float = false;
-            if (!_releaseOwed || !_isX11())
+            if (!_releaseOwed || !_isX11() || (background && Environment.TickCount64 < _backgroundRetryAt))
+                return;
+            _backgroundRetryAt = Environment.TickCount64 + BackgroundRetryMs;
+            // Most PCs have no Y70, and some of those no xinput either.
+            if (_y70Nodes().Count == 0)
                 return;
             var released = false;
             if (_run("xinput", "list", "--short") is { } list && Y70Devices(list) is { } devices)
@@ -167,8 +177,9 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
                 }
             }
             _releaseOwed = !released;
-            if (!released)
-                Console.Error.WriteLine("[touch-map] the Y70 touchscreen may still be detached from the desktop pointer; \"Repair touch mapping\" reattaches it");
+            if (!released && !_releaseFailureLogged)
+                Console.Error.WriteLine("[touch-map] could not hand the Y70 touchscreen back to the desktop; it may not work there until a retry succeeds");
+            _releaseFailureLogged = !released;
         }
     }
 

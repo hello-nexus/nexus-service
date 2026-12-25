@@ -108,6 +108,12 @@ public class NexusAppFactory : WebApplicationFactory<Program>
                 services.AddSingleton(new Nexus.Service.Assist.Session.AssistBuildCredential("test-build-credential"));
             }
 
+#if LINUX
+            // Disposing the kiosk host hands the Y70 digitizer back through xinput, on the developer's own desktop.
+            services.RemoveAll<Nexus.Service.Platform.Linux.LinuxX11TouchMap>();
+            services.AddSingleton(Platform.LinuxX11TouchMapTests.Inert());
+#endif
+
             // The IP location lookup would otherwise reach the network from a route.
             services.RemoveAll<Nexus.Service.Platform.Weather.IWeatherProvider>();
             services.AddSingleton<FakeWeatherProvider>();

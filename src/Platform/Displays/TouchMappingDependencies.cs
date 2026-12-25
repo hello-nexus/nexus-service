@@ -43,7 +43,8 @@ public sealed class NullDigimonRegistryWriter : IDigimonRegistryWriter
 /// <summary>
 /// Restarts a digitizer's HID devnode so Windows re-reads the Digimon
 /// mapping - a registry write alone is not picked up live. Returns false
-/// when the restart could not be issued.
+/// when the restart could not be issued. On Linux X11 nothing restarts;
+/// LinuxX11TouchMap returns whether its last write took.
 /// </summary>
 public interface ITouchDigitizerDevnodeRestarter
 {

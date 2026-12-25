@@ -109,6 +109,9 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
     internal static TouchMappingGuard Guard(LinuxX11TouchMap map) => new(
         map, map, map, verifyTimeout: TimeSpan.FromMilliseconds(200), verifyPollInterval: TimeSpan.FromMilliseconds(5));
 
+    /// <summary>Disposing a kiosk host releases the digitizer; with the real map that is the developer's own touchscreen.</summary>
+    internal static LinuxX11TouchMap Inert() => new(() => "", () => [], () => false, (_, _) => null);
+
     private static Task<TouchMappingPassOutcome> Pass(LinuxX11TouchMap map) => Guard(map).RunPassAsync();
 
 #if LINUX
@@ -138,6 +141,7 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         services.AddNexusPeripherals();
         services.AddNexusPanel(9400);
         services.AddSingleton(TestHandlers.FakeTopology());
+        services.AddSingleton(Inert());
         services.AddSingleton<Nexus.Service.Persistence.IConfigStore>(store);
         services.AddSingleton(new Nexus.Service.Auth.TokenService(store));
         services.AddSingleton(new Nexus.Service.Panel.PanelDeviceRegistry(store));
@@ -219,7 +223,7 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         Assert.DoesNotContain(x.Writes, w => w.StartsWith("float", StringComparison.Ordinal));
     }
 
-    /// <summary>A killed service leaves the digitizer floating; the repair used to call that correct.</summary>
+    /// <summary>A killed service leaves the digitizer floating: mapped, but dead for the desktop.</summary>
     [Fact]
     public async Task Repair_ReattachesADigitizerLeftFloatingWithoutAKiosk()
     {
@@ -259,6 +263,57 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         x.Failing.Add(failing);
         map.KioskStopped();
         Assert.Contains(x.Devices, d => d.Floating);
+
+        x.Failing.Clear();
+        map.KioskStopped();
+        Assert.All(x.Devices, d => Assert.False(d.Floating));
+    }
+
+    [Fact]
+    public async Task KioskStopped_ReleasesEveryKioskNotOnlyTheFirst()
+    {
+        var x = new FakeX();
+        var map = x.Map();
+        for (var i = 0; i < 2; i++)
+        {
+            map.KioskStarting(chromium: true);
+            await Pass(map);
+            Assert.All(x.Devices, d => Assert.True(d.Floating));
+            map.KioskStopped();
+            Assert.All(x.Devices, d => Assert.False(d.Floating));
+        }
+    }
+
+    [Fact]
+    public void KioskStopped_LeavesAnAttachedDigitizerAlone()
+    {
+        // It may sit on a pointer the user made for it.
+        var x = new FakeX();
+        x.Map().KioskStopped();
+        Assert.Empty(x.Writes);
+    }
+
+    [Fact]
+    public void KioskStopped_RunsNoToolWithoutAY70()
+    {
+        var x = new FakeX { HasXinput = false };
+        x.Nodes.Clear();
+        x.Map().KioskStopped();
+        Assert.Equal(0, x.Calls);
+    }
+
+    /// <summary>The overlay supervisor reconciles every few seconds while another panel is wanted.</summary>
+    [Fact]
+    public void KioskStopped_ThrottlesOnlyBackgroundRetries()
+    {
+        var x = Floated();
+        x.Failing.Add("list --short");
+        var map = x.Map();
+        map.KioskStopped(background: true);
+        var calls = x.Calls;
+        Assert.NotEqual(0, calls);
+        map.KioskStopped(background: true);
+        Assert.Equal(calls, x.Calls);
 
         x.Failing.Clear();
         map.KioskStopped();
