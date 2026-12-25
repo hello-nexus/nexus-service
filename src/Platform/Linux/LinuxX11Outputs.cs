@@ -100,10 +100,46 @@ internal static class LinuxX11Outputs
             return null;
         foreach (var output in outputs)
         {
-            if (output.Height > output.Width && output.Height / (double)output.Width >= Y70MinAspect)
+            if (output.Height > output.Width && IsStrip(output))
                 return output;
         }
         return null;
+    }
+
+    /// <summary>The Y70's elongated shape, whichever way it is rotated.</summary>
+    internal static bool IsStrip(Output output)
+        => Math.Max(output.Width, output.Height) >= Y70MinAspect * Math.Min(output.Width, output.Height);
+
+    /// <summary>The X screen all outputs share, from <c>Screen 0: ... current 5580 x 4809, ...</c>.</summary>
+    internal static (int Width, int Height)? ParseScreenSize(string xrandrQuery)
+    {
+        const string marker = "current ";
+        var start = xrandrQuery.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0)
+            return null;
+        start += marker.Length;
+        var end = xrandrQuery.IndexOf(',', start);
+        if (end < 0)
+            return null;
+        var size = xrandrQuery[start..end].Split(" x ");
+        return size.Length == 2
+            && int.TryParse(size[0], NumberStyles.None, CultureInfo.InvariantCulture, out var width) && width > 0
+            && int.TryParse(size[1], NumberStyles.None, CultureInfo.InvariantCulture, out var height) && height > 0
+            ? (width, height) : null;
+    }
+
+    /// <summary>"left", "right", "inverted" or "normal" for an output; xrandr prints the word after the geometry and omits "normal".</summary>
+    internal static string ParseRotation(string xrandrQuery, string outputName)
+    {
+        foreach (var line in xrandrQuery.Split('\n'))
+        {
+            if (!line.StartsWith(outputName + " connected", StringComparison.Ordinal))
+                continue;
+            // The parenthesis lists the supported rotations, not the current one.
+            var current = line.Split('(')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return Array.Find(current, f => f is "left" or "right" or "inverted") ?? "normal";
+        }
+        return "normal";
     }
 
     private static bool _unavailableLogged;
@@ -113,12 +149,24 @@ internal static class LinuxX11Outputs
     /// the caller then leaves placement to the window manager.</summary>
     public static Output? Find(string connector, bool allowPortraitFallback)
     {
-        // A --user install inherits DISPLAY instead of adopting a session.
-        if (LinuxSession.SessionDisplay is null
-            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")))
+        if (!IsX11Session)
+            return null;
+        if (Run("xrandr", "--query") is not { } query)
         {
+            LogUnavailableOnce();
             return null;
         }
+        return Select(Parse(query), connector, allowPortraitFallback);
+    }
+
+    /// <summary>True when the user's session is X11. A --user install inherits DISPLAY instead of adopting a session.</summary>
+    internal static bool IsX11Session
+        => string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))
+            && (LinuxSession.SessionDisplay is not null || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")));
+
+    /// <summary>Stdout of an X11 tool run as the session user, or null when it is missing, fails or times out.</summary>
+    internal static string? Run(string tool, params string[] toolArgs)
+    {
         try
         {
             // stderr is inherited, not piped: nothing drains it here, and a driver
@@ -130,41 +178,41 @@ internal static class LinuxX11Outputs
                 CreateNoWindow = true,
             };
             // The daemon holds neither the session uid nor its display env.
-            var (file, args) = LinuxSession.WrapSpawnAsSessionUser("xrandr", new List<string> { "--query" });
+            var (file, args) = LinuxSession.WrapSpawnAsSessionUser(tool, new List<string>(toolArgs));
             psi.FileName = file;
             foreach (var a in args)
                 psi.ArgumentList.Add(a);
             LinuxSession.ApplySessionDisplayEnv(psi);
+            // The output is parsed: a localized decimal comma would break it.
+            psi.Environment["LC_ALL"] = "C";
             using var proc = Process.Start(psi);
             if (proc is null)
                 return null;
-            var stdout = proc.StandardOutput.ReadToEnd();
-            if (!proc.WaitForExit(QueryTimeoutMs))
+            // Read concurrently: a ReadToEnd ahead of the bounded wait never returns for a hung child.
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(QueryTimeoutMs) || !stdout.Wait(QueryTimeoutMs))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
-            if (proc.ExitCode != 0)
-            {
-                LogUnavailableOnce($"xrandr exited {proc.ExitCode}");
-                return null;
-            }
-            return Select(Parse(stdout), connector, allowPortraitFallback);
+            if (proc.ExitCode == 0)
+                return stdout.Result;
+            Console.Error.WriteLine($"[x11] {tool} exited {proc.ExitCode}");
         }
         catch (Exception ex)
         {
-            LogUnavailableOnce(ex.Message);
-            return null;
+            Console.Error.WriteLine($"[x11] {tool} failed: {ex.Message}");
         }
+        return null;
     }
 
-    private static void LogUnavailableOnce(string reason)
+    private static void LogUnavailableOnce()
     {
         if (_unavailableLogged)
             return;
         _unavailableLogged = true;
         Console.Error.WriteLine(
-            $"[panel-kiosk] xrandr unavailable, letting the window manager place the kiosk: {reason}");
+            "[panel-kiosk] xrandr unavailable, letting the window manager place the kiosk");
     }
 
     private const int QueryTimeoutMs = 5000;

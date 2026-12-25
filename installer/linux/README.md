@@ -113,6 +113,13 @@ the compositor's, and Nexus renders to whatever geometry it gives the kiosk:
 - On X11 the service reads the output layout from `xrandr` and positions each
   Chromium kiosk on its own monitor, under any window manager. Firefox has no
   window-position flag, so outside KDE it opens where the window manager puts it.
+- On X11 the service also maps the Y70 touchscreen to its own monitor with
+  `xinput`, each time the kiosk opens and from "Repair touch mapping" on the Y70
+  settings page. While a Chromium kiosk is open, a touch neither moves the
+  desktop cursor nor takes keyboard focus; the touchscreen is detached from the
+  desktop pointer for that time, so other windows on the Y70 do not receive it.
+  With Firefox only the mapping is applied. Install the `xinput` package if the
+  repair reports that the helper is not available.
 - Wayland gives clients no way to pick an output, and KWin puts a new
   fullscreen window on the primary screen. On KDE the service loads a small
   KWin script (`nexus-panel-y70`, alongside the `nexus-focus` one) that moves

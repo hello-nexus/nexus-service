@@ -12,18 +12,25 @@ internal static class LinuxInputDevices
     private const int CorsairVendor = 0x1B1C;
     private const int CorsairEdgeEndpoint = 0x1D0D;
 
+    /// <summary>One event node of a Y70 digitizer. UsbDevice is the sysfs path of the USB device behind it, shared by all its nodes.</summary>
+    internal readonly record struct TouchNode(string EventName, string Name, int VendorId, int ProductId, string UsbDevice);
+
+    /// <summary>Distinct kernel names of the <see cref="ReadY70TouchNodes"/> nodes.</summary>
+    internal static List<string> ReadY70TouchNames(string sysRoot = "/sys")
+        => ReadY70TouchNodes(sysRoot).Select(n => n.Name).Distinct(StringComparer.Ordinal).ToList();
+
     /// <summary>
-    /// Kernel names of event nodes carrying a Y70 digitizer id. The Xeneon Edge shares the
+    /// Event nodes carrying a Y70 digitizer id. The Xeneon Edge shares the
     /// 27C0:0859 id and is told apart by a Corsair endpoint on the same internal hub.
     /// </summary>
-    internal static List<string> ReadY70TouchNames(string sysRoot = "/sys")
+    internal static List<TouchNode> ReadY70TouchNodes(string sysRoot = "/sys")
     {
-        var names = new List<string>();
+        var nodes = new List<TouchNode>();
         try
         {
             var input = Path.Combine(sysRoot, "class", "input");
             if (!Directory.Exists(input))
-                return names;
+                return nodes;
             foreach (var dir in Directory.GetDirectories(input, "event*"))
             {
                 var device = Path.Combine(dir, "device");
@@ -35,30 +42,19 @@ internal static class LinuxInputDevices
                     continue;
                 if (HasEdgeCompanion(dir))
                     continue;
-                if (!names.Contains(name, StringComparer.Ordinal))
-                    names.Add(name);
+                nodes.Add(new TouchNode(Path.GetFileName(dir), name, vid.Value, pid.Value, UsbDevice(dir)?.FullName ?? ""));
             }
         }
         catch (Exception)
         {
             return [];
         }
-        return names;
+        return nodes;
     }
 
-    /// <summary>
-    /// <paramref name="eventDir"/> is the class entry, itself a symlink; its relative <c>device</c> link
-    /// only resolves from the real directory.
-    /// </summary>
     internal static bool HasEdgeCompanion(string eventDir)
     {
-        var realEvent = Directory.ResolveLinkTarget(eventDir, returnFinalTarget: true)?.FullName ?? eventDir;
-        var deviceLink = Path.Combine(realEvent, "device");
-        var real = Directory.ResolveLinkTarget(deviceLink, returnFinalTarget: true)?.FullName ?? deviceLink;
-        var usb = new DirectoryInfo(real);
-        while (usb is not null && !File.Exists(Path.Combine(usb.FullName, "idVendor")))
-            usb = usb.Parent;
-        if (usb?.Parent is not { } hub)
+        if (UsbDevice(eventDir)?.Parent is not { } hub)
             return false;
         foreach (var sibling in hub.GetDirectories())
         {
@@ -69,5 +65,20 @@ internal static class LinuxInputDevices
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// The USB device behind an event node. <paramref name="eventDir"/> is the class entry, itself a
+    /// symlink; its relative <c>device</c> link only resolves from the real directory.
+    /// </summary>
+    private static DirectoryInfo? UsbDevice(string eventDir)
+    {
+        var realEvent = Directory.ResolveLinkTarget(eventDir, returnFinalTarget: true)?.FullName ?? eventDir;
+        var deviceLink = Path.Combine(realEvent, "device");
+        var real = Directory.ResolveLinkTarget(deviceLink, returnFinalTarget: true)?.FullName ?? deviceLink;
+        var usb = new DirectoryInfo(real);
+        while (usb is not null && !File.Exists(Path.Combine(usb.FullName, "idVendor")))
+            usb = usb.Parent;
+        return usb;
     }
 }

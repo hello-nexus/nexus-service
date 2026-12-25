@@ -53,6 +53,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
     private readonly IConfigStore _store;
     private readonly DisplayTopologyService _topology;
     private readonly DBus.DBusConnection _dbus;
+    private readonly LinuxX11TouchMap? _x11Touch;
+    private readonly TouchMappingGuard? _touchGuard;
     private readonly object _lock = new();
     private readonly Dictionary<string, Kiosk> _running = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _rapidFailures = new(StringComparer.Ordinal);
@@ -87,7 +89,16 @@ public sealed class LinuxPanelKioskHost : IDisposable
     }
 
     public LinuxPanelKioskHost(TokenService tokens, PanelDeviceRegistry registry, IConfigStore store, DisplayTopologyService topology, DBus.DBusConnection dbus)
+        : this(tokens, registry, store, topology, dbus, null, null)
     {
+    }
+
+    internal LinuxPanelKioskHost(
+        TokenService tokens, PanelDeviceRegistry registry, IConfigStore store, DisplayTopologyService topology, DBus.DBusConnection dbus,
+        LinuxX11TouchMap? x11Touch, TouchMappingGuard? touchGuard)
+    {
+        _x11Touch = x11Touch;
+        _touchGuard = touchGuard;
         _tokens = tokens;
         _registry = registry;
         _store = store;
@@ -305,6 +316,9 @@ public sealed class LinuxPanelKioskHost : IDisposable
         try
         {
             TerminateKiosk(kiosk, displayId, graceMs);
+            // Before the slot is freed, so it cannot undo a replacement kiosk's mapping.
+            if (reserved || !_y70Running)
+                StopX11Touch(displayId);
         }
         finally
         {
@@ -493,6 +507,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
                 LinuxKWinPanelPlacement.KioskStarted(proc.Id);
                 _y70Running = true;
                 _ = LinuxScreenInhibit.AcquireAsync(_dbus);
+                StartX11Touch(chromium: !isFirefox);
             }
             Console.Error.WriteLine($"[panel-kiosk] opened display={displayId} device={deviceId} via {browser} pid {proc.Id}");
         }
@@ -500,6 +515,28 @@ public sealed class LinuxPanelKioskHost : IDisposable
         {
             Console.Error.WriteLine($"[panel-kiosk] spawn failed display={displayId}: {ex.Message}");
         }
+    }
+
+    /// <summary>On X11, map the Y70 digitizer and keep touches off the desktop cursor and keyboard focus. No-op on Wayland.</summary>
+    private void StartX11Touch(bool chromium)
+    {
+        if (_x11Touch is null || _touchGuard is null || !LinuxX11Outputs.IsX11Session)
+            return;
+        _x11Touch.KioskStarting(chromium);
+        // Off the host lock: this runs several short-lived tools.
+        _ = Task.Run(async () =>
+        {
+            if (chromium)
+                LinuxX11KioskFocus.Start();
+            try { await _touchGuard.RunPassAsync().ConfigureAwait(false); }
+            catch (Exception ex) { Console.Error.WriteLine($"[touch-map] pass failed: {ex.Message}"); }
+        });
+    }
+
+    private void StopX11Touch(string displayId)
+    {
+        if (string.Equals(displayId, Y70Slot, StringComparison.Ordinal))
+            _x11Touch?.KioskStopped();
     }
 
     /// <summary>
@@ -664,6 +701,7 @@ user_pref("privacy.resistFingerprinting", false);
         try { kiosk.Process.Dispose(); } catch { }
         if (gaveUp)
         {
+            StopX11Touch(displayId);
             Console.Error.WriteLine(
                 $"[panel-kiosk] giving up on display={displayId} after {failures} rapid failures " +
                 $"(last exit code={exitCode}); turn the panel off and on to retry");
@@ -671,6 +709,7 @@ user_pref("privacy.resistFingerprinting", false);
         }
         if (!respawn)
         {
+            StopX11Touch(displayId);
             Console.Error.WriteLine($"[panel-kiosk] display={displayId} exited; no longer desired, not respawning");
             return;
         }
