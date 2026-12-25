@@ -14,7 +14,8 @@ namespace Nexus.Service.Platform.Linux;
 /// it fullscreen. Wayland gives clients no way to choose an output and KWin
 /// places a new fullscreen window on the primary screen, so without this the
 /// kiosk lands on the desktop monitor and self-registers with that monitor's
-/// viewport. Same install path as LinuxScreenTimeProvider's nexus-focus script:
+/// viewport. The script also keeps the kiosk out of the taskbar, pager and window
+/// switcher. Same install path as LinuxScreenTimeProvider's nexus-focus script:
 /// written by KWinScriptInstall and loaded over D-Bus on every start. Non-KDE compositors: the calls fail and are logged.
 /// </summary>
 internal static class LinuxKWinPanelPlacement
@@ -468,6 +469,9 @@ function place(w, state, again, mayClaim) {
     if (mayClaim) claim(w, state, again);
     return String(w.caption || "").indexOf("Nexus") === 0 ? "unmatched " + describe(w) : "";
   }
+  w.skipTaskbar = true;
+  w.skipPager = true;
+  w.skipSwitcher = true;
   const target = targetOutput();
   if (!target) return "no target output, screens=" + screenNames() + " " + describe(w);
   const from = w.output ? w.output.name : "none";

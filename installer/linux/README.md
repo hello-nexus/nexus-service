@@ -126,6 +126,11 @@ the compositor's, and Nexus renders to whatever geometry it gives the kiosk:
   finds one. `uninstall.sh` removes both locations and does the same ownership repair. Other Wayland
   compositors expose no equivalent, so there the kiosk opens on whichever
   screen the compositor picks.
+- The panel stays out of the taskbar and pager, as on Windows. On X11 a short-lived
+  second Nexus process asks the window manager for this each time a kiosk opens (it
+  needs `libXRes`, which Cinnamon, MATE and Xfce already use). On KDE the
+  `nexus-panel-y70` script does it for the Y70. Under other Wayland compositors the
+  panel keeps its entry.
 
 Not available on Linux: the in-game FPS overlay and the floating
 desktop-widget overlay (no viable host).

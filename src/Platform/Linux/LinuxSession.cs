@@ -409,8 +409,9 @@ public static partial class LinuxSession
         => string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) ? null : "wayland";
 
     /// <summary>Hand a spawned browser the session's X11 environment. Browser
-    /// launches only - a Nexus child would inherit the GLX hazard <see cref="Apply"/>
-    /// avoids. No-op on Wayland and on a non-root-daemon run.</summary>
+    /// launches and X tools only - a Nexus child that renders would inherit the GLX
+    /// hazard <see cref="Apply"/> avoids; the <see cref="LinuxX11PanelTaskbar"/> one-shot
+    /// does not render. No-op on Wayland and on a non-root-daemon run.</summary>
     public static void ApplySessionDisplayEnv(ProcessStartInfo psi)
     {
         if (SessionDisplay is { Length: > 0 } display)
