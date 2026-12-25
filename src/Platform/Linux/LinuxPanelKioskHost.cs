@@ -100,8 +100,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
         _focus?.ActiveChanged += OnFocusModeChanged;
     }
 
-    /// <summary>Same predicate as the Windows overlay's PanelDisplay auto-launch. A focus mode that turns
-    /// the panel displays off leaves AutoLaunch on, so it is part of the desire or the next reconcile reopens the kiosk.</summary>
+    /// <summary>AutoLaunch and an attached Y70, as on Windows. A focus mode that turns the panel displays off
+    /// only hides the Windows kiosk; here it closes, and AutoLaunch stays on, so the mode is checked too.</summary>
     private bool Y70Desired()
         => _store.Load().Panel.AutoLaunch && _focus?.ActiveMode()?.TurnPanelDisplaysOff != true && _topology.HasY70Display();
 
@@ -117,7 +117,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
 
     public bool Y70Running => _y70Running;
 
-    /// <summary>Close the Y70 kiosk regardless of desire (AutoLaunch turned off).</summary>
+    /// <summary>Close the Y70 kiosk regardless of desire. Show Panel goes through <see cref="OnShowPanelChanged"/>.</summary>
     public void CloseY70()
     {
         Kiosk? kiosk;
@@ -361,10 +361,10 @@ public sealed class LinuxPanelKioskHost : IDisposable
     internal static void TerminateKiosk(Kiosk kiosk, string displayId, int graceMs = TerminateGraceMs)
     {
         try { kiosk.Placement?.Dispose(); } catch { }
+        var closed = false;
         try
         {
-            if (!kiosk.Process.HasExited)
-                TerminateBrowser(kiosk, graceMs);
+            closed = kiosk.Process.HasExited || TerminateBrowser(kiosk, graceMs);
         }
         catch (Exception ex)
         {
@@ -374,7 +374,9 @@ public sealed class LinuxPanelKioskHost : IDisposable
         {
             try { kiosk.Process.Dispose(); } catch { }
         }
-        Console.Error.WriteLine($"[panel-kiosk] closed display={displayId}");
+        Console.Error.WriteLine(closed
+            ? $"[panel-kiosk] closed display={displayId}"
+            : $"[panel-kiosk] could not confirm that display={displayId} closed; its window may still be open");
     }
 
     /// <summary>
@@ -384,8 +386,9 @@ public sealed class LinuxPanelKioskHost : IDisposable
     /// (every respawn then exits at once) and blocks service stop until systemd
     /// aborts it. <c>flatpak kill</c> on the instance owning our pid is the
     /// sanctioned teardown; the pid-tree kill stays for a package browser.
+    /// False when the browser may have survived.
     /// </summary>
-    private static void TerminateBrowser(Kiosk kiosk, int graceMs)
+    private static bool TerminateBrowser(Kiosk kiosk, int graceMs)
     {
         if (kiosk.FlatpakApp is not null)
         {
@@ -394,11 +397,12 @@ public sealed class LinuxPanelKioskHost : IDisposable
             {
                 RunAsSessionUser(graceMs, "flatpak", new[] { "kill", instance });
                 if (kiosk.Process.WaitForExit(graceMs))
-                    return;
+                    return true;
             }
         }
         kiosk.Process.Kill(entireProcessTree: true);
-        kiosk.Process.WaitForExit(graceMs);
+        // For a flatpak this only proves that the launcher is gone.
+        return kiosk.Process.WaitForExit(graceMs) && kiosk.FlatpakApp is null;
     }
 
     internal const int TerminateGraceMs = 3000;

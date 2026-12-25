@@ -118,9 +118,8 @@ public sealed class LinuxKioskShowPanelTests : IDisposable
     }
 
     [LinuxOnlyFact]
-    public void Show_panel_off_then_on_retries_a_capped_kiosk()
+    public void Show_panel_off_and_on_seen_as_one_on_retries_a_capped_kiosk()
     {
-        using var app = WireSettings();
         _host.Reconcile();
         // The browser dies, and the slot is already at the cap.
         _host.SetRapidFailuresForTest(Y70, 4);
@@ -129,9 +128,8 @@ public sealed class LinuxKioskShowPanelTests : IDisposable
         _host.Reconcile();
         Assert.False(_host.IsRunning(Y70));
 
-        // Without a pause, so the reconcile may only ever see the final "on".
-        ShowPanel(false);
-        ShowPanel(true);
+        // The setting is "on" throughout: what Reconcile sees when the toggles outrun it.
+        _host.OnShowPanelChanged();
 
         Assert.True(Settles(open: true), "the kiosk stayed capped");
     }
@@ -157,9 +155,24 @@ public sealed class LinuxKioskShowPanelTests : IDisposable
         _host.Reconcile();
 
         _focus.ActivateManually(FocusModeSettings.StreamingModeId);
-        Thread.Sleep(200);
+        _host.Reconcile();
 
         Assert.True(_host.IsRunning(Y70));
         Assert.Single(_spawned);
+    }
+
+    [LinuxOnlyFact]
+    public void Turned_on_again_while_the_old_browser_is_closing_reopens_once_it_is_gone()
+    {
+        _host.Reconcile();
+        Assert.True(_host.DetachForTest(Y70, out var closing));
+
+        _host.Reconcile();
+        Assert.Single(_spawned);
+        Assert.True(_host.ReconcileDeferred);
+
+        _host.CloseDetachedForTest(closing!, Y70);
+        Assert.True(_host.IsRunning(Y70));
+        Assert.Equal(2, _spawned.Count);
     }
 }
