@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.DependencyInjection;
@@ -14,7 +15,7 @@ namespace Nexus.Service.Tests.Platform;
 
 /// <summary>
 /// Y70 touch mapping on X11, driven through the real TouchMappingGuard over a
-/// fake X server. Fixtures are real xinput and xrandr output from a Cinnamon
+/// fake X server. Fixtures are modelled on xinput and xrandr output from a Cinnamon
 /// desktop on NVIDIA, where the kernel calls the Y70 DP-1 and X11 calls it DP-0.
 /// </summary>
 public class LinuxX11TouchMapTests
@@ -35,7 +36,7 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
     private static readonly LinuxInputDevices.TouchNode Touch = new("event20", "ILITEK       ILITEK-TOUCH", 0x222A, 0x0001, "/sys/usb/1-9.2");
     private static readonly LinuxInputDevices.TouchNode Mouse = new("event21", "ILITEK       ILITEK-TOUCH Mouse", 0x222A, 0x0001, "/sys/usb/1-9.2");
 
-    private sealed class FakeX
+    internal sealed class FakeX
     {
         public sealed class Device(int id, string name, string node)
         {
@@ -54,12 +55,19 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         public bool X11 { get; set; } = true;
         public bool HasXinput { get; set; } = true;
         public int Calls { get; private set; }
+        /// <summary>Commands that fail as a non-zero exit or a timeout does, by prefix.</summary>
+        public HashSet<string> Failing { get; } = [];
+        public Action<string>? BeforeWrite { get; set; }
+        public Action? AfterProps { get; set; }
 
         public LinuxX11TouchMap Map() => new(() => DisplayId, () => Nodes, () => X11, Run);
 
         private string? Run(string file, string[] args)
         {
             Calls++;
+            var command = string.Join(' ', args);
+            if (Failing.Any(f => command.StartsWith(f, StringComparison.Ordinal)))
+                return null;
             if (file == "xrandr")
                 return Xrandr;
             if (!HasXinput)
@@ -70,10 +78,12 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
                     return List();
                 case "list-props":
                     var d = Find(args[1]);
+                    AfterProps?.Invoke();
                     return $"Device '{d.Name}':\n\tDevice Enabled (197):\t1\n\tCoordinate Transformation Matrix (199):\t{d.Matrix}\n"
                         + $"\tlibinput Calibration Matrix (322):\t{Identity}\n\tDevice Node (327):\t\"/dev/input/{d.Node}\"\n";
             }
-            Writes.Add(string.Join(' ', args));
+            BeforeWrite?.Invoke(command);
+            Writes.Add(command);
             switch (args[0])
             {
                 case "map-to-output": Find(args[1]).Matrix = args[2] == "DP-0" ? OnY70 : Identity; break;
@@ -96,8 +106,10 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         }
     }
 
-    private static Task<TouchMappingPassOutcome> Pass(LinuxX11TouchMap map) => new TouchMappingGuard(
-        map, map, new LinuxX11TouchRestarter(), verifyTimeout: TimeSpan.FromMilliseconds(200), verifyPollInterval: TimeSpan.FromMilliseconds(5)).RunPassAsync();
+    internal static TouchMappingGuard Guard(LinuxX11TouchMap map) => new(
+        map, map, map, verifyTimeout: TimeSpan.FromMilliseconds(200), verifyPollInterval: TimeSpan.FromMilliseconds(5));
+
+    private static Task<TouchMappingPassOutcome> Pass(LinuxX11TouchMap map) => Guard(map).RunPassAsync();
 
 #if LINUX
     /// <summary>Linux used to register the stub source, so the repair always answered "no helper".</summary>
@@ -107,7 +119,33 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         var services = new ServiceCollection();
         services.AddNexusPeripherals();
         Assert.DoesNotContain(services, d => d.ImplementationType == typeof(StubTouchMapSnapshotSource));
-        Assert.Contains(services, d => d.ServiceType == typeof(LinuxX11TouchMap));
+
+        services.AddSingleton(TestHandlers.FakeTopology());
+        using var provider = services.BuildServiceProvider();
+        // One instance behind all three: they share whether the digitizer should float.
+        var map = provider.GetRequiredService<LinuxX11TouchMap>();
+        Assert.Same(map, provider.GetRequiredService<ITouchMapSnapshotSource>());
+        Assert.Same(map, provider.GetRequiredService<IDigimonRegistryWriter>());
+        Assert.Same(map, provider.GetRequiredService<ITouchDigitizerDevnodeRestarter>());
+    }
+
+    /// <summary>The host's public constructor has no touch map, so a plain registration would silently drop the feature.</summary>
+    [Fact]
+    public void Linux_GivesTheKioskHostTheTouchMap()
+    {
+        var store = new InMemoryConfigStore();
+        var services = new ServiceCollection();
+        services.AddNexusPeripherals();
+        services.AddNexusPanel(9400);
+        services.AddSingleton(TestHandlers.FakeTopology());
+        services.AddSingleton<Nexus.Service.Persistence.IConfigStore>(store);
+        services.AddSingleton(new Nexus.Service.Auth.TokenService(store));
+        services.AddSingleton(new Nexus.Service.Panel.PanelDeviceRegistry(store));
+        services.AddSingleton(new Nexus.Service.Platform.Linux.DBus.DBusConnection());
+        var host = services.Last(d => d.ServiceType == typeof(LinuxPanelKioskHost));
+        using var provider = services.BuildServiceProvider();
+        using var built = (LinuxPanelKioskHost)host.ImplementationFactory!(provider);
+        Assert.True(built.HasX11Touch);
     }
 #endif
 
@@ -181,6 +219,132 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         Assert.DoesNotContain(x.Writes, w => w.StartsWith("float", StringComparison.Ordinal));
     }
 
+    /// <summary>A killed service leaves the digitizer floating; the repair used to call that correct.</summary>
+    [Fact]
+    public async Task Repair_ReattachesADigitizerLeftFloatingWithoutAKiosk()
+    {
+        var x = Floated();
+        var map = x.Map();
+
+        Assert.Equal(TouchMappingPassResult.Repaired, (await Pass(map)).Result);
+
+        Assert.All(x.Devices, d => Assert.False(d.Floating));
+        Assert.Equal(TouchMappingPassResult.AlreadyCorrect, (await Pass(map)).Result);
+    }
+
+    [Fact]
+    public async Task AFirefoxKioskAfterAChromiumOneGetsAnAttachedDigitizer()
+    {
+        var x = new FakeX();
+        var map = x.Map();
+        map.KioskStarting(chromium: true);
+        await Pass(map);
+        map.KioskStarting(chromium: false);
+
+        Assert.Equal(TouchMappingPassResult.Repaired, (await Pass(map)).Result);
+        Assert.All(x.Devices, d => Assert.False(d.Floating));
+    }
+
+    [Theory]
+    [InlineData("list --short")]
+    [InlineData("list-props 6")]
+    [InlineData("reattach 7")]
+    public async Task KioskStopped_RetriesAFailedReattach(string failing)
+    {
+        var x = new FakeX();
+        var map = x.Map();
+        map.KioskStarting(chromium: true);
+        await Pass(map);
+
+        x.Failing.Add(failing);
+        map.KioskStopped();
+        Assert.Contains(x.Devices, d => d.Floating);
+
+        x.Failing.Clear();
+        map.KioskStopped();
+        Assert.All(x.Devices, d => Assert.False(d.Floating));
+    }
+
+    [Fact]
+    public async Task KioskStopped_LeavesTheDigitizerToAReplacementKiosk()
+    {
+        var x = new FakeX();
+        var map = x.Map();
+        map.KioskStarting(chromium: true);
+        await Pass(map);
+
+        map.KioskStopped(replaced: () => true);
+
+        Assert.All(x.Devices, d => Assert.True(d.Floating));
+        Assert.Equal(TouchMappingPassResult.AlreadyCorrect, (await Pass(map)).Result);
+    }
+
+    [Fact]
+    public async Task KioskStopped_WaitsForARepairInFlight()
+    {
+        var x = new FakeX();
+        var map = x.Map();
+        map.KioskStarting(chromium: true);
+        var path = (await map.GetSnapshotAsync())!.Digitizers[0].InterfacePath;
+        using var floating = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        x.BeforeWrite = command =>
+        {
+            if (!command.StartsWith("float", StringComparison.Ordinal))
+                return;
+            floating.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+        };
+
+        var write = Task.Run(() => map.Write(path, Y70Id));
+        Assert.True(floating.Wait(TimeSpan.FromSeconds(10)));
+        var stop = Task.Run(() => map.KioskStopped());
+        // Without the lock the stop would finish here, before the float lands.
+        Assert.NotSame(stop, await Task.WhenAny(stop, Task.Delay(100)));
+        release.Set();
+        await Task.WhenAll(write, stop);
+
+        Assert.All(x.Devices, d => Assert.False(d.Floating));
+    }
+
+    [Theory]
+    [InlineData("map-to-output")]
+    [InlineData("float")]
+    public async Task AFailedWriteIsNotReportedAsRepaired(string failing)
+    {
+        var x = new FakeX();
+        x.Failing.Add(failing);
+        var map = x.Map();
+        map.KioskStarting(chromium: true);
+
+        Assert.Equal(TouchMappingPassResult.Failed, (await Pass(map)).Result);
+        Assert.All(x.Devices, d => Assert.False(d.Floating));
+    }
+
+    /// <summary>The guard takes a digitizer missing from the next snapshot for a repaired one.</summary>
+    [Fact]
+    public async Task APanelThatVanishesDuringTheRepairIsNotReportedAsRepaired()
+    {
+        var x = new FakeX();
+        x.AfterProps = () => x.Xrandr = Query.Replace("DP-0 connected 1100x3840+4480+0 right", "DP-0 disconnected", StringComparison.Ordinal);
+        Assert.Equal(TouchMappingPassResult.Failed, (await Pass(x.Map())).Result);
+    }
+
+    [Fact]
+    public async Task AnUnreadableDigitizerIsNotReportedAsAbsent()
+    {
+        var x = new FakeX();
+        x.Failing.Add("list-props 7");
+        Assert.Null(await x.Map().GetSnapshotAsync());
+    }
+
+    private static FakeX Floated()
+    {
+        var x = new FakeX();
+        x.Devices.ForEach(d => { d.Matrix = OnY70; d.Floating = true; });
+        return x;
+    }
+
     [Fact]
     public async Task Wayland_ReportsNoHelperWithoutRunningATool()
     {
@@ -231,7 +395,33 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
     {
         var landscape = Query.Replace("1100x3840+4480+0 right", "3840x1100+4480+0", StringComparison.Ordinal);
         Assert.Equal("DP-0", LinuxX11TouchMap.FindPanel(landscape, "RTD1100-DP-0")?.Name);
-        Assert.Null(LinuxX11TouchMap.FindPanel(landscape, "RTD1100-DP-2"));
+        Assert.Equal("DP-0", LinuxX11TouchMap.FindPanel(landscape, "RTD1100-DP-2")?.Name);
+        Assert.Null(LinuxX11TouchMap.FindPanel(landscape.Replace("DP-0 connected 3840x1100+4480+0", "DP-0 connected", StringComparison.Ordinal), "RTD1100-DP-2"));
+    }
+
+    /// <summary>A 32:9 monitor is as elongated as the Y70, and on NVIDIA it can carry the Y70's kernel name.</summary>
+    [Fact]
+    public void FindPanel_NeverPicksAnUltrawide()
+    {
+        var landscape = Query.Replace("1100x3840+4480+0 right", "3840x1100+4480+0", StringComparison.Ordinal)
+            .Replace("2560x1440+1920+3369", "5120x1440+1920+3369", StringComparison.Ordinal);
+        Assert.Equal("DP-0", LinuxX11TouchMap.FindPanel(landscape, "RTD1100-DP-4")?.Name);
+        Assert.Null(LinuxX11TouchMap.FindPanel(landscape.Replace("DP-0 connected 3840x1100+4480+0", "DP-0 connected", StringComparison.Ordinal), "RTD1100-DP-4"));
+    }
+
+    [Fact]
+    public void FindPanel_IgnoresAPortraitXeneonEdge()
+    {
+        var edgeFirst = Query.Replace("DP-0 connected", "DP-9 connected 720x2560+0+0 left (normal)\nDP-0 connected", StringComparison.Ordinal);
+        Assert.Equal("DP-0", LinuxX11TouchMap.FindPanel(edgeFirst, Y70Id)?.Name);
+    }
+
+    [Fact]
+    public void FindPanel_SettlesSeveralStripsByNameOrNotAtAll()
+    {
+        var two = Query.Replace("DP-0 connected", "DP-9 connected 1100x3840+0+0 left (normal)\nDP-0 connected", StringComparison.Ordinal);
+        Assert.Equal("DP-0", LinuxX11TouchMap.FindPanel(two, "RTD1100-DP-0")?.Name);
+        Assert.Null(LinuxX11TouchMap.FindPanel(two, Y70Id));
     }
 
     // Each set maps the panel's four native corners; "right" is what xinput map-to-output wrote on the real panel.

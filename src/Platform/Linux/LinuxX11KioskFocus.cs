@@ -11,11 +11,17 @@ namespace Nexus.Service.Platform.Linux;
 /// as WS_EX_NOACTIVATE does on Windows. Chromium asks the window manager to
 /// activate its window on every touch. A window with the input hint off and
 /// WM_TAKE_FOCUS listed (ICCCM "globally active") leaves the focus undisturbed;
-/// the hint alone still takes it off the other window. The Y70 surface has no
-/// text entry, so it never needs the keyboard.
+/// the hint alone still takes it off the other window (observed on Muffin 6.4).
 ///
-/// Runs as a one-shot of this binary in the user's session: the root daemon has
-/// no X credentials, and Xlib exits the process on an X error.
+/// The Windows kiosk lifts WS_EX_NOACTIVATE while a text field is open; this is
+/// permanent for the window, so the few text fields nexus-web shows on the Y70
+/// (Home Assistant setup) have to be filled in from the dashboard. The window is
+/// found by WM_CLASS, so a Flatpak browser, which reports its own app id instead,
+/// is not covered.
+///
+/// Runs as a one-shot of this binary in the user's session: the daemon keeps the
+/// session's X credentials out of its own environment, and a lost X connection
+/// makes Xlib exit the process.
 /// </summary>
 internal static class LinuxX11KioskFocus
 {
@@ -26,7 +32,21 @@ internal static class LinuxX11KioskFocus
     private const int InputHint = 1;
     private const int MaxClientListLongs = 4096;
 
-    /// <summary>Starts the one-shot; it waits for the kiosk window itself.</summary>
+    // Kept referenced for as long as Xlib may call it.
+    private static readonly XErrorHandler OnXError = (_, _) =>
+    {
+        _xError = true;
+        return 0;
+    };
+    private static bool _xError;
+
+    /// <summary>What <see cref="Flag"/> runs; tests replace it, since the real one waits for a window.</summary>
+    internal static Func<int> OneShot { get; set; } = Run;
+
+    /// <summary>
+    /// Starts the one-shot, which waits up to 20 s for the kiosk window. If none appears,
+    /// touches take focus until the kiosk is reopened.
+    /// </summary>
     internal static void Start()
     {
         try
@@ -56,12 +76,13 @@ internal static class LinuxX11KioskFocus
                 Console.Error.WriteLine("[panel-kiosk] focus guard: cannot open the X display");
                 return 1;
             }
+            // Any window can close while it is being read; the default handler exits the process for that.
+            XSetErrorHandler(OnXError);
             var deadline = Environment.TickCount64 + WindowWaitMs;
             while (Environment.TickCount64 < deadline)
             {
-                if (FindKiosk(display) is { } window)
+                if (FindKiosk(display) is { } window && RefuseFocus(display, window))
                 {
-                    RefuseFocus(display, window);
                     XCloseDisplay(display);
                     Console.Error.WriteLine("[panel-kiosk] Y70 kiosk no longer takes keyboard focus");
                     return 0;
@@ -69,7 +90,7 @@ internal static class LinuxX11KioskFocus
                 Thread.Sleep(WindowPollMs);
             }
             XCloseDisplay(display);
-            Console.Error.WriteLine("[panel-kiosk] focus guard: no Y70 kiosk window appeared");
+            Console.Error.WriteLine($"[panel-kiosk] focus guard: no window of class {LinuxKWinPanelPlacement.PanelClass} appeared; touches take keyboard focus");
             return 1;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -114,8 +135,11 @@ internal static class LinuxX11KioskFocus
         return match;
     }
 
-    private static void RefuseFocus(IntPtr display, nint window)
+    /// <summary>False when the window went away before the change took.</summary>
+    private static bool RefuseFocus(IntPtr display, nint window)
     {
+        XSync(display, false);
+        _xError = false;
         // Protocols first: with the hint alone a touch would leave nothing focused.
         var takeFocus = XInternAtom(display, "WM_TAKE_FOCUS", false);
         var protocols = new List<nint>();
@@ -142,7 +166,11 @@ internal static class LinuxX11KioskFocus
         hints.Input = 0;
         XSetWMHints(display, window, ref hints);
         XSync(display, false);
+        return !_xError;
     }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int XErrorHandler(IntPtr display, IntPtr error);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ClassHint
@@ -167,6 +195,9 @@ internal static class LinuxX11KioskFocus
 
     [DllImport("libX11.so.6")]
     private static extern IntPtr XOpenDisplay(IntPtr name);
+
+    [DllImport("libX11.so.6")]
+    private static extern IntPtr XSetErrorHandler(XErrorHandler handler);
 
     [DllImport("libX11.so.6")]
     private static extern int XCloseDisplay(IntPtr display);

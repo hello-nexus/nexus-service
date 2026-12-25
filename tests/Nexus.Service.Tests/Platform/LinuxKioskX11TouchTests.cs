@@ -1,0 +1,189 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Nexus.Service.Auth;
+using Nexus.Service.Models.Displays;
+using Nexus.Service.Panel;
+using Nexus.Service.Platform.Displays;
+using Nexus.Service.Platform.Linux;
+using Nexus.Service.Platform.Linux.DBus;
+using Xunit;
+
+namespace Nexus.Service.Tests.Platform;
+
+/// <summary>
+/// When the kiosk host floats the Y70 digitizer and gives it back. A digitizer still
+/// floating with no kiosk is dead for the whole desktop. Every host here is disposed
+/// inside the 2 s respawn delay, so no test opens a browser.
+/// </summary>
+[Collection("LinuxScreenInhibit")]
+public class LinuxKioskX11TouchTests
+{
+    private const string Y70 = LinuxPanelKioskHost.Y70Slot;
+
+    private static readonly RawDisplayInfo Y70Display = new() { Id = "y70-monitor", RawHardwareId = Nexus.Service.Peripherals.Hyte.Y70Display.Y70DisplayProtocol.DdcPanelHardwareNames[0] };
+
+    private static (LinuxPanelKioskHost Host, LinuxX11TouchMapTests.FakeX X, LinuxX11TouchMap Map) NewHost(bool y70Attached = true)
+    {
+        var x = new LinuxX11TouchMapTests.FakeX();
+        var map = x.Map();
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Panel.AutoLaunch = true);
+        var topology = TestHandlers.FakeTopology(y70Attached ? new List<RawDisplayInfo> { Y70Display } : null);
+        Assert.Equal(y70Attached, topology.HasY70Display());
+        var host = new LinuxPanelKioskHost(new TokenService(store), new PanelDeviceRegistry(store), store,
+            topology, new DBusConnection(), map, LinuxX11TouchMapTests.Guard(map));
+        return (host, x, map);
+    }
+
+    /// <summary>A host whose Y70 kiosk is up with the digitizer floating.</summary>
+    private static async Task<(LinuxPanelKioskHost Host, LinuxX11TouchMapTests.FakeX X, Process Kiosk)> OpenKiosk(bool y70Attached = true)
+    {
+        var (host, x, map) = NewHost(y70Attached);
+        map.KioskStarting(chromium: true);
+        await LinuxX11TouchMapTests.Guard(map).RunPassAsync();
+        Assert.All(x.Devices, d => Assert.True(d.Floating));
+        var kiosk = Sleeper();
+        host.AddRunningForTest(Y70, Y70, kiosk);
+        return (host, x, kiosk);
+    }
+
+    private static Process Sleeper()
+        => Process.Start(new ProcessStartInfo("sleep", "60") { UseShellExecute = false, CreateNoWindow = true })!;
+
+    private static void Crash(LinuxPanelKioskHost host, Process kiosk)
+    {
+        kiosk.Kill();
+        kiosk.WaitForExit();
+        host.OnKioskExited(Y70, kiosk);
+    }
+
+    private static void AssertReattached(LinuxX11TouchMapTests.FakeX x) => Assert.All(x.Devices, d => Assert.False(d.Floating));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Opening_floats_the_digitizer_and_guards_focus_for_chromium_only(bool chromium)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, _) = NewHost();
+        using var _1 = host;
+        var focusGuards = 0;
+        host.StartFocusGuard = () => Interlocked.Increment(ref focusGuards);
+
+        await host.StartX11Touch(chromium);
+
+        Assert.Equal(2, x.Writes.Count(w => w.StartsWith("map-to-output", StringComparison.Ordinal)));
+        Assert.All(x.Devices, d => Assert.Equal(chromium, d.Floating));
+        Assert.Equal(chromium ? 1 : 0, focusGuards);
+    }
+
+    [Fact]
+    public async Task Opening_on_wayland_runs_nothing()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, _) = NewHost();
+        using var _1 = host;
+        x.X11 = false;
+        host.StartFocusGuard = () => Assert.Fail("focus guard started on Wayland");
+        await host.StartX11Touch(chromium: true);
+        Assert.Equal(0, x.Calls);
+    }
+
+    [Fact]
+    public async Task Closing_reattaches()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, _) = await OpenKiosk();
+        using var _1 = host;
+        await Task.Run(host.CloseY70);
+        AssertReattached(x);
+    }
+
+    [Fact]
+    public async Task Shutdown_reattaches()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, _) = await OpenKiosk();
+        using var _1 = host;
+        await Task.Run(host.Shutdown);
+        AssertReattached(x);
+    }
+
+    /// <summary>The respawn may never come: the panel can be turned off, the service stopped, the browser gone.</summary>
+    [Fact]
+    public async Task A_crash_reattaches_without_waiting_for_the_respawn()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, kiosk) = await OpenKiosk();
+        using var _1 = host;
+        Crash(host, kiosk);
+        AssertReattached(x);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Stopping_after_a_crash_retries_a_reattach_that_failed(bool shutdown)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, kiosk) = await OpenKiosk();
+        using var _1 = host;
+        x.Failing.Add("reattach");
+        Crash(host, kiosk);
+        Assert.All(x.Devices, d => Assert.True(d.Floating));
+
+        x.Failing.Clear();
+        await Task.Run(shutdown ? host.Shutdown : host.CloseY70);
+        AssertReattached(x);
+    }
+
+    [Fact]
+    public async Task Exiting_once_the_panel_is_gone_reattaches()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, kiosk) = await OpenKiosk(y70Attached: false);
+        using var _1 = host;
+        Crash(host, kiosk);
+        AssertReattached(x);
+    }
+
+    [Fact]
+    public async Task Closing_a_promoted_monitor_keeps_the_y70_digitizer_floating()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, _) = await OpenKiosk();
+        using var _1 = host;
+        host.AddRunningForTest("d1", "dev1", Sleeper());
+        Assert.True(host.DetachForTest("d1", out var monitor));
+        await Task.Run(() => host.CloseDetachedForTest(monitor!, "d1"));
+        Assert.All(x.Devices, d => Assert.True(d.Floating));
+    }
+
+    /// <summary>The start of a service whose predecessor was killed, with no kiosk to open.</summary>
+    [Fact]
+    public async Task Reconciling_without_a_y70_kiosk_reattaches_a_leftover()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var (host, x, _) = NewHost(y70Attached: false);
+        using var _1 = host;
+        x.Devices.ForEach(d => d.Floating = true);
+        await Task.Run(host.Reconcile);
+        AssertReattached(x);
+        var calls = x.Calls;
+        await Task.Run(host.Reconcile);
+        Assert.Equal(calls, x.Calls);
+    }
+}

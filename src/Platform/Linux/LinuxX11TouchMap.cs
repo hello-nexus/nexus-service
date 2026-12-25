@@ -17,7 +17,7 @@ namespace Nexus.Service.Platform.Linux;
 /// moves no cursor, and Chromium still reads its touches. A second master pointer
 /// is not an option, it draws its own cursor and adds a second keyboard focus.
 /// </summary>
-internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegistryWriter
+internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegistryWriter, ITouchDigitizerDevnodeRestarter
 {
     /// <summary>Runs a tool in the user's X session; null when it is missing, failed or timed out.</summary>
     internal delegate string? ToolRunner(string file, params string[] args);
@@ -35,7 +35,9 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     // Orders a repair in flight against the kiosk closing, so a late write never re-floats a released device.
     private readonly object _gate = new();
     private bool _float;
-    private bool _noXinputLogged;
+    // A floating digitizer is owed back to the desktop. Starts true: a killed service leaves one behind.
+    private bool _releaseOwed = true;
+    private string? _applied;
 
     public LinuxX11TouchMap(DisplayTopologyService topology)
         : this(topology.Y70DisplayId, () => LinuxInputDevices.ReadY70TouchNodes(), () => LinuxX11Outputs.IsX11Session, LinuxX11Outputs.Run)
@@ -51,39 +53,39 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
         _run = run;
     }
 
+    internal bool IsX11 => _isX11();
+
     public Task<TouchMapSnapshot?> GetSnapshotAsync(CancellationToken ct = default) => Task.FromResult(GetSnapshot());
 
     private TouchMapSnapshot? GetSnapshot()
     {
         if (!_isX11())
             return null;
-        if (_run("xinput", "list", "--short") is not { } list)
-        {
-            if (!_noXinputLogged)
-            {
-                _noXinputLogged = true;
-                Console.Error.WriteLine("[touch-map] xinput is not available; install it to map the Y70 touchscreen on X11");
-            }
+        if (_run("xinput", "list", "--short") is not { } list || _run("xrandr", "--query") is not { } query)
             return null;
-        }
-        if (_run("xrandr", "--query") is not { } query)
+        // An unreadable digitizer is not an absent one: the guard would take it for repaired.
+        if (Y70Devices(list) is not { } devices)
             return null;
 
         var snapshot = new TouchMapSnapshot();
         var displayId = _y70DisplayId();
         double[]? expected = null;
-        if (displayId.Length > 0 && FindPanel(query, displayId) is { } panel)
+        if (FindPanel(query, displayId) is { } panel && displayId.Length > 0)
         {
             expected = ExpectedMatrix(query, panel);
             snapshot.Displays.Add(new TouchMapDisplayInfo { Id = displayId, MonitorInterfacePath = displayId });
+        }
+        else if (displayId.Length > 0)
+        {
+            Console.Error.WriteLine($"[touch-map] Y70 display '{displayId}' is attached, but no single X11 output matches it");
         }
 
         bool wantFloat;
         lock (_gate)
             wantFloat = _float;
-        foreach (var (device, node, matrix) in Y70Devices(list))
+        foreach (var (device, node, matrix) in devices)
         {
-            var mapped = expected is not null && Matches(matrix, expected) && (device.Floating || !wantFloat);
+            var mapped = expected is not null && Matches(matrix, expected) && device.Floating == wantFloat;
             snapshot.Digitizers.Add(new TouchMapDigitizerInfo
             {
                 InterfacePath = $"{PathPrefix}VID_{node.VendorId:X4}&PID_{node.ProductId:X4}#{device.Id.ToString(CultureInfo.InvariantCulture)}",
@@ -99,74 +101,119 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     /// <summary>Maps one digitizer to the Y70 output. The guard's paths are the ones <see cref="GetSnapshotAsync"/> reported.</summary>
     public void Write(string digitizerInterfacePath, string monitorInterfacePath)
     {
+        _applied = null;
         var id = digitizerInterfacePath[(digitizerInterfacePath.LastIndexOf('#') + 1)..];
         if (_run("xrandr", "--query") is not { } query || FindPanel(query, monitorInterfacePath) is not { } panel)
+        {
+            Console.Error.WriteLine("[touch-map] the Y70 output is gone; digitizer not mapped");
             return;
+        }
         lock (_gate)
         {
-            _run("xinput", "map-to-output", id, panel.Name);
-            if (_float)
-                _run("xinput", "float", id);
+            // Never float an unmapped digitizer: its touches would land all over the desktop.
+            if (_run("xinput", "map-to-output", id, panel.Name) is null)
+                return;
+            if (_float ? _run("xinput", "float", id) is null : !ReattachIfFloating(id))
+                return;
         }
+        _applied = digitizerInterfacePath;
+    }
+
+    /// <summary>X11 applies a mapping as it is written, so nothing restarts; this reports whether the write took.</summary>
+    public bool Restart(string digitizerInterfacePath) => string.Equals(_applied, digitizerInterfacePath, StringComparison.Ordinal);
+
+    // Only a floating one: the user may have attached it to a pointer of their own.
+    private bool ReattachIfFloating(string id)
+    {
+        if (_run("xinput", "list", "--short") is not { } list)
+            return false;
+        var floating = ParseDevices(list).Any(d => d.Floating && d.Id.ToString(CultureInfo.InvariantCulture) == id);
+        return !floating || _run("xinput", "reattach", id, CorePointer) is not null;
     }
 
     /// <summary>A Y70 kiosk is starting. Only Chromium is known to read a floating touchscreen; any other browser gets the mapping alone.</summary>
     internal void KioskStarting(bool chromium)
     {
         lock (_gate)
-            _float = chromium;
-    }
-
-    /// <summary>The kiosk is gone: hand the digitizer back to the desktop, or it stays dead for every other window.</summary>
-    internal void KioskStopped()
-    {
-        lock (_gate)
         {
-            if (!_float)
-                return;
-            _float = false;
-            if (!_isX11() || _run("xinput", "list", "--short") is not { } list)
-                return;
-            foreach (var (device, _, _) in Y70Devices(list))
-            {
-                if (device.Floating)
-                    _run("xinput", "reattach", device.Id.ToString(CultureInfo.InvariantCulture), CorePointer);
-            }
+            _float = chromium;
+            _releaseOwed |= chromium;
         }
     }
 
-    /// <summary>Listed pointers backed by a Y70 digitizer event node. Matched by node, since another touchscreen can carry the same name.</summary>
-    private IEnumerable<(ListedDevice Device, LinuxInputDevices.TouchNode Node, double[] Matrix)> Y70Devices(string list)
+    /// <summary>
+    /// No kiosk is up: hand the digitizer back to the desktop, or it stays dead for every
+    /// other window. Cheap once done; a failed attempt stays owed and the next call retries it.
+    /// <paramref name="replaced"/> is read under the gate <see cref="KioskStarting"/> takes,
+    /// so a replacement kiosk never loses the digitizer to its predecessor's exit.
+    /// </summary>
+    internal void KioskStopped(Func<bool>? replaced = null)
     {
+        lock (_gate)
+        {
+            if (replaced?.Invoke() == true)
+                return;
+            _float = false;
+            if (!_releaseOwed || !_isX11())
+                return;
+            var released = false;
+            if (_run("xinput", "list", "--short") is { } list && Y70Devices(list) is { } devices)
+            {
+                released = true;
+                foreach (var (device, _, _) in devices)
+                {
+                    if (device.Floating)
+                        released &= _run("xinput", "reattach", device.Id.ToString(CultureInfo.InvariantCulture), CorePointer) is not null;
+                }
+            }
+            _releaseOwed = !released;
+            if (!released)
+                Console.Error.WriteLine("[touch-map] the Y70 touchscreen may still be detached from the desktop pointer; \"Repair touch mapping\" reattaches it");
+        }
+    }
+
+    /// <summary>
+    /// Listed pointers backed by a Y70 digitizer event node, or null when one could not be read.
+    /// Matched by node, since another touchscreen can carry the same name.
+    /// </summary>
+    private List<(ListedDevice Device, LinuxInputDevices.TouchNode Node, double[] Matrix)>? Y70Devices(string list)
+    {
+        var devices = new List<(ListedDevice, LinuxInputDevices.TouchNode, double[])>();
         var nodes = _y70Nodes();
         foreach (var device in ParseDevices(list))
         {
             if (!nodes.Any(n => string.Equals(n.Name, device.Name, StringComparison.Ordinal)))
                 continue;
-            var props = _run("xinput", "list-props", device.Id.ToString(CultureInfo.InvariantCulture)) ?? "";
+            if (_run("xinput", "list-props", device.Id.ToString(CultureInfo.InvariantCulture)) is not { } props)
+                return null;
             var path = PropertyValue(props, "Device Node")?.Trim('"');
             if (ParseMatrix(props) is not { } matrix)
                 continue;
             foreach (var node in nodes)
             {
                 if (string.Equals(path, "/dev/input/" + node.EventName, StringComparison.Ordinal))
-                    yield return (device, node, matrix);
+                    devices.Add((device, node, matrix));
             }
         }
+        return devices;
     }
 
     /// <summary>
-    /// The Y70's X11 output. The portrait strip wins over the connector name: the id
-    /// carries the kernel's name, and NVIDIA numbers its X11 outputs differently, so
-    /// the name can belong to a desktop monitor.
+    /// The Y70's X11 output. Its shape decides before the connector name: the id carries
+    /// the kernel's name, and NVIDIA numbers its X11 outputs differently, so the name can
+    /// belong to a desktop monitor. The name only settles which of several strips it is;
+    /// null when it does not. Kiosk placement (<see cref="LinuxX11Outputs.Find"/>) still
+    /// tries the name first, so the two can disagree.
     /// </summary>
     internal static LinuxX11Outputs.Output? FindPanel(string xrandrQuery, string displayId)
     {
-        var outputs = LinuxX11Outputs.Parse(xrandrQuery);
-        if (LinuxX11Outputs.Select(outputs, "", allowPortraitFallback: true) is { } strip)
-            return strip;
-        return LinuxX11Outputs.Select(outputs, LinuxX11Outputs.ConnectorFromDisplayId(displayId), allowPortraitFallback: false) is { } named
-            && LinuxX11Outputs.IsStrip(named) ? named : null;
+        var strips = LinuxX11Outputs.Parse(xrandrQuery).Where(LinuxX11Outputs.IsY70Shape).ToList();
+        // Portrait first: that is how the panel is mounted, and desktop monitors rarely are.
+        if (strips.Where(o => o.Height > o.Width).ToList() is { Count: > 0 } portrait)
+            strips = portrait;
+        return strips.Count == 1
+            ? strips[0]
+            : LinuxX11Outputs.Select(strips, LinuxX11Outputs.ConnectorFromDisplayId(displayId), allowPortraitFallback: false);
     }
 
     /// <summary>Pointer devices from <c>xinput list --short</c>, attached or floating.</summary>
@@ -249,10 +296,4 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
         }
         return true;
     }
-}
-
-/// <summary>X11 applies a mapping as it is written, so there is no device to restart.</summary>
-internal sealed class LinuxX11TouchRestarter : ITouchDigitizerDevnodeRestarter
-{
-    public bool Restart(string digitizerInterfacePath) => true;
 }

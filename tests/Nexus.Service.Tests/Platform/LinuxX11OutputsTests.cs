@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Nexus.Service.Platform.Linux;
 using Xunit;
@@ -73,4 +74,34 @@ HDMI-1 disconnected (normal left inverted right x axis y axis)
     [InlineData("", "")]
     public void ConnectorFromDisplayId_StripsOnlyAnEdidPrefix(string displayId, string expected)
         => Assert.Equal(expected, LinuxX11Outputs.ConnectorFromDisplayId(displayId));
+
+    // XWayland sets DISPLAY on a Wayland session; a --user install only inherits DISPLAY.
+    [Theory]
+    [InlineData("wayland-0", null, ":0", false)]
+    [InlineData("wayland-0", ":0", ":0", false)]
+    [InlineData(null, ":0", null, true)]
+    [InlineData("", null, ":0", true)]
+    [InlineData(null, null, null, false)]
+    public void IsX11_FollowsTheSession(string? wayland, string? session, string? display, bool expected)
+        => Assert.Equal(expected, LinuxX11Outputs.IsX11(wayland, session, display));
+
+    [Fact]
+    public void Run_ReturnsOutputOnlyFromACommandThatSucceeds()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        Assert.Equal("C", LinuxX11Outputs.Run("sh", "-c", "printf %s \"$LC_ALL\""));
+        Assert.Null(LinuxX11Outputs.Run("sh", "-c", "echo partial; exit 3"));
+        Assert.Null(LinuxX11Outputs.Run("nexus-no-such-tool"));
+    }
+
+    [Fact]
+    public void Run_GivesUpOnAHungCommand()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Null(LinuxX11Outputs.Run(200, "sleep", ["30"]));
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(15));
+    }
 }

@@ -100,15 +100,21 @@ internal static class LinuxX11Outputs
             return null;
         foreach (var output in outputs)
         {
-            if (output.Height > output.Width && IsStrip(output))
+            if (output.Height > output.Width && output.Height / (double)output.Width >= Y70MinAspect)
                 return output;
         }
         return null;
     }
 
-    /// <summary>The Y70's elongated shape, whichever way it is rotated.</summary>
-    internal static bool IsStrip(Output output)
-        => Math.Max(output.Width, output.Height) >= Y70MinAspect * Math.Min(output.Width, output.Height);
+    /// <summary>
+    /// The Y70's elongated shape, whichever way it is rotated. Exactly 32:9 is
+    /// something else: an ultrawide desktop monitor or a Xeneon Edge.
+    /// </summary>
+    internal static bool IsY70Shape(Output output)
+    {
+        var aspect = (double)Math.Max(output.Width, output.Height) / Math.Min(output.Width, output.Height);
+        return aspect >= Y70MinAspect && Math.Abs(aspect - 32.0 / 9.0) > 0.01;
+    }
 
     /// <summary>The X screen all outputs share, from <c>Screen 0: ... current 5580 x 4809, ...</c>.</summary>
     internal static (int Width, int Height)? ParseScreenSize(string xrandrQuery)
@@ -161,12 +167,18 @@ internal static class LinuxX11Outputs
 
     /// <summary>True when the user's session is X11. A --user install inherits DISPLAY instead of adopting a session.</summary>
     internal static bool IsX11Session
-        => string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))
-            && (LinuxSession.SessionDisplay is not null || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")));
+        => IsX11(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"), LinuxSession.SessionDisplay, Environment.GetEnvironmentVariable("DISPLAY"));
+
+    // XWayland sets DISPLAY too, so a Wayland display rules X11 out.
+    internal static bool IsX11(string? waylandDisplay, string? sessionDisplay, string? display)
+        => string.IsNullOrEmpty(waylandDisplay) && (sessionDisplay is not null || !string.IsNullOrEmpty(display));
 
     /// <summary>Stdout of an X11 tool run as the session user, or null when it is missing, fails or times out.</summary>
-    internal static string? Run(string tool, params string[] toolArgs)
+    internal static string? Run(string tool, params string[] toolArgs) => Run(QueryTimeoutMs, tool, toolArgs);
+
+    internal static string? Run(int timeoutMs, string tool, string[] toolArgs)
     {
+        var command = $"{tool} {string.Join(' ', toolArgs)}";
         try
         {
             // stderr is inherited, not piped: nothing drains it here, and a driver
@@ -190,18 +202,22 @@ internal static class LinuxX11Outputs
                 return null;
             // Read concurrently: a ReadToEnd ahead of the bounded wait never returns for a hung child.
             var stdout = proc.StandardOutput.ReadToEndAsync();
-            if (!proc.WaitForExit(QueryTimeoutMs) || !stdout.Wait(QueryTimeoutMs))
+            if (!proc.WaitForExit(timeoutMs) || !stdout.Wait(timeoutMs))
             {
+                Console.Error.WriteLine($"[x11] {command} timed out after {timeoutMs} ms");
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
             if (proc.ExitCode == 0)
                 return stdout.Result;
-            Console.Error.WriteLine($"[x11] {tool} exited {proc.ExitCode}");
+            Console.Error.WriteLine(proc.ExitCode == CommandNotFound
+                ? $"[x11] {tool} is not installed"
+                : $"[x11] {command} exited {proc.ExitCode}");
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[x11] {tool} failed: {ex.Message}");
+            // Also a missing tool, when no session-user wrapper stands in between.
+            Console.Error.WriteLine($"[x11] {command} failed: {ex.Message}");
         }
         return null;
     }
@@ -216,4 +232,6 @@ internal static class LinuxX11Outputs
     }
 
     private const int QueryTimeoutMs = 5000;
+    // What setpriv and runuser exit with when the wrapped tool does not exist.
+    private const int CommandNotFound = 127;
 }

@@ -2652,8 +2652,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxX11TouchMap>());
         services.AddSingleton<Nexus.Service.Platform.Displays.IDigimonRegistryWriter>(sp =>
             sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxX11TouchMap>());
-        services.AddSingleton<Nexus.Service.Platform.Displays.ITouchDigitizerDevnodeRestarter,
-            Nexus.Service.Platform.Linux.LinuxX11TouchRestarter>();
+        services.AddSingleton<Nexus.Service.Platform.Displays.ITouchDigitizerDevnodeRestarter>(sp =>
+            sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxX11TouchMap>());
 #else
         // No touch-mapping mechanism here; the stub snapshot source always
         // reports "no helper", so TouchMappingGuard stays a permanent no-op

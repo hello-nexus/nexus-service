@@ -30,7 +30,9 @@ public sealed record TouchMappingPassOutcome(TouchMappingPassResult Result, stri
 /// screen. Registry write
 /// and devnode restart both run session-independent, so this class needs no
 /// user-session access itself; ITouchMapSnapshotSource is the only dependency
-/// that does (implemented via the helper on Windows).
+/// that does (implemented via the helper on Windows). On Linux X11
+/// (LinuxX11TouchMap) snapshot and write both run xinput in the user's
+/// session, and the restart only reports whether the write took.
 /// </summary>
 public sealed class TouchMappingGuard
 {

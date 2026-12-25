@@ -120,7 +120,7 @@ internal static class CommandLineEntry
 #if LINUX
         // One-shot the kiosk host runs as the session user.
         if (args.Length > 0 && args[0] == Nexus.Service.Platform.Linux.LinuxX11KioskFocus.Flag)
-            return Nexus.Service.Platform.Linux.LinuxX11KioskFocus.Run();
+            return Nexus.Service.Platform.Linux.LinuxX11KioskFocus.OneShot();
 #endif
 
 #if WINDOWS

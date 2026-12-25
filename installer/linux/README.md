@@ -118,8 +118,15 @@ the compositor's, and Nexus renders to whatever geometry it gives the kiosk:
   settings page. While a Chromium kiosk is open, a touch neither moves the
   desktop cursor nor takes keyboard focus; the touchscreen is detached from the
   desktop pointer for that time, so other windows on the Y70 do not receive it.
-  With Firefox only the mapping is applied. Install the `xinput` package if the
-  repair reports that the helper is not available.
+  With Firefox only the mapping is applied. Install the `xinput` package
+  (`xorg-xinput` on Arch) if the repair reports that the helper is not available.
+  - The kiosk takes no keyboard input, so fill in text fields (Home Assistant
+    setup) from the dashboard on another monitor.
+  - Focus protection does not cover Flatpak browsers.
+  - After changing the monitor layout or reconnecting the Y70's USB cable while
+    the kiosk is open, use "Repair touch mapping".
+  - If Nexus is killed, the touchscreen can stay detached. Start Nexus again and,
+    if touch does not come back, use "Repair touch mapping".
 - Wayland gives clients no way to pick an output, and KWin puts a new
   fullscreen window on the primary screen. On KDE the service loads a small
   KWin script (`nexus-panel-y70`, alongside the `nexus-focus` one) that moves

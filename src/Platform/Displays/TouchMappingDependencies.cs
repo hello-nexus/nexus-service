@@ -5,10 +5,10 @@ using Nexus.Service.Models.Displays;
 namespace Nexus.Service.Platform.Displays;
 
 /// <summary>
-/// Reports the current digitizer/display association. Raw input and
-/// EnumDisplayMonitors are user-session APIs, so only the Windows helper can
-/// answer this; null means the platform or connection can't (the guard reads
-/// that as "no helper", not "nothing to repair").
+/// Reports the current digitizer/display association: from the user-session
+/// helper on Windows (raw input and EnumDisplayMonitors are user-session APIs),
+/// through xinput on Linux X11. Null means the platform or connection can't
+/// answer (the guard reads that as "no helper", not "nothing to repair").
 /// </summary>
 public interface ITouchMapSnapshotSource
 {
@@ -25,7 +25,8 @@ public sealed class StubTouchMapSnapshotSource : ITouchMapSnapshotSource
 /// <summary>
 /// Writes the Windows digitizer-to-monitor association
 /// (HKLM\SOFTWARE\Microsoft\Wisp\Pen\Digimon). See DigimonRegistryFormat for
-/// the value name/data shape.
+/// the value name/data shape. On Linux X11, LinuxX11TouchMap applies the same
+/// association through xinput.
 /// </summary>
 public interface IDigimonRegistryWriter
 {
