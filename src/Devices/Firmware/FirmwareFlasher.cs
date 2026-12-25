@@ -126,6 +126,11 @@ public sealed class FirmwareFlasher
             error = "A device is already in update mode. Recover it first.";
             return false;
         }
+        if (!_dfu.BinaryExists)
+        {
+            error = DfuUtil.MissingError;
+            return false;
+        }
 
         if (!_flashGate.TryAcquire(out error))
         {
@@ -162,6 +167,12 @@ public sealed class FirmwareFlasher
         {
             error = "No identified device is waiting for recovery.";
             reason = RecoveryRefusal.NotConnected;
+            return false;
+        }
+        if (!_dfu.BinaryExists)
+        {
+            error = DfuUtil.MissingError;
+            reason = RecoveryRefusal.ToolMissing;
             return false;
         }
 
@@ -258,6 +269,12 @@ public sealed class FirmwareFlasher
         {
             error = "A device is already in update mode. Recover it first.";
             reason = RecoveryRefusal.AlreadyInDfu;
+            return false;
+        }
+        if (!_dfu.BinaryExists)
+        {
+            error = DfuUtil.MissingError;
+            reason = RecoveryRefusal.ToolMissing;
             return false;
         }
         if (!_flashGate.TryAcquire(out error))
@@ -366,6 +383,12 @@ public sealed class FirmwareFlasher
             //    Recovery skips it: the device is already in the bootloader.
             if (target is not null)
             {
+                // Checked again here: past this point a missing dfu-util strands the device.
+                if (!_dfu.BinaryExists)
+                {
+                    Fail(DfuUtil.MissingError);
+                    return;
+                }
                 Set("entering-dfu", 15, "Switching device to update mode…");
                 if (!target.EnterDfuMode())
                 {

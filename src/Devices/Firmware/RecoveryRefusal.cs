@@ -22,4 +22,6 @@ public static class RecoveryRefusal
     public const string AlreadyInDfu = "alreadyInDfu";
     /// <summary>No bundled image for the requested type and version.</summary>
     public const string NoImage = "noImage";
+    /// <summary>dfu-util is not installed.</summary>
+    public const string ToolMissing = "toolMissing";
 }
