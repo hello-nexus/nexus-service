@@ -28,6 +28,8 @@ public class LinuxX11DesktopGateTests
         private readonly (long AtMs, Sample Sample)[] _timeline;
         public long Now;
         public int Looks;
+        /// <summary>How long a look started at this time takes; it reports what it saw at its start.</summary>
+        public Func<long, int> LookTakesMs = _ => 0;
         public long? OpenedAt;
         public int Opened;
         public LinuxX11DesktopGate Gate { get; }
@@ -41,7 +43,13 @@ public class LinuxX11DesktopGateTests
                 IsX11 = () => x11,
                 SessionStartMs = () => sessionStart,
                 NowMs = () => Now,
-                Look = () => { Looks++; return _timeline.Last(t => t.AtMs <= Now).Sample; },
+                Look = () =>
+                {
+                    Looks++;
+                    var seen = _timeline.Last(t => t.AtMs <= Now).Sample;
+                    Now += LookTakesMs(Now);
+                    return seen;
+                },
                 Delay = (ms, _) => { Now += ms; return Task.CompletedTask; },
             };
         }
@@ -75,6 +83,18 @@ public class LinuxX11DesktopGateTests
             (0, Greeter), (20_000, Greeter with { Manager = WindowManager.Running }), (21_000, Ready));
 
         Assert.InRange(await desktop.OpenAsync(), 21_000 + QuietMs, 21_000 + QuietMs + 2 * PollMs);
+    }
+
+    [Fact]
+    public async Task A_look_that_stalls_during_a_mode_change_does_not_count_as_quiet_time()
+    {
+        var desktop = new Desktop(0, 0, true, (0, Ready with { Layout = "1" }), (700, Ready))
+        {
+            LookTakesMs = now => now == PollMs ? QuietMs : 0,
+        };
+
+        // The stalled look ends at 2.5 s, so the new layout is first seen at 3 s.
+        Assert.Equal(PollMs + QuietMs + PollMs + QuietMs, await desktop.OpenAsync());
     }
 
     [Fact]

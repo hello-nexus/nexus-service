@@ -110,20 +110,22 @@ internal sealed class LinuxX11DesktopGate : IDisposable
         while (true)
         {
             _stop.Token.ThrowIfCancellationRequested();
+            // Quiet runs from the end of one look to the start of another: X stalls while it
+            // changes modes, and a look stuck there still reports the layout from before.
+            var asked = NowMs();
             var sample = Look();
-            var now = NowMs();
             if (!sample.HasXrandr)
                 return "no xrandr to follow the monitor layout with";
             // Also restarts when the window manager appears: it is what applies the user's layout.
             if (sample != last)
             {
                 last = sample;
-                quietSince = now;
+                quietSince = NowMs();
             }
             var quiet = sample.Manager == WindowManager.Unknown ? QuietWithoutManagerMs : QuietMs;
-            if (sample is { Layout: not null, Manager: not WindowManager.Missing } && now - quietSince >= quiet)
+            if (sample is { Layout: not null, Manager: not WindowManager.Missing } && asked - quietSince >= quiet)
                 return "X11 desktop ready";
-            if (now >= deadline)
+            if (NowMs() >= deadline)
                 return "X11 desktop still not ready";
             await Delay(PollMs, _stop.Token).ConfigureAwait(false);
         }
@@ -138,7 +140,8 @@ internal sealed class LinuxX11DesktopGate : IDisposable
     {
         // --current: a plain query probes every connector, which is slow while the desktop is busy.
         var (found, layout) = Run("xrandr", "--current");
-        return new Sample(found, layout, found ? FindWindowManager(args => Run("xprop", args)) : WindowManager.Unknown);
+        // Without a layout this look cannot count, and on a hung X server xprop would only add its own timeout.
+        return new Sample(found, layout, layout is null ? WindowManager.Missing : FindWindowManager(args => Run("xprop", args)));
     }
 
     /// <summary>
