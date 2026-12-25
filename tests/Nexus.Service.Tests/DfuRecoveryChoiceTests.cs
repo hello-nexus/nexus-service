@@ -37,7 +37,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
 
     private static HardwarePresence Presence(params UsbDeviceEntry[] e) => new(new FakeUsb(e.ToList()));
 
-    private sealed class FakeTarget(string firmwareType, string serial = "S", int boards = 1) : IDfuFlashTarget
+    private sealed class FakeTarget(string firmwareType, string serial = "S", int boards = 1, bool enters = true) : IDfuFlashTarget
     {
         public string Serial => serial;
         public int BoardsPresent => boards;
@@ -45,7 +45,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         public bool IsConnected => true;
         public string FirmwareType => firmwareType;
         public bool CanFlash(string type) => type == firmwareType;
-        public bool EnterDfuMode() { EnterCalls++; return true; }
+        public bool EnterDfuMode() { EnterCalls++; return enters; }
     }
 
     // Catalog holding only the named device ids, to prove candidates need a bundled image.
@@ -74,6 +74,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         File.WriteAllBytes(Path.Combine(_dir, "ff.bin"), Enumerable.Repeat((byte)0xFF, DfuProductKey.SlotLength).ToArray());
         File.WriteAllText(script,
             "#!/bin/sh\n" +
+            $"if [ \"$1\" = \"-V\" ]; then echo 'dfu-util 0.11'; echo V >> '{_dir}/versions'; exit 0; fi\n" +
             "if [ \"$1\" = \"-l\" ]; then\n" + found + "exit 0\nfi\n" +
             "out=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-U\" ]; then out=\"$2\"; fi; shift; done\n" +
             "[ -z \"$out\" ] && exit 0\n" +
@@ -458,8 +459,44 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
 
         Assert.Equal(0, target.EnterCalls);
         Assert.False(flasher.Status.Success);
-        Assert.Equal(DfuUtil.MissingError, flasher.Status.Error);
+        Assert.StartsWith("dfu-util could not run", flasher.Status.Error);
         await monitor.AcquireBusAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [NonWindowsTheory]
+    [InlineData("#!/no/such/interpreter\n", "")]
+    [InlineData("\u0001\u0002 not a program", "")]
+    [InlineData("#!/bin/sh\necho 'libusb-1.0.so.0: cannot open shared object file' >&2\nexit 127\n", "exit code 127 libusb-1.0.so.0: cannot open shared object file")]
+    public async Task A_dfu_util_that_cannot_run_never_reaches_dfu_entry(string content, string reason)
+    {
+        var target = new FakeTarget("np50");
+        var tool = Stub();
+        File.WriteAllText(tool, content);
+        var (monitor, flasher, gate) = Build(new(), tool, targets: target);
+        Assert.True(flasher.TryStart("np50", "2.0.5.1", out var error), error);
+        await WaitIdle(flasher);
+
+        Assert.Equal(0, target.EnterCalls);
+        Assert.False(flasher.Status.Success);
+        const string prefix = "dfu-util could not run, so the update was not started: ";
+        Assert.StartsWith(prefix + reason, flasher.Status.Error);
+        Assert.True(flasher.Status.Error.Length > prefix.Length);
+        Assert.False(gate.IsFlashing);
+        await monitor.AcquireBusAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [NonWindowsFact]
+    public async Task A_dfu_util_that_runs_is_probed_once_then_dfu_is_entered_once()
+    {
+        // The target refuses the switch, which ends the flash right after the call under test.
+        var target = new FakeTarget("np50", enters: false);
+        var (_, flasher, _) = Build(new(), Script(1, Key(0x0901)), targets: target);
+        Assert.True(flasher.TryStart("np50", "2.0.5.1", out var error), error);
+        await WaitIdle(flasher);
+
+        Assert.Single(File.ReadAllLines(Path.Combine(_dir, "versions")));
+        Assert.Equal(1, target.EnterCalls);
+        Assert.Equal("Could not switch the device into update mode.", flasher.Status.Error);
     }
 
     [NonWindowsFact]

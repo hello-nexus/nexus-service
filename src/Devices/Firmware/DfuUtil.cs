@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -78,6 +79,9 @@ public sealed class DfuUtil
 
     // ── Argument builders (pure, unit-tested) ──
 
+    /// <summary><c>-V</c>: print the version and exit 0, before any USB access.</summary>
+    public static string[] VersionArgs() => new[] { "-V" };
+
     /// <summary><c>-l</c>: list attached DFU devices.</summary>
     public static string[] ListArgs() => new[] { "-l" };
 
@@ -115,6 +119,20 @@ public sealed class DfuUtil
     }
 
     // ── Execution ──
+
+    /// <summary>Run <c>-V</c> once. Returns null when it starts and exits 0, else the reason it did not.</summary>
+    public async Task<string?> ProbeAsync(CancellationToken ct)
+    {
+        try
+        {
+            var r = await RunAsync(VersionArgs(), TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            return r.Success ? null : $"exit code {r.ExitCode} {TailLines(r.Output, 2)}".TrimEnd();
+        }
+        catch (Win32Exception ex)
+        {
+            return ex.Message;
+        }
+    }
 
     public Task<DfuUtilResult> ListAsync(CancellationToken ct) => RunAsync(ListArgs(), TimeSpan.FromSeconds(15), ct);
 

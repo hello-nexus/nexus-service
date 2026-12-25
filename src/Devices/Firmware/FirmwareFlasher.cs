@@ -383,10 +383,10 @@ public sealed class FirmwareFlasher
             //    Recovery skips it: the device is already in the bootloader.
             if (target is not null)
             {
-                // Checked again here: past this point a missing dfu-util strands the device.
-                if (!_dfu.BinaryExists)
+                // Past this point a dfu-util that cannot run strands the device.
+                if (await _dfu.ProbeAsync(CancellationToken.None) is { } probeError)
                 {
-                    Fail(DfuUtil.MissingError);
+                    Fail($"dfu-util could not run, so the update was not started: {probeError}");
                     return;
                 }
                 Set("entering-dfu", 15, "Switching device to update mode…");
