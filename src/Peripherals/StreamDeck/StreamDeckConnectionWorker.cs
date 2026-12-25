@@ -11,6 +11,7 @@ using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Fps;
 using Nexus.Service.Lighting;
+using Nexus.Service.Localization;
 using Nexus.Service.Models.Peripherals.StreamDeck;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Models.Weather;
@@ -192,6 +193,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         public int SlotIndex;
         public DateTimeOffset StartedAt;
         public int LastFrameIndex = -1;
+        /// <summary>A held stacked dial on a deck without a touch strip: completing the hold shows the next stack entry, and nothing is drawn while it fills.</summary>
+        public bool StackCycle;
     }
 
     /// <summary>A fired blank-key hold-to-edit intent. Token is the creation epoch ms; the web dedupes the live frame against the boot GET on it.</summary>
@@ -296,6 +299,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _hub.OnTopicFirstSubscriber += OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged += OnSessionLockChanged;
         _keyRenderer.PosterReady += OnPosterReady;
+        _uiLanguage = ServiceText.Resolve(_store.Load().Theme.Language);
+        _store.OnChanged += OnSettingsChanged;
     }
 
     /// <summary>
@@ -303,7 +308,22 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     /// fallback face. The pressed-variant cache was derived from that face, so
     /// drop it, then repaint every deck (cached faces make that cheap).
     /// </summary>
-    internal void OnPosterReady(string imageId)
+    internal void OnPosterReady(string imageId) => RepaintEveryDeck();
+
+    private string? _uiLanguage;
+
+    /// <summary>Hotkey keys on the default icon draw their key names in the UI language, so a language change repaints every deck.</summary>
+    internal void OnSettingsChanged()
+    {
+        var language = ServiceText.Resolve(_store.Load().Theme.Language);
+        if (string.Equals(Interlocked.Exchange(ref _uiLanguage, language), language, StringComparison.Ordinal))
+        {
+            return;
+        }
+        RepaintEveryDeck();
+    }
+
+    private void RepaintEveryDeck()
     {
         lock (_lock)
         {
@@ -3372,6 +3392,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _hub.OnTopicFirstSubscriber -= OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged -= OnSessionLockChanged;
         _keyRenderer.PosterReady -= OnPosterReady;
+        _store.OnChanged -= OnSettingsChanged;
         DisconnectAll();
         // A host stop that is not a process exit leaves IFpsProvider holding
         // this source otherwise, so ETW capture would keep running with no

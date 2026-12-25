@@ -192,6 +192,32 @@ public class StreamDeckConnectionWorkerTests
         Assert.True(simulated.SetKeyImageCallCount > before);
     }
 
+    /// <summary>Hotkey keys draw key names in the UI language, so a language change repaints every deck and other setting changes do not.</summary>
+    [Fact]
+    public void UiLanguageChange_RepaintsEveryConnectedDeck()
+    {
+        var f = NewFixtures(devicePresent: false);
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        f.Store.Update(s => s.StreamDeck.Decks["sim-0001"] = new PhysicalDeckSettings
+        {
+            LegacyDeck = new DeckConfig
+            {
+                Pages = { new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "hotkey", Keys = "ctrl+m" } } } } },
+            },
+        });
+        f.Store.Update(s => ActivateLegacyDeck(s, "sim-0001"));
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+        f.Store.Update(s => s.Theme.Language = "en");
+        var before = simulated.SetKeyImageCallCount;
+
+        f.Store.Update(s => s.Theme.Language = "en");
+        Assert.Equal(before, simulated.SetKeyImageCallCount);
+
+        f.Store.Update(s => s.Theme.Language = "de");
+        Assert.True(simulated.SetKeyImageCallCount > before);
+    }
+
     /// <summary>A key showing the fallback face for a video icon must repaint when that video's poster frame lands.</summary>
     [Fact]
     public async Task PosterReady_RepaintsTheDeckThatShowedTheFallbackFace()

@@ -162,6 +162,17 @@ public sealed class DeckDialConfigTests
     }
 
     [Fact]
+    public void DeckDials_AMediaDialRunsTheThreeMediaKeyActions_SoThePolicySeesThem()
+    {
+        var config = Read("{\"pages\":[{\"slots\":[],\"dials\":[{\"action\":{\"type\":\"media\"}}]}]}");
+
+        var ops = DeckDials.AllActions(config.Pages[0].Dials).Select(a => a.Type + ":" + a.SystemAction?.Op).ToArray();
+
+        Assert.Equal(new[] { "system:mediaNext", "system:mediaPrev", "system:mediaPlayPause" }, ops);
+        Assert.All(DeckDials.AllActions(config.Pages[0].Dials), a => Assert.True(DeckActionPolicy.TouchesOs(a)));
+    }
+
+    [Fact]
     public void LayoutPolicy_SeesPrivilegedActionsHiddenInDials()
     {
         var plain = Read("{\"pages\":[{\"slots\":[]}]}");

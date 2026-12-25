@@ -84,8 +84,17 @@ public static class StreamDeckRoutes
         }).LocalhostOnly();
 
         app.MapPost("/streamdeck/decks/{serial}", (
-            string serial, UpdateStreamDeckBody body, StreamDeckConnectionWorker worker, IConfigStore store, MultiplexHub hub) =>
+            string serial, UpdateStreamDeckBody body, StreamDeckConnectionWorker worker, IConfigStore store, MultiplexHub hub, DeckImageStore images) =>
         {
+            var backgroundImage = body.DialScreenBackgroundImage;
+            // The dials draw only a still; an id without one (video, no ffmpeg) is refused, not saved.
+            if (backgroundImage is { Length: > 0 } && (!DeckImageStore.IsValidId(backgroundImage) || images.TryLoadStill(backgroundImage) is null))
+            {
+                return Results.Json(ApiResponse.Fail("dial screen image has no still picture"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+            }
+            var screenChanged = NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null
+                || backgroundImage is not null || body.DialScreenSplit is not null
+                || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff;
             store.Update(s =>
             {
                 if (!s.StreamDeck.Decks.TryGetValue(serial, out var deck))
@@ -117,12 +126,24 @@ public static class StreamDeckRoutes
                 {
                     deck.InfoScreen = infoScreen;
                 }
+                if (NormalizeDialScreenBackground(body.DialScreenBackground) is { } background)
+                {
+                    deck.DialScreenBackground = background.Length == 0 ? null : background;
+                }
+                if (backgroundImage is not null)
+                {
+                    deck.DialScreenBackgroundImage = backgroundImage.Length == 0 ? null : backgroundImage;
+                }
+                if (body.DialScreenSplit is { } split)
+                {
+                    deck.DialScreenSplit = split;
+                }
                 if (body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff)
                 {
                     deck.PageKeys = body.PageKeys;
                 }
             });
-            if (NormalizeInfoScreen(body.InfoScreen) is not null || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff)
+            if (screenChanged)
             {
                 worker.RefreshView(serial);
             }
@@ -134,8 +155,8 @@ public static class StreamDeckRoutes
                 worker.SetBrightnessIfAwake(serial, Math.Clamp(body.Brightness.Value, 0, 100));
             }
             PanelTopics.BroadcastStreamDeck(hub, new StreamDeckChangedFrame { Kind = "decks", Serial = serial });
-            return ApiResponse.Ok();
-        }).LocalhostOnly();
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        }).Produces<ApiResponse>().Produces<ApiResponse>(StatusCodes.Status400BadRequest).LocalhostOnly();
 
         // Mirror the desktop editor's navigation (page + folder) onto the deck.
         app.MapPost("/streamdeck/decks/{serial}/nav", (
@@ -393,6 +414,9 @@ public static class StreamDeckRoutes
         KeyWidth = model.KeyWidth,
         KeyHeight = model.KeyHeight,
         InfoScreen = InfoScreenFor(model, deck),
+        DialScreenBackground = DialScreenBackgroundFor(model, deck),
+        DialScreenBackgroundImage = DialScreenBackgroundImageFor(model, deck),
+        DialScreenSplit = DialScreenSplitFor(model, deck),
         PageKeys = PageKeysName(deck),
         Brightness = deck.Brightness,
         Orientation = deck.Orientation,
@@ -463,6 +487,9 @@ public static class StreamDeckRoutes
         KeyWidth = surface.Model.KeyWidth,
         KeyHeight = surface.Model.KeyHeight,
         InfoScreen = InfoScreenFor(surface.Model, deck),
+        DialScreenBackground = DialScreenBackgroundFor(surface.Model, deck),
+        DialScreenBackgroundImage = DialScreenBackgroundImageFor(surface.Model, deck),
+        DialScreenSplit = DialScreenSplitFor(surface.Model, deck),
         PageKeys = PageKeysName(deck),
         Brightness = deck?.Brightness ?? PhysicalDeckSettings.DefaultBrightness,
         Orientation = deck?.Orientation ?? 0,
@@ -505,6 +532,29 @@ public static class StreamDeckRoutes
         deck?.PageKeys == PhysicalDeckSettings.PageKeysOff ? PhysicalDeckSettings.PageKeysOff : PhysicalDeckSettings.PageKeysAuto;
 
     private static string? NormalizeInfoScreen(string? mode) => mode is "clock" or "page" or "off" ? mode : null;
+
+    private static string? DialScreenBackgroundFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        model.Screen?.Kind is StreamDeckScreenKind.TouchStrip or StreamDeckScreenKind.DialScreen ? deck?.DialScreenBackground : null;
+
+    private static string? DialScreenBackgroundImageFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        model.Screen?.Kind is StreamDeckScreenKind.TouchStrip or StreamDeckScreenKind.DialScreen ? deck?.DialScreenBackgroundImage : null;
+
+    private static bool? DialScreenSplitFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        StreamDeckConnectionWorker.CanSplitDials(model) ? deck?.DialScreenSplit ?? false : null;
+
+    /// <summary>"#rrggbb" lower-cased, "" for a reset, or null for anything else.</summary>
+    internal static string? NormalizeDialScreenBackground(string? hex)
+    {
+        if (hex is null)
+        {
+            return null;
+        }
+        if (hex.Length == 0)
+        {
+            return "";
+        }
+        return hex.Length == 7 && hex[0] == '#' && hex.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0 ? hex.ToLowerInvariant() : null;
+    }
 
     private static string FormatName(StreamDeckImageFormat format) => format switch
     {
