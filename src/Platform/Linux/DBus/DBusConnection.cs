@@ -44,6 +44,8 @@ public sealed class DBusConnection : IDisposable
     private readonly Dictionary<uint, TaskCompletionSource<DBusMessage>> _pending = new();
     private readonly Dictionary<string, Func<DBusMessage, DBusMessage?>> _handlers = new();
     private readonly Dictionary<string, TaskCompletionSource<DBusMessage>> _signalWaiters = new();
+    private readonly Dictionary<string, Action<string, string>> _nameOwnerHandlers = new();
+    private readonly string? _socketPath;
     private Task? _readerTask;
     private bool _started;
     private bool _hasConnectedBefore;
@@ -52,6 +54,12 @@ public sealed class DBusConnection : IDisposable
     public DBusConnection(DBusBusKind bus = DBusBusKind.Session)
     {
         _bus = bus;
+    }
+
+    /// <summary>Test seam: a session-kind connection to a bus socket other than the user's.</summary>
+    internal DBusConnection(string socketPath)
+    {
+        _socketPath = socketPath;
     }
 
     public string UniqueName { get; private set; } = "";
@@ -78,7 +86,7 @@ public sealed class DBusConnection : IDisposable
         {
             if (_started)
                 return;
-            var socketPath = ResolveSocketPath();
+            var socketPath = _socketPath ?? ResolveSocketPath();
             if (!File.Exists(socketPath))
             {
                 throw new InvalidOperationException(
@@ -247,6 +255,28 @@ public sealed class DBusConnection : IDisposable
         lock (_handlers)
         {
             _handlers.Remove(path);
+        }
+    }
+
+    /// <summary>
+    /// Register a handler (old owner, new owner; "" for none) for ownership changes of one bus name.
+    /// Unlike <see cref="WaitForSignalAsync"/> it stays armed, so no change is missed, and these signals
+    /// are not offered to the one-shot waiters, which would share a single NameOwnerChanged slot.
+    /// Runs on the read loop in bus order, so it must not block. Requires a matching <see cref="AddMatchAsync"/>.
+    /// </summary>
+    public void RegisterNameOwnerHandler(string name, Action<string, string> handler)
+    {
+        lock (_nameOwnerHandlers)
+        {
+            _nameOwnerHandlers[name] = handler;
+        }
+    }
+
+    public void UnregisterNameOwnerHandler(string name)
+    {
+        lock (_nameOwnerHandlers)
+        {
+            _nameOwnerHandlers.Remove(name);
         }
     }
 
@@ -497,6 +527,8 @@ public sealed class DBusConnection : IDisposable
 
         if (msg.Type == DBusMessageType.Signal)
         {
+            if (TryHandleNameOwnerChanged(msg))
+                return;
             TaskCompletionSource<DBusMessage>? waiter = null;
             var key = $"{msg.Path}|{msg.Member}";
             lock (_signalWaiters)
@@ -512,6 +544,23 @@ public sealed class DBusConnection : IDisposable
         {
             _ = Task.Run(() => DispatchMethodCall(msg));
         }
+    }
+
+    private bool TryHandleNameOwnerChanged(DBusMessage msg)
+    {
+        // Only the bus itself can send as this name; any peer may emit a signal that looks the same otherwise.
+        if (msg.Member != "NameOwnerChanged" || msg.Sender != "org.freedesktop.DBus")
+            return false;
+        var r = new DBusReader(msg.Body);
+        var name = r.ReadString();
+        Action<string, string>? handler;
+        lock (_nameOwnerHandlers)
+        {
+            if (!_nameOwnerHandlers.TryGetValue(name, out handler))
+                return false;
+        }
+        handler(r.ReadString(), r.ReadString());
+        return true;
     }
 
     private void DispatchMethodCall(DBusMessage msg)
